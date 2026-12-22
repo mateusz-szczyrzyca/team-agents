@@ -903,7 +903,12 @@ async fn agent_accept_prints_the_team_it_closed() {
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| match &request.command {
         Request::Accept(accept) => {
             assert_eq!(accept.team, team_for_daemon);
-            line(request, Reply::Accepted { team: team_for_daemon.clone() })
+            line(
+                request,
+                Reply::Accepted {
+                    team: team_for_daemon.clone(),
+                },
+            )
         }
         other => panic!("unexpected command: {other:?}"),
     });
