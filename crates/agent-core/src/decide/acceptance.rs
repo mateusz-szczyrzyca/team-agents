@@ -15,8 +15,22 @@ pub enum AcceptanceAnswer {
 /// Reads the human's answer to the acceptance question: `a` runs the failed checks again, `b` accepts the team as
 /// done, and `c <text>` names the reserved comment. Any other answer, including a bare `c`, is not accepted.
 #[must_use]
-pub fn acceptance_answer(_text: &str) -> Option<AcceptanceAnswer> {
-    None
+pub fn acceptance_answer(text: &str) -> Option<AcceptanceAnswer> {
+    let text = text.trim();
+    let first = text.chars().next()?;
+    let rest = &text[first.len_utf8()..];
+    if rest.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    match first.to_ascii_lowercase() {
+        'a' => Some(AcceptanceAnswer::RunAgain),
+        'b' => Some(AcceptanceAnswer::Accept),
+        'c' if rest.chars().next().is_some_and(char::is_whitespace) => {
+            let comment = rest.trim();
+            (!comment.is_empty()).then(|| AcceptanceAnswer::Comment(comment.to_owned()))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
