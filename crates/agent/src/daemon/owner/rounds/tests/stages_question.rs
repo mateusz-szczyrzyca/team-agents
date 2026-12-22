@@ -1021,3 +1021,65 @@ async fn a_refusal_of_an_older_tip_is_not_replayed_on_an_item_reviewed_at_a_newe
     let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
 }
+
+/// Gives the approved item `1.1` of `owner` a verifying ledger, so that a renewal of its allowance is visible.
+fn with_verifying_ledger(owner: &mut Owner) {
+    let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+    let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+    item.start_findings();
+    *item.findings_mut().unwrap() = agent_core::state::Findings::verifying(agent_core::config::ReviewCount::TWO);
+}
+
+#[tokio::test]
+async fn a_refusal_retried_on_a_later_look_renews_its_allowance_once() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    with_verifying_ledger(&mut owner);
+    // No member is free to fix the item: the refusal stays unapplied.
+    publish_per_item(&mut owner, true);
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[refused])
+        .await
+        .unwrap();
+    owner.save().await.unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "nothing is renewed without a fix pass");
+
+    // A member is free on a later look: the merge path sends the item back once.
+    publish_per_item(&mut owner, false);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let ready = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await
+        .unwrap();
+    assert!(!ready, "a refused check never lets the merge go on");
+    assert_eq!(renewed_allowance(&owner, "1.1"), 1, "the retry renews the allowance once");
+    drop(owner);
+    drop(sinks);
+
+    // Another restart does not renew it again: the applied refusal is not replayed.
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+    assert_eq!(renewed_allowance(&owner, "1.1"), 1, "an applied refusal renews nothing after a restart");
+}
