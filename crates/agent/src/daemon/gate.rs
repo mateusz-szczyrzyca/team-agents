@@ -30,11 +30,9 @@ use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
-#[cfg(test)]
-use agent_core::state::StageCheckOutcome;
 use agent_core::state::{
-    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckRecord, StageCheckResult,
-    Timestamp,
+    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckOutcome, StageCheckRecord,
+    StageCheckResult, Timestamp,
 };
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
@@ -171,6 +169,44 @@ pub(super) struct StageCheckJob {
     pub(super) timeout: Duration,
 }
 
+/// Whether a stage job runs a check again when a record of it exists at the same stage and commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunAgain {
+    /// Every recorded check is skipped, whatever its outcome.
+    Never,
+    /// A check recorded as failed or timed out is run again; a passed check is still skipped.
+    Failed,
+}
+
+impl RunAgain {
+    /// Whether a check recorded as `outcome` is run again in a job with this setting.
+    fn reruns(self, outcome: StageCheckOutcome) -> bool {
+        self == Self::Failed && outcome != StageCheckOutcome::Passed
+    }
+}
+
+/// Whether `record` belongs to the check `name` at `stage` and `commit`.
+fn is_record_of(record: &StageCheckRecord, stage: StageName, commit: &CommitId, name: &CheckName) -> bool {
+    record.stage == stage && &record.commit == commit && &record.check == name
+}
+
+/// The records a stage job replies with: only the checks it ran for [`RunAgain::Never`], and every check of the job at
+/// its commit for [`RunAgain::Failed`].
+fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageCheckRecord>) -> Vec<StageCheckRecord> {
+    match job.again {
+        RunAgain::Never => newly,
+        RunAgain::Failed => records
+            .iter()
+            .filter(|record| {
+                job.checks
+                    .iter()
+                    .any(|check| is_record_of(record, job.stage, &job.commit, &check.name))
+            })
+            .cloned()
+            .collect(),
+    }
+}
+
 /// One stage of a pull request to run through the gate service: its checks, in order, in one verification checkout.
 #[derive(Debug)]
 pub(super) struct StageJob {
@@ -187,6 +223,8 @@ pub(super) struct StageJob {
     pub(super) commit: CommitId,
     /// The stage's checks, in order.
     pub(super) checks: Vec<StageCheckJob>,
+    /// Whether a recorded failed or timed-out check runs again.
+    pub(super) again: RunAgain,
     /// Cancelled when the task is stopped or the daemon shuts down: the running check is stopped and nothing of it is
     /// recorded.
     pub(super) cancel: CancellationToken,
@@ -1146,16 +1184,18 @@ impl Service {
             .checks
             .iter()
             .filter(|check| {
-                !records.iter().any(|record| {
-                    record.stage == job.stage
-                        && record.commit == job.commit
-                        && record.check.as_str() == check.name.as_str()
-                })
+                let recorded = records
+                    .iter()
+                    .find(|record| is_record_of(record, job.stage, &job.commit, &check.name));
+                match recorded {
+                    None => true,
+                    Some(record) => job.again.reruns(record.outcome),
+                }
             })
             .cloned()
             .collect();
         if pending.is_empty() {
-            return Ok(Vec::new());
+            return Ok(stage_reply(job, &records, Vec::new()));
         }
         let (first_log, first_path, first_number) = self.open_stage_log(&job.task).await?;
         let checkout = self.prepare_stage_verification(job, first_number).await?;
@@ -1183,7 +1223,14 @@ impl Service {
                 let result = stage_result_of(outcome)?;
                 let record =
                     StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
-                records.push(record.clone());
+                if let Some(existing) = records
+                    .iter_mut()
+                    .find(|existing| is_record_of(existing, record.stage, &record.commit, &record.check))
+                {
+                    *existing = record.clone();
+                } else {
+                    records.push(record.clone());
+                }
                 self.parts
                     .store
                     .save_stage_records(&job.task, &records)
@@ -1202,7 +1249,7 @@ impl Service {
         match executed {
             Ok(()) => {
                 cleanup.map_err(|source| GateError::Verification { source })?;
-                Ok(newly)
+                Ok(stage_reply(job, &records, newly))
             }
             Err(error) => {
                 if let Err(cleanup) = cleanup {

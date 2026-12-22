@@ -5,7 +5,7 @@
 use super::super::removal::checkout_of;
 use super::publish::Site;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls};
-use crate::daemon::gate::{StageCheckJob, StageJob, StageNotQueued};
+use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::pr::publisher_of_pr;
@@ -398,6 +398,7 @@ impl Owner {
             stage,
             commit: commit.clone(),
             checks,
+            again: RunAgain::Never,
             cancel: self.gate_cancel(&lead.task),
             reply,
         };
