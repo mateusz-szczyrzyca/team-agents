@@ -926,9 +926,16 @@ async fn a_stage_question_is_not_put_to_a_lead_that_is_still_running() {
 
 #[tokio::test]
 async fn a_refusal_kept_under_a_member_publisher_is_recovered_at_restart_under_its_own_task() {
-    let (daemon, owner, sinks, tip) = stage_owner(1, false).await;
+    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
     save_failed_check(&owner, &tip, "still broken\n").await;
     let pr = approved_pr(&owner);
+    // The item has a verification ledger, so that its one renewal is visible.
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        item.start_findings();
+        *item.findings_mut().unwrap() = agent_core::state::Findings::verifying(agent_core::config::ReviewCount::TWO);
+    }
     // The member task of the crew that published the pull request asked the question, not the lead.
     let member = task(2);
     let refused = StageQuestion {
