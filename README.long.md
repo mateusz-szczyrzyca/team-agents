@@ -871,9 +871,23 @@ The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a wa
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, but does not act on `before_task_starts`,
+these keys and checks the `follow_up` files at its start, and acts on `before_task_starts`; it does not act on
 `before_task_closes`, `wait`, `on_fail`, `follow_up`, `retry_minutes` or `task_checks` yet; they take effect when
 their items merge.
+
+The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
+verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
+Every check runs in order. When all pass, the team starts from that base tip and the results are recorded in
+`records/<lead>/stages.json` and `tasks/<lead>/stage-<n>.log` like the other stages. A failed or timed-out check refuses
+`agent run` with exit 1, naming the check, its outcome, the short commit, the exit code and the last 30 lines of its
+output; what the check wrote is removed and nothing is left behind. The daemon keeps answering other requests while the
+checks run, and a run waiting for its checks holds its formed team, task and round IDs so another `agent run` draws
+different ones. Without `before_task_starts` checks `agent run` is as before.
+
+```text
+$ agent run claude-1 "Fix the typo in the README."
+agent: the daemon refused the request: check build of before_task_starts failed on 26b65de (exit 3): error: broken link
+```
 
 The `before_pr_published` checks run inside every gate, after the repository's gate command passed and in the
 same verification checkout, each with its own `timeout_minutes`. Each check's output is appended to the gate log
@@ -1106,6 +1120,11 @@ Use `agent run --allow-unpushed-base <agents...> "task"` to explicitly start wit
 The CLI prints the count and first commit; the team retains that evidence across daemon restarts, and the harness
 adds it under `## Unpushed base` in every pull request description. The flag does not bypass a failed fetch.
 Older clients and saved teams grant no such permission.
+
+With `[repo.stages] before_task_starts` checks in the repository's rules file, `agent run` runs them on the local base
+tip before creating anything. A failed or timed-out check refuses the run with exit 1, prints the check's name and the
+last lines of its output, and leaves no team, worktree, branch or task directory; see
+[`[repo.stages]`](#rules-of-a-project) for the output and an example.
 
 ## The dashboard
 
