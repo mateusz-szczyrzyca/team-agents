@@ -30,11 +30,9 @@ use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
-#[cfg(test)]
-use agent_core::state::StageCheckOutcome;
 use agent_core::state::{
-    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckRecord, StageCheckResult,
-    Timestamp,
+    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckOutcome, StageCheckRecord,
+    StageCheckResult, Timestamp,
 };
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
@@ -171,6 +169,24 @@ pub(super) struct StageCheckJob {
     pub(super) timeout: Duration,
 }
 
+/// Whether a stage job runs a check again when a record of it exists at the same stage and commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunAgain {
+    /// Every recorded check is skipped, whatever its outcome.
+    Never,
+    /// A check recorded as failed or timed out is run again; a passed check is still skipped.
+    Failed,
+}
+
+impl RunAgain {
+    /// Whether a check recorded as `outcome` is run again in a job with this setting.
+    fn reruns(self, outcome: StageCheckOutcome) -> bool {
+        match (self, outcome) {
+            (Self::Never, _) | (Self::Failed, _) => false,
+        }
+    }
+}
+
 /// One stage of a pull request to run through the gate service: its checks, in order, in one verification checkout.
 #[derive(Debug)]
 pub(super) struct StageJob {
@@ -187,6 +203,8 @@ pub(super) struct StageJob {
     pub(super) commit: CommitId,
     /// The stage's checks, in order.
     pub(super) checks: Vec<StageCheckJob>,
+    /// Whether a recorded failed or timed-out check runs again.
+    pub(super) again: RunAgain,
     /// Cancelled when the task is stopped or the daemon shuts down: the running check is stopped and nothing of it is
     /// recorded.
     pub(super) cancel: CancellationToken,
@@ -1146,11 +1164,15 @@ impl Service {
             .checks
             .iter()
             .filter(|check| {
-                !records.iter().any(|record| {
+                let recorded = records.iter().find(|record| {
                     record.stage == job.stage
                         && record.commit == job.commit
                         && record.check.as_str() == check.name.as_str()
-                })
+                });
+                match recorded {
+                    None => true,
+                    Some(record) => job.again.reruns(record.outcome),
+                }
             })
             .cloned()
             .collect();
