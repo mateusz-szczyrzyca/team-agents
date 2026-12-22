@@ -5,6 +5,7 @@
 //! applies the end of each run to its task, wakes paused tasks when their time comes and publishes what happens as
 //! events. A state it cannot save ends the daemon: models must not go on working with a state that is not kept.
 
+mod acceptance;
 #[cfg(test)]
 mod account_pick_tests;
 #[cfg(test)]
@@ -4733,6 +4734,7 @@ impl Owner {
                         Command::Remove(request) => self.remove_reply(&client, request).await?,
                         Command::Swap(request) => self.swap_request(&client, request).await?,
                         Command::Add(request) => self.add_request(request).await?,
+                        Command::Accept(request) => self.accept_reply(request).await?,
                         other => self.answer(&other),
                     };
                     deliver_answer(reply, answer);
@@ -4837,6 +4839,10 @@ impl Owner {
             Command::Add(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "an agent is added by the owner, not answered from the state".to_owned(),
+            }),
+            Command::Accept(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "an acceptance is carried out by the owner, not answered from the state".to_owned(),
             }),
         }
     }

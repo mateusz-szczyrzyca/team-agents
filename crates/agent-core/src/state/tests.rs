@@ -166,6 +166,30 @@ fn a_state_without_acceptance_loads_and_saves_byte_for_byte() {
 }
 
 #[test]
+fn a_human_accepted_team_reads_and_writes_its_acceptance() {
+    let acceptance = super::Acceptance::Accepted {
+        at: super::fixtures::at(10),
+        by: super::AcceptanceBy::Human,
+    };
+    let json = serde_json::to_value(&acceptance).unwrap();
+    assert_eq!(
+        json,
+        json!({"state": "accepted", "at": "2026-11-11T19:15:10Z", "by": "human"})
+    );
+    assert_eq!(serde_json::from_value::<super::Acceptance>(json).unwrap(), acceptance);
+}
+
+#[test]
+fn human_acceptance_is_written_with_the_human_marker() {
+    let acceptance = super::Acceptance::Accepted {
+        at: super::fixtures::at(10),
+        by: super::AcceptanceBy::Human,
+    };
+    let json = serde_json::to_value(&acceptance).unwrap();
+    assert_eq!(json["by"], serde_json::json!("human"));
+}
+
+#[test]
 fn outage_recording_keeps_the_newest_fifty_intervals_in_order() {
     let mut state = State::new();
     let expected: Vec<_> = (0..55)
