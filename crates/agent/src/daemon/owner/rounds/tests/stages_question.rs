@@ -1136,3 +1136,46 @@ async fn a_check_output_with_a_heading_still_makes_an_answerable_stage_question(
         "a heading in the check output must not make the question unusable"
     );
 }
+
+/// A question whose file cannot be read back is unusable: the unrecorded sidecar of that question is removed, so no
+/// question waits for an answer that cannot come, and the lead is Failed.
+#[tokio::test]
+async fn an_unusable_stage_question_is_removed_and_leaves_no_waiting_sidecar() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    // Each line of the finding takes 4 bytes in the question (`> a` and a newline) and 3 in the saved report (`a\n`
+    // escaped in JSON): the question is over the size limit of a questions file while the report still fits in the
+    // stage questions file.
+    let oversized = "a\n".repeat(300_000);
+    let report = Report {
+        findings: vec![agent_core::review_findings::Finding {
+            severity: agent_core::review_findings::Severity::Blocker,
+            rule: "stage".to_owned(),
+            place: "after_pr_published/links".to_owned(),
+            text: oversized,
+            check: "links passes".to_owned(),
+        }],
+        answers: Vec::new(),
+    };
+    let site = crate::daemon::owner::rounds::publish::Site {
+        pulls: &pulls,
+        team: &team,
+        lead: &lead,
+    };
+
+    owner
+        .ask_stage_question(&site, &pr, &items, &tip, &[], &report)
+        .await
+        .unwrap();
+
+    assert!(
+        owner.stage_question_at(&lead.task, &tip).is_none(),
+        "an unusable question leaves no sidecar that waits for an answer"
+    );
+    let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Failed, "an unusable question fails the lead");
+}
