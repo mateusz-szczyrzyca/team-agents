@@ -325,8 +325,6 @@ pub enum AutopilotPrompt {
     NoticeMerged,
     /// The notification that a check after the merge of a pull request failed or timed out.
     NoticeStageFailed,
-    /// The notification that a team waits for a failed `before_task_starts` check before it starts.
-    NoticeStartWaits,
 }
 
 impl AutopilotPrompt {
@@ -487,7 +485,6 @@ impl AutopilotPrompt {
         Self::NoticeReviewRotation,
         Self::NoticeMerged,
         Self::NoticeStageFailed,
-        Self::NoticeStartWaits,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -519,7 +516,6 @@ impl AutopilotPrompt {
                 | Self::NoticeReviewRotation
                 | Self::NoticeMerged
                 | Self::NoticeStageFailed
-                | Self::NoticeStartWaits
         ) {
             Audience::Human
         } else {
@@ -625,7 +621,6 @@ impl AutopilotPrompt {
             Self::NoticeClosed => "harness/pr/notice-closed.md",
             Self::NoticeMerged => "harness/pr/notice-merged.md",
             Self::NoticeStageFailed => "harness/pr/notice-stage-failed.md",
-            Self::NoticeStartWaits => "harness/team/notice-start-waits.md",
             Self::ReviewRequest => "harness/review/request.md",
             Self::ReviewVerification => "harness/review/verification.md",
             Self::ReviewVerificationChanges => "harness/review/verification-changes.md",
@@ -817,7 +812,6 @@ impl AutopilotPrompt {
             Self::NoticeClosed => &["team", "pr", "url"],
             Self::NoticeMerged => &["team", "pr", "url", "items"],
             Self::NoticeStageFailed => &["check", "pr", "team", "stage", "commit", "outcome", "log"],
-            Self::NoticeStartWaits => &["team", "check", "outcome", "commit", "minutes", "log"],
             Self::ReviewRequest => &["team", "pr", "branch", "base", "head", "pass"],
             Self::ReviewVerification => VERIFICATION_VARIABLES,
             Self::ReviewVerificationChanges => &["previous"],
