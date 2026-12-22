@@ -860,3 +860,38 @@ async fn an_allowed_stage_question_merges_without_giving_the_lead_a_new_run() {
         "an allowed stage question returns the lead to where it was, with no run of its own"
     );
 }
+
+#[tokio::test]
+async fn a_stage_question_already_applied_renews_nothing_and_sends_nothing_back() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let applied = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: true,
+    };
+    let located = owner.locate(&lead.task).unwrap();
+
+    owner.apply_stage_answer(&located, &lead.task, applied).await.unwrap();
+
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        0,
+        "an applied refusal renews no allowance again"
+    );
+    let item = owner
+        .parts
+        .state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap();
+    assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
+}
