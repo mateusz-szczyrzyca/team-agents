@@ -175,6 +175,7 @@ fn summary() -> TeamSummary {
         activities: Vec::new(),
         task_plans: BTreeMap::new(),
         shares: Vec::new(),
+        start_hold: None,
     }
 }
 

@@ -242,6 +242,7 @@ mod protocol_lines {
             tier_waits: std::collections::BTreeMap::new(),
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
+            start_hold: None,
         };
 
         let frame = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: vec![summary] }));
@@ -290,6 +291,7 @@ mod protocol_lines {
             tier_waits: std::collections::BTreeMap::new(),
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
+            start_hold: None,
         };
 
         let frame = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: vec![summary] }));
@@ -361,6 +363,7 @@ mod protocol_lines {
             tier_waits: std::collections::BTreeMap::new(),
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
+            start_hold: None,
         };
 
         let frame = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: vec![summary] }));

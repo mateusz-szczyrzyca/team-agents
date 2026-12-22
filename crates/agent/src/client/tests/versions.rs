@@ -23,6 +23,7 @@ fn summary() -> TeamSummary {
         activities: Vec::new(),
         task_plans: std::collections::BTreeMap::new(),
         shares: Vec::new(),
+        start_hold: None,
     }
 }
 
