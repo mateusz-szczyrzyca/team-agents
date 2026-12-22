@@ -420,14 +420,8 @@ field; keep a pre-upgrade state backup if a downgrade is needed.
 | `publication` | `"integration"` \| `"per-item"` | how the team's items are published, copied from `[repos.NAME] publication` when the team is created and kept after that; absent = `"integration"`, so every team written before the key, and every team in the default mode, has no field. An older binary rejects a team with `"per-item"`, as an unknown value: keep a backup of the state before such a team is started |
 | `acceptance` | optional object | the acceptance of a team whose repository listed `before_task_closes` checks when formed: `{"state": "pending"}`, `{"state": "checking", "commit", "since"}`, `{"state": "failed", "commit", "checks", "since", "next_look"}` or `{"state": "accepted", "at", "by": "checks"}`. Absent when formed without such checks; the team stays open until `accepted`. A state written before this field loads as a team without one (`state-before-acceptance.json`); schema stays 15, omit when absent, keep a backup before a downgrade because older binaries reject the field |
 
-**Acceptance (optional, absent before agent-core 0.348.0).** When a finished team has an `acceptance`, the daemon runs
-its repository's `before_task_closes` checks for the lead task on origin's base branch commit instead of closing.
-`pending` becomes `checking` on that `commit` at `since`; a pass records `accepted` with `at` and `by = "checks"` and
-closes the team. A failed or timed-out check records `failed` with `commit`, the failed `checks`, `since` and
-`next_look`, the next try, and tells the human once per failed check and commit. At `next_look` an unchanged commit
-keeps `failed` with `next_look` moved on; a moved base runs every check. A restart reruns `checking` teams' checks; a
-check that cannot be queued returns acceptance to retryable. The pre-change fixture is
-`crates/agent-core/tests/fixtures/state-before-acceptance.json`, which loads and saves byte for byte.
+**Acceptance (optional, absent before agent-core 0.348.0).** When a finished team has an `acceptance`, the daemon runs its repository's `before_task_closes` checks for the lead task on origin's base branch commit instead of closing: `pending` becomes `checking` on that `commit` at `since`; a pass records `accepted` (`by = "checks"`) and closes; a failed or timed-out check records `failed` with `commit`, failed `checks`, `since` and `next_look`, tells the human once per failed check and commit, and moves `next_look` on while the base stays unchanged; a moved base runs every check.
+A restart reruns `checking` teams' checks; a check that cannot be queued returns acceptance to retryable. The pre-change fixture is `crates/agent-core/tests/fixtures/state-before-acceptance.json`, which loads and saves byte for byte.
 
 #### Shares (optional, absent in a state written before agent-core 0.180.0)
 

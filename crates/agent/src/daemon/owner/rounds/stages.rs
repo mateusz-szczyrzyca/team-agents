@@ -7,20 +7,20 @@ use super::publish::Site;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
-use crate::daemon::notice::{NoticeKind, layout_notification};
 use crate::daemon::owner::teams::Look;
 use crate::daemon::pr::publisher_of_pr;
-use agent_core::config::{AbsolutePath, CheckName, RepoName, StageCheck, StageName};
+use agent_core::config::{AbsolutePath, CheckName, RepoName, StageName};
 use agent_core::decide::round::RoundPolicy;
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables};
+use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
     Acceptance, AcceptanceBy, CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome,
-    StageCheckOutcome, StageCheckRecord, StageQuestionState, Team, Timestamp,
+    StageCheckOutcome::{self, Passed},
+    StageCheckRecord, StageQuestionState, Team, Timestamp,
 };
 use agent_core::status::{ItemStatus, ReviewVerdict};
 use agent_runtime::history::Reader;
@@ -323,8 +323,10 @@ impl Owner {
 
     /// Origin's base commit read from the repository checkout of `lead`.
     async fn acceptance_base_tip(&self, lead: &Lead) -> Option<CommitId> {
-        let branch = self.base_branch(&lead.repo);
-        let base = branch.inspect_err(|e| warn_git(lead, e, "base branch")).ok()?;
+        let base = self
+            .base_branch(&lead.repo)
+            .inspect_err(|e| warn_git(lead, e, "base branch"))
+            .ok()?;
         let source = self.checkout_of_repo(&lead.repo).await?;
         let identity = agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
         let git = self.git_for_checkout(&source, identity);
@@ -334,9 +336,10 @@ impl Owner {
 
     /// When a failed acceptance is polled again: `now` plus the repository's `retry_minutes`.
     fn acceptance_next_look(&self, repo: &RepoName, now: Timestamp) -> Result<Timestamp, OwnerError> {
-        let default = std::time::Duration::from_secs(600);
         let configured = self.parts.settings.config_for(repo).repo(repo);
-        let retry = configured.map_or(default, |f| f.stages().retry().as_duration());
+        let retry = configured.map_or(std::time::Duration::from_secs(600), |f| {
+            f.stages().retry().as_duration()
+        });
         let seconds = i64::try_from(retry.as_secs()).unwrap_or(i64::MAX);
         Ok(Timestamp::from_utc(now.as_utc() + time::Duration::seconds(seconds))?)
     }
@@ -382,8 +385,10 @@ impl Owner {
 
     /// Re-queues the `before_task_closes` checks of every team whose acceptance was checking when the daemon stopped.
     pub(in crate::daemon::owner) async fn recover_acceptance(&mut self) -> Result<(), OwnerError> {
-        let teams = self.parts.state.teams();
-        let checking: Vec<_> = teams
+        let checking: Vec<_> = self
+            .parts
+            .state
+            .teams()
             .iter()
             .filter_map(|team| match team.acceptance() {
                 Some(Acceptance::Checking { commit, .. }) => Some((team.id().clone(), commit.clone())),
@@ -415,32 +420,16 @@ impl Owner {
     ) {
         for record in records {
             let notified = (team.clone(), record.check.clone(), commit.clone());
-            if record.outcome == StageCheckOutcome::Passed || !self.watch.acceptance_failures_notified.insert(notified)
-            {
+            if record.outcome == Passed || !self.watch.acceptance_failures_notified.insert(notified) {
                 continue;
             }
-            let made = (|| -> Result<(), String> {
-                let values = Variables::new()
-                    .with("check", record.check.as_str())
-                    .and_then(|v| v.with("team", team.as_str()))
-                    .and_then(|v| v.with("outcome", record.outcome.as_str()))
-                    .and_then(|v| v.with("commit", commit.as_str()))
-                    .and_then(|v| v.with("log", record.log.as_path().display().to_string()))
-                    .map_err(|e| e.to_string())?;
-                let texts = &self.parts.team_texts;
-                let rendered = texts.render(TeamPrompt::NoticeAcceptanceFailed, &values);
-                let rendered = rendered.map_err(|e| e.to_string())?;
-                let context = self.notice_context_for(&lead.task, now, None, None);
-                let context = context.map_err(|e| error_chain(&e))?;
-                let notification = layout_notification(NoticeKind::Failed, &context, &rendered);
-                let notification = notification.map_err(|e| e.to_string())?;
-                let located = self.locate(&lead.task).map_err(|e| error_chain(&e))?;
-                self.notify(now, &located, &lead.task, notification);
-                Ok(())
-            })();
-            if let Err(error) = made {
-                tracing::warn!(event = LogEvent::NotificationFailed.as_str(), team = %team, task = %lead.task, %error, "the acceptance failure notification cannot be made");
-            }
+            let values = Variables::new()
+                .with("check", record.check.as_str())
+                .and_then(|v| v.with("team", team.as_str()))
+                .and_then(|v| v.with("outcome", record.outcome.as_str()))
+                .and_then(|v| v.with("commit", commit.as_str()))
+                .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
+            self.tell_human(None, AutopilotNotice::AcceptanceFailed, values, lead, now);
         }
     }
 
@@ -454,12 +443,11 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
-        let checking = matches!(team.acceptance(), Some(Acceptance::Checking { commit: c, .. }) if c == commit);
-        if !checking {
+        if !matches!(team.acceptance(), Some(Acceptance::Checking { commit: c, .. }) if c == commit) {
             return Ok(());
         }
         let config = self.config_for_team(team_id);
-        let listed: Option<&[StageCheck]> = config
+        let listed = config
             .repo(team.repo())
             .map(|found| found.stages().checks(StageName::BeforeTaskCloses));
         let checks: Vec<CheckName> = listed.unwrap_or_default().iter().map(|c| c.name().clone()).collect();
@@ -474,10 +462,7 @@ impl Owner {
             self.start_acceptance_stage(team_id, &lead, commit).await?;
             return Ok(());
         }
-        let failed: Vec<_> = recorded
-            .into_iter()
-            .filter(|r| r.outcome != StageCheckOutcome::Passed)
-            .collect();
+        let failed: Vec<_> = recorded.into_iter().filter(|r| r.outcome != Passed).collect();
         let now = Timestamp::now(&self.parts.clock)?;
         let mut look = Look {
             changed: true,
@@ -568,12 +553,11 @@ impl Owner {
             return;
         }
         let Some(commit) = commit else {
-            let pr_label = pr.map_or_else(|| "-".to_owned(), |pr| pr.to_string());
             tracing::warn!(
                 event = LogEvent::GithubCallFailed.as_str(),
                 team = %team,
                 task = %lead.task,
-                pr = %pr_label,
+                pr = %pr.map_or_else(|| "-".to_owned(), |pr| pr.to_string()),
                 stage = stage.as_str(),
                 "the stage checks are skipped: GitHub reported no merge commit"
             );
@@ -1073,12 +1057,11 @@ impl Owner {
         let records = match result {
             Ok(records) => records,
             Err(error) => {
-                let pr_label = pr.map_or_else(|| "-".to_owned(), |pr| pr.to_string());
                 tracing::warn!(
                     event = LogEvent::GateCannotStart.as_str(),
                     team = %team,
                     task = %task,
-                    pr = %pr_label,
+                    pr = %pr.map_or_else(|| "-".to_owned(), |pr| pr.to_string()),
                     error = %error.message,
                     "a stage job did not finish"
                 );
