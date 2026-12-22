@@ -711,10 +711,19 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
         .answer_question(NonZeroU32::MIN, now, AnsweredVia::Command)
         .unwrap();
     let mut events = Vec::new();
-    owner.move_to(&lead.task, &team, TaskStatus::Queued, &mut events).unwrap();
-    owner.move_to(&lead.task, &team, TaskStatus::Running, &mut events).unwrap();
-    owner.move_to(&lead.task, &team, TaskStatus::Waiting, &mut events).unwrap();
-    owner.settle_acceptance_answer(&lead.task, NonZeroU32::MIN, &file).await.unwrap();
+    owner
+        .move_to(&lead.task, &team, TaskStatus::Queued, &mut events)
+        .unwrap();
+    owner
+        .move_to(&lead.task, &team, TaskStatus::Running, &mut events)
+        .unwrap();
+    owner
+        .move_to(&lead.task, &team, TaskStatus::Waiting, &mut events)
+        .unwrap();
+    owner
+        .settle_acceptance_answer(&lead.task, NonZeroU32::MIN, &file)
+        .await
+        .unwrap();
     assert!(
         matches!(acceptance_of(&owner, &team), Some(Acceptance::Checking { commit: again, .. }) if again == commit),
         "answer a starts the failed check again: {:?}",
@@ -726,9 +735,7 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
             .watch
             .acceptance_questions
             .get(&lead.task)
-            .is_some_and(|question| {
-                question.state == AcceptanceQuestionState::RunAgain && question.applied
-            }),
+            .is_some_and(|question| { question.state == AcceptanceQuestionState::RunAgain && question.applied }),
         "the answered sidecar stays applied"
     );
 
@@ -805,8 +812,7 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
             .acceptance_questions
             .get(&lead.task)
             .is_some_and(|question| {
-                question.number == NonZeroU32::new(2).unwrap()
-                    && question.state == AcceptanceQuestionState::Waiting
+                question.number == NonZeroU32::new(2).unwrap() && question.state == AcceptanceQuestionState::Waiting
             }),
         "question 2 replaces the applied sidecar of question 1"
     );
