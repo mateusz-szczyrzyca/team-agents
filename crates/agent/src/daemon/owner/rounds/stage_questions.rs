@@ -100,7 +100,11 @@ impl Owner {
             .await?
         {
             Asked::Recorded(notice) => (TaskStatus::Questions, notice),
-            Asked::Unusable { notice, .. } => (TaskStatus::Failed, Some(notice)),
+            Asked::Unusable { notice, .. } => {
+                // Nothing can answer this question, so its unrecorded sidecar must not keep the merge waiting for it.
+                self.put_stage_question(task, number, None).await?;
+                (TaskStatus::Failed, Some(notice))
+            }
         };
         // The lead takes the question's status the way a checker does: from Queued through Running.
         match self.member_mut(task)?.1.status() {
