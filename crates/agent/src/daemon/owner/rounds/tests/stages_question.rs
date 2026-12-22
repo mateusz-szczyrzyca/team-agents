@@ -736,8 +736,16 @@ async fn a_refusal_of_an_item_that_left_its_approval_is_applied_and_recovery_goe
     owner.recover_stage_questions().await.unwrap();
 
     let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
-    assert!(saved[0].applied, "a refusal with nothing to send back is applied: {:?}", saved[0]);
-    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "no allowance is renewed for an item that left its approval");
+    assert!(
+        saved[0].applied,
+        "a refusal with nothing to send back is applied: {:?}",
+        saved[0]
+    );
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        0,
+        "no allowance is renewed for an item that left its approval"
+    );
 }
 
 #[tokio::test]
@@ -773,8 +781,16 @@ async fn a_refusal_with_no_member_free_to_fix_stays_unapplied_and_the_merge_path
     owner.recover_stage_questions().await.unwrap();
 
     let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
-    assert!(!saved[0].applied, "a refusal that started no fix pass is not applied: {:?}", saved[0]);
-    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "no allowance is renewed without a fix pass");
+    assert!(
+        !saved[0].applied,
+        "a refusal that started no fix pass is not applied: {:?}",
+        saved[0]
+    );
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        0,
+        "no allowance is renewed without a fix pass"
+    );
 
     // A member can take the fix again: the next look at the merge sends the item back.
     publish_per_item(&mut owner, false);
@@ -788,7 +804,11 @@ async fn a_refusal_with_no_member_free_to_fix_stays_unapplied_and_the_merge_path
 
     assert!(!ready, "a refused check never lets the merge go on");
     let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
-    assert!(saved[0].applied, "the refusal is applied once the item went back: {:?}", saved[0]);
+    assert!(
+        saved[0].applied,
+        "the refusal is applied once the item went back: {:?}",
+        saved[0]
+    );
     let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
     assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
 }
