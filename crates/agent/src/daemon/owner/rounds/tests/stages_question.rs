@@ -156,7 +156,7 @@ fn approved_state(two_items: bool) -> State {
 
 /// A daemon with approved item(s), a passed security verdict, an `after_pr_published` check `links` and the reviewed
 /// tip of the branch.
-async fn stage_owner(
+pub(super) async fn stage_owner(
     fix_passes: u32,
     two_items: bool,
 ) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
@@ -224,7 +224,7 @@ async fn save_failed_check(owner: &Owner, tip: &CommitId, log_text: &str) {
 }
 
 /// The approved pull request of the fixture's items.
-fn approved_pr(owner: &Owner) -> PullRequest {
+pub(super) fn approved_pr(owner: &Owner) -> PullRequest {
     match owner
         .parts
         .state
@@ -1503,19 +1503,19 @@ async fn a_question_of_one_stage_is_not_the_question_of_another_at_the_same_tip(
 }
 
 /// The checkout of the item of `stage_owner`, where the test commits stand for approved tips and merge results.
-fn checkout_of(daemon: &Daemon) -> std::path::PathBuf {
+pub(super) fn checkout_of(daemon: &Daemon) -> std::path::PathBuf {
     daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1))
 }
 
 /// Commits an empty commit with `message` on top of `base` in `checkout`; returns it.
-fn commit_on(checkout: &std::path::Path, base: &CommitId, message: &str) -> CommitId {
+pub(super) fn commit_on(checkout: &std::path::Path, base: &CommitId, message: &str) -> CommitId {
     super::rig::git(checkout, &["checkout", "-q", "--detach", &base.to_string()]);
     super::rig::git(checkout, &["commit", "-q", "--allow-empty", "-m", message]);
     super::rig::git(checkout, &["rev-parse", "HEAD"]).parse().unwrap()
 }
 
 /// A failed `before_pr_merged` question of `1.1` at `merge` (the merge result of an approved tip).
-fn before_merge_question(merge: &CommitId, pr: PrNumber) -> StageQuestion {
+pub(super) fn before_merge_question(merge: &CommitId, pr: PrNumber) -> StageQuestion {
     StageQuestion {
         number: NonZeroU32::MIN,
         tip: merge.clone(),
@@ -1537,7 +1537,7 @@ fn before_merge_question(merge: &CommitId, pr: PrNumber) -> StageQuestion {
 }
 
 /// Points the approval of `1.1` of `stage_owner` at `tip`.
-fn approve_at(owner: &mut Owner, tip: &CommitId) {
+pub(super) fn approve_at(owner: &mut Owner, tip: &CommitId) {
     owner
         .parts
         .state
@@ -1551,44 +1551,6 @@ fn approve_at(owner: &mut Owner, tip: &CommitId) {
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Passed,
         });
-}
-
-/// A refusal of a `before_pr_merged` question applies to the item whose approved tip is in the merge it judges: the
-/// approved tip is the parent of the gated merge result, not the merge itself.
-#[tokio::test]
-async fn a_refusal_applies_to_the_items_whose_approved_tip_is_in_the_merge_it_judges() {
-    let (daemon, owner, _sinks, tip) = stage_owner(0, false).await;
-    let team = team_id(0);
-    let lead = owner.lead_of(&team).unwrap();
-    let merge = commit_on(&checkout_of(&daemon), &tip, "merge of the base");
-    let question = before_merge_question(&merge, approved_pr(&owner).number);
-
-    let pending = owner.pending_refusal(&team, &question, &lead).await.unwrap();
-
-    assert_eq!(
-        pending.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        vec!["1.1".parse::<ItemId>().unwrap()],
-        "the item approved at the tip of the merge is refused"
-    );
-}
-
-/// A review of a newer tip after the merge makes the refused findings stale: the item is not sent back by them.
-#[tokio::test]
-async fn a_refusal_is_not_applied_to_an_item_approved_at_a_newer_tip_than_its_merge() {
-    let (daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
-    let team = team_id(0);
-    let lead = owner.lead_of(&team).unwrap();
-    let merge = commit_on(&checkout_of(&daemon), &tip, "merge of the base");
-    let newer = commit_on(&checkout_of(&daemon), &tip, "a fix after the merge");
-    approve_at(&mut owner, &newer);
-    let question = before_merge_question(&merge, approved_pr(&owner).number);
-
-    let pending = owner.pending_refusal(&team, &question, &lead).await.unwrap();
-
-    assert!(
-        pending.is_empty(),
-        "a newer approved tip is not refused by the old findings"
-    );
 }
 
 /// A refusal of a `before_pr_merged` question sends its item back to fix the gated output, and the allowance is
@@ -1659,37 +1621,6 @@ fn allowance_in(state: &State, id: &str) -> u32 {
         .and_then(|item| item.findings())
         .and_then(|ledger| ledger.verification())
         .map_or(0, |context| context.extra_fix_passes)
-}
-
-/// A hold of each stage at one tip is logged once for each stage, under the stage that holds.
-#[tokio::test]
-async fn a_hold_of_each_stage_at_one_tip_is_logged_once_under_its_own_stage() {
-    use crate::daemon::owner::fixture::LogEvents;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
-    let team = team_id(0);
-    let lead = owner.lead_of(&team).unwrap();
-    let pr = approved_pr(&owner);
-    let logs = LogEvents::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
-
-    for stage in [
-        StageName::BeforePrMerged,
-        StageName::BeforePrMerged,
-        StageName::AfterPrPublished,
-        StageName::AfterPrPublished,
-    ] {
-        owner.note_stage_limit_held(&team, &lead, &pr, &tip, stage, &[]);
-    }
-
-    let stages: Vec<String> = logs
-        .named("checks_decided")
-        .into_iter()
-        .filter(|row| row.get("outcome").map(String::as_str) == Some("stage_limit_held"))
-        .filter_map(|row| row.get("stage").cloned())
-        .collect();
-    assert_eq!(stages, vec!["before_pr_merged", "after_pr_published"]);
 }
 
 /// A refusal whose ancestry cannot be checked, because its tip is not a commit of the repository, stays unapplied and
