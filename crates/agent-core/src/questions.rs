@@ -504,7 +504,7 @@ impl Entry {
                 Some(Verdict::Own(own))
                     if matches!(
                         acceptance_answer(own.as_str()),
-                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept | AcceptanceAnswer::Comment(_))
+                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept)
                     ) =>
                 {
                     Ok(Choice::Own(own.as_str().to_owned()))
