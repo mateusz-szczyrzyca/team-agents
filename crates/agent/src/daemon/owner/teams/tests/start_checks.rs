@@ -735,6 +735,40 @@ async fn a_hold_survives_a_restart_of_the_daemon() {
 }
 
 #[tokio::test]
+async fn a_held_team_starts_when_its_waiting_check_is_removed_from_the_rules() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    base_origin(&f);
+    start_rules(&f, &waiting_rules(&[("waits", "exit 1", true)]));
+    f.start().await;
+
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, tasks, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    f.state_where("the start hold", |state| {
+        state.team(&team).is_some_and(|team| team.start_hold().is_some())
+    })
+    .await;
+    f.stop().await.unwrap();
+
+    let rules_file = f.home.rules_dir().join("example.toml");
+    std::fs::write(&rules_file, "[repo.stages]\nretry_minutes = 1\n").unwrap();
+    f.start().await;
+    f.clock.advance(time::Duration::minutes(1));
+
+    f.state_where("the hold to be gone once no check is left", |state| {
+        state.team(&team).is_some_and(|team| team.start_hold().is_none())
+    })
+    .await;
+    f.wait_for("the lead's run to start", || f.runs(&tasks[0]) >= 1).await;
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_failed_check_without_wait_still_refuses_even_when_a_waiting_one_failed_too() {
     let mut f = Fixture::new(&[
         normal("claude-1", "sleep"),
