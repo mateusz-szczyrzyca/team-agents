@@ -28,6 +28,21 @@ fn closing_rules(checks: &[(&str, &str)]) -> String {
     text
 }
 
+/// The same rules as [`closing_rules`] with every closing check set to `on_fail = "notify"`.
+fn notify_closing_rules(checks: &[(&str, &str)]) -> String {
+    let mut text = String::from("[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [\n");
+    for (name, script) in checks {
+        let run = serde_json::to_string(script).unwrap();
+        writeln!(
+            text,
+            "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}], on_fail = \"notify\" }},"
+        )
+        .unwrap();
+    }
+    text.push_str("]\n");
+    text
+}
+
 /// A rig whose lead finishes one item and whose two reviewers approve it.
 async fn autopilot_rig() -> Rig {
     let rig = Rig::new(
@@ -252,7 +267,7 @@ async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-runs");
     let script = format!("echo run >> {counter:?}; exit 3");
-    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.write_rules(&notify_closing_rules(&[("site", &script)]));
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
@@ -353,7 +368,7 @@ async fn a_failed_acceptance_runs_again_when_the_base_moves() {
     let mut rig = autopilot_rig().await;
     let always_runs = rig.home.root().join("always-runs");
     let always = format!("echo run >> {always_runs:?}; exit 0");
-    rig.write_rules(&closing_rules(&[
+    rig.write_rules(&notify_closing_rules(&[
         ("always", &always),
         ("site", "test -f acceptance-ok"),
     ]));

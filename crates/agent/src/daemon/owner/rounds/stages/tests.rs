@@ -51,6 +51,9 @@ async fn a_hold_of_each_stage_at_one_tip_is_logged_once_under_its_own_stage() {
 const CLOSING_RULES: &str =
     "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"] }]\n";
 
+/// The same rules with the closing check set to `on_fail = "notify"`.
+const NOTIFY_CLOSING_RULES: &str = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"notify\" }]\n";
+
 /// A bare owner of a team waiting to be accepted, with a recorded repository checkout and its origin.
 async fn closing_owner(rules: &str) -> (Daemon, Owner, Sinks) {
     let mut state = team_state();
@@ -314,7 +317,7 @@ fn deliver_bodies(notices: &mut tokio::sync::mpsc::Receiver<crate::daemon::notif
 async fn a_timed_out_acceptance_check_stages_accepting_fails_and_notifies() {
     use agent_core::state::StageCheckResult;
 
-    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (_daemon, owner, _sinks) = closing_owner(NOTIFY_CLOSING_RULES).await;
     let (queue, _gate_jobs) = GateQueue::new();
     let (queue, mut lane) = queue.with_stage_lane();
     let mut owner = owner.with_gate(queue);
@@ -360,7 +363,7 @@ async fn a_failed_acceptance_check_stages_accepting_is_notified_once_when_answer
     use agent_core::state::StageCheckResult;
     use std::num::NonZeroI32;
 
-    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (_daemon, owner, _sinks) = closing_owner(NOTIFY_CLOSING_RULES).await;
     let (queue, _gate_jobs) = GateQueue::new();
     let (queue, mut lane) = queue.with_stage_lane();
     let mut owner = owner.with_gate(queue);
