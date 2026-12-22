@@ -222,4 +222,61 @@ min_free_gb = 0
             );
         }
     }
+
+    fn daemon_refuses_follow_up_file(label: &str, bytes: Option<Vec<u8>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join("agents.toml"), CONFIG);
+        write(
+            &root.join("rules/a.toml"),
+            "[repo.stages]\nbefore_task_closes = [{ name = \"build-pdf\", run = [\"make\", \"pdf\"], on_fail = \"follow_up_task\", follow_up = \"fix.md\" }]\n",
+        );
+        if let Some(bytes) = bytes {
+            let path = root.join("rules/a/fix.md");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let stderr = root.join("daemon.stderr");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
+            .arg("daemon")
+            .arg("--prompts-dir")
+            .arg(prompts())
+            .env("AGENTS_HOME", root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
+            .spawn()
+            .unwrap();
+        let socket = root.join("agent.sock");
+        let deadline = Instant::now() + PATIENCE;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if socket.exists() {
+                let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+                rustix::process::kill_process(pid, Signal::KILL).unwrap();
+                child.wait().unwrap();
+                panic!("{label}: the daemon started despite a broken follow_up file");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label}: timed out waiting for the daemon to fail"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!status.success(), "{label}: daemon must refuse the start");
+        let text = std::fs::read_to_string(&stderr).unwrap_or_default();
+        assert!(text.contains("rules/a/fix.md"), "{label}: stderr: {text}");
+    }
+
+    #[test]
+    fn a_missing_follow_up_file_stops_the_daemon_at_start() {
+        daemon_refuses_follow_up_file("missing", None);
+    }
+
+    #[test]
+    fn a_non_utf8_follow_up_file_stops_the_daemon_at_start() {
+        daemon_refuses_follow_up_file("non-utf8", Some(vec![0xff, 0xfe]));
+    }
 }
