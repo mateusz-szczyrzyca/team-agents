@@ -9,7 +9,7 @@ use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::EventKind;
-use agent_core::questions::{Entry, QuestionsFile};
+use agent_core::questions::{Entry, QuestionsFile, quote};
 use agent_core::review_findings::Report;
 use agent_core::state::{
     CommitId, ItemPhase, PullRequest, StageCheckRecord, StageQuestion, StageQuestionState, Timestamp,
@@ -71,7 +71,7 @@ impl Owner {
         let findings = report
             .findings
             .iter()
-            .map(|finding| finding.text.as_str())
+            .map(|finding| quote(&finding.text))
             .collect::<Vec<_>>()
             .join("\n\n");
         let values = Variables::new()
