@@ -258,9 +258,7 @@ impl TryFrom<StageQuestionFields> for StageQuestion {
     /// Rejects the pair "waiting, applied": the daemon marks a question applied only after its answer.
     fn try_from(fields: StageQuestionFields) -> Result<Self, Self::Error> {
         if fields.state == StageQuestionState::Waiting && fields.applied {
-            return Err(StageQuestionError::AppliedWhileWaiting {
-                number: fields.number,
-            });
+            return Err(StageQuestionError::AppliedWhileWaiting { number: fields.number });
         }
         Ok(Self {
             number: fields.number,
