@@ -122,6 +122,7 @@ impl Team {
             share_answers_owed: Vec::new(),
             tier_waits: std::collections::BTreeMap::new(),
             tier_questions: std::collections::BTreeMap::new(),
+            start_hold: None,
         };
         check_team(&team)?;
         Ok(team)

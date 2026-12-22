@@ -34,6 +34,30 @@ impl StageCheckOutcome {
     }
 }
 
+/// One failed `before_task_starts` check that keeps a team's tasks queued.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartHoldCheck {
+    /// The check's name in `before_task_starts`.
+    pub name: CheckName,
+    /// How the check ended: failed or timed out.
+    pub outcome: StageCheckOutcome,
+}
+
+/// A team held until its failed `before_task_starts` checks pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartHold {
+    /// The failed checks that are tried again.
+    pub checks: Vec<StartHoldCheck>,
+    /// The base commit the failed checks judged.
+    pub commit: CommitId,
+    /// When the team was held.
+    pub since: Timestamp,
+    /// When the failed checks are tried again.
+    pub next_try: Timestamp,
+}
+
 /// The validated result of one stage check: its outcome and, when the command exited, its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StageCheckResult {

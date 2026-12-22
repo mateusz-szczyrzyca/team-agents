@@ -207,3 +207,11 @@ fn outage_rejects_unknown_persisted_fields() {
     let result = serde_json::from_value::<super::Outage>(value);
     assert!(matches!(result, Err(error) if error.is_data()));
 }
+
+#[test]
+fn a_state_without_start_holds_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-before-start-hold.json");
+    let state = State::from_json(before).unwrap();
+    assert!(state.teams().iter().all(|team| team.start_hold().is_none()));
+    assert_eq!(state.to_json().unwrap(), before);
+}

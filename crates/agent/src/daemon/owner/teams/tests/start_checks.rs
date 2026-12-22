@@ -551,3 +551,211 @@ async fn without_checks_before_the_start_the_run_is_as_before() {
     assert!(!f.home.stages_file(&tasks[0]).exists());
     assert!(!f.home.task_dir(&tasks[0]).join("stage-1.log").exists());
 }
+
+/// A rules file with `retry_minutes = 1` and one `before_task_starts` check per `(name, script, wait)`.
+fn waiting_rules(checks: &[(&str, &str, bool)]) -> String {
+    let mut text = String::from("[repo.stages]\nretry_minutes = 1\nbefore_task_starts = [\n");
+    for (name, script, wait) in checks {
+        let run = serde_json::to_string(script).unwrap();
+        writeln!(
+            text,
+            "    {{ name = {name:?}, run = [\"sh\", \"-c\", {run}], wait = {wait} }},"
+        )
+        .unwrap();
+    }
+    text.push_str("]\n");
+    text
+}
+
+/// The `StartWaits` notifications written so far.
+fn start_wait_notices(f: &Fixture) -> Vec<String> {
+    f.notifications()
+        .into_iter()
+        .filter(|text| text.contains("waits for check"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_waiting_check_creates_the_team_and_holds_its_tasks() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    let base_tip = git(&f.repo, &["rev-parse", "HEAD"]);
+    start_rules(&f, &waiting_rules(&[("waits", "echo failed; exit 1", true)]));
+    f.start().await;
+
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, tasks, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    eventually("the start-wait notification", || !start_wait_notices(&f).is_empty()).await;
+    for _ in 0..3 {
+        f.answered().await;
+    }
+    let state = f.state();
+    let hold = state
+        .team(&team)
+        .and_then(agent_core::state::Team::start_hold)
+        .expect("the team is held");
+    assert_eq!(hold.checks.len(), 1);
+    assert_eq!(hold.checks[0].name.as_str(), "waits");
+    assert_eq!(hold.checks[0].outcome, StageCheckOutcome::Failed);
+    assert_eq!(hold.commit.as_str(), base_tip);
+    assert!(hold.next_try > hold.since);
+    for task in &tasks {
+        assert_eq!(task_status(&state, task), TaskStatus::Queued);
+    }
+    assert_eq!(f.runs(&tasks[0]), 0, "a held task starts no run");
+    let notices = start_wait_notices(&f);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("waits"), "{}", notices[0]);
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_held_team_starts_when_its_check_passes_at_the_next_try() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    base_origin(&f);
+    let marker = f.home.root().join("check-passes");
+    let script = format!("test -e {marker:?}");
+    start_rules(&f, &waiting_rules(&[("waits", &script, true)]));
+    f.start().await;
+
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, tasks, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    let state = f
+        .state_where("the start hold", |state| {
+            state.team(&team).is_some_and(|team| team.start_hold().is_some())
+        })
+        .await;
+    assert_eq!(task_status(&state, &tasks[0]), TaskStatus::Queued);
+    std::fs::write(&marker, "go").unwrap();
+    f.clock.advance(time::Duration::minutes(1));
+
+    let state = f
+        .state_where("the hold to be gone", |state| {
+            state.team(&team).is_some_and(|team| team.start_hold().is_none())
+        })
+        .await;
+    assert!(state.team(&team).unwrap().start_hold().is_none());
+    f.wait_for("the lead's run to start", || f.runs(&tasks[0]) >= 1).await;
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_held_team_tries_again_later_when_the_check_still_fails() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    base_origin(&f);
+    start_rules(&f, &waiting_rules(&[("waits", "exit 1", true)]));
+    f.start().await;
+
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, tasks, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    eventually("the start-wait notification", || !start_wait_notices(&f).is_empty()).await;
+    let state = f
+        .state_where("the start hold", |state| {
+            state.team(&team).is_some_and(|team| team.start_hold().is_some())
+        })
+        .await;
+    let first = state.team(&team).unwrap().start_hold().unwrap().next_try;
+    f.clock.advance(time::Duration::minutes(1));
+
+    let state = f
+        .state_where("the next try to move", |state| {
+            state
+                .team(&team)
+                .and_then(agent_core::state::Team::start_hold)
+                .is_some_and(|hold| hold.next_try > first)
+        })
+        .await;
+    let hold = state.team(&team).unwrap().start_hold().unwrap();
+    assert_eq!(hold.next_try.as_utc() - first.as_utc(), time::Duration::minutes(1));
+    assert_eq!(task_status(&state, &tasks[0]), TaskStatus::Queued);
+    assert_eq!(f.runs(&tasks[0]), 0);
+    assert_eq!(start_wait_notices(&f).len(), 1, "no second notice is sent");
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_hold_survives_a_restart_of_the_daemon() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    base_origin(&f);
+    let marker = f.home.root().join("check-passes");
+    let script = format!("test -e {marker:?}");
+    start_rules(&f, &waiting_rules(&[("waits", &script, true)]));
+    f.start().await;
+
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, tasks, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    let state = f
+        .state_where("the start hold", |state| {
+            state.team(&team).is_some_and(|team| team.start_hold().is_some())
+        })
+        .await;
+    let hold = state.team(&team).unwrap().start_hold().unwrap().clone();
+    f.stop().await.unwrap();
+    assert_eq!(f.state().team(&team).unwrap().start_hold(), Some(&hold));
+
+    f.start().await;
+    f.answered().await;
+    assert_eq!(f.state().team(&team).unwrap().start_hold(), Some(&hold));
+    std::fs::write(&marker, "go").unwrap();
+    f.clock.advance(time::Duration::minutes(1));
+    f.state_where("the hold to be gone after the restart", |state| {
+        state.team(&team).is_some_and(|team| team.start_hold().is_none())
+    })
+    .await;
+    f.wait_for("the lead's run to start after the restart", || f.runs(&tasks[0]) >= 1)
+        .await;
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_check_without_wait_still_refuses_even_when_a_waiting_one_failed_too() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    start_rules(
+        &f,
+        &waiting_rules(&[("waiting", "exit 1", true), ("blocking", "exit 2", false)]),
+    );
+    f.start().await;
+
+    let result = f.run(&["claude-1"], PLAIN, None).await;
+    f.stop().await.unwrap();
+
+    let Err(ClientError::Refused(failure)) = result else {
+        panic!("a refusal was expected: {result:?}")
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(
+        failure.message.contains("check blocking of before_task_starts failed"),
+        "{}",
+        failure.message
+    );
+    assert_nothing_started(&f);
+    assert_eq!(entries(&f.home.tasks_dir()), 0);
+    assert_eq!(directories(&f.home.root().join("records")), 0);
+}
