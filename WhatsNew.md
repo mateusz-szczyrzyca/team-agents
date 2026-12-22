@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.415.0 · agent-core 0.346.0 · agent-runtime 0.285.0 — 22.12.2026 — PR #1078
+
+### New features
+- [agent] [agent-core] [agent-runtime] When a failed `[repo.stages] after_pr_published` check holds an approved pull request at the fix-pass limit, the lead's questions file asks you whether to merge it: answer `a` to allow the merge, `b` to refuse it. A refusal sends the items back to fix with the check's output and renews the fix-pass limit once.
+
 ## agent 0.414.0 · agent-core 0.345.0 — 21.12.2026 — PR #1077
 
 ### New features
