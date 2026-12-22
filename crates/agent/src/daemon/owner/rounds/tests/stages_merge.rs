@@ -254,9 +254,19 @@ async fn an_integration_merge_names_the_checked_head_not_one_pushed_during_the_c
     let tree = git(&rig.origin, &["rev-parse", &format!("{checked}^{{tree}}")]);
     let pushed = git(
         &rig.origin,
-        &["commit-tree", tree.trim(), "-p", &checked, "-m", "A commit pushed during the check"],
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            &checked,
+            "-m",
+            "A commit pushed during the check",
+        ],
     );
-    git(&rig.origin, &["update-ref", &format!("refs/heads/{branch}"), pushed.trim()]);
+    git(
+        &rig.origin,
+        &["update-ref", &format!("refs/heads/{branch}"), pushed.trim()],
+    );
     std::fs::write(&release, "").unwrap();
 
     rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
@@ -265,6 +275,14 @@ async fn an_integration_merge_names_the_checked_head_not_one_pushed_during_the_c
     let merged = merged_shas(&rig);
     rig.stop().await.unwrap();
 
-    assert_eq!(records[0].commit.as_str(), checked, "the check judged the approved head");
-    assert_eq!(merged, vec![checked], "GitHub is asked to merge the head that was checked");
+    assert_eq!(
+        records[0].commit.as_str(),
+        checked,
+        "the check judged the approved head"
+    );
+    assert_eq!(
+        merged,
+        vec![checked],
+        "GitHub is asked to merge the head that was checked"
+    );
 }
