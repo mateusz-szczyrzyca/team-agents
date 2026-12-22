@@ -476,3 +476,45 @@ async fn a_pending_acceptance_without_closing_checks_stages_accepting_is_accepte
     );
     assert!(look.changed, "accepting marks the look changed");
 }
+
+#[tokio::test]
+async fn a_pending_acceptance_waits_after_a_failed_base_tip_read() {
+    use std::process::Command;
+
+    let (daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let checkout = daemon.home.worktree_dir(&repo(), &task(1));
+    let origin = String::from_utf8(
+        Command::new("git").arg("-C").arg(&checkout).args(["remote", "get-url", "origin"]).output().unwrap().stdout,
+    )
+    .unwrap();
+    let missing = daemon.home.root().join("missing-origin");
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .args(["remote", "set-url", "origin", missing.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the origin can be pointed to a missing path");
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert_eq!(acceptance_of(&owner, &team), Some(Acceptance::Pending), "a failed base read keeps pending");
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .args(["remote", "set-url", "origin", origin.trim()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the origin can be restored");
+    let mut look = Look::default();
+    owner.look_acceptance(&team, &mut look).await.unwrap();
+    assert_eq!(acceptance_of(&owner, &team), Some(Acceptance::Pending), "the pending retry waits retry_minutes");
+    assert!(!look.changed);
+    lane.try_recv().expect_err("no job is queued before the retry");
+    daemon.clock.advance(time::Duration::seconds(61));
+    owner.look_acceptance(&team, &mut look).await.unwrap();
+    assert!(matches!(acceptance_of(&owner, &team), Some(Acceptance::Checking { .. })));
+    lane.try_recv().expect("the retry queues the checks");
+}
