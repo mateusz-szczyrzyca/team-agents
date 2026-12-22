@@ -1769,7 +1769,7 @@ b) Accept the team as done.
 
     #[test]
     fn acceptance_question_verdicts() {
-        for answer in ["a", "A)", "b — fine", "c fix the site"] {
+        for answer in ["a", "A)", "b — fine"] {
             let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
             file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
             let parsed = QuestionsFile::parse(&file.render()).unwrap();
@@ -1777,7 +1777,7 @@ b) Accept the team as done.
             assert_eq!(answers.len(), 1, "{answer}");
             assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
         }
-        for answer in ["ok", "d", "c", "yes"] {
+        for answer in ["ok", "d", "c", "c fix the site", "yes"] {
             let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
             file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
             let parsed = QuestionsFile::parse(&file.render()).unwrap();
