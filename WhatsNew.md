@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.418.0 — 22.12.2026 — PR #1086
+
+### New features
+- [agent] The checks of `[repo.stages] before_task_starts` run when you start a task with `agent run`, on the tip of the base branch; a failed check refuses the run with its name and the last lines of its output, and nothing is created.
+
 ## agent 0.417.0 — 22.12.2026 — PR #1085
 
 ### Enhancements
