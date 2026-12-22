@@ -101,20 +101,27 @@ impl Owner {
         };
         match step {
             BaseStep::BeforeMerge { head } => {
-                // The pull requests are read before any look decides on a merge: without them this look waits.
-                let Some(pulls) = self.pulls.clone() else {
-                    return Ok(None);
-                };
-                let site = Site {
-                    pulls: &pulls,
-                    team,
-                    lead: publisher,
-                };
-                if !self
-                    .stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &head, look)
-                    .await?
-                {
-                    return Ok(None);
+                // Only a repository with `before_pr_merged` checks needs the pull requests read here: without them the
+                // look goes on at once, as before the checks existed.
+                let checked = self
+                    .config_for_team(team)
+                    .repo(&publisher.repo)
+                    .is_some_and(|configured| !configured.stages().checks(StageName::BeforePrMerged).is_empty());
+                if checked {
+                    let Some(pulls) = self.pulls.clone() else {
+                        return Ok(None);
+                    };
+                    let site = Site {
+                        pulls: &pulls,
+                        team,
+                        lead: publisher,
+                    };
+                    if !self
+                        .stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &head, look)
+                        .await?
+                    {
+                        return Ok(None);
+                    }
                 }
                 if let Err(error) = self.push_gated_head(publisher, pr, &head).await {
                     tracing::warn!(
