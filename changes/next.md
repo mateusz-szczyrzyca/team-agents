@@ -1,2 +1,0 @@
-### New features
-- [agent] The checks of `[repo.stages] before_task_starts` run when you start a task with `agent run`, on the tip of the base branch; a failed check refuses the run with its name and the last lines of its output, and nothing is created.
