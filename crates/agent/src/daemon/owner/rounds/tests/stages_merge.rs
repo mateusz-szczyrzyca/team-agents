@@ -183,7 +183,7 @@ async fn an_integration_team_runs_the_checks_before_merging_on_the_approved_head
 
     rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
         .await;
-    let approved = rig.github.pulls()[0].head.clone();
+    let approved = rig.remote_tip(&rig.github.pulls()[0].head);
     let records = stage_records(&rig, &lead, 1).await;
     let merged = merged_shas(&rig);
     rig.stop().await.unwrap();
