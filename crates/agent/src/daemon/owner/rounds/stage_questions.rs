@@ -18,6 +18,7 @@ use agent_core::status::ItemStatus;
 use agent_core::status::TaskStatus;
 
 use agent_runtime::process::error_chain;
+use agent_runtime::store::StoreError;
 
 use super::publish::Site;
 use super::stages::StageSendBack;
@@ -92,7 +93,11 @@ impl Owner {
             state: StageQuestionState::Waiting,
             applied: false,
         };
-        self.put_stage_question(task, number, Some(question)).await?;
+        let stored = self.put_stage_question(task, number, Some(question)).await;
+        // A question the file cannot hold is not asked: the merge waits, and nothing is recorded as waiting.
+        if !self.held_when_file_full(task, tip, stored)? {
+            return Ok(());
+        }
         let located = self.locate(task)?;
         let mut events = Vec::new();
         let (status, notice) = match self
@@ -126,6 +131,38 @@ impl Owner {
     pub(in crate::daemon::owner) fn stage_question_waits(&self, task: &TaskId, number: NonZeroU32) -> bool {
         self.stage_question_numbered(task, number)
             .is_some_and(|question| question.state == StageQuestionState::Waiting)
+    }
+
+    /// Passes on the outcome of a write of the stage questions file. A write the file cannot take because it is full
+    /// is held instead: it is logged once per tip with the file's path, size and limit, nothing is written and the
+    /// caller goes on. Returns whether the write was made. Any other error is returned as it is.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the write failed for another reason than the size of the file.
+    pub(super) fn held_when_file_full(
+        &mut self,
+        task: &TaskId,
+        tip: &CommitId,
+        outcome: Result<(), OwnerError>,
+    ) -> Result<bool, OwnerError> {
+        match outcome {
+            Ok(()) => Ok(true),
+            Err(OwnerError::Store(StoreError::StageQuestionsTooLarge { path, bytes, limit })) => {
+                if self.watch.stage_file_full_warned.insert((task.clone(), tip.clone())) {
+                    tracing::warn!(
+                        event = LogEvent::StateSaveFailed.as_str(),
+                        task = %task,
+                        commit = %tip,
+                        path = %path.display(),
+                        bytes,
+                        limit,
+                        "the stage questions file is full; the stage question is held and the merge waits"
+                    );
+                }
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Returns the lead that was asked a stage question to waiting, with no run: the answer is applied by the team's
@@ -364,10 +401,14 @@ impl Owner {
             self.watch.stage_questions.insert(task.clone(), questions.clone());
             for question in questions {
                 let located = self.locate(&task)?;
+                let tip = question.tip.clone();
+                // A file that is full holds the answer until a restart with room in it; the look and the restart go on.
                 if question.state == StageQuestionState::Waiting {
-                    self.reconcile_waiting_question(&located, &task, question).await?;
+                    let reconciled = self.reconcile_waiting_question(&located, &task, question).await;
+                    self.held_when_file_full(&task, &tip, reconciled)?;
                 } else if !question.applied {
-                    self.apply_stage_answer(&located, &task, question).await?;
+                    let applied = self.apply_stage_answer(&located, &task, question).await;
+                    self.held_when_file_full(&task, &tip, applied)?;
                 }
             }
         }

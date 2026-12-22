@@ -98,7 +98,7 @@ const STAGE_LOG_TAIL_LINES: usize = 30;
 
 /// How many characters of one line of a failed check's log the finding keeps. The stage question record stores every
 /// finding as JSON, where a control byte takes six bytes: a longer line would let a few checks outgrow the file limit.
-const STAGE_LOG_LINE_CHARS: usize = 256;
+const STAGE_LOG_LINE_CHARS: usize = 128;
 
 /// Makes one line of a check's output safe to keep in a finding: a control character other than a tab becomes
 /// U+FFFD, and a line longer than [`STAGE_LOG_LINE_CHARS`] is cut and marked.
@@ -507,7 +507,8 @@ impl Owner {
             // A refusal whose items did not all go back is applied again here, until they have.
             if question.state == StageQuestionState::Refused && !question.applied {
                 let located = self.locate(&lead.task)?;
-                self.apply_stage_answer(&located, &lead.task, question.clone()).await?;
+                let applied = self.apply_stage_answer(&located, &lead.task, question.clone()).await;
+                self.held_when_file_full(&lead.task, &tip, applied)?;
             }
             return Ok(question.state == StageQuestionState::Allowed);
         }
