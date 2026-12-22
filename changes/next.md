@@ -1,0 +1,2 @@
+### New features
+- [agent] The checks of `[repo.stages] before_pr_merged` run right before the harness merges a pull request, on the commit that will be merged (in a per-item team the base merged into the branch); a failed check stops the merge and sends the round to a fix pass.
