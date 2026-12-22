@@ -46,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
-use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
+use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::checks_prompts::ChecksPrompts;
@@ -583,34 +583,59 @@ pub(super) enum AutopilotNotice {
     StageFailed,
     /// A `before_task_closes` check of a finished team failed or timed out; rendered from the team catalog.
     AcceptanceFailed,
+    /// A `before_task_starts` check with `wait = true` failed: the team is held until it passes; rendered from the
+    /// team catalog.
+    StartWaits,
+}
+
+/// The catalog that holds the text of a notice. Typed, so that a notice never takes a text from the wrong catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeTemplate {
+    /// A text of the autopilot catalog, rendered by `AutopilotPrompts`.
+    Autopilot(AutopilotPrompt),
+    /// A text of the team catalog, rendered by `TeamPrompts`.
+    Team(TeamPrompt),
+}
+
+impl NoticeTemplate {
+    /// The autopilot prompt of this template, or `None` when the text is in the team catalog.
+    #[must_use]
+    pub(super) const fn autopilot(self) -> Option<AutopilotPrompt> {
+        match self {
+            Self::Autopilot(prompt) => Some(prompt),
+            Self::Team(_) => None,
+        }
+    }
 }
 
 impl AutopilotNotice {
-    /// The prompt template for this notice.
+    /// The template of this notice's text, in the catalog that holds it.
     #[must_use]
-    pub(super) const fn prompt(self) -> AutopilotPrompt {
+    pub(super) const fn template(self) -> NoticeTemplate {
         match self {
-            Self::Decision => AutopilotPrompt::NoticeDecision,
-            Self::NoVerdict => AutopilotPrompt::NoticeNoVerdict,
-            Self::ReviewerChanged => AutopilotPrompt::NoticeReviewerChanged,
-            Self::ReviewerWaits => AutopilotPrompt::NoticeReviewerWaits,
-            Self::Opinion => AutopilotPrompt::NoticeOpinion,
-            Self::ResponseRefused => AutopilotPrompt::NoticeResponseRefused,
-            Self::ReportRefused => AutopilotPrompt::NoticeReportRefused,
-            Self::Security => AutopilotPrompt::NoticeSecurity,
-            Self::PublishFailed => AutopilotPrompt::NoticePublishFailed,
-            Self::HandoverHeld => AutopilotPrompt::NoticeHandoverHeld,
-            Self::TeamAsleep => AutopilotPrompt::NoticeTeamAsleep,
-            Self::WaitNothing => AutopilotPrompt::NoticeWaitNothing,
-            Self::MemberStuck => AutopilotPrompt::NoticeMemberStuck,
-            Self::MemberWorkLeft => AutopilotPrompt::NoticeMemberWorkLeft,
-            Self::StandingItem => AutopilotPrompt::NoticeStandingItem,
-            Self::Closed => AutopilotPrompt::NoticeClosed,
-            Self::Approved => AutopilotPrompt::NoticeApproved,
-            Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
-            Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
-            Self::Merged => AutopilotPrompt::NoticeMerged,
-            Self::StageFailed | Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::Decision => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeDecision),
+            Self::NoVerdict => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeNoVerdict),
+            Self::ReviewerChanged => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeReviewerChanged),
+            Self::ReviewerWaits => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeReviewerWaits),
+            Self::Opinion => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeOpinion),
+            Self::ResponseRefused => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeResponseRefused),
+            Self::ReportRefused => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeReportRefused),
+            Self::Security => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeSecurity),
+            Self::PublishFailed => NoticeTemplate::Autopilot(AutopilotPrompt::NoticePublishFailed),
+            Self::HandoverHeld => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeHandoverHeld),
+            Self::TeamAsleep => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeTeamAsleep),
+            Self::WaitNothing => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeWaitNothing),
+            Self::MemberStuck => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeMemberStuck),
+            Self::MemberWorkLeft => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeMemberWorkLeft),
+            Self::StandingItem => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeStandingItem),
+            Self::Closed => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeClosed),
+            Self::Approved => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeApproved),
+            Self::MergeFailed => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeMergeFailed),
+            Self::GithubRefused => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeGithubRefused),
+            Self::Merged => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeMerged),
+            Self::StageFailed => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeStageFailed),
+            Self::AcceptanceFailed => NoticeTemplate::Team(TeamPrompt::NoticeAcceptanceFailed),
+            Self::StartWaits => NoticeTemplate::Team(TeamPrompt::NoticeStartWaits),
         }
     }
 
@@ -630,7 +655,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed | Self::AcceptanceFailed => NoticeKind::Failed,
+            Self::StageFailed | Self::AcceptanceFailed | Self::StartWaits => NoticeKind::Failed,
         }
     }
 
@@ -644,10 +669,10 @@ impl AutopilotNotice {
         values: &Variables,
         context: &NoticeContext<'_>,
     ) -> Result<Notification, PublishError> {
-        if self == Self::AcceptanceFailed {
+        let Some(prompt) = self.template().autopilot() else {
             return Err(PublishError::NoticeCatalog(self));
-        }
-        let rendered = texts.render(self.prompt(), values)?;
+        };
+        let rendered = texts.render(prompt, values)?;
         Ok(layout_notification(self.kind(), context, &rendered)?)
     }
 }
@@ -914,7 +939,7 @@ impl Owner {
 
     /// Tells the human the notification `render` makes of `values`, in the name of the lead; what cannot be made is
     /// logged: the harness goes on.
-    fn tell_human_notice<N: std::fmt::Debug>(
+    pub(super) fn tell_human_notice<N: std::fmt::Debug>(
         &self,
         notice: N,
         values: Result<Variables, VariablesError>,

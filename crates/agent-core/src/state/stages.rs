@@ -34,6 +34,92 @@ impl StageCheckOutcome {
     }
 }
 
+/// One failed `before_task_starts` check that keeps a team's tasks queued.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartHoldCheck {
+    /// The check's name in `before_task_starts`.
+    pub name: CheckName,
+    /// How the check ended: failed or timed out.
+    pub outcome: StageCheckOutcome,
+}
+
+/// A team held until its failed `before_task_starts` checks pass.
+///
+/// Read through `StartHoldFields`: a stored hold must name a failed check and be retried after it began.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StartHoldFields")]
+pub struct StartHold {
+    /// The failed checks that are tried again.
+    pub checks: Vec<StartHoldCheck>,
+    /// The base commit the failed checks judged.
+    pub commit: CommitId,
+    /// When the team was held.
+    pub since: Timestamp,
+    /// When the failed checks are tried again.
+    pub next_try: Timestamp,
+}
+
+/// The fields of a [`StartHold`] as they are read from `state.json`, before they are checked together.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartHoldFields {
+    /// The failed checks that are tried again.
+    checks: Vec<StartHoldCheck>,
+    /// The base commit the failed checks judged.
+    commit: CommitId,
+    /// When the team was held.
+    since: Timestamp,
+    /// When the failed checks are tried again.
+    next_try: Timestamp,
+}
+
+/// Why a stored start hold holds nothing a team could wait for.
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidStartHold {
+    /// The hold names no check, so there is nothing to try again.
+    #[error("start hold lists no failed check")]
+    NoChecks,
+    /// A check that passed is not a reason to hold the team.
+    #[error("start hold lists check {name} with outcome passed, which holds nothing")]
+    PassedCheck {
+        /// The check that is listed as passed.
+        name: CheckName,
+    },
+    /// The retry can only come after the hold began.
+    #[error("start hold is retried before it was held")]
+    NextTryBeforeSince,
+}
+
+impl TryFrom<StartHoldFields> for StartHold {
+    type Error = InvalidStartHold;
+
+    /// Refuses a hold that names no failed check, lists a passed one, or is retried before it began.
+    fn try_from(fields: StartHoldFields) -> Result<Self, Self::Error> {
+        if fields.checks.is_empty() {
+            return Err(InvalidStartHold::NoChecks);
+        }
+        if let Some(check) = fields
+            .checks
+            .iter()
+            .find(|check| check.outcome == StageCheckOutcome::Passed)
+        {
+            return Err(InvalidStartHold::PassedCheck {
+                name: check.name.clone(),
+            });
+        }
+        if fields.next_try < fields.since {
+            return Err(InvalidStartHold::NextTryBeforeSince);
+        }
+        Ok(Self {
+            checks: fields.checks,
+            commit: fields.commit,
+            since: fields.since,
+            next_try: fields.next_try,
+        })
+    }
+}
+
 /// The validated result of one stage check: its outcome and, when the command exited, its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StageCheckResult {

@@ -871,24 +871,25 @@ The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a wa
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` and `before_task_closes`; for
-`before_task_closes` it acts on `on_fail = "ask_human"` (the default) and `on_fail = "notify"`, and does not act on
-`follow_up_task`, `wait` or `task_checks` yet; they take effect when their items merge. A team formed with
-`before_task_closes` checks accepts when every item is merged and no round is open instead of ending: its checks run for
-the lead task on origin's base tip from the repository checkout, tasks stay done and worktrees stay. A pass records
-`accepted` (`by = "checks"`) and closes, cleaning worktrees after; a failure stays open, tells you once per check and
-base commit, and polls after `retry_minutes` (unchanged base stays `failed` without a rerun or second notice, a moved
-base reruns every check). When a failed or timed-out closing check has `on_fail = "ask_human"`, the lead task gets a
-question in its questions file instead of the notice: it names every failed check with its outcome and the last 30 lines
-of its log, offers `a) Run the failed checks again.` and `b) Accept the team as done.`, and recommends `a)`.
-Answer `a` to run the failed checks again on origin's base tip now; if they fail again, a new question asks again.
-Answer `b` to accept the team as done as `agent accept` does. Checks with `on_fail = "notify"` keep the notice once per
-check and base commit; when both kinds fail, the question names all of them and replaces the notices. One question is
-asked for each failed acceptance, never two open at once, its sidecar `acceptance-questions.json` keeps it across a
-restart, and any verdict other than `a` or `b` gets the usual questions-file correction. `agent accept <team>` closes
-an accepting team as done instead: it cancels a running check job, records `accepted` (`by = "human"`), leaves an open
-acceptance question unanswered, then closes as a pass does. A restart re-queues `checking`; a check that cannot queue
-stays retryable; a team formed without checks has no `acceptance` and closes as before, even if checks are added later.
+these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
+`before_task_closes` and `retry_minutes`; for `before_task_closes` it acts on `on_fail = "ask_human"` (the default) and
+`on_fail = "notify"`, and does not act on `follow_up_task`, `task_checks` or `after_pr_merged`'s `on_fail` yet; they take
+effect when their items merge. A team formed with `before_task_closes` checks accepts when every item is merged and no
+round is open instead of ending: its checks run for the lead task on origin's base tip from the repository checkout,
+tasks stay done and worktrees stay. A pass records `accepted` (`by = "checks"`) and closes, cleaning worktrees after; a
+failure stays open, tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays
+`failed` without a rerun or second notice, a moved base reruns every check). When a failed or timed-out closing check has
+`on_fail = "ask_human"`, the lead task gets a question in its questions file instead of the notice: it names every failed
+check with its outcome and the last 30 lines of its log, offers `a) Run the failed checks again.` and
+`b) Accept the team as done.`, and recommends `a)`. Answer `a` to run the failed checks again on origin's base tip now;
+if they fail again, a new question asks again. Answer `b` to accept the team as done as `agent accept` does. Checks with
+`on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
+and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
+`acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
+questions-file correction. `agent accept <team>` closes an accepting team as done instead: it cancels a running check
+job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass does. A
+restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
+and closes as before, even if checks are added later.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
@@ -902,6 +903,20 @@ different ones. Without `before_task_starts` checks `agent run` is as before.
 ```text
 $ agent run claude-1 "Fix the typo in the README."
 agent: the daemon refused the request: check build of before_task_starts failed on 26b65de (exit 3): error: broken link
+```
+
+A check with `wait = true` holds the team instead of refusing `agent run`: the team is created, its tasks stay
+`queued`, and one notification names the check, its outcome and the log path of its output
+(`tasks/<lead>/stage-<n>.log`). The failed checks run again every `retry_minutes` on origin's base tip; when they
+pass the hold is removed and the tasks start, and a failed try moves `next_try` by the same span, also across a
+restart. For example:
+
+```toml
+[repo.stages]
+retry_minutes = 10
+before_task_starts = [
+  { name = "board", run = ["sh", "tools/board-free.sh"], wait = true },
+]
 ```
 
 The `before_pr_published` checks run inside every gate, after the repository's gate command passed and in the
@@ -1139,8 +1154,8 @@ Older clients and saved teams grant no such permission.
 
 With `[repo.stages] before_task_starts` checks in the repository's rules file, `agent run` runs them on the local base
 tip before creating anything. A failed or timed-out check refuses the run with exit 1, prints the check's name and the
-last lines of its output, and leaves no team, worktree, branch or task directory; see
-[`[repo.stages]`](#rules-of-a-project) for the output and an example.
+last lines of its output, and leaves no team, worktree, branch or task directory; a check with `wait = true` holds the
+team instead and retries every `retry_minutes` until it passes. See [`[repo.stages]`](#rules-of-a-project) for examples.
 
 ## The dashboard
 

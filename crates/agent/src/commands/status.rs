@@ -503,8 +503,9 @@ pub(crate) async fn status_shown(
     Ok(())
 }
 
-/// Asks the daemon for every team and writes to `out` those with an open round or a running task, with open rounds
-/// only and versions first. Teams without an open round list only running tasks; `detail` selects task detail.
+/// Asks the daemon for every team and writes to `out` those with an open round, a running task, a human question or a
+/// held start, with open rounds only and versions first. Teams without an open round list only running tasks; `detail`
+/// selects task detail.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -629,6 +630,7 @@ async fn running_text(
                     .members
                     .iter()
                     .any(|member| matches!(member.status, TaskStatus::Running | TaskStatus::Questions))
+                || waits_to_start(team)
         })
         .cloned()
         .collect();
@@ -1309,6 +1311,26 @@ struct RoundNotes<'a> {
     outside: Option<&'a dyn Fn(&TaskId) -> bool>,
 }
 
+/// Whether `team` waits to start: a failed start check holds it, and one of its tasks is still queued for the retry.
+fn waits_to_start(team: &TeamSummary) -> bool {
+    team.start_hold.is_some() && team.members.iter().any(|member| member.status == TaskStatus::Queued)
+}
+
+/// What the line of a held team says after its counts: each failed start check with its outcome, and when the checks
+/// are tried again in `zone`.
+fn start_wait(hold: &agent_core::state::StartHold, zone: Zone) -> String {
+    let checks: Vec<String> = hold
+        .checks
+        .iter()
+        .map(|check| format!("check {} {}", check.name, check.outcome.as_str()))
+        .collect();
+    format!(
+        ", waits to start: {}, next try {}",
+        checks.join(", "),
+        zone.clock_minute(hold.next_try)
+    )
+}
+
 /// The short view's task lines: running tasks and human questions when authoritative notes show no open round.
 fn kept_members<'a>(
     team: &'a TeamSummary,
@@ -1356,8 +1378,13 @@ fn render_with_round_notes(
             .short_desc
             .as_ref()
             .map_or_else(String::new, |desc| format!("  \"{desc}\""));
+        let wait = team
+            .start_hold
+            .as_ref()
+            .filter(|_| waits_to_start(team))
+            .map_or_else(String::new, |hold| start_wait(hold, zone));
         lines.push(format!(
-            "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}",
+            "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}{wait}",
             team.id,
             team.repo,
             team.merge.as_str(),

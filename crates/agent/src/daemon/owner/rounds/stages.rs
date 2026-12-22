@@ -454,7 +454,12 @@ impl Owner {
     }
 
     /// A repository checkout for the stage checks, from the lead worktree or the repository after a restart.
-    async fn stage_source(&self, team: &TeamId, lead: &Lead, stage: StageName) -> Option<AbsolutePath> {
+    pub(in crate::daemon::owner) async fn stage_source(
+        &self,
+        team: &TeamId,
+        lead: &Lead,
+        stage: StageName,
+    ) -> Option<AbsolutePath> {
         if stage == StageName::BeforeTaskCloses {
             return self.checkout_of_repo(&lead.repo).await;
         }

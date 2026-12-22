@@ -7,6 +7,7 @@ use agent_core::ids::RoundId;
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::state::Round;
+use agent_core::state::{StageCheckOutcome, StartHold, StartHoldCheck};
 use agent_core::status::TaskStatus;
 use time::UtcOffset;
 
@@ -41,6 +42,26 @@ fn sample() -> TeamSummary {
     TeamSummary::from(&team_state().teams()[0])
 }
 
+/// The sample team held by `checks` until they pass at 19:25 UTC.
+fn held_team_with(checks: Vec<StartHoldCheck>) -> TeamSummary {
+    let mut state = team_state();
+    state.team_mut(&team_id(0)).unwrap().record_start_hold(StartHold {
+        checks,
+        commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+        since: at(0),
+        next_try: at(600),
+    });
+    TeamSummary::from(&state.teams()[0])
+}
+
+/// The sample team held until the failed check `board` passes at 19:25 UTC.
+fn held_team() -> TeamSummary {
+    held_team_with(vec![StartHoldCheck {
+        name: "board".parse().unwrap(),
+        outcome: StageCheckOutcome::Failed,
+    }])
+}
+
 /// The sample team written in the short view, every round text left out.
 fn short(teams: &[TeamSummary]) -> String {
     render_in(
@@ -62,6 +83,37 @@ fn set_status(team: &mut TeamSummary, index: usize, status: TaskStatus) {
 fn ask(team: &mut TeamSummary, index: usize, number: u32) {
     team.members[index].open_question = NonZeroU32::new(number);
     team.members[index].status = TaskStatus::Questions;
+}
+
+#[test]
+fn the_short_status_lists_a_held_team_with_its_check() {
+    assert_eq!(
+        short(&[held_team()]),
+        format!("{HEADER}, waits to start: check board failed, next try 19:25\n{QUEUED}  tasks: 4 queued\n")
+    );
+}
+
+#[test]
+fn a_held_team_names_each_failed_check_before_its_next_try() {
+    let team = held_team_with(vec![
+        StartHoldCheck {
+            name: "board".parse().unwrap(),
+            outcome: StageCheckOutcome::Failed,
+        },
+        StartHoldCheck {
+            name: "lint".parse().unwrap(),
+            outcome: StageCheckOutcome::TimedOut,
+        },
+    ]);
+
+    let text = short(&[team]);
+
+    assert!(
+        text.starts_with(&format!(
+            "{HEADER}, waits to start: check board failed, check lint timed_out, next try 19:25\n"
+        )),
+        "{text}"
+    );
 }
 
 #[test]
@@ -421,4 +473,16 @@ fn short_team_table_covers_rounds_waits_questions_splits_descriptions_and_empty(
         );
         assert_eq!(actual, case.expected, "{}", case.name);
     }
+}
+
+#[test]
+fn a_held_team_with_only_stopped_tasks_does_not_wait_to_start() {
+    let mut team = held_team();
+    for index in 0..team.members.len() {
+        set_status(&mut team, index, TaskStatus::Stopped);
+    }
+
+    let text = short(&[team]);
+
+    assert!(!text.contains("waits to start"), "{text}");
 }

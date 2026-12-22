@@ -455,7 +455,11 @@ async fn answer_gated(
                     Err(_closed) => Err(gone()),
                 }
             }
-            command => ask(inbox, client, command).await.map(|reply| (reply, None)),
+            command => match ask(inbox, client, command).await {
+                Ok(Asked::Answered(answer)) => answer.map(|reply| (reply, None)),
+                Ok(Asked::Dropped) => return Ok(()),
+                Err(failure) => Err(failure),
+            },
         };
         let response = match result {
             Ok((reply, split)) => {
@@ -483,15 +487,28 @@ fn refusal_text(error: &ProtocolError) -> String {
     }
 }
 
-/// Puts `command` to the owner and waits for its answer. A channel that is closed or an answer that is dropped means the
-/// owner is gone, which [`gone`] tells the client.
-async fn ask(inbox: &mpsc::Sender<Message>, client: Client, command: Command) -> Result<Reply, Failure> {
+/// What the owner did with a request.
+enum Asked {
+    /// The owner answered: a reply, or a failure it chose.
+    Answered(Result<Reply, Failure>),
+    /// The owner dropped the request unanswered because it ended while the request was pending (a start that waits
+    /// for its checks, for one). The client is not answered either: its connection closes with the daemon, so it
+    /// does not get a failure that a racing close would make arrive or not.
+    Dropped,
+}
+
+/// Puts `command` to the owner and waits for its answer. A channel that is closed means the owner is gone, which
+/// [`gone`] tells the client; an answer dropped unsent means the owner ended, see [`Asked::Dropped`].
+async fn ask(inbox: &mpsc::Sender<Message>, client: Client, command: Command) -> Result<Asked, Failure> {
     let (reply, answer) = oneshot::channel();
     inbox
         .send(Message::Request { client, command, reply })
         .await
         .map_err(|_closed| gone())?;
-    answer.await.map_err(|_dropped| gone())?
+    match answer.await {
+        Ok(answer) => Ok(Asked::Answered(answer)),
+        Err(_dropped) => Ok(Asked::Dropped),
+    }
 }
 
 /// Asks the owner for the teams and for the events that follow them.

@@ -168,6 +168,8 @@ pub enum TeamPrompt {
     ItemHandedOver,
     /// The notification that a team finished its work.
     NoticeTeamDone,
+    /// The notification that a team waits for a failed `before_task_starts` check before it starts.
+    NoticeStartWaits,
     /// The notification that a `before_task_closes` check failed on a finished team.
     NoticeAcceptanceFailed,
     /// The question to the lead's human about failed `before_task_closes` checks: run them again or accept the team.
@@ -285,6 +287,7 @@ impl TeamPrompt {
         Self::WorkerStepGiven,
         Self::WorkerStepBack,
         Self::NoticeTeamDone,
+        Self::NoticeStartWaits,
         Self::NoticeAcceptanceFailed,
         Self::NoticeAcceptanceQuestion,
         Self::SoloBecameTeam,
@@ -537,6 +540,11 @@ impl TeamPrompt {
                 "harness/team/notice-team-done.md",
                 Audience::Human,
                 &["team", "repo", "items"],
+            ),
+            Self::NoticeStartWaits => PromptSpec::new(
+                "harness/team/notice-start-waits.md",
+                Audience::Human,
+                &["team", "check", "outcome", "commit", "minutes", "log"],
             ),
             Self::NoticeAcceptanceFailed => PromptSpec::new(
                 "harness/team/notice-acceptance-failed.md",
