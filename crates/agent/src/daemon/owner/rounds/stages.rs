@@ -96,6 +96,24 @@ const STAGE_LOG_TAIL_BYTES: u64 = 64 * 1024;
 /// How many of the newest lines of a failed check's log the finding shows.
 const STAGE_LOG_TAIL_LINES: usize = 30;
 
+/// How many characters of one line of a failed check's log the finding keeps. The stage question record stores every
+/// finding as JSON, where a control byte takes six bytes: a longer line would let a few checks outgrow the file limit.
+const STAGE_LOG_LINE_CHARS: usize = 256;
+
+/// Makes one line of a check's output safe to keep in a finding: a control character other than a tab becomes
+/// U+FFFD, and a line longer than [`STAGE_LOG_LINE_CHARS`] is cut and marked.
+fn bounded_line(line: &str) -> String {
+    let mut kept: String = line
+        .chars()
+        .map(|c| if c.is_control() && c != '\t' { '\u{FFFD}' } else { c })
+        .take(STAGE_LOG_LINE_CHARS)
+        .collect();
+    if line.chars().count() > STAGE_LOG_LINE_CHARS {
+        kept.push_str(" (line cut)");
+    }
+    kept
+}
+
 /// Reads at most the last [`STAGE_LOG_TAIL_LINES`] lines of the log at `path`, from at most its last
 /// [`STAGE_LOG_TAIL_BYTES`] bytes; a cut start is marked.
 async fn read_log_tail(path: &Path) -> std::io::Result<String> {
@@ -124,10 +142,15 @@ async fn read_log_tail(path: &Path) -> std::io::Result<String> {
     };
     // A byte that is not UTF-8 becomes U+FFFD: the fixer still gets the lines, which a strict decode would drop.
     let body = String::from_utf8_lossy(whole);
-    let mut lines: Vec<&str> = body.lines().rev().take(STAGE_LOG_TAIL_LINES).collect();
+    let mut lines: Vec<String> = body
+        .lines()
+        .rev()
+        .take(STAGE_LOG_TAIL_LINES)
+        .map(bounded_line)
+        .collect();
     lines.reverse();
     if truncated {
-        lines.insert(0, "(earlier log lines omitted)");
+        lines.insert(0, "(earlier log lines omitted)".to_owned());
     }
     Ok(lines.join("\n"))
 }
