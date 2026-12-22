@@ -883,13 +883,12 @@ question in its questions file instead of the notice: it names every failed chec
 of its log, offers `a) Run the failed checks again.` and `b) Accept the team as done.`, and recommends `a)`.
 Answer `a` to run the failed checks again on origin's base tip now; if they fail again, a new question asks again.
 Answer `b` to accept the team as done as `agent accept` does. Checks with `on_fail = "notify"` keep the notice once per
-check and base
-commit; when both kinds fail, the question names all of them and replaces the notices. One question is asked for each
-failed acceptance, never two open at once, its sidecar `acceptance-questions.json` keeps it across a restart, and any
-verdict other than `a` or `b` gets the usual questions-file correction. `agent accept <team>` closes an accepting team
-as done instead: it cancels a running check job, records `accepted` (`by = "human"`), then closes as a pass does. A
-restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
-and closes as before, even if checks are added later.
+check and base commit; when both kinds fail, the question names all of them and replaces the notices. One question is
+asked for each failed acceptance, never two open at once, its sidecar `acceptance-questions.json` keeps it across a
+restart, and any verdict other than `a` or `b` gets the usual questions-file correction. `agent accept <team>` closes
+an accepting team as done instead: it cancels a running check job, records `accepted` (`by = "human"`), leaves an open
+acceptance question unanswered, then closes as a pass does. A restart re-queues `checking`; a check that cannot queue
+stays retryable; a team formed without checks has no `acceptance` and closes as before, even if checks are added later.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
