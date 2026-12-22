@@ -6,7 +6,7 @@ use agent_core::decide::wait::Obligation;
 use agent_core::ids::TeamId;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, RemoveRequest};
-use agent_core::state::{Acceptance, IdleCause, IdleWatch, RoundLife, RunState, StopCause, Team, Timestamp};
+use agent_core::state::{IdleCause, IdleWatch, RoundLife, RunState, StopCause, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use std::collections::BTreeMap;
 mod activity;
@@ -143,10 +143,11 @@ impl Owner {
 
     /// Activity and intentional holds prevent an automatic removal attempt.
     fn idle_hold(&self, team: &Team, now: Timestamp) -> Result<Hold, Failure> {
+        use agent_core::state::Acceptance;
         match team.acceptance() {
             Some(Acceptance::Pending | Acceptance::Checking { .. }) => return Ok(Hold::Running),
             Some(Acceptance::Failed { .. }) => return Ok(Hold::Human),
-            Some(Acceptance::Accepted { .. }) | None => {}
+            _ => {}
         }
         if team.delivery_waits().next().is_some() {
             return Ok(Hold::ExternalMerge);

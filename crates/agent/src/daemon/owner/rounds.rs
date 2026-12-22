@@ -45,7 +45,7 @@ use tokio_util::sync::CancellationToken;
 
 use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
-use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables, VariablesError};
+use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::checks_prompts::ChecksPrompts;
@@ -453,12 +453,6 @@ pub(in crate::daemon::owner) enum PublishError {
     /// The notification cannot be made.
     #[error("the notification is not valid")]
     Notification(#[from] InvalidNotification),
-    /// A notice whose text belongs to the team catalog was asked for from the autopilot catalog.
-    #[error("the notice {notice:?} has no autopilot text")]
-    NoticeCatalog {
-        /// The notice.
-        notice: AutopilotNotice,
-    },
     /// A text of the checks before a review cannot be made.
     #[error("cannot make a text of the checks before a review")]
     Checks(#[from] ChecksTextError),
@@ -577,8 +571,6 @@ pub(super) enum AutopilotNotice {
     Merged,
     /// A stage check after the merge failed or timed out.
     StageFailed,
-    /// A `before_task_closes` check of a finished team failed or timed out.
-    AcceptanceFailed,
 }
 
 impl AutopilotNotice {
@@ -606,9 +598,7 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            // AcceptanceFailed has no autopilot template: its text is `TeamPrompt::NoticeAcceptanceFailed`. This arm
-            // keeps the mapping total; `render` rejects it before asking for a template.
-            Self::StageFailed | Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -628,7 +618,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed | Self::AcceptanceFailed => NoticeKind::Failed,
+            Self::StageFailed => NoticeKind::Failed,
         }
     }
 
@@ -642,9 +632,6 @@ impl AutopilotNotice {
         values: &Variables,
         context: &NoticeContext<'_>,
     ) -> Result<Notification, PublishError> {
-        if self == Self::AcceptanceFailed {
-            return Err(PublishError::NoticeCatalog { notice: self });
-        }
         let rendered = texts.render(self.prompt(), values)?;
         Ok(layout_notification(self.kind(), context, &rendered)?)
     }
@@ -929,33 +916,19 @@ impl Owner {
             }
         };
         let made = match values {
-            Ok(v) => match notice {
-                AutopilotNotice::AcceptanceFailed => {
-                    self.render_team_notice(notice.kind(), TeamPrompt::NoticeAcceptanceFailed, &v, &context)
-                }
-                _ => notice.render(&pulls.texts, &v, &context),
-            },
+            Ok(v) => notice.render(&pulls.texts, &v, &context),
             Err(e) => Err(PublishError::from(e)),
         };
         let notification = match made {
             Ok(notification) => notification,
             Err(error) => {
-                if notice == AutopilotNotice::AcceptanceFailed {
-                    tracing::error!(
-                        event = agent_core::log::LogEvent::NotificationFailed.as_str(),
-                        ?notice,
-                        error = %error_chain(&error),
-                        "a notification of the autopilot cannot be made"
-                    );
-                } else {
-                    let prompt = notice.prompt();
-                    tracing::error!(
-                        event = agent_core::log::LogEvent::NotificationFailed.as_str(),
-                        ?prompt,
-                        error = %error_chain(&error),
-                        "a notification of the autopilot cannot be made"
-                    );
-                }
+                let prompt = notice.prompt();
+                tracing::error!(
+                    event = agent_core::log::LogEvent::NotificationFailed.as_str(),
+                    ?prompt,
+                    error = %error_chain(&error),
+                    "a notification of the autopilot cannot be made"
+                );
                 return;
             }
         };
@@ -985,18 +958,6 @@ impl Owner {
         }
         self.look_at(team);
         Ok(())
-    }
-
-    /// Renders the team-catalog notice `prompt` with `values` for `context`.
-    fn render_team_notice(
-        &self,
-        kind: NoticeKind,
-        prompt: TeamPrompt,
-        values: &Variables,
-        context: &NoticeContext<'_>,
-    ) -> Result<Notification, PublishError> {
-        let rendered = self.parts.team_texts.render(prompt, values)?;
-        Ok(layout_notification(kind, context, &rendered)?)
     }
 
     /// Tells the human `notice`, unless `announcement` was told before.
