@@ -290,8 +290,8 @@ async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
         .await;
     assert_eq!(
         lines(&counter),
-        2,
-        "the failed check runs again at the same commit after retry_minutes"
+        1,
+        "the failed check is not run again while the base tip is unchanged"
     );
     assert!(
         state.team(&team).and_then(|found| found.acceptance()).is_some_and(
