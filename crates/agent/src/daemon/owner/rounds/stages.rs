@@ -458,8 +458,7 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(true);
         };
-        let checks = configured.stages().checks(StageName::AfterPrPublished);
-        if checks.is_empty() {
+        if configured.stages().checks(StageName::AfterPrPublished).is_empty() {
             return Ok(true);
         }
         let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
@@ -477,6 +476,34 @@ impl Owner {
                 return Ok(false);
             }
         };
+        let site = Site { pulls, team, lead };
+        self.stage_checks_ready(StageName::AfterPrPublished, &site, pr, items, &tip, look)
+            .await
+    }
+
+    /// Whether the checks of `stage` passed at `commit`, the commit `pr` of `site` would take: a missing result starts the
+    /// checks and holds the merge, a failed one sends `items` back to fix it (or asks the human at the fix-pass limit),
+    /// and a question already asked about `commit` answers for it.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the check records or the state cannot be kept.
+    pub(super) async fn stage_checks_ready(
+        &mut self,
+        stage: StageName,
+        site: &Site<'_>,
+        pr: &PullRequest,
+        items: &[ItemId],
+        commit: &CommitId,
+        look: &mut Look,
+    ) -> Result<bool, OwnerError> {
+        let (team, lead) = (site.team, site.lead);
+        let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
+            return Ok(true);
+        };
+        let checks = configured.stages().checks(stage);
+        if checks.is_empty() {
+            return Ok(true);
+        }
         let records = match self.parts.store.load_stage_records(&lead.task).await {
             Ok(records) => records,
             Err(error) => {
@@ -486,12 +513,11 @@ impl Owner {
         };
         let result_for = |name: &str| {
             records.iter().find(|record| {
-                record.stage == StageName::AfterPrPublished && record.commit == tip && record.check.as_str() == name
+                record.stage == stage && record.commit == *commit && record.check.as_str() == name
             })
         };
         if checks.iter().any(|check| result_for(check.name().as_str()).is_none()) {
-            self.start_stage(team, lead, pr.number, StageName::AfterPrPublished, Some(&tip))
-                .await;
+            self.start_stage(team, lead, pr.number, stage, Some(commit)).await;
             return Ok(false);
         }
         let failed: Vec<StageCheckRecord> = checks
@@ -503,17 +529,16 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
-        if let Some(question) = self.stage_question_at(&lead.task, &tip).cloned() {
+        if let Some(question) = self.stage_question_at(&lead.task, commit).cloned() {
             // A refusal whose items did not all go back is applied again here, until they have.
             if question.state == StageQuestionState::Refused && !question.applied {
                 let located = self.locate(&lead.task)?;
                 let applied = self.apply_stage_answer(&located, &lead.task, question.clone()).await;
-                self.held_when_file_full(&lead.task, &tip, applied)?;
+                self.held_when_file_full(&lead.task, commit, applied)?;
             }
             return Ok(question.state == StageQuestionState::Allowed);
         }
-        let site = Site { pulls, team, lead };
-        self.send_back_stage_failures(&site, pr, items, &tip, &failed, look)
+        self.send_back_stage_failures(site, pr, items, commit, &failed, look)
             .await?;
         Ok(false)
     }
