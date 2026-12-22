@@ -1263,3 +1263,108 @@ async fn failed_checks_with_long_control_lines_still_make_an_answerable_stage_qu
     let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
     assert_eq!(status, TaskStatus::Questions, "the lead waits for the answer");
 }
+
+/// Fills the stage questions file of `task` to within a few kilobytes of its limit: one answered question at another tip
+/// holds a finding of 1,047,000 bytes. It is loaded into the owner as a restart loads it.
+async fn fill_the_stage_questions_file(owner: &mut Owner, task: &TaskId, pr: PrNumber) {
+    let finding = agent_core::review_findings::Finding {
+        severity: agent_core::review_findings::Severity::Blocker,
+        rule: "stage".to_owned(),
+        place: "after_pr_published/links".to_owned(),
+        text: "a".repeat(1_047_000),
+        check: "links passes at 0123456789abcdef0123456789abcdef01234567".to_owned(),
+    };
+    let earlier = StageQuestion {
+        number: NonZeroU32::new(7).unwrap(),
+        tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+        pr,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report {
+            findings: vec![finding],
+            answers: Vec::new(),
+        },
+        state: StageQuestionState::Allowed,
+        applied: true,
+    };
+    owner.parts.store.save_stage_questions(task, &[earlier]).await.unwrap();
+    owner.recover_stage_questions().await.unwrap();
+}
+
+/// A stage question that does not fit the stage questions file is held: the look neither fails nor asks the human, and
+/// the file keeps only what it held before.
+#[tokio::test]
+async fn a_stage_question_that_does_not_fit_is_held() {
+    let stages = "after_pr_published = [{ name = \"links\", run = [\"true\"] }]";
+    let (daemon, mut owner, _sinks, tip) = stage_owner_with_stages(stages).await;
+    let log_text = format!("{}\n", "x".repeat(2000)).repeat(30);
+    let log = daemon.home.root().join("links.log");
+    std::fs::write(&log, &log_text).unwrap();
+    let record = StageCheckRecord::new(
+        StageName::AfterPrPublished,
+        "links".parse().unwrap(),
+        tip.clone(),
+        StageCheckResult::Failed {
+            exit_code: NonZeroI32::new(1).unwrap(),
+        },
+        AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+        at(5),
+    );
+    owner.parts.store.save_stage_records(&task(1), &[record]).await.unwrap();
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    fill_the_stage_questions_file(&mut owner, &lead.task, pr.number).await;
+
+    let outcome = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await;
+
+    assert!(matches!(outcome, Ok(false)), "the merge waits and the look goes on: {outcome:?}");
+    assert!(
+        owner.stage_question_at(&lead.task, &tip).is_none(),
+        "no question is kept that the file cannot hold"
+    );
+    let on_disk = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert_eq!(on_disk.len(), 1, "the file keeps only the question it held before");
+    let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
+    assert_ne!(status, TaskStatus::Questions, "the lead is not asked a question that was not kept");
+}
+
+/// A restart after a held stage question is not stopped by it: the questions file loads and the look goes on.
+#[tokio::test]
+async fn a_held_stage_question_does_not_fail_the_restart() {
+    let stages = "after_pr_published = [{ name = \"links\", run = [\"true\"] }]";
+    let (daemon, mut owner, _sinks, tip) = stage_owner_with_stages(stages).await;
+    let log_text = format!("{}\n", "x".repeat(2000)).repeat(30);
+    let log = daemon.home.root().join("links.log");
+    std::fs::write(&log, &log_text).unwrap();
+    let record = StageCheckRecord::new(
+        StageName::AfterPrPublished,
+        "links".parse().unwrap(),
+        tip.clone(),
+        StageCheckResult::Failed {
+            exit_code: NonZeroI32::new(1).unwrap(),
+        },
+        AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+        at(5),
+    );
+    owner.parts.store.save_stage_records(&task(1), &[record]).await.unwrap();
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    fill_the_stage_questions_file(&mut owner, &lead.task, pr.number).await;
+    let held = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await;
+    assert!(matches!(held, Ok(false)), "the look holds the merge: {held:?}");
+
+    let restarted = owner.recover_stage_questions().await;
+
+    assert!(matches!(restarted, Ok(())), "the restart goes on past a held question: {restarted:?}");
+    let on_disk = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert_eq!(on_disk.len(), 1, "the restart keeps the file as it was");
+}
