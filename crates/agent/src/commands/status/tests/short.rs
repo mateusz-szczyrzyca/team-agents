@@ -473,3 +473,15 @@ fn short_team_table_covers_rounds_waits_questions_splits_descriptions_and_empty(
         assert_eq!(actual, case.expected, "{}", case.name);
     }
 }
+
+#[test]
+fn a_held_team_with_only_stopped_tasks_does_not_wait_to_start() {
+    let mut team = held_team();
+    for index in 0..team.members.len() {
+        set_status(&mut team, index, TaskStatus::Stopped);
+    }
+
+    let text = short(&[team]);
+
+    assert!(!text.contains("waits to start"), "{text}");
+}
