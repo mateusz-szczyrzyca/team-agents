@@ -461,24 +461,60 @@ impl Owner {
         if configured.stages().checks(StageName::AfterPrPublished).is_empty() {
             return Ok(true);
         }
-        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
-            Ok(git) => git,
-            Err(error) => {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its after-publish checks");
-                return Ok(false);
-            }
-        };
-        let tip = match git.reviewed_tip(&pr.branch).await {
-            Ok(Some(tip)) => tip,
-            Ok(None) => return Ok(false),
-            Err(error) => {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its after-publish checks");
-                return Ok(false);
-            }
+        let Some(tip) = self.approved_tip(team, lead, pr).await else {
+            return Ok(false);
         };
         let site = Site { pulls, team, lead };
         self.stage_checks_ready(StageName::AfterPrPublished, &site, pr, items, &tip, look)
             .await
+    }
+
+    /// Whether the `before_pr_merged` checks of an integration team's approved `pr` passed at its approved tip, the head
+    /// GitHub is asked to merge. A team without these checks is ready at once.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the check records or the state cannot be kept.
+    pub(super) async fn approved_tip_ready_to_merge(
+        &mut self,
+        pulls: &Pulls,
+        team: &TeamId,
+        lead: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+        look: &mut Look,
+    ) -> Result<bool, OwnerError> {
+        let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
+            return Ok(true);
+        };
+        if configured.stages().checks(StageName::BeforePrMerged).is_empty() {
+            return Ok(true);
+        }
+        let Some(tip) = self.approved_tip(team, lead, pr).await else {
+            return Ok(false);
+        };
+        let site = Site { pulls, team, lead };
+        self.stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &tip, look)
+            .await
+    }
+
+    /// The approved tip of `pr` on its branch in the lead's worktree, or `None` when it cannot be read: the look waits
+    /// and says why in a warning.
+    async fn approved_tip(&self, team: &TeamId, lead: &Lead, pr: &PullRequest) -> Option<CommitId> {
+        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
+            Ok(git) => git,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its stage checks");
+                return None;
+            }
+        };
+        match git.reviewed_tip(&pr.branch).await {
+            Ok(Some(tip)) => Some(tip),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its stage checks");
+                None
+            }
+        }
     }
 
     /// Whether the checks of `stage` passed at `commit`, the commit `pr` of `site` would take: a missing result starts the

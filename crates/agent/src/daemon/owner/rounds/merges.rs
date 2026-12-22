@@ -340,6 +340,13 @@ impl Owner {
                     None => continue,
                 }
             } else {
+                // An integration team merges its approved head: the checks before merging run on that head first.
+                if !self
+                    .approved_tip_ready_to_merge(pulls, team_id, &publisher, &pr, &items, look)
+                    .await?
+                {
+                    continue;
+                }
                 None
             };
             let site = Site {
