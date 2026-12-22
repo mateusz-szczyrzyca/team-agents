@@ -591,6 +591,9 @@ pub struct Team {
     /// The answers of shares the bus has not taken yet, oldest first; absent in teams written before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     share_answers_owed: Vec<super::share::OwedAnswer>,
+    /// Failed `before_task_starts` checks that keep the team's tasks queued; absent when the team is not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_hold: Option<super::StartHold>,
 }
 
 /// How a [`Team`] is read; see [`checked!`].
@@ -662,6 +665,9 @@ struct TeamWire {
     /// Older teams have no owed answers of shares.
     #[serde(default)]
     share_answers_owed: Vec<super::share::OwedAnswer>,
+    /// Older teams have no start hold.
+    #[serde(default)]
+    start_hold: Option<super::StartHold>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -836,9 +842,17 @@ impl Team {
             shares: Vec::new(),
             share_files_asked: Vec::new(),
             share_answers_owed: Vec::new(),
+            start_hold: None,
         };
         team.record_activities(created_at);
         team
+    }
+
+    getter!("The failed `before_task_starts` checks that keep the team's tasks queued, if any.", pub const fn start_hold(&self) -> Option<&super::StartHold> = self.start_hold.as_ref());
+
+    /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.
+    pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
+        self.start_hold = hold.into();
     }
 
     getter!("The team's ID.", pub const fn id(&self) -> &TeamId = &self.id);
@@ -925,6 +939,11 @@ impl Team {
 pub type TeamMut<'a> = CheckedMut<'a, Team>;
 
 impl CheckedMut<'_, Team> {
+    /// See [`Team::record_start_hold`].
+    pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
+        self.value.record_start_hold(hold);
+    }
+
     /// See [`Crew::add_member`]: the crew of the team takes the member.
     ///
     /// # Errors

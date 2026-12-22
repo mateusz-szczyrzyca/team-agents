@@ -107,7 +107,9 @@ pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
 pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
-pub use stages::{StageCheckOutcome, StageCheckRecord, StageCheckResult, StageQuestion, StageQuestionState};
+pub use stages::{
+    StageCheckOutcome, StageCheckRecord, StageCheckResult, StageQuestion, StageQuestionState, StartHold, StartHoldCheck,
+};
 pub use stop_cause::StopCause;
 pub use team::{Acceptance, AcceptanceBy};
 pub use team::{

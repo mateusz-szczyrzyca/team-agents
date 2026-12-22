@@ -1477,6 +1477,7 @@ impl Owner {
         }
         // A run still waiting for its start checks is lost with the daemon: its client is not answered as started.
         self.shift_tracking.start_checks.pending.clear();
+        self.shift_tracking.start_checks.retrying.clear();
         self.shift_tracking.start_checks.answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
@@ -1684,6 +1685,15 @@ impl Owner {
             .collect()
     }
 
+    /// Whether `team` is held until its failed `before_task_starts` checks pass: its queued tasks wait for that, and
+    /// no account hand-over may move them to another agent either.
+    fn start_held(&self, team: &TeamId) -> bool {
+        self.parts
+            .state
+            .team(team)
+            .is_some_and(|team| team.start_hold().is_some())
+    }
+
     /// Starts a run for every queued task that has none, as far as the limit allows.
     async fn start_queued(&mut self) -> Result<(), OwnerError> {
         // A stopping daemon starts nothing: its stop ends every run at once, and the loop may settle one of them before
@@ -1691,6 +1701,7 @@ impl Owner {
         if self.shutdown.is_cancelled() {
             return Ok(());
         }
+        self.retry_held_starts().await?;
         self.try_pending_team_replaces().await?;
         self.try_pending_investigation_deliveries().await?;
         // A removal that has ended but is not reaped yet would hold its task back while the tasks queued after it start:
@@ -1716,6 +1727,8 @@ impl Owner {
                     || self.request_recovery == owned_request::RequestRecovery::Pending
                         && item.tier == agent_core::kinds::Tier::Worker)
             })
+            // A held team's tasks wait for its checks; the account hand-over below must not move them either.
+            .filter(|item| !self.start_held(&item.team))
             .collect();
         // A task that is no longer queued is no longer waiting for its agent.
         self.agent_waits

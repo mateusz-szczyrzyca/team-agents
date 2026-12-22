@@ -241,7 +241,7 @@ async fn refused_responses_have_dedicated_notification_titles() {
             .unwrap()
             .with("pr", "1")
             .unwrap();
-        let rendered = texts.render(notice.prompt(), &values).unwrap();
+        let rendered = texts.render(notice.template().autopilot().unwrap(), &values).unwrap();
         assert_eq!(rendered.lines().next(), Some(title));
         assert!(rendered.contains("FINDING 99: unknown number"));
         assert!(rendered.contains('3'));
