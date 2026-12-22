@@ -4,7 +4,10 @@
 use agent_core::config::AccountName;
 use agent_core::decide::limit::Limit;
 use agent_core::ids::TaskId;
-use agent_core::state::{AccountPause, Choice, Crew, Member, MergeMode, State, TaskListText, Team, TeamMembers};
+use agent_core::state::{
+    AccountPause, Choice, Crew, Member, MergeMode, StageCheckOutcome, StartHold, StartHoldCheck, State, TaskListText, Team,
+    TeamMembers,
+};
 use agent_core::status::TaskStatus;
 use tokio::sync::mpsc;
 
@@ -487,4 +490,30 @@ async fn overlapping_long_hold_and_short_pause_hands_over_with_hold_expiry() {
         "expected later expiry {expected_end} in body:\n{}",
         delivery.notification.body()
     );
+}
+
+#[tokio::test]
+async fn a_start_held_team_is_not_handed_over_when_its_account_is_held_for_days() {
+    let mut state = pair_state();
+    put_to_sleep(&mut state, &task(1));
+    hold_account(&mut state, "held-acct", at(TWO_DAYS));
+    state.team_mut(&team_id(0)).unwrap().record_start_hold(StartHold {
+        checks: vec![StartHoldCheck {
+            name: "board".parse().unwrap(),
+            outcome: StageCheckOutcome::Failed,
+        }],
+        commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+        since: at(0),
+        next_try: at(4 * TWO_DAYS),
+    });
+    let daemon = Daemon::new(&state, None);
+    write_config(&daemon, &held_team_config("\"codex-free\""));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let _deliveries = capture_notices(&mut owner);
+
+    owner.start_queued().await.unwrap();
+
+    let found = owner.parts.state.find_task(&task(2)).unwrap();
+    assert_eq!(found.member.agent().name(), "claude-2", "a held team keeps its agent");
+    assert_eq!(found.member.status(), TaskStatus::Queued, "a held team's task starts no run");
 }
