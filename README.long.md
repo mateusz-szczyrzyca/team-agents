@@ -885,7 +885,7 @@ is undone. A repository that lists no `after_pr_merged` check merges as before. 
 on each pushed tip, the merge waits for them at the approved tip, and a failed check sends the round to a fix pass.
 At the fix-pass limit the lead asks you a stage question in its questions file: `a` allows the merge for all items of the
 pull request, any other answer refuses it, which renews the fix-pass limit once and sends the items back with the checks' output. The question
-survives a restart (`records/<lead>/stage-questions.json`). Without an answer the merge waits, logged once per tip as `checks_decided`
+survives a restart (`records/<lead>/stage-questions.json`). Without an answer the merge waits, logged once per stage and tip as `checks_decided`
 (`outcome = "stage_limit_held"`). The `before_pr_merged` checks run on the commit that is about to be merged: on the
 gated head of a per-item team (the current base merged into the branch, which is pushed and merged only once the checks
 have passed on it) and on the approved head of an integration team. The merge waits until every check of the stage has a
