@@ -181,9 +181,29 @@ pub(super) enum RunAgain {
 impl RunAgain {
     /// Whether a check recorded as `outcome` is run again in a job with this setting.
     fn reruns(self, outcome: StageCheckOutcome) -> bool {
-        match (self, outcome) {
-            (Self::Never, _) | (Self::Failed, _) => false,
-        }
+        self == Self::Failed && outcome != StageCheckOutcome::Passed
+    }
+}
+
+/// Whether `record` belongs to the check `name` at `stage` and `commit`.
+fn is_record_of(record: &StageCheckRecord, stage: StageName, commit: &CommitId, name: &str) -> bool {
+    record.stage == stage && &record.commit == commit && record.check.as_str() == name
+}
+
+/// The records a stage job replies with: only the checks it ran for [`RunAgain::Never`], and every check of the job at
+/// its commit for [`RunAgain::Failed`].
+fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageCheckRecord>) -> Vec<StageCheckRecord> {
+    match job.again {
+        RunAgain::Never => newly,
+        RunAgain::Failed => records
+            .iter()
+            .filter(|record| {
+                job.checks
+                    .iter()
+                    .any(|check| is_record_of(record, job.stage, &job.commit, check.name.as_str()))
+            })
+            .cloned()
+            .collect(),
     }
 }
 
@@ -1164,11 +1184,9 @@ impl Service {
             .checks
             .iter()
             .filter(|check| {
-                let recorded = records.iter().find(|record| {
-                    record.stage == job.stage
-                        && record.commit == job.commit
-                        && record.check.as_str() == check.name.as_str()
-                });
+                let recorded = records
+                    .iter()
+                    .find(|record| is_record_of(record, job.stage, &job.commit, check.name.as_str()));
                 match recorded {
                     None => true,
                     Some(record) => job.again.reruns(record.outcome),
@@ -1177,7 +1195,7 @@ impl Service {
             .cloned()
             .collect();
         if pending.is_empty() {
-            return Ok(Vec::new());
+            return Ok(stage_reply(job, &records, Vec::new()));
         }
         let (first_log, first_path, first_number) = self.open_stage_log(&job.task).await?;
         let checkout = self.prepare_stage_verification(job, first_number).await?;
@@ -1205,7 +1223,14 @@ impl Service {
                 let result = stage_result_of(outcome)?;
                 let record =
                     StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
-                records.push(record.clone());
+                if let Some(existing) = records
+                    .iter_mut()
+                    .find(|existing| is_record_of(existing, record.stage, &record.commit, record.check.as_str()))
+                {
+                    *existing = record.clone();
+                } else {
+                    records.push(record.clone());
+                }
                 self.parts
                     .store
                     .save_stage_records(&job.task, &records)
@@ -1224,7 +1249,7 @@ impl Service {
         match executed {
             Ok(()) => {
                 cleanup.map_err(|source| GateError::Verification { source })?;
-                Ok(newly)
+                Ok(stage_reply(job, &records, newly))
             }
             Err(error) => {
                 if let Err(cleanup) = cleanup {
