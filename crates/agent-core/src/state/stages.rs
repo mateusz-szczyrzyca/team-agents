@@ -46,7 +46,7 @@ pub struct StartHoldCheck {
 
 /// A team held until its failed `before_task_starts` checks pass.
 ///
-/// Read through [`StartHoldFields`]: a stored hold must name a failed check and be retried after it began.
+/// Read through `StartHoldFields`: a stored hold must name a failed check and be retried after it began.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StartHoldFields")]
 pub struct StartHold {
