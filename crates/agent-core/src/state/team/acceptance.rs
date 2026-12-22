@@ -49,6 +49,8 @@ pub enum Acceptance {
 pub enum AcceptanceBy {
     /// The checks of `before_task_closes` passed on the base branch.
     Checks,
+    /// The human accepted the team before its checks passed.
+    Human,
 }
 
 /// How an [`Acceptance`] is read; see [`strict_enum!`].

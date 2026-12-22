@@ -1087,6 +1087,7 @@ pub(super) const fn kind_of(reply: &Reply) -> &'static str {
         Reply::Subscribed { .. } => "subscribed",
         Reply::Removed { .. } => "removed",
         Reply::Added { .. } => "added",
+        Reply::Accepted { .. } => "accepted",
     }
 }
 

@@ -877,8 +877,9 @@ when their items merge. A team formed with `before_task_closes` checks accepts w
 open instead of ending: its checks run for the lead task on origin's base tip from the repository checkout, tasks stay done
 and worktrees stay. A pass records `accepted` (`by = "checks"`) and closes, cleaning worktrees after; a failure stays open,
 tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays `failed` without a rerun or
-second notice, a moved base reruns every check). A restart re-queues `checking`; a check that cannot queue stays retryable;
-a team formed without checks has no `acceptance` and closes as before, even if checks are added later.
+second notice, a moved base reruns every check). `agent accept <team>` closes an accepting team as done instead: it cancels a running
+check job, records `accepted` (`by = "human"`), then closes as a pass does. A restart re-queues `checking`; a check that cannot
+queue stays retryable; a team formed without checks has no `acceptance` and closes as before, even if checks are added later.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
@@ -1108,6 +1109,7 @@ agent say <task|team> <words...>      a message to a task or a team, through the
 agent stop | pause | unpause | resume <task|team>
 agent add <round> <agent>             adds a free agent to the team that owns an open round
 agent remove <team> [--force]         takes a team out: unmerged branches bundled, pull requests closed, files deleted
+agent accept <team>                   closes an accepting team as done, as if its checks had passed
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
@@ -2195,6 +2197,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent renew <task>` | starts the next run of a task as a new session, briefed from its checkpoint, its commits and its unread messages; not counted against `[replacement] new_sessions`; see [When a run goes wrong](#when-a-run-goes-wrong) |
 | `agent checkpoints <round\|task>` | lists the checkpoints of a round or a task, oldest first; `--show [N]` prints one, `--json` prints JSON lines; see [Checkpoints](#snapshots-restarts-and-disk) |
 | `agent remove <team> [--force]` | removes a team after bundling its unmerged work; `--force` first ends its active runs and checks. See the removal details below. |
+| `agent accept <team>` | closes a team that is accepting (`checking` or `failed` before its closing checks pass) as done, cancelling a running check and recording in the history that you accepted it; refused, saying why, for an unknown, pending with work going on, non-accepting or already closed team |
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans, the parts of a split and the shares of each item, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators`. Under the parts, one line per share of the team, in the order the shares were opened: `    share 1.1#2  given to claude-haiku 14:10 (reminded)`. The states are `waiting since 14:00`, `given to <member> 14:10`, with `(reminded)` once the member has had its reminder, `answered by <member> 14:40`, `returned 15:10 (not answered)` (or `(no free member)`, `(member gone)`) when the share went back to the holder, and `dropped 15:00` when its item left the phases in which a share is given out. The share IDs are described under [Shares of an item](#shares-of-an-item). The shares come in protocol 11 status replies: a client that negotiated protocol 10 or less gets the status without them, and a daemon older than this version gives none, so the lines are then absent |

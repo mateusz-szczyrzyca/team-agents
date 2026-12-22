@@ -184,6 +184,8 @@ pub enum Command {
     Swap(SwapRequest),
     /// Add an agent to the team that owns an open round, as a member with a task of its own.
     Add(AddRequest),
+    /// Accept a finished team whose closing checks are still accepting, and close it as done.
+    Accept(AcceptRequest),
 }
 
 /// The task, the team or the round a command is about.
@@ -269,6 +271,14 @@ pub struct RemoveRequest {
     /// Whether the runs going in the team are ended first (`--force`); without it a team with a run going is refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
+}
+
+/// `accept`: accept a finished team whose closing checks are still accepting, and close it as done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptRequest {
+    /// The accepting team to close.
+    pub team: TeamId,
 }
 
 /// `swap`: change the agent holding a task.

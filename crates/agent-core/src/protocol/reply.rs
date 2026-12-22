@@ -100,6 +100,11 @@ pub enum Reply {
         /// The coordinator of the team.
         lead: AgentName,
     },
+    /// `accept`: the accepting team the human closed as done.
+    Accepted {
+        /// The team that was accepted and closed.
+        team: TeamId,
+    },
     /// `status`: the teams in short.
     Teams {
         /// One summary for each team asked for.

@@ -66,6 +66,7 @@ mod protocol_lines {
                 Command::Remove(_) => "remove",
                 Command::Swap(_) => "swap",
                 Command::Add(_) => "add",
+                Command::Accept(_) => "accept",
             })
             .collect();
 
