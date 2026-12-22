@@ -2,7 +2,9 @@
 
 use agent_core::config::StageName;
 
-use crate::daemon::owner::rounds::stages_question_tests::{approved_pr, stage_owner};
+use crate::daemon::owner::rounds::stages_question_tests::{
+    shared_approved_pr as approved_pr, shared_stage_owner as stage_owner,
+};
 use crate::fixtures::team_id;
 
 /// A hold of each stage at one tip is logged once for each stage, under the stage that holds.

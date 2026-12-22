@@ -3,7 +3,8 @@
 use agent_core::ids::ItemId;
 
 use crate::daemon::owner::rounds::stages_question_tests::{
-    approve_at, approved_pr, before_merge_question, checkout_of, commit_on, stage_owner,
+    approve_at, before_merge_question, checkout_of, commit_on, shared_approved_pr as approved_pr,
+    shared_stage_owner as stage_owner,
 };
 use crate::fixtures::team_id;
 

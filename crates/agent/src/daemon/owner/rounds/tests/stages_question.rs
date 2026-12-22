@@ -156,7 +156,7 @@ fn approved_state(two_items: bool) -> State {
 
 /// A daemon with approved item(s), a passed security verdict, an `after_pr_published` check `links` and the reviewed
 /// tip of the branch.
-pub(super) async fn stage_owner(
+async fn stage_owner(
     fix_passes: u32,
     two_items: bool,
 ) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
@@ -224,7 +224,7 @@ async fn save_failed_check(owner: &Owner, tip: &CommitId, log_text: &str) {
 }
 
 /// The approved pull request of the fixture's items.
-pub(super) fn approved_pr(owner: &Owner) -> PullRequest {
+fn approved_pr(owner: &Owner) -> PullRequest {
     match owner
         .parts
         .state
@@ -237,6 +237,20 @@ pub(super) fn approved_pr(owner: &Owner) -> PullRequest {
         ItemPhase::Approved { pr, .. } => pr.clone(),
         other => panic!("item 1.1 is approved: {other:?}"),
     }
+}
+
+/// [`stage_owner`] for the tests moved beside the stage helpers (`stage_questions/tests.rs`, `stages/tests.rs`), which
+/// cannot reach the private helper of this module.
+pub(super) async fn shared_stage_owner(
+    fix_passes: u32,
+    two_items: bool,
+) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
+    stage_owner(fix_passes, two_items).await
+}
+
+/// [`approved_pr`] for the tests moved beside the stage helpers, which cannot reach the private helper of this module.
+pub(super) fn shared_approved_pr(owner: &Owner) -> PullRequest {
+    approved_pr(owner)
 }
 #[tokio::test]
 async fn at_the_fix_pass_limit_a_failed_check_asks_the_human() {
