@@ -69,6 +69,10 @@ impl Owner {
         if self.stage_question_at(task, held.tip).is_some() {
             return Ok(());
         }
+        // A lead that still runs keeps its status until its run ends: the question waits for a later look.
+        if self.member_mut(task)?.1.status() == TaskStatus::Running {
+            return Ok(());
+        }
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let checks = held
