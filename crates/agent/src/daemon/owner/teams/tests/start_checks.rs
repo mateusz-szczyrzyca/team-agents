@@ -16,6 +16,10 @@ use crate::daemon::gate::QUEUE;
 use crate::daemon::gate::{GateQueue, StageJob};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, Sinks};
+use crate::daemon::owner::fixture::pair_state;
+use crate::daemon::owner::teams::{HeldCheck, hold_checks};
+use crate::fixtures::{at, task, team_id};
+use agent_core::state::{StartHold, StartHoldCheck};
 
 /// Writes `rules/example.toml` of `f` and disables the verification sandbox, which has no `agent` wrapper in unit tests.
 fn start_rules(f: &Fixture, rules: &str) {
@@ -758,4 +762,135 @@ async fn a_failed_check_without_wait_still_refuses_even_when_a_waiting_one_faile
     assert_nothing_started(&f);
     assert_eq!(entries(&f.home.tasks_dir()), 0);
     assert_eq!(directories(&f.home.root().join("records")), 0);
+}
+
+#[tokio::test]
+async fn a_held_team_checks_the_base_tip_that_moved_on_origin() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    base_origin(&f);
+    let first = git(&f.repo, &["rev-parse", "HEAD"]);
+    start_rules(&f, &waiting_rules(&[("waits", "exit 1", true)]));
+    f.start().await;
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    f.state_where("the start hold", |state| {
+        state.team(&team).is_some_and(|team| team.start_hold().is_some())
+    })
+    .await;
+    std::fs::write(f.repo.join("moved.txt"), "moved\n").unwrap();
+    git(&f.repo, &["add", "moved.txt"]);
+    git(&f.repo, &["commit", "-q", "-m", "Move the base while the team waits"]);
+    git(&f.repo, &["push", "-q", "origin", "main"]);
+    let moved = git(&f.repo, &["rev-parse", "HEAD"]);
+    assert_ne!(moved, first);
+    f.clock.advance(time::Duration::minutes(1));
+
+    f.state_where("the hold to judge the moved base", |state| {
+        state
+            .team(&team)
+            .and_then(agent_core::state::Team::start_hold)
+            .is_some_and(|hold| hold.commit.as_str() == moved)
+    })
+    .await;
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_held_retry_does_not_run_a_passed_check_again_on_the_same_commit() {
+    let mut f = Fixture::new(&[
+        normal("claude-1", "sleep"),
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+    ]);
+    base_origin(&f);
+    let runs = f.home.root().join("count-runs");
+    let marker = f.home.root().join("gate-passes");
+    let count = format!("echo run >> {runs:?}");
+    let gate = format!("test -e {marker:?}");
+    start_rules(&f, &waiting_rules(&[("count", &count, true), ("gate", &gate, true)]));
+    f.start().await;
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    let Reply::Started { team, .. } = reply.unwrap() else {
+        panic!("a held team is started")
+    };
+    let state = f
+        .state_where("the start hold", |state| {
+            state.team(&team).is_some_and(|team| team.start_hold().is_some())
+        })
+        .await;
+    let first = state.team(&team).unwrap().start_hold().unwrap().next_try;
+    f.clock.advance(time::Duration::minutes(1));
+
+    f.state_where("the next try to move", |state| {
+        state
+            .team(&team)
+            .and_then(agent_core::state::Team::start_hold)
+            .is_some_and(|hold| hold.next_try > first)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(&runs).unwrap().lines().count(),
+        1,
+        "the check that passed on this commit ran again"
+    );
+    f.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_held_retry_that_failed_keeps_the_commit_its_checks_judged() {
+    let judged = "26b65de7e4076596768ca96b48a7f94799c93874";
+    let mut state = pair_state();
+    state.team_mut(&team_id(0)).unwrap().record_start_hold(StartHold {
+        checks: vec![StartHoldCheck {
+            name: "board".parse().unwrap(),
+            outcome: StageCheckOutcome::Failed,
+        }],
+        commit: judged.parse().unwrap(),
+        since: at(0),
+        next_try: at(600),
+    });
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner
+        .held_check_done(
+            task(2),
+            HeldCheck {
+                team: team_id(0),
+                commit: "1111111111111111111111111111111111111111".parse().unwrap(),
+            },
+            Err(Failure {
+                kind: FailureKind::Internal,
+                message: "the stage service ended without an answer".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+
+    let hold = owner.parts.state.team(&team_id(0)).unwrap().start_hold().unwrap();
+    assert_eq!(hold.commit.as_str(), judged, "a retry that judged nothing kept the commit");
+}
+
+#[test]
+fn a_timed_out_check_is_held_as_timed_out() {
+    let log = abs(Path::new("/var/log/check.log"));
+    let record = StageCheckRecord::new(
+        StageName::BeforeTaskStarts,
+        "slow".parse().unwrap(),
+        "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+        StageCheckResult::TimedOut,
+        log,
+        at(0),
+    );
+
+    let checks = hold_checks(&[record]);
+
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].outcome, StageCheckOutcome::TimedOut);
 }
