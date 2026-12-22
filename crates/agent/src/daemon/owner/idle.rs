@@ -144,9 +144,10 @@ impl Owner {
     /// Activity and intentional holds prevent an automatic removal attempt.
     fn idle_hold(&self, team: &Team, now: Timestamp) -> Result<Hold, Failure> {
         use agent_core::state::Acceptance;
+        let finished = crate::daemon::team::is_finished(team);
         match team.acceptance() {
-            Some(Acceptance::Pending | Acceptance::Checking { .. }) => return Ok(Hold::Running),
-            Some(Acceptance::Failed { .. }) => return Ok(Hold::Human),
+            Some(Acceptance::Pending | Acceptance::Checking { .. }) if finished => return Ok(Hold::Running),
+            Some(Acceptance::Failed { .. }) if finished => return Ok(Hold::Human),
             _ => {}
         }
         if team.delivery_waits().next().is_some() {

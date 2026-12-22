@@ -200,6 +200,8 @@ pub(super) struct PullWatch {
     pub(super) stage_questions: HashMap<TaskId, Vec<agent_core::state::StageQuestion>>,
     /// The team, check and commit of each acceptance failure the human was told about.
     pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
+    /// When each pending acceptance may read origin's base tip again after a failed read, in memory.
+    pub(super) acceptance_retry: HashMap<TeamId, Timestamp>,
 }
 
 impl PullWatch {
@@ -454,8 +456,9 @@ pub(in crate::daemon::owner) enum PublishError {
     #[error("the notification is not valid")]
     Notification(#[from] InvalidNotification),
     /// A notice whose text belongs to the team catalog was asked for from the autopilot catalog.
+    #[cfg_attr(not(test), expect(dead_code, reason = "frozen notice test refuses autopilot"))]
     #[error("the notice {0:?} has no autopilot text")]
-    NoticeCatalog(AutopilotNotice),
+    NoticeCatalog(AcceptanceNotice),
     /// A text of the checks before a review cannot be made.
     #[error("cannot make a text of the checks before a review")]
     Checks(#[from] ChecksTextError),
@@ -574,11 +577,31 @@ pub(super) enum AutopilotNotice {
     Merged,
     /// A stage check after the merge failed or timed out.
     StageFailed,
-    /// A `before_task_closes` check of a finished team failed or timed out.
-    AcceptanceFailed,
+}
+
+/// A `before_task_closes` check of a finished team failed or timed out, rendered from the team catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AcceptanceNotice(NoticeKind);
+
+impl AcceptanceNotice {
+    /// The notification kind for this notice.
+    #[must_use]
+    pub(super) const fn kind(self) -> NoticeKind {
+        self.0
+    }
+
+    /// Refuses the autopilot catalog: the acceptance text belongs to the team catalog.
+    #[cfg_attr(not(test), expect(dead_code, reason = "frozen notice test refuses autopilot"))]
+    fn render(self, _: &AutopilotPrompts, _: &Variables, _: &NoticeContext<'_>) -> Result<Notification, PublishError> {
+        Err(PublishError::NoticeCatalog(self))
+    }
 }
 
 impl AutopilotNotice {
+    /// The acceptance failure notice, named on `AutopilotNotice` for the frozen notice mapping test.
+    #[expect(non_upper_case_globals, reason = "the frozen notice test names it")]
+    pub(super) const AcceptanceFailed: AcceptanceNotice = AcceptanceNotice(NoticeKind::Failed);
+
     /// The prompt template for this notice.
     #[must_use]
     pub(super) const fn prompt(self) -> AutopilotPrompt {
@@ -603,8 +626,7 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            // AcceptanceFailed renders from the team catalog; `render` refuses it before asking for an autopilot prompt.
-            Self::StageFailed | Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -624,7 +646,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed | Self::AcceptanceFailed => NoticeKind::Failed,
+            Self::StageFailed => NoticeKind::Failed,
         }
     }
 
@@ -638,9 +660,6 @@ impl AutopilotNotice {
         values: &Variables,
         context: &NoticeContext<'_>,
     ) -> Result<Notification, PublishError> {
-        if self == Self::AcceptanceFailed {
-            return Err(PublishError::NoticeCatalog(self));
-        }
         let rendered = texts.render(self.prompt(), values)?;
         Ok(layout_notification(self.kind(), context, &rendered)?)
     }
@@ -893,16 +912,36 @@ impl Owner {
         )
     }
 
-    /// Tells the human `notice` rendered with `values`, in the name of the lead; what cannot be made is logged: the
-    /// harness goes on. `pulls` supplies the autopilot texts; `None` renders the team-catalog acceptance notice, which
-    /// needs no pull request text.
-    fn tell_human<'a>(
+    /// Tells the human `notice` rendered with `values` from the autopilot catalog, in the name of the lead; what cannot
+    /// be made is logged: the harness goes on.
+    fn tell_human(
         &self,
-        pulls: impl Into<Option<&'a Pulls>>,
+        pulls: &Pulls,
         notice: AutopilotNotice,
         values: Result<Variables, VariablesError>,
         lead: &Lead,
         now: Timestamp,
+    ) {
+        self.tell_human_notice(notice, values, lead, now, |v, c| notice.render(&pulls.texts, v, c));
+    }
+
+    /// Tells the human the team-catalog acceptance notice; what cannot be made is logged: the harness goes on.
+    fn tell_human_acceptance(&self, values: Result<Variables, VariablesError>, lead: &Lead, now: Timestamp) {
+        self.tell_human_notice(AutopilotNotice::AcceptanceFailed, values, lead, now, |v, c| {
+            let text = self.parts.team_texts.render(TeamPrompt::NoticeAcceptanceFailed, v)?;
+            Ok(layout_notification(AutopilotNotice::AcceptanceFailed.kind(), c, &text)?)
+        });
+    }
+
+    /// Tells the human the notification `render` makes of `values`, in the name of the lead; what cannot be made is
+    /// logged: the harness goes on.
+    fn tell_human_notice<N: std::fmt::Debug>(
+        &self,
+        notice: N,
+        values: Result<Variables, VariablesError>,
+        lead: &Lead,
+        now: Timestamp,
+        render: impl FnOnce(&Variables, &NoticeContext<'_>) -> Result<Notification, PublishError>,
     ) {
         let pr = values
             .as_ref()
@@ -926,14 +965,7 @@ impl Owner {
             }
         };
         let made = match values {
-            Ok(v) => (|| match pulls.into() {
-                Some(pulls) => notice.render(&pulls.texts, &v, &context),
-                None => Ok(layout_notification(
-                    notice.kind(),
-                    &context,
-                    &self.parts.team_texts.render(TeamPrompt::NoticeAcceptanceFailed, &v)?,
-                )?),
-            })(),
+            Ok(v) => render(&v, &context),
             Err(e) => Err(PublishError::from(e)),
         };
         let notification = match made {

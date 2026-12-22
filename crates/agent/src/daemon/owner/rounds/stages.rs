@@ -19,8 +19,7 @@ use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
     Acceptance, AcceptanceBy, CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome,
-    StageCheckOutcome::{self, Passed},
-    StageCheckRecord, StageQuestionState, Team, Timestamp,
+    StageCheckOutcome, StageCheckRecord, StageQuestionState, Team, Timestamp,
 };
 use agent_core::status::{ItemStatus, ReviewVerdict};
 use agent_runtime::history::Reader;
@@ -28,7 +27,11 @@ use agent_runtime::process::error_chain;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::time::Duration;
 use tokio::sync::oneshot;
+/// A result of an acceptance operation.
+type OwnerResult<T> = Result<T, OwnerError>;
+
 /// How long after a merge a daemon restart still re-queues the after-merge checks a restart cut.
 const AFTER_MERGE_RECOVERY_WINDOW: time::Duration = time::Duration::hours(24);
 
@@ -323,60 +326,81 @@ impl Owner {
 
     /// Origin's base commit read from the repository checkout of `lead`.
     async fn acceptance_base_tip(&self, lead: &Lead) -> Option<CommitId> {
-        let base = self
-            .base_branch(&lead.repo)
-            .inspect_err(|e| warn_git(lead, e, "base branch"))
-            .ok()?;
-        let source = self.checkout_of_repo(&lead.repo).await?;
+        let repo = &lead.repo;
+        let base = self.base_branch(repo);
+        let base = base.inspect_err(|e| warn_git(lead, e, "base branch")).ok()?;
+        let source = self.checkout_of_repo(repo).await?;
         let identity = agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
         let git = self.git_for_checkout(&source, identity);
-        let tip = self.base_tip(&lead.repo, &git, &base).await;
+        let tip = self.base_tip(repo, &git, &base).await;
         tip.inspect_err(|e| warn_git(lead, e, "base tip")).ok()
     }
-
     /// When a failed acceptance is polled again: `now` plus the repository's `retry_minutes`.
-    fn acceptance_next_look(&self, repo: &RepoName, now: Timestamp) -> Result<Timestamp, OwnerError> {
+    fn acceptance_next_look(&self, repo: &RepoName, now: Timestamp) -> OwnerResult<Timestamp> {
         let configured = self.parts.settings.config_for(repo).repo(repo);
-        let retry = configured.map_or(std::time::Duration::from_secs(600), |f| {
-            f.stages().retry().as_duration()
-        });
+        let retry = configured.map_or(Duration::from_secs(600), |f| f.stages().retry().as_duration());
         let seconds = i64::try_from(retry.as_secs()).unwrap_or(i64::MAX);
         Ok(Timestamp::from_utc(now.as_utc() + time::Duration::seconds(seconds))?)
     }
-
-    /// Returns the acceptance of `team` to `pending` and looks at the team later.
-    async fn defer_acceptance(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+    /// Records `acceptance` on `team`.
+    fn record_acceptance(&mut self, team: &TeamId, acceptance: Acceptance) {
         if let Some(mut found) = self.parts.state.team_mut(team) {
-            found.record_acceptance(Acceptance::Pending);
+            found.record_acceptance(acceptance);
         }
+    }
+    /// Advances the failed acceptance of `team` on `commit` to `next_look`.
+    fn advance_acceptance(&mut self, team: &TeamId, commit: &CommitId, next_look: Timestamp) -> bool {
+        let found = self.parts.state.team_mut(team);
+        found.is_some_and(|mut found| found.advance_acceptance(commit, next_look))
+    }
+    /// Returns the acceptance of `team` to `pending` and looks at the team later.
+    async fn defer_acceptance(&mut self, team: &TeamId) -> OwnerResult<()> {
+        self.record_acceptance(team, Acceptance::Pending);
         self.look_at(team);
         self.save().await
     }
-
     /// Starts the acceptance checks of a finished team on origin's base tip, or polls a failed one.
     pub(in crate::daemon::owner) async fn look_acceptance(
         &mut self,
         team: &TeamId,
         look: &mut Look,
-    ) -> Result<(), OwnerError> {
+    ) -> OwnerResult<()> {
         let lead = self.lead_of(team)?;
+        let acceptance = self.parts.state.team(team).and_then(Team::acceptance).cloned();
+        let now = Timestamp::now(&self.parts.clock)?;
+        let closing = self.config_for_team(team).repo(&lead.repo);
+        if acceptance.is_some() && closing.is_none_or(|f| f.stages().checks(StageName::BeforeTaskCloses).is_empty()) {
+            let accepted = Acceptance::Accepted {
+                at: now,
+                by: AcceptanceBy::Checks,
+            };
+            self.record_acceptance(team, accepted);
+            look.changed = true;
+            Box::pin(self.close_if_finished(team, look)).await?;
+            return Ok(());
+        }
+        if self.watch.acceptance_retry.get(team).is_some_and(|retry| now < *retry) {
+            return Ok(());
+        }
         let Some(commit) = self.acceptance_base_tip(&lead).await else {
+            let retry = self.acceptance_next_look(&lead.repo, now)?;
+            if let Some(Acceptance::Failed { commit: failed, .. }) = &acceptance {
+                look.changed |= self.advance_acceptance(team, failed, retry);
+            } else if matches!(&acceptance, Some(Acceptance::Pending)) {
+                self.watch.acceptance_retry.insert(team.clone(), retry);
+            }
             return Ok(());
         };
-        let now = Timestamp::now(&self.parts.clock)?;
-        let acceptance = self.parts.state.team(team).and_then(Team::acceptance);
-        if matches!(acceptance, Some(Acceptance::Failed { .. })) {
-            let next_look = self.acceptance_next_look(&lead.repo, now)?;
-            let failed = self.parts.state.team_mut(team);
-            if failed.is_some_and(|mut found| found.advance_acceptance(&commit, next_look)) {
+        self.watch.acceptance_retry.remove(team);
+        if matches!(&acceptance, Some(Acceptance::Failed { .. })) {
+            let retry = self.acceptance_next_look(&lead.repo, now)?;
+            if self.advance_acceptance(team, &commit, retry) {
                 look.changed = true;
                 return Ok(());
             }
         }
         if self.start_acceptance_stage(team, &lead, &commit).await? {
-            if let Some(mut found) = self.parts.state.team_mut(team) {
-                found.record_acceptance(Acceptance::Checking { commit, since: now });
-            }
+            self.record_acceptance(team, Acceptance::Checking { commit, since: now });
             look.changed = true;
             tracing::info!(event = LogEvent::TeamChanged.as_str(), team = %team, change = "accepting", "a finished team is accepting: its before_task_closes checks run on the base branch");
         }
@@ -384,43 +408,34 @@ impl Owner {
     }
 
     /// Re-queues the `before_task_closes` checks of every team whose acceptance was checking when the daemon stopped.
-    pub(in crate::daemon::owner) async fn recover_acceptance(&mut self) -> Result<(), OwnerError> {
-        let checking: Vec<_> = self
-            .parts
-            .state
-            .teams()
-            .iter()
-            .filter_map(|team| match team.acceptance() {
-                Some(Acceptance::Checking { commit, .. }) => Some((team.id().clone(), commit.clone())),
-                _ => None,
-            })
-            .collect();
+    pub(in crate::daemon::owner) async fn recover_acceptance(&mut self) -> OwnerResult<()> {
+        let mut checking = Vec::new();
+        for team in self.parts.state.teams() {
+            if let Some(Acceptance::Checking { commit, .. }) = team.acceptance() {
+                checking.push((team.id().clone(), commit.clone()));
+            }
+        }
         for (team, commit) in checking {
-            let lead = match self.lead_of(&team) {
-                Ok(lead) => lead,
+            match self.lead_of(&team) {
+                Ok(lead) => {
+                    self.start_acceptance_stage(&team, &lead, &commit).await?;
+                }
                 Err(error) => {
                     tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, error = %error_chain(&error), "the lead of a checking team cannot be found; its acceptance checks are skipped");
                     self.defer_acceptance(&team).await?;
-                    continue;
                 }
-            };
-            self.start_acceptance_stage(&team, &lead, &commit).await?;
+            }
         }
         Ok(())
     }
 
     /// Tells the human once for each failed or timed-out acceptance check in `records` on `commit`.
-    fn notify_acceptance_failures(
-        &mut self,
-        team: &TeamId,
-        lead: &Lead,
-        commit: &CommitId,
-        records: &[StageCheckRecord],
-        now: Timestamp,
-    ) {
-        for record in records {
+    fn notify_acceptance(&mut self, team: &TeamId, commit: &CommitId, records: &[StageCheckRecord]) -> OwnerResult<()> {
+        let lead = self.lead_of(team)?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        for record in records.iter().filter(|r| r.outcome != StageCheckOutcome::Passed) {
             let notified = (team.clone(), record.check.clone(), commit.clone());
-            if record.outcome == Passed || !self.watch.acceptance_failures_notified.insert(notified) {
+            if !self.watch.acceptance_failures_notified.insert(notified) {
                 continue;
             }
             let values = Variables::new()
@@ -429,71 +444,63 @@ impl Owner {
                 .and_then(|v| v.with("outcome", record.outcome.as_str()))
                 .and_then(|v| v.with("commit", commit.as_str()))
                 .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
-            self.tell_human(None, AutopilotNotice::AcceptanceFailed, values, lead, now);
+            self.tell_human_acceptance(values, &lead, now);
         }
+        Ok(())
     }
 
     /// Records the `before_task_closes` result: a pass closes the team, a failure tells the human once per check.
-    async fn acceptance_stage_answer_done(
-        &mut self,
-        team_id: &TeamId,
-        commit: &CommitId,
-        records: &[StageCheckRecord],
-    ) -> Result<(), OwnerError> {
-        let Some(team) = self.parts.state.team(team_id) else {
+    async fn acceptance_done(&mut self, team: &TeamId, tip: &CommitId, done: &[StageCheckRecord]) -> OwnerResult<()> {
+        let Some(found) = self.parts.state.team(team) else {
             return Ok(());
         };
-        if !matches!(team.acceptance(), Some(Acceptance::Checking { commit: c, .. }) if c == commit) {
+        if !matches!(found.acceptance(), Some(Acceptance::Checking { commit: c, .. }) if c == tip) {
             return Ok(());
         }
-        let config = self.config_for_team(team_id);
-        let listed = config
-            .repo(team.repo())
-            .map(|found| found.stages().checks(StageName::BeforeTaskCloses));
+        let stage = StageName::BeforeTaskCloses;
+        let config = self.config_for_team(team);
+        let listed = config.repo(found.repo()).map(|f| f.stages().checks(stage));
         let checks: Vec<CheckName> = listed.unwrap_or_default().iter().map(|c| c.name().clone()).collect();
         let record = |name: &CheckName| {
-            records.iter().find(|record| {
-                record.stage == StageName::BeforeTaskCloses && record.commit == *commit && &record.check == name
-            })
+            done.iter()
+                .find(|r| r.stage == stage && r.commit == *tip && &r.check == name)
         };
-        let lead = self.lead_of(team_id)?;
+        let lead = self.lead_of(team)?;
         let recorded: Vec<StageCheckRecord> = checks.iter().filter_map(&record).cloned().collect();
         if recorded.len() < checks.len() {
-            self.start_acceptance_stage(team_id, &lead, commit).await?;
+            self.start_acceptance_stage(team, &lead, tip).await?;
             return Ok(());
         }
-        let failed: Vec<_> = recorded.into_iter().filter(|r| r.outcome != Passed).collect();
+        let mut failed = recorded;
+        failed.retain(|r| r.outcome != StageCheckOutcome::Passed);
         let now = Timestamp::now(&self.parts.clock)?;
         let mut look = Look {
             changed: true,
             ..Look::default()
         };
         if failed.is_empty() {
-            if let Some(mut found) = self.parts.state.team_mut(team_id) {
-                found.record_acceptance(Acceptance::Accepted {
-                    at: now,
-                    by: AcceptanceBy::Checks,
-                });
-            }
-            self.close_if_finished(team_id, &mut look).await?;
-            self.finish_look(team_id, look).await?;
-            if self.closed.contains(team_id) {
-                self.cleanup_merged_worktrees(team_id).await;
+            let accepted = Acceptance::Accepted {
+                at: now,
+                by: AcceptanceBy::Checks,
+            };
+            self.record_acceptance(team, accepted);
+            self.close_if_finished(team, &mut look).await?;
+            self.finish_look(team, look).await?;
+            if self.closed.contains(team) {
+                self.cleanup_merged_worktrees(team).await;
             }
             return Ok(());
         }
         let next_look = self.acceptance_next_look(&lead.repo, now)?;
-        if let Some(mut found) = self.parts.state.team_mut(team_id) {
-            let checks = failed.iter().map(|r| r.check.clone()).collect();
-            found.record_acceptance(Acceptance::Failed {
-                commit: commit.clone(),
-                checks,
-                since: now,
-                next_look,
-            });
-        }
-        self.notify_acceptance_failures(team_id, &lead, commit, &failed, now);
-        self.finish_look(team_id, look).await?;
+        let failed_acceptance = Acceptance::Failed {
+            commit: tip.clone(),
+            checks: failed.iter().map(|r| r.check.clone()).collect(),
+            since: now,
+            next_look,
+        };
+        self.record_acceptance(team, failed_acceptance);
+        self.notify_acceptance(team, tip, &failed)?;
+        self.finish_look(team, look).await?;
         Ok(())
     }
 
@@ -519,12 +526,7 @@ impl Owner {
     }
 
     /// Queues the `before_task_closes` checks on `commit`; when none runs the acceptance stays retryable.
-    async fn start_acceptance_stage(
-        &mut self,
-        team: &TeamId,
-        lead: &Lead,
-        commit: &CommitId,
-    ) -> Result<bool, OwnerError> {
+    async fn start_acceptance_stage(&mut self, team: &TeamId, lead: &Lead, commit: &CommitId) -> OwnerResult<bool> {
         self.start_stage(team, lead, None::<PrNumber>, StageName::BeforeTaskCloses, Some(commit))
             .await;
         let key = (lead.task.clone(), StageName::BeforeTaskCloses, commit.clone());
@@ -1072,7 +1074,7 @@ impl Owner {
             }
         };
         if stage == StageName::BeforeTaskCloses {
-            return self.acceptance_stage_answer_done(&team, &commit, &records).await;
+            return self.acceptance_done(&team, &commit, &records).await;
         }
         if stage == StageName::AfterPrMerged {
             let Some(pr) = pr else {
