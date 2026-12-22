@@ -895,3 +895,31 @@ async fn a_stage_question_already_applied_renews_nothing_and_sends_nothing_back(
         .unwrap();
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
 }
+
+#[tokio::test]
+async fn a_stage_question_is_not_put_to_a_lead_that_is_still_running() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    {
+        let (_, mut member) = owner.member_mut(&lead.task).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+
+    let ready = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await
+        .unwrap();
+
+    assert!(!ready, "a failed check holds the merge");
+    assert!(
+        owner.stage_question_at(&lead.task, &tip).is_none(),
+        "no stage question is kept while the lead runs"
+    );
+    let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Running, "the running lead keeps its status until its run ends");
+}
