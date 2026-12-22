@@ -174,7 +174,9 @@ session = "new"
 # The daemon acts on before_task_starts: agent run runs those checks on the tip of the local base branch before
 # creating anything, and a failed or timed-out check refuses the run with its output. A check with wait = true holds
 # the team instead: its tasks stay queued and the failed checks run again every retry_minutes on origin's base tip. It
-# reads before_task_closes, on_fail, follow_up, task_checks and the acceptance retry, but does not act on them yet.
+# acts on before_task_closes and retry_minutes for the acceptance of a finished team: the checks run on origin's base
+# tip, a failure is told and the tip is polled again after retry_minutes, and the team closes only when they pass. It
+# reads on_fail, follow_up and task_checks but does not act on them yet.
 # [repo.stages]
 # retry_minutes = 10
 # task_checks = true

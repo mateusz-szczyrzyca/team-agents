@@ -248,3 +248,32 @@ async fn refused_responses_have_dedicated_notification_titles() {
         assert!(rendered.contains("agent resume task-1"));
     }
 }
+
+#[tokio::test]
+async fn acceptance_failed_is_a_failed_notice_rendered_from_the_team_catalog() {
+    assert_eq!(
+        AutopilotNotice::AcceptanceFailed.kind(),
+        crate::daemon::notice::NoticeKind::Failed
+    );
+    let task_id = task(1);
+    let team_id: TeamId = "team-20261111-191500-1111".parse().unwrap();
+    let context = NoticeContext {
+        repo: "example",
+        agent: "claude-1",
+        cli: None,
+        model: None,
+        time: at(0),
+        offset: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        task: &task_id,
+        team: Some(&team_id),
+        pr: None,
+        words: crate::daemon::notice::sample::words(),
+    };
+    let error = AutopilotNotice::AcceptanceFailed
+        .render(&texts().await, &Variables::new(), &context)
+        .expect_err("the team-catalog notice must not render from the autopilot catalog");
+    assert!(matches!(
+        error,
+        super::PublishError::NoticeCatalog(AutopilotNotice::AcceptanceFailed)
+    ));
+}

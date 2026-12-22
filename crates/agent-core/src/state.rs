@@ -111,6 +111,7 @@ pub use stages::{
     StageCheckOutcome, StageCheckRecord, StageCheckResult, StageQuestion, StageQuestionState, StartHold, StartHoldCheck,
 };
 pub use stop_cause::StopCause;
+pub use team::{Acceptance, AcceptanceBy};
 pub use team::{
     ActivateSplitError, Activity, ActivityEnd, ActivityOutcome, ActivityRequest, AdvanceItemError, BeginRunError,
     CloseRoundError, CompleteDeliveryError, Crew, CrewError, CrewMut, DeliverRoundError, EndDeliveryError, IdleWatch,

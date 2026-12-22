@@ -158,6 +158,15 @@ fn pending_investigation_answer_and_failure_round_trip_together() {
 }
 
 #[test]
+fn a_state_without_acceptance_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-before-acceptance.json");
+    let state = State::from_json(before).unwrap();
+    let team: crate::ids::TeamId = "team-20261111-153000-a1b2".parse().unwrap();
+    assert!(state.team(&team).is_some(), "the team in the fixture loads");
+    assert_eq!(state.to_json().unwrap(), before);
+}
+
+#[test]
 fn outage_recording_keeps_the_newest_fifty_intervals_in_order() {
     let mut state = State::new();
     let expected: Vec<_> = (0..55)

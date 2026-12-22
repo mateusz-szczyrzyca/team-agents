@@ -2860,6 +2860,7 @@ impl Owner {
                     | PublishError::Name(_)
                     | PublishError::Branch(_)
                     | PublishError::Notification(_)
+                    | PublishError::NoticeCatalog(_)
                     | PublishError::Checks(_)
                     | PublishError::Questions(_)
                     | PublishError::SetAside(_)

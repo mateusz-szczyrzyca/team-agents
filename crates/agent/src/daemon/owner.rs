@@ -1412,7 +1412,7 @@ impl Owner {
                 }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
-                    self.stage_answer_done(joined)?;
+                    self.stage_answer_done(joined).await?;
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
@@ -1501,7 +1501,7 @@ impl Owner {
             self.gate_answer_done(joined)?;
         }
         while let Some(joined) = self.watch.stage_answers.join_next_with_id().await {
-            self.stage_answer_done(joined)?;
+            self.stage_answer_done(joined).await?;
         }
         while let Some(joined) = self.gate_triages.join_next_with_id().await {
             self.gate_triage_done(joined)?;
@@ -1622,6 +1622,7 @@ impl Owner {
         self.ask_unanswered_reviews().await?;
         self.recover_security_checks().await?;
         self.recover_after_pr_merged_stages().await?;
+        self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();

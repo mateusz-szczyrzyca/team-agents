@@ -871,8 +871,14 @@ The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a wa
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` and `retry_minutes`; it does
-not act on `before_task_closes`, `on_fail`, `follow_up` or `task_checks` yet; they take effect when their items merge.
+these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
+`before_task_closes` and `retry_minutes`; it does not act on `on_fail`, `follow_up` or `task_checks` yet; they take effect
+when their items merge. A team formed with `before_task_closes` checks accepts when every item is merged and no round is
+open instead of ending: its checks run for the lead task on origin's base tip from the repository checkout, tasks stay done
+and worktrees stay. A pass records `accepted` (`by = "checks"`) and closes, cleaning worktrees after; a failure stays open,
+tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays `failed` without a rerun or
+second notice, a moved base reruns every check). A restart re-queues `checking`; a check that cannot queue stays retryable;
+a team formed without checks has no `acceptance` and closes as before, even if checks are added later.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.

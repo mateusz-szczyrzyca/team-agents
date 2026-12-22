@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.419.0 · agent-core 0.348.0 — 22.12.2026 — PR #1087
+
+### New features
+- [agent] [agent-core] When every item of a team is merged and its repository has `[repo.stages] before_task_closes` checks, the team is accepting instead of done: the checks run on the base branch, and the team is done only when they pass; a failed check is told to you and runs again when the base branch moves.
+
 ## agent 0.418.0 — 22.12.2026 — PR #1086
 
 ### New features
