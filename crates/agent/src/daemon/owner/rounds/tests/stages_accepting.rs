@@ -561,12 +561,15 @@ async fn removing_the_closing_checks_accepts_and_closes_a_pending_team_after_res
         "{notifications:?}"
     );
     let state = rig
-        .state_where("the pending team to be accepted after its closing checks were removed", |state| {
-            state
-                .team(&team)
-                .and_then(|found| found.acceptance())
-                .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
-        })
+        .state_where(
+            "the pending team to be accepted after its closing checks were removed",
+            |state| {
+                state
+                    .team(&team)
+                    .and_then(|found| found.acceptance())
+                    .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+            },
+        )
         .await;
     let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
     let Some(Acceptance::Accepted { by, .. }) = acceptance else {

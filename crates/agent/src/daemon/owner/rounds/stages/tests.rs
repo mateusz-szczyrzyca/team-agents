@@ -302,9 +302,7 @@ fn observe_notices(owner: &mut Owner) -> tokio::sync::mpsc::Receiver<crate::daem
 }
 
 /// The bodies of the notifications queued so far.
-fn deliver_bodies(
-    notices: &mut tokio::sync::mpsc::Receiver<crate::daemon::notifier::Delivery>,
-) -> Vec<String> {
+fn deliver_bodies(notices: &mut tokio::sync::mpsc::Receiver<crate::daemon::notifier::Delivery>) -> Vec<String> {
     let mut bodies = Vec::new();
     while let Ok(delivery) = notices.try_recv() {
         bodies.push(delivery.notification.body().to_owned());
@@ -339,7 +337,10 @@ async fn a_timed_out_acceptance_check_stages_accepting_fails_and_notifies() {
         "a timed-out acceptance check must record failed: {:?}",
         acceptance_of(&owner, &team)
     );
-    assert!(!owner.closed.contains(&team), "a timed-out acceptance check must not close the team");
+    assert!(
+        !owner.closed.contains(&team),
+        "a timed-out acceptance check must not close the team"
+    );
     let bodies = deliver_bodies(&mut notices);
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert!(
@@ -347,7 +348,11 @@ async fn a_timed_out_acceptance_check_stages_accepting_fails_and_notifies() {
         "{}",
         bodies[0]
     );
-    assert!(bodies[0].contains("before_task_closes check site timed_out on"), "{}", bodies[0]);
+    assert!(
+        bodies[0].contains("before_task_closes check site timed_out on"),
+        "{}",
+        bodies[0]
+    );
 }
 
 #[tokio::test]
@@ -405,7 +410,11 @@ async fn a_failed_acceptance_check_stages_accepting_is_notified_once_when_answer
         "the second failed answer records failed again"
     );
     let bodies = deliver_bodies(&mut notices);
-    assert_eq!(bodies.len(), 1, "the same failed check and commit is told once: {bodies:?}");
+    assert_eq!(
+        bodies.len(),
+        1,
+        "the same failed check and commit is told once: {bodies:?}"
+    );
     assert!(
         bodies[0].contains(&format!("Check site before team {team} is done failed")),
         "{}",
@@ -469,7 +478,10 @@ async fn a_pending_acceptance_without_closing_checks_stages_accepting_is_accepte
     assert!(
         matches!(
             acceptance_of(&owner, &team),
-            Some(Acceptance::Accepted { by: AcceptanceBy::Checks, .. })
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::Checks,
+                ..
+            })
         ),
         "removing every closing check accepts the pending team: {:?}",
         acceptance_of(&owner, &team)
@@ -488,7 +500,13 @@ async fn a_pending_acceptance_waits_after_a_failed_base_tip_read() {
     let team = team_id(0);
     let checkout = daemon.home.worktree_dir(&repo(), &task(1));
     let origin = String::from_utf8(
-        Command::new("git").arg("-C").arg(&checkout).args(["remote", "get-url", "origin"]).output().unwrap().stdout,
+        Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(["remote", "get-url", "origin"])
+            .output()
+            .unwrap()
+            .stdout,
     )
     .unwrap();
     let missing = daemon.home.root().join("missing-origin");
@@ -500,7 +518,11 @@ async fn a_pending_acceptance_waits_after_a_failed_base_tip_read() {
         .unwrap();
     assert!(status.success(), "the origin can be pointed to a missing path");
     owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
-    assert_eq!(acceptance_of(&owner, &team), Some(Acceptance::Pending), "a failed base read keeps pending");
+    assert_eq!(
+        acceptance_of(&owner, &team),
+        Some(Acceptance::Pending),
+        "a failed base read keeps pending"
+    );
     let status = Command::new("git")
         .arg("-C")
         .arg(&checkout)
@@ -510,11 +532,18 @@ async fn a_pending_acceptance_waits_after_a_failed_base_tip_read() {
     assert!(status.success(), "the origin can be restored");
     let mut look = Look::default();
     owner.look_acceptance(&team, &mut look).await.unwrap();
-    assert_eq!(acceptance_of(&owner, &team), Some(Acceptance::Pending), "the pending retry waits retry_minutes");
+    assert_eq!(
+        acceptance_of(&owner, &team),
+        Some(Acceptance::Pending),
+        "the pending retry waits retry_minutes"
+    );
     assert!(!look.changed);
     lane.try_recv().expect_err("no job is queued before the retry");
     daemon.clock.advance(time::Duration::seconds(61));
     owner.look_acceptance(&team, &mut look).await.unwrap();
-    assert!(matches!(acceptance_of(&owner, &team), Some(Acceptance::Checking { .. })));
+    assert!(matches!(
+        acceptance_of(&owner, &team),
+        Some(Acceptance::Checking { .. })
+    ));
     lane.try_recv().expect("the retry queues the checks");
 }
