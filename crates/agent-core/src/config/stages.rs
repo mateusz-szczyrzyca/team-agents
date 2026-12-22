@@ -205,6 +205,16 @@ pub struct StageCheck {
     follow_up: Option<RulesFileName>,
 }
 
+impl<'de> Deserialize<'de> for StageCheck {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawStageCheck::deserialize(deserializer)?;
+        build_stage_check(StageName::AfterPrMerged, raw).map_err(serde::de::Error::custom)
+    }
+}
+
 impl StageCheck {
     /// The check's name, unique within its stage.
     #[must_use]
@@ -291,39 +301,25 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         follow_up,
     } = raw;
     if wait.is_some() && stage != StageName::BeforeTaskStarts {
-        return Err(InvalidStages::WaitNotAllowed {
-            stage: stage.as_str(),
-        });
+        return Err(InvalidStages::WaitNotAllowed { stage: stage.as_str() });
     }
     if on_fail.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
-        return Err(InvalidStages::OnFailNotAllowed {
-            stage: stage.as_str(),
-        });
+        return Err(InvalidStages::OnFailNotAllowed { stage: stage.as_str() });
     }
     let on_fail = on_fail.unwrap_or(stage.default_on_fail());
     if follow_up.is_some() && on_fail != OnFail::FollowUpTask {
-        return Err(InvalidStages::FollowUpWithoutOnFail {
-            stage: stage.as_str(),
-        });
+        return Err(InvalidStages::FollowUpWithoutOnFail { stage: stage.as_str() });
     }
     if on_fail == OnFail::FollowUpTask && follow_up.is_none() {
-        return Err(InvalidStages::MissingFollowUp {
-            stage: stage.as_str(),
-        });
+        return Err(InvalidStages::MissingFollowUp { stage: stage.as_str() });
     }
     if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&timeout_minutes) {
-        return Err(InvalidStages::Timeout {
-            value: timeout_minutes,
-        });
+        return Err(InvalidStages::Timeout { value: timeout_minutes });
     }
     let Ok(timeout) = u32::try_from(timeout_minutes) else {
-        return Err(InvalidStages::Timeout {
-            value: timeout_minutes,
-        });
+        return Err(InvalidStages::Timeout { value: timeout_minutes });
     };
-    let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout {
-        value: timeout_minutes,
-    })?;
+    let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout { value: timeout_minutes })?;
     Ok(StageCheck {
         name,
         run,
