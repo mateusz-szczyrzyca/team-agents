@@ -886,7 +886,12 @@ on each pushed tip, the merge waits for them at the approved tip, and a failed c
 At the fix-pass limit the lead asks you a stage question in its questions file: `a` allows the merge for all items of the
 pull request, any other answer refuses it, which renews the fix-pass limit once and sends the items back with the checks' output. The question
 survives a restart (`records/<lead>/stage-questions.json`). Without an answer the merge waits, logged once per tip as `checks_decided`
-(`outcome = "stage_limit_held"`). `before_pr_merged` does not run yet.
+(`outcome = "stage_limit_held"`). The `before_pr_merged` checks run on the commit that is about to be merged: on the
+gated head of a per-item team (the current base merged into the branch, which is pushed and merged only once the checks
+have passed on it) and on the approved head of an integration team. The merge waits until every check of the stage has a
+record at that commit; a failed or timed-out check stops the merge and sends the items back to a fix pass with the
+checks' output as the finding, and at the fix-pass limit the lead asks you the same stage question as for
+`after_pr_published`, and without an answer the merge waits.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
