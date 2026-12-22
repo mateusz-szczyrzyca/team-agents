@@ -1301,3 +1301,29 @@ fn retry_minutes_outside_1_to_1440_is_refused() {
         assert_eq!(stages.retry().as_duration(), minutes(retry));
     }
 }
+
+#[test]
+fn task_checks_false_and_explicit_ask_human_are_read() {
+    use crate::config::OnFail;
+
+    let text = r#"
+[repo.stages]
+task_checks = false
+before_task_starts = [{ name = "board", run = ["true"] }]
+before_task_closes = [{ name = "pdf", run = ["true"], on_fail = "ask_human" }]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    assert!(!stages.task_checks());
+    let starts = stages.checks(StageName::BeforeTaskStarts);
+    assert_eq!(starts.len(), 1);
+    assert!(!starts[0].wait());
+    let closes = stages.checks(StageName::BeforeTaskCloses);
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0].on_fail(), OnFail::AskHuman);
+}

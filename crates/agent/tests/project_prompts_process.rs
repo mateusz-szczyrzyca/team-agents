@@ -279,4 +279,74 @@ min_free_gb = 0
     fn a_non_utf8_follow_up_file_stops_the_daemon_at_start() {
         daemon_refuses_follow_up_file("non-utf8", Some(vec![0xff, 0xfe]));
     }
+
+    #[test]
+    fn the_daemon_copies_a_follow_up_file_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join("agents.toml"), CONFIG);
+        write(
+            &root.join("rules/a.toml"),
+            "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"tools/site-up.sh\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n",
+        );
+        let content = "Fix the site {{not_a_variable}}\n";
+        write(&root.join("rules/a/fix-site.md"), content);
+
+        let daemon = start_daemon(root);
+        let copy = root.join("run-config/rules/a/fix-site.md");
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), content);
+        assert!(daemon.stop().success());
+    }
+
+    #[test]
+    fn missing_and_non_utf8_follow_up_files_report_different_errors() {
+        fn start_stderr(bytes: Option<Vec<u8>>) -> String {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            write(&root.join("agents.toml"), CONFIG);
+            write(
+                &root.join("rules/a.toml"),
+                "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n",
+            );
+            if let Some(bytes) = bytes {
+                let path = root.join("rules/a/fix-site.md");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let stderr = root.join("daemon.stderr");
+            let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(prompts())
+                .env("AGENTS_HOME", root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
+                .spawn()
+                .unwrap();
+            let socket = root.join("agent.sock");
+            let deadline = Instant::now() + PATIENCE;
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if socket.exists() {
+                    let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+                    rustix::process::kill_process(pid, Signal::KILL).unwrap();
+                    child.wait().unwrap();
+                    panic!("the daemon started despite a broken follow_up file");
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for the daemon to fail");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(!status.success(), "the daemon must refuse the start");
+            std::fs::read_to_string(&stderr).unwrap_or_default()
+        }
+
+        let missing = start_stderr(None);
+        assert!(missing.contains("does not exist"), "{missing}");
+        let not_utf8 = start_stderr(Some(vec![0xff, 0xfe]));
+        assert!(not_utf8.contains("not UTF-8"), "{not_utf8}");
+        assert_ne!(missing, not_utf8);
+    }
 }
