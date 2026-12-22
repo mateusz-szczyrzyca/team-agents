@@ -1557,7 +1557,7 @@ fn approve_at(owner: &mut Owner, tip: &CommitId) {
 /// approved tip is the parent of the gated merge result, not the merge itself.
 #[tokio::test]
 async fn a_refusal_applies_to_the_items_whose_approved_tip_is_in_the_merge_it_judges() {
-    let (daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
+    let (daemon, owner, _sinks, tip) = stage_owner(0, false).await;
     let team = team_id(0);
     let lead = owner.lead_of(&team).unwrap();
     let merge = commit_on(&checkout_of(&daemon), &tip, "merge of the base");
