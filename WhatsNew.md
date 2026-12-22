@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.422.0 · agent-core 0.351.0 · agent-runtime 0.287.0 — 22.12.2026 — PR #1092
+
+### New features
+- [agent] [agent-core] [agent-runtime] A failed `before_task_closes` check with `on_fail = "ask_human"` (the default) asks you in the lead's questions file: answer `a` to run the failed checks again, `b` to accept the team as done.
+
 ## agent 0.421.0 · agent-core 0.350.0 — 22.12.2026 — PR #1088
 
 ### New features
