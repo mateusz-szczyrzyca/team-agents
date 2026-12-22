@@ -137,6 +137,7 @@ mod protocol_findings_maps {
                 role: Role::Coordinator,
                 member: Box::new(Member::new(task(1), Participant::Normal("claude-1".parse().unwrap()))),
             },
+            Reply::Accepted { team: team_id.clone() },
             Reply::Applied { tasks: vec![task(1)] },
             Reply::Gate {
                 result: gate_res.clone(),
@@ -265,7 +266,8 @@ mod protocol_findings_maps {
                 | Reply::GateRecorded { .. }
                 | Reply::Subscribed { .. }
                 | Reply::Removed { .. }
-                | Reply::Added { .. } => {}
+                | Reply::Added { .. }
+                | Reply::Accepted { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

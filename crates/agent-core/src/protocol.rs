@@ -38,7 +38,7 @@ pub use reply::{
     Versions, mark_runs_elsewhere,
 };
 pub use request::{
-    AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest, Client, Command,
+    AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest, Client, Command,
     ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES, RemoveRequest, Request,
     RequestId, RunRequest, SayError, SayRequest, SayText, ShowRequest, StatusRequest, SubscribeRequest, SwapRequest,
     Target,
