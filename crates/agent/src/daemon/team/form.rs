@@ -229,7 +229,7 @@ pub(in crate::daemon) fn form_avoiding(
         repo: request.repo.to_string(),
     })?;
     let list = request.task_list.list();
-    if !list.acceptance().is_empty() {
+    if list.has_acceptance_section() {
         if !repo.stages().task_checks() {
             return Err(FormError::TaskChecksDisabled {
                 repo: request.repo.clone(),
@@ -283,7 +283,7 @@ pub(in crate::daemon) fn form_avoiding(
         crew,
     );
     team.record_publication(repo.publication);
-    if !repo.stages().checks(StageName::BeforeTaskCloses).is_empty() || !list.acceptance().is_empty() {
+    if !repo.stages().checks(StageName::BeforeTaskCloses).is_empty() || list.has_acceptance_section() {
         team.record_acceptance(Acceptance::Pending);
     }
     let given = assignable(&team)?;

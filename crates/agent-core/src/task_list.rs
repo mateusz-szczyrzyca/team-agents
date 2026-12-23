@@ -20,7 +20,7 @@
 //! [`TaskList::parse`] reads the text of an inline task list and of a `-f` file alike — it takes text, so the two
 //! cannot differ — and every fault is a [`TaskListError`] with the number of the line it is on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::{NonZeroU16, NonZeroUsize, ParseIntError};
 use std::str::FromStr;
@@ -152,8 +152,9 @@ pub struct TaskList {
     shares: HashMap<ItemId, Vec<String>>,
     /// Physical item-body lines for worker blocks, retained without validating old lists.
     worker_step_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
-    /// The checks of the `## Acceptance` section, in the order written; empty when there is no section.
-    acceptance: Vec<StageCheck>,
+    /// The checks of the `## Acceptance` section, in the order written; `None` when there is no section, `Some`
+    /// empty when the section has no checks.
+    acceptance: Option<Vec<StageCheck>>,
 }
 
 /// An item part that a label starts: `Expected result:` or `Checks:`.
@@ -571,13 +572,16 @@ impl TaskList {
     /// The checks of the `## Acceptance` section, in the order written; empty when there is none.
     #[must_use]
     pub fn acceptance(&self) -> &[StageCheck] {
-        &self.acceptance
+        match &self.acceptance {
+            Some(checks) => checks.as_slice(),
+            None => &[],
+        }
     }
 
     /// Whether the task list has an `## Acceptance` section, even one with no checks.
     #[must_use]
     pub fn has_acceptance_section(&self) -> bool {
-        false
+        self.acceptance.is_some()
     }
 }
 
@@ -1001,10 +1005,10 @@ struct Parser<'a> {
     depends_allowed: bool,
     /// The item whose body is being read.
     item: Option<OpenItem<'a>>,
-    /// Whether the `## Acceptance` section has started: only blank lines and checks may follow.
-    in_acceptance: bool,
-    /// The checks of the `## Acceptance` section, in the order written.
-    acceptance: Vec<StageCheck>,
+    /// The checks of the `## Acceptance` section, in the order written; `None` before the section starts.
+    acceptance: Option<Vec<StageCheck>>,
+    /// The names of the checks of the `## Acceptance` section, to refuse a repeated name.
+    acceptance_names: HashSet<CheckName>,
 }
 
 impl<'a> Parser<'a> {
@@ -1055,12 +1059,12 @@ impl<'a> Parser<'a> {
             self.tiers.insert(id, tier);
             return Ok(());
         }
-        if self.in_acceptance {
+        if self.acceptance.is_some() {
             return self.acceptance_line(line, text);
         }
         if !self.features.is_empty() && text.trim_end() == "## Acceptance" {
             self.close_item()?;
-            self.in_acceptance = true;
+            self.acceptance = Some(Vec::new());
             return Ok(());
         }
         match classify(text) {
@@ -1120,10 +1124,14 @@ impl<'a> Parser<'a> {
         };
         let name = CheckName::try_from(name.trim().to_owned())
             .map_err(|source| check(AcceptanceCheckProblem::Name(source)))?;
+        if self.acceptance_names.contains(&name) {
+            return Err(TaskListError::DuplicateAcceptanceCheck { line, name });
+        }
         let command = command.trim();
         let check_value =
             StageCheck::task_check(name, command).map_err(|source| check(AcceptanceCheckProblem::Command(source)))?;
-        self.acceptance.push(check_value);
+        self.acceptance_names.insert(check_value.name().clone());
+        self.acceptance.get_or_insert_with(Vec::new).push(check_value);
         Ok(())
     }
 
