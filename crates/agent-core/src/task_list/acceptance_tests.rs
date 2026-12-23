@@ -90,7 +90,7 @@ fn acceptance_before_the_first_feature_stays_brief_text() {
     let text = "Brief.\n\n## Acceptance\n- build: make build\n\n1. Feature\n[ ] 1.1 Item\n";
     let list = parsed(text);
     assert_eq!(list.brief(), "Brief.\n\n## Acceptance\n- build: make build");
-    assert!(list.acceptance().is_empty());
+    assert_eq!(list.acceptance(), []);
 }
 
 #[test]
