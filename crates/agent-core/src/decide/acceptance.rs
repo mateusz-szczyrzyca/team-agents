@@ -8,12 +8,12 @@ pub enum AcceptanceAnswer {
     RunAgain,
     /// `b`: accept the team as done.
     Accept,
-    /// `c <text>`: a reserved comment, parsed but not acted on before item 4.2 merges.
+    /// `c <text>`: a comment; on an acceptance question that offers `c)`, starts a follow-up task with the text.
     Comment(String),
 }
 
 /// Reads the human's answer to the acceptance question: `a` runs the failed checks again, `b` accepts the team as
-/// done, and `c <text>` names the reserved comment. Any other answer, including a bare `c`, is not accepted.
+/// done, and `c <text>` names a comment for a follow-up task. Any other answer, including a bare `c`, is not accepted.
 #[must_use]
 pub fn acceptance_answer(text: &str) -> Option<AcceptanceAnswer> {
     let text = text.trim();

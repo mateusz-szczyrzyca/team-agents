@@ -4,6 +4,7 @@
 
 use super::super::removal::checkout_of;
 use super::super::stage_output::read_log_tail;
+use super::follow_up::FollowUpList;
 use super::publish::Site;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
@@ -467,7 +468,8 @@ impl Owner {
         if asks_human {
             self.ask_acceptance_question(team, &lead, tip, &failed, None).await?;
         } else if let Some((record, file)) = follow_up {
-            self.start_follow_up(team, &lead, &failed, &record, &file).await?;
+            self.start_follow_up(team, &lead, &failed, &record, &FollowUpList::File(file))
+                .await?;
         } else {
             for record in &failed {
                 let notified = (team.clone(), record.check.clone(), tip.clone());
