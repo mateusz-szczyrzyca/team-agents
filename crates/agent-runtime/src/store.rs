@@ -2086,6 +2086,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn after_merge_questions_roundtrip_through_their_file() {
+        use agent_core::state::AfterMergeQuestionState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let text = r#"[{"number":1,"team":"team-20261111-193001-k3x9","pr":1077,
+            "commit":"cccccccccccccccccccccccccccccccccccccccc","checks":["publish-check"],"state":"deferred"},
+            {"number":2,"team":"team-20261111-193001-k3x9","pr":1078,
+            "commit":"dddddddddddddddddddddddddddddddddddddddd","checks":["publish-check"],"state":"run_again"}]"#;
+        let questions: Vec<AfterMergeQuestion> = serde_json::from_str(text).unwrap();
+
+        store.save_after_merge_questions(&task, &questions).await.unwrap();
+
+        assert_eq!(store.load_after_merge_questions(&task).await.unwrap(), questions);
+        assert_eq!(questions[0].state, AfterMergeQuestionState::Deferred);
+        assert_eq!(questions[1].state, AfterMergeQuestionState::RunAgain);
+        store.save_after_merge_questions(&task, &[]).await.unwrap();
+        assert!(!home.after_merge_question_file(&task).exists());
+        assert!(store.load_after_merge_questions(&task).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn missing_stage_records_load_as_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
         let home = home_in(&dir);
