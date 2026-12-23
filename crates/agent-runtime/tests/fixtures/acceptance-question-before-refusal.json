@@ -1,0 +1,10 @@
+{
+  "number": 1,
+  "team": "team-20261111-153000-a1b2",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "checks": [
+    "site"
+  ],
+  "state": "waiting",
+  "applied": false
+}
