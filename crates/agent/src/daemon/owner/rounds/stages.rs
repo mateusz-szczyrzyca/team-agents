@@ -180,13 +180,17 @@ impl Owner {
                             && record.check.as_str() == name.as_str()
                     })
                 });
-                self.reconcile_after_merge_failures(&team_id, &lead.task, pull.number, &commit, &records)
-                    .await?;
-                if !missing || !queued.insert((lead.task.clone(), commit.clone())) {
+                if missing {
+                    // A question is asked only once every check of the commit has its record: a question asked
+                    // while a check still runs would lack that check's failure.
+                    if queued.insert((lead.task.clone(), commit.clone())) {
+                        self.start_stage(&team_id, &lead, pull.number, StageName::AfterPrMerged, Some(&commit))
+                            .await;
+                    }
                     continue;
                 }
-                self.start_stage(&team_id, &lead, pull.number, StageName::AfterPrMerged, Some(&commit))
-                    .await;
+                self.reconcile_after_merge_failures(&team_id, &lead.task, pull.number, &commit, &records)
+                    .await?;
             }
         }
         Ok(())
@@ -1133,9 +1137,10 @@ impl Owner {
         if asked.is_empty() {
             return Ok(());
         }
-        let names = asked.iter().map(|record| record.check.clone()).collect();
-        self.keep_after_merge_question(&lead.task, team, task, pr, commit, names)
-            .await
+        // The question takes every failed check of the commit on record, not only this job's: a failure recorded
+        // before a restart belongs to the same question.
+        let stored = self.parts.store.load_stage_records(task).await?;
+        self.reconcile_after_merge_failures(team, task, pr, commit, &stored).await
     }
 
     /// Finishes a stage job. An `after_pr_merged` job tells the human once for each failed or timed-out check; an
