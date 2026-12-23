@@ -286,3 +286,54 @@ async fn a_restart_after_the_follow_up_started_starts_no_second_one() {
     assert_eq!(followers, 1, "a restart starts no second follow-up team");
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_follow_up_that_cannot_start_because_every_agent_is_held_asks_the_human_instead() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work-stream:reading"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    let path = rig.home.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let header = "[agents.claude-1]\n";
+    assert!(config.contains(header), "{config}");
+    let config = config.replace(header, &format!("{header}account = \"claude-acc\"\n"));
+    std::fs::write(
+        path,
+        format!("{config}[accounts.claude-acc]\nowner = \"claude\"\nhold_at = 0.5\n"),
+    )
+    .unwrap();
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(
+        scripts.join("reading.jsonl"),
+        "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.62,\"resetsAt\":4102444800}}},\"session_id\":\"fake\"}\n",
+    )
+    .unwrap();
+    write_follow_up_rules(&rig, "printf '%s\\n' 'site is down'; exit 3", "");
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    let question = rig.home.questions_file(&tasks[0], NonZeroU32::MIN);
+    rig.wait_for("the question about the held follow-up", || question.exists())
+        .await;
+    let text = std::fs::read_to_string(&question).unwrap();
+    assert!(text.contains("was not started"), "{text}");
+    assert!(
+        text.contains("claude-acc"),
+        "the refusal names the held account: {text}"
+    );
+    assert!(text.contains("cannot run until"), "{text}");
+    assert!(
+        rig.state().teams().iter().all(|team| team.follow_up_of().is_none()),
+        "no follow-up team is in the state"
+    );
+    rig.stop().await.unwrap();
+}

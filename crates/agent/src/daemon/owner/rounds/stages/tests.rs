@@ -845,3 +845,78 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
         "question 2 replaces the applied sidecar of question 1"
     );
 }
+
+#[tokio::test]
+async fn a_refused_follow_up_while_the_lead_runs_keeps_its_question_across_a_restart_until_rest() {
+    use agent_core::state::StageCheckResult;
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    assert!(!path.exists(), "the refused question waits while the lead runs");
+    assert!(matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })));
+    assert!(owner.watch.acceptance_question_deferred.contains(&team));
+
+    let mut owner = Box::pin(restart_acceptance_owner(&daemon, owner)).await;
+    assert!(!path.exists(), "the refusal survives a restart while the lead runs");
+    assert!(
+        owner.watch.acceptance_question_deferred.contains(&team),
+        "the deferral survives recovery"
+    );
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(
+        lane.try_recv().is_err(),
+        "no second follow-up or check is attempted while the refused question waits"
+    );
+    assert!(matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })));
+
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Waiting)
+        .unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(
+        path.exists(),
+        "the refused follow-up asks the human when the lead rests"
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("these before_task_closes checks failed on"), "{text}");
+    assert!(text.contains("was not started"), "{text}");
+    assert!(text.contains("fix-site.md"), "the refusal text is kept: {text}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 1);
+    assert!(
+        owner.parts.state.teams().iter().all(|t| t.follow_up_of().is_none()),
+        "no follow-up team is started for a refused start"
+    );
+}
