@@ -134,7 +134,7 @@ impl Owner {
             return Ok(());
         };
         match self.parts.store.load_acceptance_question(&lead.task).await {
-            Ok(Some(q)) if q.team == *source && q.commit == commit => return Ok(()),
+            Ok(Some(q)) if q.team == *source && q.commit == commit && !q.applied => return Ok(()),
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %source, task = %lead.task, error = %error_chain(&error), "the acceptance question of a failed follow-up source cannot be read; its follow-up is not recovered");
