@@ -251,4 +251,86 @@ mod round_detail {
         assert_eq!(ids, [round(1).as_str(), round(2).as_str()]);
         assert_eq!(teams, [summary]);
     }
+
+    #[test]
+    fn only_the_idle_cause_format_carries_acceptance_and_stage_results() {
+        use agent_core::config::{AbsolutePath, StageName};
+        use agent_core::protocol::{Frame, Reply, ReplyFormat, RequestId, Response, RoundDetail, TeamSummary};
+        use agent_core::state::{Acceptance, StageCheckRecord, StageCheckResult};
+
+        let mut state = state();
+        state
+            .open_round(&team_id(1), round(1), Some(item("1.2")), at(1))
+            .unwrap();
+        state
+            .team_mut(&team_id(1))
+            .unwrap()
+            .record_acceptance(Acceptance::Failed {
+                commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+                checks: vec!["board".parse().unwrap()],
+                since: at(0),
+                next_look: at(600),
+            });
+        let team = state.team(&team_id(1)).unwrap();
+        let round = team.round(&round(1)).unwrap();
+        let record = StageCheckRecord::new(
+            StageName::BeforePrMerged,
+            "build-pdf".parse().unwrap(),
+            "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+            StageCheckResult::Passed,
+            AbsolutePath::try_from("/home/you/agents/tasks/one/stage-1.log".to_owned()).unwrap(),
+            at(10),
+        );
+        let detail = RoundDetail::new(team, round, Vec::new()).with_stages(std::slice::from_ref(&record));
+        let teams_frame = Frame::Response(Response::ok(
+            RequestId(1),
+            Reply::Teams {
+                teams: vec![TeamSummary::from(team)],
+            },
+        ));
+        let round_frame = Frame::Response(Response::ok(
+            RequestId(2),
+            Reply::Round {
+                round: Box::new(detail),
+            },
+        ));
+
+        for format in [
+            ReplyFormat::Legacy,
+            ReplyFormat::Split,
+            ReplyFormat::Plan,
+            ReplyFormat::Executor,
+            ReplyFormat::Versions,
+            ReplyFormat::FailedReason,
+            ReplyFormat::Swap,
+            ReplyFormat::Shares,
+            ReplyFormat::Resume,
+        ] {
+            let teams: serde_json::Value = serde_json::from_str(&teams_frame.to_line_for(format).unwrap()).unwrap();
+            assert_eq!(
+                teams.pointer("/result/reply/teams/0/acceptance"),
+                None,
+                "{format:?} must not carry acceptance"
+            );
+            let round: serde_json::Value = serde_json::from_str(&round_frame.to_line_for(format).unwrap()).unwrap();
+            assert_eq!(
+                round.pointer("/result/reply/round/stages"),
+                None,
+                "{format:?} must not carry stages"
+            );
+        }
+
+        let teams: serde_json::Value =
+            serde_json::from_str(&teams_frame.to_line_for(ReplyFormat::IdleCause).unwrap()).unwrap();
+        assert_eq!(
+            teams.pointer("/result/reply/teams/0/acceptance/state"),
+            Some(&serde_json::json!("failed"))
+        );
+        let round: serde_json::Value =
+            serde_json::from_str(&round_frame.to_line_for(ReplyFormat::IdleCause).unwrap()).unwrap();
+        assert_eq!(
+            round.pointer("/result/reply/round/stages/0/check"),
+            Some(&serde_json::json!("build-pdf"))
+        );
+    }
 }
