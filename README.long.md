@@ -872,9 +872,9 @@ tried again; and `task_checks` (boolean, `true` when absent): whether a task fil
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
 these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
-`before_task_closes` and `retry_minutes`; for `before_task_closes` it acts on `on_fail = "ask_human"` (the default) and
-`on_fail = "notify"`, and does not act on `follow_up_task`, `task_checks` or `after_pr_merged`'s `on_fail` yet; they take
-effect when their items merge. A team formed with `before_task_closes` checks accepts when every item is merged and no
+`before_task_closes` and `retry_minutes`; for `before_task_closes` it acts on `on_fail = "ask_human"` (the default),
+`on_fail = "notify"` and `on_fail = "follow_up_task"`, and does not act on `task_checks` or `after_pr_merged`'s `on_fail`
+yet; they take effect when their items merge. A team formed with `before_task_closes` checks accepts when every item is merged and no
 round is open instead of ending: its checks run for the lead task on origin's base tip from the repository checkout,
 tasks stay done and worktrees stay. A pass records `accepted` (`by = "checks"`) and closes, cleaning worktrees after; a
 failure stays open, tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays
@@ -886,10 +886,21 @@ if they fail again, a new question asks again. Answer `b` to accept the team as 
 `on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
 and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
 `acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
-questions-file correction. `agent accept <team>` closes an accepting team as done instead: it cancels a running check
-job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass does. A
-restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
-and closes as before, even if checks are added later.
+questions-file correction. When a failed or timed-out closing check has `on_fail = "follow_up_task"`, the daemon starts a
+follow-up team in the same repository with the same agents: its task list is the `follow_up` file of the check under
+`rules/<repo>/`, followed by the failed check's brief with its output quoted line by line, and its worktrees and start
+checks use the base commit whose check failed, not the stale local base branch. The source team is then accepted as
+`accepted` with `by = {"follow_up": "<follow-up team>"}` and closes as a pass does; a notification that the follow-up
+started (naming the check, its outcome, the commit and the task list file) goes before the source team's done notice.
+A follow-up starts at most once: a pending start is deduplicated and a restart that finds the follow-up in the state
+accepts its source from it instead of starting another. A follow-up team never starts another follow-up: if a closing
+check with `on_fail = "follow_up_task"` fails on a follow-up team, the lead gets the `ask_human` question instead. When
+the follow-up cannot be started (it is refused), the lead gets the `ask_human` question naming every failed check and
+the refusal text. The team state stores the source team as `follow_up_of` on the follow-up (absent on other teams;
+`state-before-follow-up.json`). `agent accept <team>` closes an accepting team as done instead: it cancels a running
+check job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass
+does. A restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no
+`acceptance` and closes as before, even if checks are added later.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
