@@ -65,8 +65,9 @@ async fn a_failed_acceptance_with_a_follow_up_starts_a_team_with_the_file_and_th
     let follow = follow_up_team(&state, &team).unwrap();
 
     let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    assert!(list.starts_with("Repair the site.\n"), "{list}");
     assert!(
-        list.contains("Repair the site.\n1. Fix the site build\n[ ] 1.1 Find the broken link\n"),
+        list.ends_with("1. Fix the site build\n[ ] 1.1 Find the broken link\n"),
         "{list}"
     );
     assert!(
