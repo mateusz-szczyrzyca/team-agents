@@ -119,7 +119,12 @@ fn human_task_list(text: &str) -> String {
     }
     let mut lines = text.lines();
     let first = lines.next().unwrap_or("");
-    let rest: String = lines.map(|line| format!("    {line}\n")).collect();
+    let rest = lines.fold(String::new(), |mut rest, line| {
+        rest.push_str("    ");
+        rest.push_str(line);
+        rest.push('\n');
+        rest
+    });
     format!("1. Follow-up\n[ ] 1.1 {first}\n{rest}")
 }
 
@@ -405,12 +410,11 @@ impl Owner {
         record: &StageCheckRecord,
         list: &FollowUpList,
     ) -> Result<(), OwnerError> {
-        match pr {
-            None => self.accept_by_follow_up(source, follow, Some((record, list))).await,
-            Some(_) => {
-                let now = Timestamp::now(&self.parts.clock)?;
-                self.tell_follow_up_started(source, follow, record, list, now)
-            }
+        if pr.is_some() {
+            let now = Timestamp::now(&self.parts.clock)?;
+            self.tell_follow_up_started(source, follow, record, list, now)
+        } else {
+            self.accept_by_follow_up(source, follow, Some((record, list))).await
         }
     }
 

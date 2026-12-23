@@ -180,7 +180,7 @@ impl Owner {
         };
         match self.member_mut(task)?.1.status() {
             TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Done => {
-                self.move_to(task, team, status, &mut events)?
+                self.move_to(task, team, status, &mut events)?;
             }
             TaskStatus::Queued => {
                 self.move_to(task, team, TaskStatus::Running, &mut events)?;

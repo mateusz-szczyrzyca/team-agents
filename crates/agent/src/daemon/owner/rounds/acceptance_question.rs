@@ -305,7 +305,7 @@ impl Owner {
             Some(AcceptanceAnswer::RunAgain) => AcceptanceQuestionState::RunAgain,
             Some(AcceptanceAnswer::Accept) => AcceptanceQuestionState::Accept,
             Some(AcceptanceAnswer::Comment(text)) => {
-                return self.follow_up_from_acceptance_comment(task, question, text).await;
+                return Box::pin(self.follow_up_from_acceptance_comment(task, question, text)).await;
             }
             None => return Ok(()),
         };

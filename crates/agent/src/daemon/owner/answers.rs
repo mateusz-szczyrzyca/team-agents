@@ -910,6 +910,13 @@ impl Owner {
                 },
             );
         }
+        Self::log_questions_answered(task, open.number, via);
+        self.look_at(&open.located.team);
+        Ok(decision.acknowledgement)
+    }
+
+    /// Logs that `task`'s question `number` was answered through `via`.
+    fn log_questions_answered(task: &TaskId, number: NonZeroU32, via: AnsweredVia) {
         let channel = match via {
             AnsweredVia::Command => "agent answer",
             AnsweredVia::SavedFile => "a saved file",
@@ -918,12 +925,10 @@ impl Owner {
         tracing::info!(
             event = LogEvent::QuestionsAnswered.as_str(),
             task = %task,
-            number = %open.number,
+            number = %number,
             channel,
             "the questions are answered"
         );
-        self.look_at(&open.located.team);
-        Ok(decision.acknowledgement)
     }
 
     /// Applies the answer to a stage or acceptance question of `task` after its state was committed.
@@ -940,7 +945,7 @@ impl Owner {
             self.settle_acceptance_answer(task, open.number, file).await?;
         }
         if after_merge {
-            self.settle_after_merge_answer(task, open.number, file).await?;
+            Box::pin(self.settle_after_merge_answer(task, open.number, file)).await?;
         }
         Ok(())
     }
