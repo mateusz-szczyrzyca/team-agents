@@ -1652,3 +1652,69 @@ async fn a_blank_acceptance_section_still_makes_the_team_accepting() {
         .await;
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn recovering_a_task_only_failed_acceptance_puts_the_lead_in_questions() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, member, normal, repo, team_id};
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::{CommitId, Crew, StageCheckResult, Team};
+
+    let list = format!("{ONE}\n## Acceptance\n- task-check: exit 3\n");
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(list).unwrap(),
+        crew,
+    );
+    let commit: CommitId = "a".repeat(40).parse().unwrap();
+    let check: CheckName = "task-check".parse().unwrap();
+    team.record_acceptance(Acceptance::Failed {
+        commit: commit.clone(),
+        checks: vec![check.clone()],
+        since: at(10),
+        next_look: at(70),
+    });
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let log = daemon.home.root().join("task-check.log");
+    std::fs::write(&log, "failed\n").unwrap();
+    let log: AbsolutePath = log.to_str().unwrap().parse().unwrap();
+    let record = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        check,
+        commit,
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log,
+        at(10),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+
+    owner.recover_acceptance_questions().await.unwrap();
+
+    let state = daemon.state();
+    let found = state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 1);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    assert!(
+        daemon.home.questions_file(&lead.task, NonZeroU32::MIN).exists(),
+        "question recovery writes the acceptance question of the task-only check"
+    );
+}
