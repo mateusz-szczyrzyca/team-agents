@@ -1495,3 +1495,45 @@ async fn an_answer_written_while_the_daemon_is_stopped_does_not_queue_the_lead_a
     );
     assert_eq!(kept[0].state, AfterMergeQuestionState::Dismissed);
 }
+
+#[tokio::test]
+async fn a_second_failing_check_of_the_same_merge_commit_joins_the_question_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A second `ask_human` check of the same merge commit fails after the restart: its failure joins the question.
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    let first = kept[0].clone();
+    let second = agent_core::config::CheckName::from_str("second-check").unwrap();
+    stepped
+        .owner
+        .keep_after_merge_question(&lead, &team, &lead, first.pr, &first.commit, vec![second.clone()])
+        .await
+        .unwrap();
+    let joined = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert_eq!(joined.len(), 1, "one question per pull request and commit");
+    assert!(joined[0].checks.contains(&first.checks[0]), "{:?}", joined[0].checks);
+    assert!(joined[0].checks.contains(&second), "{:?}", joined[0].checks);
+}
