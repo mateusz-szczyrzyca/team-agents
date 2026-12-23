@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.424.0 · agent-core 0.353.0 — 23.12.2026 — PR #1094
+
+### Enhancements
+- [agent] [agent-core] `agent status` shows an accepting team with its checks, and under each round the last result of every stage check, for example `stages: before_pr_merged build-pdf passed at 1a2b3c4`
+
 ## agent 0.423.0 · agent-core 0.352.0 — 23.12.2026 — PR #1093
 
 ### New features
