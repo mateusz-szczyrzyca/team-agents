@@ -432,7 +432,7 @@ async fn an_after_merge_failure_with_follow_up_starts_a_team_and_keeps_the_round
 
     assert!(source.acceptance().is_none(), "{:?}", source.acceptance());
     assert_eq!(
-        source.rounds().last().and_then(|round| round.ended()),
+        source.rounds().last().and_then(agent_core::state::Round::ended),
         Some(RoundEnd::Merged)
     );
     assert!(list.starts_with("Repair the site.\n"), "{list}");
