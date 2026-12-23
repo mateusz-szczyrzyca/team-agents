@@ -422,15 +422,32 @@ impl Owner {
             since: now,
             next_look,
         };
-        let asks_human = failed.iter().any(|record| {
-            listed
-                .unwrap_or_default()
+        let checks_listed = listed.unwrap_or_default();
+        let fails_with = |record: &StageCheckRecord, on_fail: OnFail| {
+            checks_listed
                 .iter()
-                .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
+                .any(|check| check.name() == &record.check && check.on_fail() == on_fail)
+        };
+        // A follow-up team does not start another one: its own failed follow-up check asks the human.
+        let may_follow_up = found.follow_up_of().is_none();
+        let asks_human = failed.iter().any(|record| {
+            fails_with(record, OnFail::AskHuman) || (!may_follow_up && fails_with(record, OnFail::FollowUpTask))
         });
+        let follow_up = if asks_human {
+            None
+        } else {
+            failed.iter().find_map(|record| {
+                checks_listed
+                    .iter()
+                    .find(|check| check.name() == &record.check && check.on_fail() == OnFail::FollowUpTask)
+                    .and_then(|check| check.follow_up().map(|file| (record.clone(), file.clone())))
+            })
+        };
         self.record_acceptance(team, failed_acceptance);
         if asks_human {
-            self.ask_acceptance_question(team, &lead, tip, &failed).await?;
+            self.ask_acceptance_question(team, &lead, tip, &failed, None).await?;
+        } else if let Some((record, file)) = follow_up {
+            self.start_follow_up(team, &lead, tip, &failed, &record, &file).await?;
         } else {
             for record in &failed {
                 let notified = (team.clone(), record.check.clone(), tip.clone());

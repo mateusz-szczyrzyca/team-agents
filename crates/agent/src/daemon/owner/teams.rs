@@ -356,6 +356,20 @@ impl Owner {
         request: RunRequest,
         reply: oneshot::Sender<Result<Reply, Failure>>,
     ) -> Result<(), OwnerError> {
+        self.run_request_of(request, reply, None).await
+    }
+
+    /// [`Owner::run_request`] for the team a failed `follow_up_task` check of `follow_up_of` starts: the team records
+    /// the source before it is saved.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn run_request_of(
+        &mut self,
+        request: RunRequest,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+        follow_up_of: Option<TeamId>,
+    ) -> Result<(), OwnerError> {
         if let Err(refusal) = self.check_disk_for_run() {
             super::deliver_answer(reply, Err(refusal));
             return Ok(());
@@ -367,6 +381,9 @@ impl Owner {
                 return Ok(());
             }
         };
+        if let Some(source) = follow_up_of {
+            formed.team.record_follow_up_of(source);
+        }
         let now = Timestamp::now(&self.parts.clock)?;
         if let Err(refusal) = self.check_holds_for_run(&formed, now) {
             super::deliver_answer(reply, Err(refusal));

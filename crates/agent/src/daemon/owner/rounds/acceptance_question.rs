@@ -54,6 +54,7 @@ impl Owner {
         lead: &Lead,
         commit: &CommitId,
         failed: &[StageCheckRecord],
+        refusal: Option<&str>,
     ) -> Result<(), OwnerError> {
         let task = &lead.task;
         if self.open_acceptance_question(task).is_some() {
@@ -69,6 +70,12 @@ impl Owner {
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let checks = self.acceptance_checks_text(failed).await;
+        let checks = match refusal {
+            Some(refusal) => {
+                format!("{checks}\n\nThe follow-up team that the failed check asked for was not started: {refusal}")
+            }
+            None => checks,
+        };
         let values = Variables::new()
             .with("task", task.as_str())?
             .with("team", team.as_str())?
@@ -177,7 +184,8 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
-        self.ask_acceptance_question(team, &lead, &commit, &failed).await?;
+        self.ask_acceptance_question(team, &lead, &commit, &failed, None)
+            .await?;
         Ok(true)
     }
 

@@ -1411,6 +1411,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
+                Some(joined) = self.watch.follow_up_answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.follow_up_answer_done(joined).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
+                }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined).await?;

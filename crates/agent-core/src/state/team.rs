@@ -859,6 +859,11 @@ impl Team {
 
     getter!("The team whose failed `follow_up_task` check started this team, if any.", pub const fn follow_up_of(&self) -> Option<&TeamId> = self.follow_up_of.as_ref());
 
+    /// Records the team whose failed `follow_up_task` check started this team; called once, before the team is saved.
+    pub fn record_follow_up_of(&mut self, source: TeamId) {
+        self.follow_up_of = Some(source);
+    }
+
     /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.
     pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
         self.start_hold = hold.into();
