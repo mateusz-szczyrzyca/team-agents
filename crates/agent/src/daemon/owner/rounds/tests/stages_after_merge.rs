@@ -1093,3 +1093,44 @@ async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_re
     assert_eq!(rerun.len(), 1, "the rerun replaces the failed record in the publisher's file");
     assert_eq!(rerun[0].outcome, StageCheckOutcome::Passed);
 }
+
+#[tokio::test]
+async fn a_failed_check_whose_sidecar_was_lost_is_asked_again_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    std::fs::remove_file(rig.home.after_merge_question_file(&lead)).unwrap();
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    status_after_restart(&rig).await;
+    let text = wait_for_after_merge_question(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("publish-check"), "{text}");
+}
+
+#[tokio::test]
+async fn a_dismissed_after_merge_failure_is_not_asked_again_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    status_after_restart(&rig).await;
+    let asked_again = rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists();
+    rig.stop().await.unwrap();
+
+    assert!(!asked_again, "a dismissed failure is not asked again after a restart");
+}
