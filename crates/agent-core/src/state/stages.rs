@@ -387,6 +387,9 @@ pub struct AcceptanceQuestion {
     pub state: AcceptanceQuestionState,
     /// Whether the answer has been applied: a restart does not apply it a second time.
     pub applied: bool,
+    /// The refusal of a follow-up start that waits to be asked when the lead rests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 /// The state of an [`AcceptanceQuestion`]: one variant at a time, so an answer cannot be given twice.

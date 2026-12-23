@@ -63,6 +63,20 @@ impl Owner {
         }
         // A lead that still runs keeps its status until its run ends: the question waits for a later look.
         if self.member_mut(task)?.1.status() == TaskStatus::Running {
+            if let Some(refusal) = refusal {
+                let number = next_number(&self.member_mut(task)?.1)
+                    .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+                let question = AcceptanceQuestion {
+                    number,
+                    team: team.clone(),
+                    commit: commit.clone(),
+                    checks: failed.iter().map(|record| record.check.clone()).collect(),
+                    state: AcceptanceQuestionState::Waiting,
+                    applied: false,
+                    refusal: Some(refusal.to_owned()),
+                };
+                self.put_acceptance_question(task, Some(question)).await?;
+            }
             self.watch.acceptance_question_deferred.insert(team.clone());
             return Ok(());
         }
@@ -70,11 +84,10 @@ impl Owner {
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let checks = self.acceptance_checks_text(failed).await;
-        let checks = match refusal {
-            Some(refusal) => {
-                format!("{checks}\n\nThe follow-up team that the failed check asked for was not started: {refusal}")
-            }
-            None => checks,
+        let checks = if let Some(refusal) = refusal {
+            format!("{checks}\n\nThe follow-up team that the failed check asked for was not started: {refusal}")
+        } else {
+            checks
         };
         let values = Variables::new()
             .with("task", task.as_str())?
@@ -93,6 +106,7 @@ impl Owner {
             checks: failed.iter().map(|record| record.check.clone()).collect(),
             state: AcceptanceQuestionState::Waiting,
             applied: false,
+            refusal: None,
         };
         self.put_acceptance_question(task, Some(question)).await?;
         let located = self.locate(task)?;
@@ -130,20 +144,25 @@ impl Owner {
         &mut self,
         team: &agent_core::ids::TeamId,
     ) -> Result<bool, OwnerError> {
+        let lead = self.lead_of(team)?;
+        let pending = self.watch.acceptance_questions.get(&lead.task).and_then(|question| {
+            (question.team == *team && question.state == AcceptanceQuestionState::Waiting && question.refusal.is_some())
+                .then(|| question.refusal.clone())?
+        });
         let Some(Acceptance::Failed { commit, checks, .. }) =
             self.parts.state.team(team).and_then(Team::acceptance).cloned()
         else {
+            if pending.is_some() {
+                self.put_acceptance_question(&lead.task, None).await?;
+            }
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         };
-        let lead = self.lead_of(team)?;
         // A question still waiting or an answer not yet applied belongs to this failure; an applied answer of an
         // earlier failure must not keep a new failed acceptance from asking again.
-        let current = self
-            .watch
-            .acceptance_questions
-            .get(&lead.task)
-            .is_some_and(|question| question.state == AcceptanceQuestionState::Waiting || !question.applied);
+        let current = self.watch.acceptance_questions.get(&lead.task).is_some_and(|question| {
+            question.refusal.is_none() && (question.state == AcceptanceQuestionState::Waiting || !question.applied)
+        });
         if current {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
@@ -153,10 +172,12 @@ impl Owner {
             .state
             .team(team)
             .is_some_and(|found| found.follow_up_of().is_none());
-        let asks_human = self.closing_checks(team, &lead.repo).iter().any(|check| {
-            checks.contains(check.name())
-                && (check.on_fail() == OnFail::AskHuman || (!may_follow_up && check.on_fail() == OnFail::FollowUpTask))
-        });
+        let asks_human = pending.is_some()
+            || self.closing_checks(team, &lead.repo).iter().any(|check| {
+                checks.contains(check.name())
+                    && (check.on_fail() == OnFail::AskHuman
+                        || (!may_follow_up && check.on_fail() == OnFail::FollowUpTask))
+            });
         if !asks_human {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
@@ -183,10 +204,13 @@ impl Owner {
             })
             .collect();
         if failed.is_empty() {
+            if pending.is_some() {
+                self.put_acceptance_question(&lead.task, None).await?;
+            }
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
-        self.ask_acceptance_question(team, &lead, &commit, &failed, None)
+        self.ask_acceptance_question(team, &lead, &commit, &failed, pending.as_deref())
             .await?;
         Ok(true)
     }
@@ -394,7 +418,9 @@ impl Owner {
             };
             self.watch.acceptance_questions.insert(task.clone(), question.clone());
             if question.state == AcceptanceQuestionState::Waiting {
-                self.reconcile_waiting_acceptance_question(&task, question).await?;
+                if question.refusal.is_none() {
+                    self.reconcile_waiting_acceptance_question(&task, question).await?;
+                }
             } else if !question.applied {
                 self.apply_acceptance_answer(&task, question).await?;
             }
