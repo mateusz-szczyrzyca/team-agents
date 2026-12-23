@@ -195,9 +195,20 @@ impl Owner {
         {
             Asked::Recorded(_) => (TaskStatus::Questions, None),
             Asked::Unusable { notice, .. } => {
-                question.number = NonZeroU32::MIN;
-                question.state = AfterMergeQuestionState::Deferred;
-                self.replace_after_merge(task, question.clone()).await?;
+                // As the acceptance question does: an unusable question is not kept, so no look asks it again.
+                // A restart finds the failure again in its records.
+                let remaining: Vec<AfterMergeQuestion> = self
+                    .watch
+                    .after_merge_questions
+                    .get(task)
+                    .map(|list| {
+                        list.iter()
+                            .filter(|entry| !(entry.pr == question.pr && entry.commit == question.commit))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.put_after_merge_questions(task, remaining).await?;
                 (TaskStatus::Failed, Some(notice))
             }
         };
