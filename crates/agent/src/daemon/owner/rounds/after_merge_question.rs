@@ -437,14 +437,15 @@ impl Owner {
         task: &TaskId,
         question: AfterMergeQuestion,
     ) -> Result<(), OwnerError> {
-        let asked = self.parts.state.find_task(task).is_some_and(|found| {
+        let open = self.parts.state.find_task(task).and_then(|found| {
             found
                 .member
                 .questions()
                 .iter()
-                .any(|asked| asked.number() == question.number)
+                .find(|asked| asked.number() == question.number)
+                .map(|asked| asked.is_open())
         });
-        if !asked {
+        let Some(open) = open else {
             // The lead has no such question: the failure waits again as a deferred question, not dropped.
             let deferred = AfterMergeQuestion {
                 number: NonZeroU32::MIN,
@@ -452,6 +453,11 @@ impl Owner {
                 ..question
             };
             return self.replace_after_merge(task, deferred).await;
+        };
+        if open {
+            // The lead's question is still open: the answer in its file is recorded by the adoption of the open
+            // questions, which settles this entry through the same path as a live answer.
+            return Ok(());
         }
         let path = self.parts.store.home().questions_file(task, question.number);
         match questions::read(&path).await {
