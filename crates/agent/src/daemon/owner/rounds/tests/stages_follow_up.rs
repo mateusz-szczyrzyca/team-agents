@@ -206,6 +206,47 @@ async fn a_follow_up_team_does_not_start_another_follow_up() {
 }
 
 #[tokio::test]
+async fn a_follow_up_start_notice_precedes_the_done_notice() {
+    let mut rig = autopilot_rig().await;
+    write_follow_up_rules(&rig, "printf '%s\\n' 'site is down'; exit 3", "");
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .state_where("the source team accepted by its follow-up", |state| {
+            matches!(
+                state.team(&team).and_then(|source| source.acceptance()),
+                Some(Acceptance::Accepted {
+                    by: AcceptanceBy::FollowUp(_),
+                    ..
+                })
+            )
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+
+    let done = rig.notification_with(&format!("Team {team} is finished")).await;
+    let notifications = rig.notifications();
+    let started = notifications
+        .iter()
+        .find(|text| text.contains(&format!("Team {follow} started to follow up check site of team {team}")))
+        .unwrap_or_else(|| panic!("no notice that the follow-up started: {notifications:?}"));
+    assert!(
+        started.contains("The before_task_closes check site failed on "),
+        "{started}"
+    );
+    assert!(
+        started.contains(&format!(
+            "so team {follow} was started with the task list rules/example/fix-site.md and the check's output. Team {team} is done."
+        )),
+        "{started}"
+    );
+    let started_at = notifications.iter().position(|text| *text == *started).unwrap();
+    let done_at = notifications.iter().position(|text| text.contains(&done)).unwrap();
+    assert!(started_at < done_at, "the follow-up notice precedes the done notice");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_restart_after_the_follow_up_started_starts_no_second_one() {
     let mut rig = autopilot_rig().await;
     write_follow_up_rules(&rig, "printf '%s\\n' 'site is down'; exit 3", "");
