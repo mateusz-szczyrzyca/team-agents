@@ -503,9 +503,9 @@ pub(crate) async fn status_shown(
     Ok(())
 }
 
-/// Asks the daemon for every team and writes to `out` those with an open round, a running task, a human question or a
-/// held start, with open rounds only and versions first. Teams without an open round list only running tasks; `detail`
-/// selects task detail.
+/// Asks the daemon for every team and writes to `out` those with an open round, a running task, a human question, a
+/// held start or an accepting state, with open rounds only and versions first. Teams without an open round list only
+/// running tasks; `detail` selects task detail.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -611,7 +611,8 @@ async fn listing_text(
     })
 }
 
-/// What teams with open rounds, running tasks or human questions say, in `detail`, showing only open rounds.
+/// What teams with open rounds, running tasks, human questions or an accepting state say, in `detail`, showing only
+/// open rounds.
 async fn running_text(
     connection: &mut Connection,
     activity: &Activity,
@@ -954,7 +955,8 @@ pub(crate) fn running(teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
 }
 
 /// Asks the daemon for the status of `target` (every team without one) and writes the teams to `out` as one JSON array,
-/// each team with its description.
+/// each team with its description; a round target writes the round's detail, including its stage results, as one JSON
+/// object.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -963,9 +965,14 @@ pub(crate) async fn status_json(
     target: Option<Target>,
     out: &mut impl Write,
 ) -> Result<(), StatusError> {
-    let listing = teams(connection, target, VersionsQuery::Omit).await?;
-    out.write_all(render_json(&listing.teams)?.as_bytes())
-        .map_err(StatusError::Output)?;
+    let text = match target {
+        Some(Target::Round(round)) => render_round_json(&round_detail(connection, round).await?)?,
+        target => {
+            let listing = teams(connection, target, VersionsQuery::Include).await?;
+            render_json(&listing.teams)?
+        }
+    };
+    out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
     out.flush().map_err(StatusError::Output)
 }
 
@@ -975,6 +982,16 @@ pub(crate) async fn status_json(
 /// [`StatusError::Json`] when the teams cannot be written as JSON.
 pub(crate) fn render_json(teams: &[TeamSummary]) -> Result<String, StatusError> {
     let mut text = serde_json::to_string(teams).map_err(StatusError::Json)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// The round detail as one JSON object and a newline.
+///
+/// # Errors
+/// [`StatusError::Json`] when the round detail cannot be written as JSON.
+fn render_round_json(detail: &RoundDetail) -> Result<String, StatusError> {
+    let mut text = serde_json::to_string(detail).map_err(StatusError::Json)?;
     text.push('\n');
     Ok(text)
 }
@@ -1038,7 +1055,7 @@ fn write(
 /// Asks the daemon to show the round `round`.
 async fn round_detail(connection: &mut Connection, round: RoundId) -> Result<RoundDetail, StatusError> {
     let reply = connection
-        .request(
+        .request_status(
             Client::Cli,
             Command::Show(ShowRequest {
                 target: Target::Round(round),

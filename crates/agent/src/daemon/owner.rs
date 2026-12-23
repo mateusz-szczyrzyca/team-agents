@@ -4903,7 +4903,7 @@ impl Owner {
                 vec![found]
             }
         };
-        let teams = self.with_acceptance_outcomes(teams).await;
+        let teams = self.with_acceptance_outcomes(teams).await?;
         Ok(match health_to_tell(&self.history) {
             Some(history) => Reply::Overview { teams, history },
             None => Reply::Teams { teams },
@@ -4911,7 +4911,11 @@ impl Owner {
     }
 
     /// The teams with the outcomes of their failed acceptance checks refined from each lead task's stage records.
-    async fn with_acceptance_outcomes(&self, mut teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
+    ///
+    /// # Errors
+    /// [`Failure`] when the lead or stage records of an accepting team cannot be read, so its failed check outcomes
+    /// are never invented.
+    async fn with_acceptance_outcomes(&self, mut teams: Vec<TeamSummary>) -> Result<Vec<TeamSummary>, Failure> {
         for team in &mut teams {
             if !matches!(team.acceptance, Some(AcceptanceSummary::Failed { .. })) {
                 continue;
@@ -4923,27 +4927,35 @@ impl Owner {
                         event = LogEvent::HistoryRecordIncomplete.as_str(),
                         team = %team.id,
                         error = %error_chain(&error),
-                        "the lead of an accepting team cannot be found; its failed check outcomes are left out"
+                        "the lead of an accepting team cannot be found"
                     );
-                    continue;
+                    return Err(Failure {
+                        kind: FailureKind::Internal,
+                        message: format!("the lead of accepting team {} cannot be found", team.id),
+                    });
                 }
             };
-            match self.parts.store.load_stage_records(&task).await {
-                Ok(records) => {
-                    if let Some(acceptance) = team.acceptance.take() {
-                        team.acceptance = Some(acceptance.with_stage_records(&records));
-                    }
+            let records = match self.parts.store.load_stage_records(&task).await {
+                Ok(records) => records,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::HistoryRecordIncomplete.as_str(),
+                        team = %team.id,
+                        task = %task,
+                        error = %error_chain(&error),
+                        "the stage records of an accepting team cannot be read"
+                    );
+                    return Err(Failure {
+                        kind: FailureKind::Internal,
+                        message: format!("the stage records of accepting team {} cannot be read", team.id),
+                    });
                 }
-                Err(error) => tracing::warn!(
-                    event = LogEvent::HistoryRecordIncomplete.as_str(),
-                    team = %team.id,
-                    task = %task,
-                    error = %error_chain(&error),
-                    "the stage records of an accepting team cannot be read; its failed check outcomes are left out"
-                ),
+            };
+            if let Some(acceptance) = team.acceptance.take() {
+                team.acceptance = Some(acceptance.with_stage_records(&records));
             }
         }
-        teams
+        Ok(teams)
     }
 
     /// A whole team, or one task with its role, or one round with the tasks that worked for it.
@@ -4991,18 +5003,25 @@ impl Owner {
                     .pr
                     .as_ref()
                     .and_then(|pr| crate::daemon::pr::publisher_of_pr(team, pr))
-                    .or_else(|| self.lead_of(team.id()).ok().map(|lead| lead.task));
+                    .or_else(|| team.crew().roster().first().map(|(_, lead)| lead.task().clone()));
                 if let Some(task) = stage_task {
-                    match self.parts.store.load_stage_records(&task).await {
-                        Ok(records) => detail = detail.with_stages(&records),
-                        Err(error) => tracing::warn!(
-                            event = LogEvent::HistoryRecordIncomplete.as_str(),
-                            team = %team.id(),
-                            task = %task,
-                            error = %error_chain(&error),
-                            "the stage records of the round cannot be read; its stages are left out"
-                        ),
-                    }
+                    let records = match self.parts.store.load_stage_records(&task).await {
+                        Ok(records) => records,
+                        Err(error) => {
+                            tracing::warn!(
+                                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                                team = %team.id(),
+                                task = %task,
+                                error = %error_chain(&error),
+                                "the stage records of the round cannot be read"
+                            );
+                            return Err(Failure {
+                                kind: FailureKind::Internal,
+                                message: format!("the stage records of round {round} cannot be read"),
+                            });
+                        }
+                    };
+                    detail = detail.with_stages(&records);
                 }
                 // The status of each task of the round, so a client can drop the wait line when the listing it also
                 // asks disagrees: the two replies are made at different moments.
