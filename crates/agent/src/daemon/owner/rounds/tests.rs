@@ -3141,3 +3141,242 @@ async fn short_status_lists_every_failed_reviewer_from_fake_cli_runs() {
         "{shown}"
     );
 }
+
+// Rule: the show of a round reads its lead task's stages.json and keeps the newest record of each stage and check.
+#[tokio::test]
+async fn the_show_of_a_round_carries_the_newest_stage_records_of_its_lead_task() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::Target;
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, task, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let log: AbsolutePath = daemon.home.root().join("stage.log").to_str().unwrap().parse().unwrap();
+    let older = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "1".repeat(40).parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log.clone(),
+        at(10),
+    );
+    let newer = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2".repeat(40).parse().unwrap(),
+        StageCheckResult::Passed,
+        log,
+        at(20),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&task(1), &[older, newer.clone()])
+        .await
+        .unwrap();
+
+    let reply = owner.show(&Target::Round(round)).await.unwrap();
+
+    let Reply::Round { round } = reply else {
+        panic!("expected a round detail: {reply:?}");
+    };
+    assert_eq!(round.stages, vec![newer]);
+}
+
+// Rule: the status of an accepting team carries the outcome of its failed check from the lead task's stages.json.
+#[tokio::test]
+async fn the_status_of_an_accepting_team_carries_the_outcome_of_its_failed_check() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::protocol::AcceptanceSummary;
+    use agent_core::state::{Acceptance, StageCheckOutcome, StageCheckRecord, StageCheckResult};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let commit = "a".repeat(40).parse().unwrap();
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit,
+            checks: vec!["site-check".parse().unwrap()],
+            since: at(10),
+            next_look: at(70),
+        });
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let log: AbsolutePath = daemon
+        .home
+        .root()
+        .join("site-check.log")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let record = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        "site-check".parse().unwrap(),
+        "a".repeat(40).parse().unwrap(),
+        StageCheckResult::TimedOut,
+        log,
+        at(10),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+
+    let reply = owner.status(None).await.unwrap();
+
+    let Reply::Teams { teams } = reply else {
+        panic!("expected team summaries: {reply:?}");
+    };
+    let Some(AcceptanceSummary::Failed { checks, .. }) = &teams[0].acceptance else {
+        panic!("expected a failed acceptance: {:?}", teams[0].acceptance);
+    };
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].name.as_str(), "site-check");
+    assert_eq!(checks[0].outcome, StageCheckOutcome::TimedOut);
+}
+
+#[tokio::test]
+async fn the_status_reports_unavailable_outcomes_when_the_stage_records_of_an_accepting_team_are_corrupt() {
+    use agent_core::protocol::AcceptanceSummary;
+    use agent_core::state::Acceptance;
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit: "a".repeat(40).parse().unwrap(),
+            checks: vec!["site-check".parse().unwrap()],
+            since: at(10),
+            next_look: at(70),
+        });
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
+    std::fs::write(daemon.home.stages_file(&lead.task), "not json").unwrap();
+
+    let reply = owner.status(None).await.unwrap();
+
+    let Reply::Teams { teams } = reply else {
+        panic!("expected team summaries: {reply:?}");
+    };
+    let Some(AcceptanceSummary::Failed { checks, .. }) = &teams[0].acceptance else {
+        panic!("expected a failed acceptance: {:?}", teams[0].acceptance);
+    };
+    assert!(checks.is_empty(), "{checks:?}");
+}
+
+#[tokio::test]
+async fn the_show_of_a_round_fails_when_its_stage_records_are_corrupt() {
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::{FailureKind, Target};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
+    std::fs::write(daemon.home.stages_file(&lead.task), "not json").unwrap();
+
+    let error = owner.show(&Target::Round(round)).await.unwrap_err();
+
+    assert_eq!(error.kind, FailureKind::Internal);
+    assert!(error.message.contains("stage records"), "{error:?}");
+}
+
+#[tokio::test]
+async fn the_show_of_a_round_keeps_each_check_and_the_newest_when_records_arrive_newest_first() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::Target;
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, task, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let log: AbsolutePath = daemon.home.root().join("stage.log").to_str().unwrap().parse().unwrap();
+    let newest_build = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2".repeat(40).parse().unwrap(),
+        StageCheckResult::Passed,
+        log.clone(),
+        at(30),
+    );
+    let site = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "site".parse().unwrap(),
+        "1".repeat(40).parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log.clone(),
+        at(20),
+    );
+    let older_build = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "1".repeat(40).parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log,
+        at(10),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&task(1), &[newest_build.clone(), site.clone(), older_build])
+        .await
+        .unwrap();
+
+    let reply = owner.show(&Target::Round(round)).await.unwrap();
+
+    let Reply::Round { round } = reply else {
+        panic!("expected a round detail: {reply:?}");
+    };
+    assert_eq!(round.stages, vec![newest_build, site]);
+}

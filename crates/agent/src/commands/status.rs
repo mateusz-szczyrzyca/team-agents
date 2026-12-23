@@ -14,11 +14,11 @@ use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::{
-    Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest, Target,
-    TeamSummary, Versions,
+    AcceptanceSummary, Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest,
+    Target, TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
-use agent_core::state::{LimitReadings, Round, RoundLife, RunState, Timestamp};
+use agent_core::state::{LimitReadings, Round, RoundLife, RunState, StageCheckRecord, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, HelperEntry, HelperRecord};
 use agent_runtime::clock::{SharedClock, SystemClock};
@@ -503,9 +503,9 @@ pub(crate) async fn status_shown(
     Ok(())
 }
 
-/// Asks the daemon for every team and writes to `out` those with an open round, a running task, a human question or a
-/// held start, with open rounds only and versions first. Teams without an open round list only running tasks; `detail`
-/// selects task detail.
+/// Asks the daemon for every team and writes to `out` those with an open round, a running task, a human question, a
+/// held start or an accepting state, with open rounds only and versions first. Teams without an open round list only
+/// running tasks; `detail` selects task detail.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -611,7 +611,8 @@ async fn listing_text(
     })
 }
 
-/// What teams with open rounds, running tasks or human questions say, in `detail`, showing only open rounds.
+/// What teams with open rounds, running tasks, human questions or an accepting state say, in `detail`, showing only
+/// open rounds.
 async fn running_text(
     connection: &mut Connection,
     activity: &Activity,
@@ -631,6 +632,7 @@ async fn running_text(
                     .iter()
                     .any(|member| matches!(member.status, TaskStatus::Running | TaskStatus::Questions))
                 || waits_to_start(team)
+                || is_accepting(team)
         })
         .cloned()
         .collect();
@@ -953,7 +955,7 @@ pub(crate) fn running(teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
 }
 
 /// Asks the daemon for the status of `target` (every team without one) and writes the teams to `out` as one JSON array,
-/// each team with its description.
+/// each team with its description; a round target keeps that array and adds the round's stage results to its entry.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -962,9 +964,19 @@ pub(crate) async fn status_json(
     target: Option<Target>,
     out: &mut impl Write,
 ) -> Result<(), StatusError> {
-    let listing = teams(connection, target, VersionsQuery::Omit).await?;
-    out.write_all(render_json(&listing.teams)?.as_bytes())
-        .map_err(StatusError::Output)?;
+    let round = match &target {
+        Some(Target::Round(round)) => Some(round.clone()),
+        _ => None,
+    };
+    let listing = teams(connection, target, VersionsQuery::Include).await?;
+    let text = match round {
+        Some(round) => {
+            let detail = round_detail(connection, round).await?;
+            render_round_json(&listing.teams, &detail)?
+        }
+        None => render_json(&listing.teams)?,
+    };
+    out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
     out.flush().map_err(StatusError::Output)
 }
 
@@ -974,6 +986,34 @@ pub(crate) async fn status_json(
 /// [`StatusError::Json`] when the teams cannot be written as JSON.
 pub(crate) fn render_json(teams: &[TeamSummary]) -> Result<String, StatusError> {
     let mut text = serde_json::to_string(teams).map_err(StatusError::Json)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// The teams as one JSON array and a newline, with the stage results of `detail`'s round added to that round's entry.
+///
+/// # Errors
+/// [`StatusError::Json`] when the teams or stage results cannot be written as JSON.
+fn render_round_json(teams: &[TeamSummary], detail: &RoundDetail) -> Result<String, StatusError> {
+    if detail.stages.is_empty() {
+        return render_json(teams);
+    }
+    let stages = serde_json::to_value(&detail.stages).map_err(StatusError::Json)?;
+    let mut value = serde_json::to_value(teams).map_err(StatusError::Json)?;
+    let round_id = detail.round.id().as_str();
+    for team in value.as_array_mut().into_iter().flatten() {
+        let Some(rounds) = team.get_mut("rounds").and_then(serde_json::Value::as_array_mut) else {
+            continue;
+        };
+        for round in rounds {
+            if round.get("id").and_then(serde_json::Value::as_str) == Some(round_id)
+                && let Some(object) = round.as_object_mut()
+            {
+                object.insert("stages".to_owned(), stages.clone());
+            }
+        }
+    }
+    let mut text = serde_json::to_string(&value).map_err(StatusError::Json)?;
     text.push('\n');
     Ok(text)
 }
@@ -1037,7 +1077,7 @@ fn write(
 /// Asks the daemon to show the round `round`.
 async fn round_detail(connection: &mut Connection, round: RoundId) -> Result<RoundDetail, StatusError> {
     let reply = connection
-        .request(
+        .request_status(
             Client::Cli,
             Command::Show(ShowRequest {
                 target: Target::Round(round),
@@ -1331,6 +1371,56 @@ fn start_wait(hold: &agent_core::state::StartHold, zone: Zone) -> String {
     )
 }
 
+/// Whether `team` is accepting: its closing checks are running or failed and it is not accepted yet.
+fn is_accepting(team: &TeamSummary) -> bool {
+    matches!(
+        team.acceptance,
+        Some(AcceptanceSummary::Checking { .. } | AcceptanceSummary::Failed { .. })
+    )
+}
+
+/// The first seven characters of `commit`, as the status names a commit.
+fn short_commit(commit: &agent_core::state::CommitId) -> String {
+    commit.as_str().chars().take(7).collect()
+}
+
+/// What the line of an accepting team says after its counts, or nothing for a team that is not accepting.
+fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
+    match acceptance {
+        Some(AcceptanceSummary::Checking { .. }) => ", accepting: checks run".to_owned(),
+        Some(AcceptanceSummary::Failed { commit, checks, .. }) => {
+            let short = short_commit(commit);
+            let named: Vec<String> = checks
+                .iter()
+                .map(|check| format!("check {} {} on {short}", check.name, check.outcome.as_str()))
+                .collect();
+            if named.is_empty() {
+                format!(", accepting: check outcomes unavailable on {short}")
+            } else {
+                format!(", accepting: {}", named.join(", "))
+            }
+        }
+        Some(AcceptanceSummary::Pending | AcceptanceSummary::Accepted { .. }) | None => String::new(),
+    }
+}
+
+/// One line of the newest stage check results of a round.
+pub(super) fn stage_line(stages: &[StageCheckRecord]) -> String {
+    let entries: Vec<String> = stages
+        .iter()
+        .map(|record| {
+            format!(
+                "{} {} {} at {}",
+                record.stage.as_str(),
+                record.check,
+                record.outcome.as_str(),
+                short_commit(&record.commit)
+            )
+        })
+        .collect();
+    format!("stages: {}", entries.join(", "))
+}
+
 /// The short view's task lines: running tasks and human questions when authoritative notes show no open round.
 fn kept_members<'a>(
     team: &'a TeamSummary,
@@ -1383,8 +1473,9 @@ fn render_with_round_notes(
             .as_ref()
             .filter(|_| waits_to_start(team))
             .map_or_else(String::new, |hold| start_wait(hold, zone));
+        let accepting = acceptance_line(team.acceptance.as_ref());
         lines.push(format!(
-            "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}{wait}",
+            "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}{wait}{accepting}",
             team.id,
             team.repo,
             team.merge.as_str(),
@@ -1743,6 +1834,9 @@ pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accou
     }
     if let Some(pr) = &detail.pr {
         lines.push(format!("  pull request #{} on {}", pr.number, pr.branch));
+    }
+    if !detail.stages.is_empty() {
+        lines.push(format!("  {}", stage_line(&detail.stages)));
     }
     if !detail.findings.is_empty() {
         let count = |severity| {

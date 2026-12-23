@@ -57,6 +57,7 @@ fn team_summary(idle: Option<IdleCause>) -> Result<TeamSummary, Box<dyn std::err
         task_plans: BTreeMap::new(),
         shares: Vec::new(),
         start_hold: None,
+        acceptance: None,
     })
 }
 

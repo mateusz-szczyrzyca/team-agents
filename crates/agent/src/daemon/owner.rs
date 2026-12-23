@@ -136,8 +136,8 @@ use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::task_list::ShareId;
 
 use agent_core::protocol::{
-    Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail,
-    RoundTask, Target, TeamSummary, mark_runs_elsewhere,
+    AcceptanceSummary, Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply,
+    RoundDetail, RoundTask, Target, TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
@@ -4759,7 +4759,7 @@ impl Owner {
                         Command::Swap(request) => self.swap_request(&client, request).await?,
                         Command::Add(request) => self.add_request(request).await?,
                         Command::Accept(request) => self.accept_reply(request).await?,
-                        other => self.answer(&other),
+                        other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
                 }
@@ -4823,10 +4823,10 @@ impl Owner {
     }
 
     /// The answer to a request.
-    fn answer(&self, command: &Command) -> Result<Reply, Failure> {
+    async fn answer(&self, command: &Command) -> Result<Reply, Failure> {
         match command {
-            Command::Status(request) => self.status(request.target.as_ref()),
-            Command::Show(request) => self.show(&request.target),
+            Command::Status(request) => self.status(request.target.as_ref()).await,
+            Command::Show(request) => self.show(&request.target).await,
             Command::Run(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a run is started by the owner, not answered from the state".to_owned(),
@@ -4872,7 +4872,7 @@ impl Owner {
     }
 
     /// The teams, all or the one a target belongs to.
-    fn status(&self, target: Option<&Target>) -> Result<Reply, Failure> {
+    async fn status(&self, target: Option<&Target>) -> Result<Reply, Failure> {
         let teams = match target {
             None => self.summaries(None),
             Some(Target::Team(team)) => {
@@ -4913,14 +4913,62 @@ impl Owner {
                 vec![found]
             }
         };
+        let teams = self.with_acceptance_outcomes(teams).await;
         Ok(match health_to_tell(&self.history) {
             Some(history) => Reply::Overview { teams, history },
             None => Reply::Teams { teams },
         })
     }
 
+    /// The teams with the outcomes of their failed acceptance checks refined from each lead task's stage records.
+    ///
+    /// A team whose lead or stage records cannot be read keeps its failed acceptance without check outcomes, which
+    /// the status line reports as unavailable, so one unreadable team never hides the others.
+    async fn with_acceptance_outcomes(&self, mut teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
+        for team in &mut teams {
+            if !matches!(team.acceptance, Some(AcceptanceSummary::Failed { .. })) {
+                continue;
+            }
+            let task = match self.lead_of(&team.id) {
+                Ok(lead) => lead.task,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::HistoryRecordIncomplete.as_str(),
+                        team = %team.id,
+                        error = %error_chain(&error),
+                        "the lead of an accepting team cannot be found"
+                    );
+                    if let Some(AcceptanceSummary::Failed { checks, .. }) = &mut team.acceptance {
+                        checks.clear();
+                    }
+                    continue;
+                }
+            };
+            let records = match self.parts.store.load_stage_records(&task).await {
+                Ok(records) => records,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::HistoryRecordIncomplete.as_str(),
+                        team = %team.id,
+                        task = %task,
+                        error = %error_chain(&error),
+                        "the stage records of an accepting team cannot be read"
+                    );
+                    if let Some(AcceptanceSummary::Failed { checks, .. }) = &mut team.acceptance {
+                        checks.clear();
+                    }
+                    continue;
+                }
+            };
+            if let Some(acceptance) = team.acceptance.take() {
+                team.acceptance = Some(acceptance.with_stage_records(&records));
+            }
+        }
+        teams
+    }
+
     /// A whole team, or one task with its role, or one round with the tasks that worked for it.
-    fn show(&self, target: &Target) -> Result<Reply, Failure> {
+    async fn show(&self, target: &Target) -> Result<Reply, Failure> {
         match target {
             Target::Team(team) => self
                 .parts
@@ -4960,6 +5008,30 @@ impl Owner {
                     .line_of(team.id(), round, Zone::Utc)
                     .map(|line| format!("GitHub: {line}"))
                     .or_else(|| self.wait_line(team, found));
+                let stage_task = detail
+                    .pr
+                    .as_ref()
+                    .and_then(|pr| crate::daemon::pr::publisher_of_pr(team, pr))
+                    .or_else(|| team.crew().roster().first().map(|(_, lead)| lead.task().clone()));
+                if let Some(task) = stage_task {
+                    let records = match self.parts.store.load_stage_records(&task).await {
+                        Ok(records) => records,
+                        Err(error) => {
+                            tracing::warn!(
+                                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                                team = %team.id(),
+                                task = %task,
+                                error = %error_chain(&error),
+                                "the stage records of the round cannot be read"
+                            );
+                            return Err(Failure {
+                                kind: FailureKind::Internal,
+                                message: format!("the stage records of round {round} cannot be read"),
+                            });
+                        }
+                    };
+                    detail = detail.with_stages(&records);
+                }
                 // The status of each task of the round, so a client can drop the wait line when the listing it also
                 // asks disagrees: the two replies are made at different moments.
                 let statuses = team
