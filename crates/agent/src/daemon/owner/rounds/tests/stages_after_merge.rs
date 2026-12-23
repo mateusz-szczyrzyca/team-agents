@@ -12,17 +12,17 @@ use serde_json::json;
 
 use super::Pulls;
 use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
-use agent_core::state::State;
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, LogEvents};
 use agent_core::config::AbsolutePath;
 use agent_core::state::PrNumber;
 use agent_core::state::StageCheckResult;
+use agent_core::state::State;
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::Arc;
 use tracing_subscriber::layer::SubscriberExt;
-use std::num::NonZeroU32;
 
 use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply, StatusRequest};
 use agent_core::questions::Verdict;
@@ -853,7 +853,10 @@ async fn stage_records_until_passed(rig: &Rig, task: &TaskId) -> Vec<StageCheckR
 
 /// A rules file with the `ask_human` after-merge check `publish-check`, which fails until the file `marker` exists.
 fn marker_rules(marker: &std::path::Path) -> String {
-    after_merge_ask_rules("publish-check", &format!("test -f {marker:?}", marker = marker.display()))
+    after_merge_ask_rules(
+        "publish-check",
+        &format!("test -f {marker:?}", marker = marker.display()),
+    )
 }
 
 #[tokio::test]
@@ -960,9 +963,14 @@ async fn an_after_merge_failure_waits_while_the_lead_has_a_question_open() {
     let script = format!("while ! test -e {}; do sleep 0.05; done; exit 3", fail_now.display());
     rig.write_rules(&after_merge_ask_rules("publish-check", &script));
     rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None).await;
+    let (_team, tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
     let lead = tasks[0].clone();
-    rig.item_where("2.1", "item 2.1 to be merged", |phase| matches!(phase, ItemPhase::Done { .. })).await;
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
     std::fs::write(&fail_now, "").unwrap();
 
     wait_for_after_merge_question(&rig, &lead, 1).await;
@@ -972,7 +980,10 @@ async fn an_after_merge_failure_waits_while_the_lead_has_a_question_open() {
     let second = wait_for_after_merge_question(&rig, &lead, 2).await;
     rig.stop().await.unwrap();
 
-    assert!(!second_asked, "the second failure waits while the first question is open");
+    assert!(
+        !second_asked,
+        "the second failure waits while the first question is open"
+    );
     assert!(second.contains("publish-check"), "{second}");
 }
 
@@ -983,9 +994,14 @@ async fn a_restart_keeps_a_deferred_after_merge_failure_until_the_lead_rests() {
     let script = format!("while ! test -e {}; do sleep 0.05; done; exit 3", fail_now.display());
     rig.write_rules(&after_merge_ask_rules("publish-check", &script));
     rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None).await;
+    let (_team, tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
     let lead = tasks[0].clone();
-    rig.item_where("2.1", "item 2.1 to be merged", |phase| matches!(phase, ItemPhase::Done { .. })).await;
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
     std::fs::write(&fail_now, "").unwrap();
 
     wait_for_after_merge_question(&rig, &lead, 1).await;
@@ -995,7 +1011,10 @@ async fn a_restart_keeps_a_deferred_after_merge_failure_until_the_lead_rests() {
     rig.start().await;
     let state = status_after_restart(&rig).await;
     let found = state.find_task(&lead).expect("lead after restart");
-    assert_eq!(found.member.open_question().map(|question| question.number().get()), Some(1));
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
     answer_after_merge(&rig, &lead, 1, "b").await;
     let second = wait_for_after_merge_question(&rig, &lead, 2).await;
@@ -1023,7 +1042,11 @@ async fn a_restart_during_a_retry_answer_runs_the_failed_check_once() {
     let records = stage_records_until_passed(&rig, &lead).await;
     rig.stop().await.unwrap();
 
-    assert_eq!(records.len(), 1, "the retry replaces the failed record once, restart or not");
+    assert_eq!(
+        records.len(),
+        1,
+        "the retry replaces the failed record once, restart or not"
+    );
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
 }
