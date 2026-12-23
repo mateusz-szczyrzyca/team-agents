@@ -475,10 +475,26 @@ impl Entry {
         })
     }
 
-    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks. Its answers are
-    /// `a`, `b` or `c <text>`.
+    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks, whose answers are
+    /// `a`, `b` or `c <text>`, or the after-merge question of failed `after_pr_merged` checks, whose answers are `a`
+    /// and `b` (and `c <text>` once it offers `c)`). Only these answers are accepted: any other verdict is refused.
     #[must_use]
     pub fn is_acceptance_question(&self) -> bool {
+        self.is_before_task_closes_question() || self.is_after_merge_question()
+    }
+
+    /// Whether this is the after-merge question of failed `after_pr_merged` checks (see [`Self::is_acceptance_question`]).
+    fn is_after_merge_question(&self) -> bool {
+        self.title.starts_with("Pull request ")
+            && self.title.contains("is merged, but these after_pr_merged checks failed on")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "a) Run the failed checks again.")
+    }
+
+    /// Whether this is the acceptance question about failed `before_task_closes` checks.
+    fn is_before_task_closes_question(&self) -> bool {
         self.title.starts_with("Every item of team ")
             && self.title.contains("before_task_closes checks failed on")
             && self
