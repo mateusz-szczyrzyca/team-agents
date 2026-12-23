@@ -486,7 +486,9 @@ impl Entry {
     /// Whether this is the after-merge question of failed `after_pr_merged` checks (see [`Self::is_acceptance_question`]).
     fn is_after_merge_question(&self) -> bool {
         self.title.starts_with("Pull request ")
-            && self.title.contains("is merged, but these after_pr_merged checks failed on")
+            && self
+                .title
+                .contains("is merged, but these after_pr_merged checks failed on")
             && self
                 .body
                 .lines()
