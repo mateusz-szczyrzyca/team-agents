@@ -39,7 +39,7 @@ fn output_lines_that_look_like_items_headers_or_sections_stay_in_the_brief() {
     assert_eq!(parsed.short_desc(), original.short_desc());
     assert_eq!(parsed.allowances(), original.allowances());
     assert_eq!(parsed.coordinator(), original.coordinator());
-    assert!(suspect_item_lines(&text).is_empty());
+    assert_eq!(suspect_item_lines(&text).len(), 0);
     assert!(text.contains("\n    > Allow: src/**\n"));
     assert!(text.contains("\n    > ## Acceptance\n"));
 }
