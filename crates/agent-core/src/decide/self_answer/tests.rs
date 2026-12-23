@@ -526,3 +526,65 @@ fn unicode_spaces_are_not_shell_blanks() {
         );
     }
 }
+
+/// The answer file the human saves since questions moved to `records/` (#838).
+const ANSWER_FILE: &str = "/home/x/records/task-1/questions-2.md";
+
+#[test]
+fn the_runs_own_draft_in_tasks_is_no_write_of_the_answer_file_in_records() {
+    let draft = "/home/x/tasks/task-1/questions-2.md";
+    for event in [
+        ActivityEvent::FileEdit { path: draft.into() },
+        ActivityEvent::FileEdit {
+            path: "tasks/task-1/questions-2.md".into(),
+        },
+        ActivityEvent::Command(format!("printf x > {draft}")),
+        ActivityEvent::ToolCall {
+            name: "write".into(),
+            summary: format!("write {draft}"),
+        },
+    ] {
+        let edit = step(event);
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&edit), Path::new(ANSWER_FILE), at()),
+            None,
+            "{edit:?}"
+        );
+    }
+}
+
+#[test]
+fn the_answer_file_in_records_is_still_a_self_answer() {
+    let line = "sed -i 's/a/b/' task-1/questions-2.md";
+    let both = "cp /home/x/tasks/task-1/questions-2.md /home/x/records/task-1/questions-2.md";
+    for (event, evidence) in [
+        (
+            ActivityEvent::FileEdit {
+                path: ANSWER_FILE.into(),
+            },
+            ANSWER_FILE,
+        ),
+        (
+            ActivityEvent::FileEdit {
+                path: "records/task-1/questions-2.md".into(),
+            },
+            "records/task-1/questions-2.md",
+        ),
+        (ActivityEvent::Command(line.into()), line),
+        (ActivityEvent::Command(both.into()), both),
+        (
+            ActivityEvent::ToolCall {
+                name: "write".into(),
+                summary: "write ../subtasks/task-1/questions-2.md".into(),
+            },
+            "write ../subtasks/task-1/questions-2.md",
+        ),
+    ] {
+        let edit = step(event);
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&edit), Path::new(ANSWER_FILE), at()),
+            Some(expected(&edit, evidence)),
+            "{evidence}"
+        );
+    }
+}
