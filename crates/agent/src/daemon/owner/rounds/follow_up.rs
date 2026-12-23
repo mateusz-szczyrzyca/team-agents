@@ -226,7 +226,7 @@ impl Owner {
                 tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %source, task = %lead.task, error = %error_chain(&error), "the stage records of a failed follow-up source cannot be read; asking the human");
                 let refusal = format!("the failed check records cannot be read: {}", error_chain(&error));
                 return self
-                    .ask_acceptance_question(source, &lead, &commit, &[], None, Some(&refusal))
+                    .ask_acceptance_question(source, &lead, &commit, &[], Some(&checks), Some(&refusal))
                     .await;
             }
         };
@@ -238,7 +238,7 @@ impl Owner {
             tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %source, task = %lead.task, "the failed stage records of a follow-up source cannot be found; asking the human");
             let refusal = "the failed check records cannot be found";
             return self
-                .ask_acceptance_question(source, &lead, &commit, &[], None, Some(refusal))
+                .ask_acceptance_question(source, &lead, &commit, &[], Some(&checks), Some(refusal))
                 .await;
         }
         if let Some((record, file)) = failed.iter().find_map(|r| {
