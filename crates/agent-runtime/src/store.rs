@@ -14,7 +14,8 @@ use std::string::FromUtf8Error;
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
-    AcceptanceQuestion, ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, StageCheckRecord,
+    AcceptanceQuestion, AfterMergeQuestion, ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError,
+    StageCheckRecord,
     StageQuestion, State, StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
@@ -93,6 +94,9 @@ const STAGE_QUESTIONS_FILE: &str = "stage-questions.json";
 
 /// The file of the acceptance question of a task, beside the stage questions.
 const ACCEPTANCE_QUESTION_FILE: &str = "acceptance-questions.json";
+
+/// The file of the after-merge questions of a task, beside the acceptance question; absent when there are none.
+const AFTER_MERGE_QUESTION_FILE: &str = "after-merge-questions.json";
 
 /// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
 const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
@@ -386,6 +390,12 @@ impl Home {
     #[must_use]
     pub fn acceptance_question_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(ACCEPTANCE_QUESTION_FILE)
+    }
+
+    /// The file of the after-merge questions of `task`, in its protected records directory.
+    #[must_use]
+    pub fn after_merge_question_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join(AFTER_MERGE_QUESTION_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -809,6 +819,38 @@ pub enum StoreError {
     /// The acceptance question of a task cannot be removed.
     #[error("cannot remove the acceptance question {path:?}")]
     RemoveAcceptanceQuestion {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+    /// The after-merge questions of a task cannot be written as JSON.
+    #[error("the after-merge questions cannot be rendered")]
+    RenderAfterMergeQuestions {
+        /// What the serializer said.
+        source: serde_json::Error,
+    },
+    /// The after-merge questions of a task cannot be used.
+    #[error("the after-merge questions {path:?} cannot be used")]
+    ParseAfterMergeQuestions {
+        /// The file.
+        path: PathBuf,
+        /// What the parser said.
+        source: serde_json::Error,
+    },
+    /// The after-merge questions of a task are longer than the most bytes read from a task file.
+    #[error("the after-merge questions {path:?} are {bytes} bytes, above the limit of {limit}")]
+    AfterMergeQuestionsTooLarge {
+        /// The file the questions would have been written to.
+        path: PathBuf,
+        /// The rendered length in bytes.
+        bytes: usize,
+        /// The read limit in bytes.
+        limit: usize,
+    },
+    /// The after-merge questions of a task cannot be removed.
+    #[error("cannot remove the after-merge questions {path:?}")]
+    RemoveAfterMergeQuestions {
         /// The file.
         path: PathBuf,
         /// What the operating system said.
@@ -1390,6 +1432,66 @@ impl StateStore {
         serde_json::from_str(&file)
             .map(Some)
             .map_err(|source| StoreError::ParseAcceptanceQuestion { path, source })
+    }
+
+    /// Saves the after-merge questions of `task` as one list, replacing the one before; an empty list removes the file.
+    ///
+    /// # Errors
+    /// [`StoreError::RenderAfterMergeQuestions`], [`StoreError::AfterMergeQuestionsTooLarge`],
+    /// [`StoreError::RemoveAfterMergeQuestions`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
+    /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
+    pub async fn save_after_merge_questions(
+        &self,
+        task: &TaskId,
+        questions: &[AfterMergeQuestion],
+    ) -> Result<(), StoreError> {
+        if questions.is_empty() {
+            return self.remove_after_merge_questions(task).await;
+        }
+        let text = serde_json::to_vec_pretty(questions)
+            .map_err(|source| StoreError::RenderAfterMergeQuestions { source })?;
+        let dir = self.home.records_dir(task);
+        let target = self.home.after_merge_question_file(task);
+        if text.len() > MAX_TASK_FILE_BYTES {
+            return Err(StoreError::AfterMergeQuestionsTooLarge {
+                path: target,
+                bytes: text.len(),
+                limit: MAX_TASK_FILE_BYTES,
+            });
+        }
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
+    }
+
+    /// Removes the after-merge questions of `task`, if there are any.
+    ///
+    /// # Errors
+    /// [`StoreError::RemoveAfterMergeQuestions`] when the file exists and cannot be removed.
+    pub async fn remove_after_merge_questions(&self, task: &TaskId) -> Result<(), StoreError> {
+        let path = self.home.after_merge_question_file(task);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(StoreError::RemoveAfterMergeQuestions { path, source }),
+        }
+    }
+
+    /// The after-merge questions of `task`, in the order they were recorded; empty when there are none.
+    ///
+    /// # Errors
+    /// [`StoreError::ReadTaskFile`] when the file cannot be read, is too large or is not UTF-8 text;
+    /// [`StoreError::ParseAfterMergeQuestions`] when it is not a list of after-merge questions.
+    pub async fn load_after_merge_questions(&self, task: &TaskId) -> Result<Vec<AfterMergeQuestion>, StoreError> {
+        let path = self.home.after_merge_question_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseAfterMergeQuestions { path, source })
     }
 
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records

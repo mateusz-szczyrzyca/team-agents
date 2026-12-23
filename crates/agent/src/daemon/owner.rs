@@ -1636,6 +1636,7 @@ impl Owner {
         self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
         Box::pin(self.recover_acceptance_questions()).await?;
+        Box::pin(self.recover_after_merge_questions()).await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

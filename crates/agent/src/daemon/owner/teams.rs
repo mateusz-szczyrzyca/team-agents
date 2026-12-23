@@ -1274,6 +1274,7 @@ impl Owner {
             self.settle_worker_results(team).await?;
             self.look_at_worker_steps(team).await?;
             self.serve_requests(team, &mut look).await?;
+            self.ask_deferred_after_merge_for_team(team).await?;
             self.close_if_finished(team, &mut look).await?;
             let waits = self.observe_round_waits(team);
             self.wake_nothing_rounds(team, &waits).await?;
@@ -3430,7 +3431,7 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
-        if self.closed.contains(team_id) || !is_finished(team) {
+        if self.closed.contains(team_id) || !is_finished(team) || self.after_merge_question_open(team_id) {
             return Ok(());
         }
         match team.acceptance().cloned() {

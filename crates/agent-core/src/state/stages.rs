@@ -426,3 +426,35 @@ pub enum AcceptanceQuestionState {
     /// The human answered `c <text>`: a follow-up team is to be started with `follow_up_text` as its task list.
     FollowUp,
 }
+
+/// A question the human answers when an `after_pr_merged` check with `on_fail = "ask_human"` fails, kept in
+/// `after-merge-questions.json` beside the task's other question files. A lead may hold several of them: a failure
+/// that comes while the lead has another question open or runs waits as `deferred`, and no failure is dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AfterMergeQuestion {
+    /// The question number in the lead's file: 1 while `deferred`, the real number once the question is asked.
+    pub number: NonZeroU32,
+    /// The team whose merged pull request failed its check.
+    pub team: TeamId,
+    /// The merged pull request whose checks failed; its rerun is started for this pull request.
+    pub pr: PrNumber,
+    /// The merge commit whose checks failed.
+    pub commit: CommitId,
+    /// The names of the failed checks, in the order of the stage.
+    pub checks: Vec<CheckName>,
+    /// Where the question stands: waiting to be asked, asked, or answered `a` and not yet rerun.
+    pub state: AfterMergeQuestionState,
+}
+
+/// The state of an [`AfterMergeQuestion`]: one variant at a time, so an answer cannot be applied twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterMergeQuestionState {
+    /// The failure waits for the lead to rest or to finish its other question; no file is written.
+    Deferred,
+    /// The question file is written and the human has not answered yet.
+    Waiting,
+    /// The human answered `a`: the failed checks run again, and the entry goes once that rerun is queued.
+    RunAgain,
+}

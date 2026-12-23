@@ -1,0 +1,379 @@
+//! The human's answer to a failed `after_pr_merged` check with `on_fail = "ask_human"`: `a` runs the failed checks
+//! again, `b` does nothing. The questions are kept in `after-merge-questions.json` beside the task's other question
+//! files. A failure waits as `deferred` while its lead runs or has another question open, so none is lost.
+
+use std::num::NonZeroU32;
+
+use agent_core::config::{CheckName, OnFail, StageName};
+use agent_core::decide::acceptance::{AcceptanceAnswer, acceptance_answer};
+use agent_core::ids::{TaskId, TeamId};
+use agent_core::log::LogEvent;
+use agent_core::prompt::{TeamPrompt, Variables};
+use agent_core::questions::{Entry, QuestionsFile, Verdict};
+use agent_core::state::{
+    AfterMergeQuestion, AfterMergeQuestionState, CommitId, PrNumber, StageCheckOutcome, StageCheckRecord, Timestamp,
+};
+use agent_core::status::TaskStatus;
+use agent_runtime::process::error_chain;
+
+use super::{Owner, OwnerError};
+use crate::daemon::owner::start::next_number;
+use crate::daemon::owner::{Asked, QuestionOrigin};
+use crate::daemon::questions::{self, Judgement};
+
+impl Owner {
+    /// The after-merge question `number` of `task` that waits for the human's answer.
+    fn waiting_after_merge(&self, task: &TaskId, number: NonZeroU32) -> Option<&AfterMergeQuestion> {
+        self.watch
+            .after_merge_questions
+            .get(task)?
+            .iter()
+            .find(|question| question.state == AfterMergeQuestionState::Waiting && question.number == number)
+    }
+
+    /// Whether question `number` of `task` is an after-merge question waiting for the human's answer.
+    pub(in crate::daemon::owner) fn after_merge_question_waits(&self, task: &TaskId, number: NonZeroU32) -> bool {
+        self.waiting_after_merge(task, number).is_some()
+    }
+
+    /// Keeps the failed `ask_human` checks `checks` of merged pull request `pr` at `commit` as a question of `task`,
+    /// then asks it when the lead can take it. A failure already kept for the same pull request and commit is not
+    /// kept twice.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the sidecar cannot be written or the question cannot be asked.
+    pub(super) async fn keep_after_merge_question(
+        &mut self,
+        task: &TaskId,
+        team: &TeamId,
+        pr: PrNumber,
+        commit: &CommitId,
+        checks: Vec<CheckName>,
+    ) -> Result<(), OwnerError> {
+        let mut questions = self.watch.after_merge_questions.get(task).cloned().unwrap_or_default();
+        if !questions
+            .iter()
+            .any(|question| question.pr == pr && question.commit == *commit)
+        {
+            questions.push(AfterMergeQuestion {
+                number: NonZeroU32::MIN,
+                team: team.clone(),
+                pr,
+                commit: commit.clone(),
+                checks,
+                state: AfterMergeQuestionState::Deferred,
+            });
+            self.put_after_merge_questions(task, questions).await?;
+        }
+        self.ask_deferred_after_merge(task).await
+    }
+
+    /// Whether `team` must stay open for an after-merge question: one waits for the human's answer, or an
+    /// `ask_human` after-merge check is still running and may ask one. The lead of such a team is the one that answers,
+    /// so the team is not closed under it. A team without such a check closes as before.
+    pub(in crate::daemon::owner) fn after_merge_question_open(&self, team: &TeamId) -> bool {
+        let asked = self
+            .watch
+            .after_merge_questions
+            .values()
+            .any(|questions| questions.iter().any(|question| question.team == *team));
+        if asked {
+            return true;
+        }
+        // A team without a lead has no task to ask a question of, so there is nothing to wait for.
+        let Ok(lead) = self.lead_of(team) else {
+            return false;
+        };
+        // The after-merge job of a pull request runs under the task that published it, which is one of the team's tasks.
+        let tasks: Vec<TaskId> = self
+            .parts
+            .state
+            .team(team)
+            .map(|found| {
+                found
+                    .crew()
+                    .roster()
+                    .into_iter()
+                    .map(|(_, member)| member.task().clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let running = self
+            .watch
+            .stage_runs
+            .iter()
+            .any(|(task, stage, _)| tasks.contains(task) && *stage == StageName::AfterPrMerged);
+        running
+            && self
+                .stage_checks(team, &lead.repo, StageName::AfterPrMerged)
+                .iter()
+                .any(|check| check.on_fail() == OnFail::AskHuman)
+    }
+
+    /// Asks the first deferred after-merge question of `task` when the lead is at rest and has no other question
+    /// open; otherwise the question keeps waiting for a later look.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the question cannot be written, recorded or asked, or the failed records cannot be read.
+    pub(in crate::daemon::owner) async fn ask_deferred_after_merge(&mut self, task: &TaskId) -> Result<(), OwnerError> {
+        let Some(questions) = self.watch.after_merge_questions.get(task) else {
+            return Ok(());
+        };
+        let waiting = questions
+            .iter()
+            .any(|question| question.state == AfterMergeQuestionState::Waiting);
+        let Some(mut question) = questions
+            .iter()
+            .find(|question| question.state == AfterMergeQuestionState::Deferred)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if waiting || self.open_acceptance_question(task).is_some() || self.lead_is_busy(task) {
+            return Ok(());
+        }
+        let now = Timestamp::now(&self.parts.clock)?;
+        let number = next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers {
+            task: task.clone(),
+        })?;
+        let records = self.parts.store.load_stage_records(task).await?;
+        let failed: Vec<StageCheckRecord> = records
+            .into_iter()
+            .filter(|record| {
+                record.stage == StageName::AfterPrMerged
+                    && record.commit == question.commit
+                    && record.outcome != StageCheckOutcome::Passed
+                    && question.checks.contains(&record.check)
+            })
+            .collect();
+        let checks_text = if failed.is_empty() {
+            let lines: Vec<_> = question.checks.iter().map(|check| format!("- {check}")).collect();
+            lines.join("\n")
+        } else {
+            self.acceptance_checks_text(&failed).await
+        };
+        let values = Variables::new()
+            .with("task", task.as_str())?
+            .with("team", question.team.as_str())?
+            .with("pr", question.pr.to_string())?
+            .with("commit", question.commit.as_str())?
+            .with("checks", checks_text)?;
+        let text = self
+            .parts
+            .team_texts
+            .render(TeamPrompt::NoticeAfterMergeQuestion, &values)?;
+        self.write_question_rendered(task, &text, number, now).await?;
+        question.number = number;
+        question.state = AfterMergeQuestionState::Waiting;
+        self.replace_after_merge(task, question.clone()).await?;
+        let located = self.locate(task)?;
+        let mut events = Vec::new();
+        let (status, notice) = match self
+            .ask(task, &located, now, &mut events, QuestionOrigin::Harness)
+            .await?
+        {
+            Asked::Recorded(_) => (TaskStatus::Questions, None),
+            Asked::Unusable { notice, .. } => {
+                question.number = NonZeroU32::MIN;
+                question.state = AfterMergeQuestionState::Deferred;
+                self.replace_after_merge(task, question.clone()).await?;
+                (TaskStatus::Failed, Some(notice))
+            }
+        };
+        let team = question.team.clone();
+        match self.member_mut(task)?.1.status() {
+            TaskStatus::Running | TaskStatus::Waiting => self.move_to(task, &team, status, &mut events)?,
+            TaskStatus::Queued => {
+                self.move_to(task, &team, TaskStatus::Running, &mut events)?;
+                self.move_to(task, &team, status, &mut events)?;
+            }
+            TaskStatus::Stopped
+            | TaskStatus::Questions
+            | TaskStatus::Paused
+            | TaskStatus::Failed
+            | TaskStatus::Done => {}
+        }
+        self.commit(task, &located, now, events, notice).await
+    }
+
+    /// Asks the deferred after-merge questions of every lead of `team` that can take one now; called at each look at
+    /// the team, so that a question waits no longer than the lead's own work.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a question cannot be asked.
+    pub(in crate::daemon::owner) async fn ask_deferred_after_merge_for_team(
+        &mut self,
+        team: &TeamId,
+    ) -> Result<(), OwnerError> {
+        let tasks: Vec<TaskId> = self
+            .watch
+            .after_merge_questions
+            .iter()
+            .filter(|(_, questions)| questions.iter().any(|question| question.team == *team))
+            .map(|(task, _)| task.clone())
+            .collect();
+        for task in tasks {
+            self.ask_deferred_after_merge(&task).await?;
+        }
+        Ok(())
+    }
+
+    /// Applies the human's answer `file` to after-merge question `number` of `task`: `a` keeps the rerun until it is
+    /// queued, `b` drops the question. An answer that is neither changes nothing.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the sidecar cannot be written or the rerun cannot be started.
+    pub(in crate::daemon::owner) async fn settle_after_merge_answer(
+        &mut self,
+        task: &TaskId,
+        number: NonZeroU32,
+        file: &QuestionsFile,
+    ) -> Result<(), OwnerError> {
+        let Some(question) = self.waiting_after_merge(task, number).cloned() else {
+            return Ok(());
+        };
+        let answer = match file.entries().first().and_then(Entry::verdict) {
+            Some(Verdict::Own(own)) => acceptance_answer(own.as_str()),
+            Some(Verdict::Accept) | None => None,
+        };
+        match answer {
+            Some(AcceptanceAnswer::RunAgain) => {
+                let question = AfterMergeQuestion {
+                    state: AfterMergeQuestionState::RunAgain,
+                    ..question
+                };
+                self.replace_after_merge(task, question.clone()).await?;
+                self.apply_after_merge_rerun(task, question).await
+            }
+            Some(AcceptanceAnswer::Accept) => self.drop_after_merge(task, &question).await,
+            Some(AcceptanceAnswer::Comment(_)) | None => Ok(()),
+        }
+    }
+
+    /// Starts the rerun of the failed checks of `question`; the question is dropped once the rerun is queued. Until
+    /// then the answer `a` stays in the sidecar, so a restart runs the rerun.
+    async fn apply_after_merge_rerun(&mut self, task: &TaskId, question: AfterMergeQuestion) -> Result<(), OwnerError> {
+        let lead = self.lead_of(&question.team)?;
+        let queued = self
+            .start_after_merge_rerun(&question.team, &lead, question.pr, &question.commit)
+            .await;
+        if queued {
+            return self.drop_after_merge(task, &question).await;
+        }
+        Ok(())
+    }
+
+    /// Drops `question` from the sidecar of `task` and asks the next deferred question of it.
+    async fn drop_after_merge(&mut self, task: &TaskId, question: &AfterMergeQuestion) -> Result<(), OwnerError> {
+        let questions: Vec<AfterMergeQuestion> = self
+            .watch
+            .after_merge_questions
+            .get(task)
+            .map(|list| {
+                list.iter()
+                    .filter(|entry| !(entry.pr == question.pr && entry.commit == question.commit))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.put_after_merge_questions(task, questions).await?;
+        self.ask_deferred_after_merge(task).await
+    }
+
+    /// Replaces the question of `question`'s pull request and commit in the sidecar of `task` with `question`.
+    async fn replace_after_merge(&mut self, task: &TaskId, question: AfterMergeQuestion) -> Result<(), OwnerError> {
+        let mut questions = self.watch.after_merge_questions.get(task).cloned().unwrap_or_default();
+        for entry in &mut questions {
+            if entry.pr == question.pr && entry.commit == question.commit {
+                *entry = question.clone();
+            }
+        }
+        self.put_after_merge_questions(task, questions).await
+    }
+
+    /// Writes `questions` as the sidecar of `task` and keeps them in the watch; an empty list removes the sidecar.
+    async fn put_after_merge_questions(
+        &mut self,
+        task: &TaskId,
+        questions: Vec<AfterMergeQuestion>,
+    ) -> Result<(), OwnerError> {
+        self.parts.store.save_after_merge_questions(task, &questions).await?;
+        if questions.is_empty() {
+            self.watch.after_merge_questions.remove(task);
+        } else {
+            self.watch.after_merge_questions.insert(task.clone(), questions);
+        }
+        Ok(())
+    }
+
+    /// Recovers the after-merge questions after a restart: a waiting question is settled when its answer is in its
+    /// file, an answer `a` is rerun, and deferred questions are asked as soon as their lead can take them.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a sidecar cannot be read or written, or a question cannot be asked.
+    pub(in crate::daemon::owner) async fn recover_after_merge_questions(&mut self) -> Result<(), OwnerError> {
+        let tasks: Vec<TaskId> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| {
+                team.crew()
+                    .roster()
+                    .into_iter()
+                    .map(|(_, member)| member.task().clone())
+            })
+            .collect();
+        for task in tasks {
+            let questions = self.parts.store.load_after_merge_questions(&task).await?;
+            if questions.is_empty() {
+                continue;
+            }
+            self.watch.after_merge_questions.insert(task.clone(), questions.clone());
+            for question in questions {
+                match question.state {
+                    AfterMergeQuestionState::Deferred => {}
+                    AfterMergeQuestionState::Waiting => self.reconcile_waiting_after_merge(&task, question).await?,
+                    AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(&task, question).await?,
+                }
+            }
+            self.ask_deferred_after_merge(&task).await?;
+        }
+        Ok(())
+    }
+
+    /// Reconciles a waiting after-merge question with the lead's record of it and with its file.
+    async fn reconcile_waiting_after_merge(
+        &mut self,
+        task: &TaskId,
+        question: AfterMergeQuestion,
+    ) -> Result<(), OwnerError> {
+        let asked = self.parts.state.find_task(task).is_some_and(|found| {
+            found
+                .member
+                .questions()
+                .iter()
+                .any(|asked| asked.number() == question.number)
+        });
+        if !asked {
+            // The lead has no such question: the failure waits again as a deferred question, not dropped.
+            let deferred = AfterMergeQuestion {
+                number: NonZeroU32::MIN,
+                state: AfterMergeQuestionState::Deferred,
+                ..question
+            };
+            return self.replace_after_merge(task, deferred).await;
+        }
+        let path = self.parts.store.home().questions_file(task, question.number);
+        match questions::read(&path).await {
+            Ok(loaded) if matches!(questions::judge(&loaded.file), Judgement::Answered) => {
+                self.settle_after_merge_answer(task, question.number, &loaded.file).await
+            }
+            Ok(_) => Ok(()),
+            Err(problem) => {
+                tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), task = %task, number = question.number.get(), error = %error_chain(&problem), "the file of the after-merge question cannot be read; the question keeps waiting");
+                Ok(())
+            }
+        }
+    }
+}
