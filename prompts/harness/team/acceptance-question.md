@@ -5,6 +5,7 @@
 
 a) Run the failed checks again.
 b) Accept the team as done.
+c) Start a follow-up task with the text you write after c).
 
 **Recommended:** a)
 

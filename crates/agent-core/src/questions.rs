@@ -475,19 +475,37 @@ impl Entry {
         })
     }
 
-    /// Whether this is the acceptance question about failed `before_task_closes` checks.
+    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks, or the one about
+    /// failed `after_pr_merged` checks. Its answers are `a`, `b` or `c <text>`.
     #[must_use]
     pub fn is_acceptance_question(&self) -> bool {
-        self.title.starts_with("Every item of team ")
+        let before_close = self.title.starts_with("Every item of team ")
             && self.title.contains("before_task_closes checks failed on")
-            && self
-                .body
-                .lines()
-                .any(|line| line.trim() == "a) Run the failed checks again.")
-            && self
-                .body
-                .lines()
-                .any(|line| line.trim() == "b) Accept the team as done.")
+            && self.has_line("b) Accept the team as done.");
+        let after_merge = self.title.starts_with("Pull request #")
+            && self.title.contains("after_pr_merged checks failed on")
+            && self.has_line("b) Nothing to do.");
+        (before_close || after_merge) && self.has_line("a) Run the failed checks again.")
+    }
+
+    /// Whether the body has a line that is `line` once its surrounding blanks are removed.
+    fn has_line(&self, line: &str) -> bool {
+        self.body.lines().any(|candidate| candidate.trim() == line)
+    }
+
+    /// Whether the question offers the `c)` option, which takes a comment `c <text>` as its answer.
+    fn offers_comment(&self) -> bool {
+        self.body.lines().any(|line| line.trim().starts_with("c) "))
+    }
+
+    /// Whether an acceptance question takes `text` as its answer: `a` or `b`, or `c <text>` when the question offers
+    /// `c)`. A bare `c` takes nothing.
+    fn takes_acceptance_answer(&self, text: &str) -> bool {
+        match acceptance_answer(text) {
+            Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept) => true,
+            Some(AcceptanceAnswer::Comment(_)) => self.offers_comment(),
+            None => false,
+        }
     }
 }
 
@@ -507,12 +525,7 @@ impl Entry {
         if self.is_acceptance_question() {
             return match self.verdict() {
                 None => Err(AnswerProblem::MissingVerdict),
-                Some(Verdict::Own(own))
-                    if matches!(
-                        acceptance_answer(own.as_str()),
-                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept)
-                    ) =>
-                {
+                Some(Verdict::Own(own)) if self.takes_acceptance_answer(own.as_str()) => {
                     Ok(Choice::Own(own.as_str().to_owned()))
                 }
                 Some(_) => Err(AnswerProblem::AcceptanceAnswer),
@@ -759,7 +772,7 @@ impl QuestionsFile {
     ///
     /// # Errors
     /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts and
-    /// acceptance answers that are neither `a` nor `b`.
+    /// acceptance answers that are neither `a`, `b` nor a comment `c <text>` on a question that offers `c)`.
     pub fn answers(&self) -> Result<Vec<Answer>, AnswersError> {
         let mut answers = Vec::with_capacity(self.entries.len());
         let mut problems = Vec::new();

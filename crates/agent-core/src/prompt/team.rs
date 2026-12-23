@@ -177,6 +177,9 @@ pub enum TeamPrompt {
     NoticeFollowUpStarted,
     /// The question to the lead's human about failed `before_task_closes` checks: run them again or accept the team.
     NoticeAcceptanceQuestion,
+    /// The question to the lead's human about failed `after_pr_merged` checks: run them again, do nothing, or start a
+    /// follow-up task with the human's text.
+    NoticeAfterMergeQuestion,
     /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,
     /// The message to a member that it is given a share of an item's work to answer, in a file it writes.
@@ -294,6 +297,7 @@ impl TeamPrompt {
         Self::NoticeAcceptanceFailed,
         Self::NoticeFollowUpStarted,
         Self::NoticeAcceptanceQuestion,
+        Self::NoticeAfterMergeQuestion,
         Self::SoloBecameTeam,
         Self::ShareGiven,
         Self::ShareTaken,
@@ -564,6 +568,11 @@ impl TeamPrompt {
                 "harness/team/acceptance-question.md",
                 Audience::Human,
                 &["task", "team", "commit", "checks"],
+            ),
+            Self::NoticeAfterMergeQuestion => PromptSpec::new(
+                "harness/team/after-merge-question.md",
+                Audience::Human,
+                &["task", "team", "pr", "commit", "checks"],
             ),
             Self::SoloBecameTeam => PromptSpec::new(
                 "harness/team/bus-solo-became-team.md",
