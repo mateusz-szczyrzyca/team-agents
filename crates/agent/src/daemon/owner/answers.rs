@@ -818,9 +818,9 @@ impl Owner {
 
     /// What `task` does after its answered question `number`: a stage, acceptance or after-merge question keeps it
     /// waiting for that answer's settlement.
-    fn answer_next(&self, task: &TaskId, number: NonZeroU32, acceptance_question: bool) -> AnswerNext {
+    fn answer_next(&self, task: &TaskId, number: NonZeroU32) -> AnswerNext {
         if self.stage_question_waits(task, number)
-            || acceptance_question
+            || self.acceptance_question_waits(task, number)
             || self.after_merge_question_waits(task, number)
         {
             AnswerNext::WaitForStage
@@ -895,7 +895,7 @@ impl Owner {
         });
         let security_item = self.security_question_item(&open.located.team, task, open.number);
         let acceptance_question = self.acceptance_question_waits(task, open.number);
-        let next = self.answer_next(task, open.number, acceptance_question);
+        let next = self.answer_next(task, open.number);
         let applied = self.apply_plan_answer(task, open.number, file)?;
         let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
         if settled_done {
