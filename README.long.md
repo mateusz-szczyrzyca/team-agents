@@ -895,9 +895,10 @@ job, records `accepted` (`by = "human"`), leaves an open acceptance question una
 restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
 and closes as before, even if checks are added later. While a team is accepting, `agent status` ends its line with
 `, accepting: checks run` or `, accepting: check <name> <outcome> on <short commit>` (for a failed or timed-out check),
-lists it in `--running`, and under each round's line and in `agent status <round>` shows the newest result of every
-stage check, for example `stages: before_pr_merged build-pdf passed at 1a2b3c4`. A team whose acceptance is still
-pending while its items are worked on is not shown as accepting. A task file's own closing checks look like this:
+lists it in `--running`, shows the newest result of every stage check under each open round's line in `agent status`
+and in `agent status <round>`, for example `stages: before_pr_merged build-pdf passed at 1a2b3c4`. A team whose
+acceptance is still pending while its items are worked on is not shown as accepting. A task file's own closing checks
+look like this:
 
 ```text
 1. Fix the typo
