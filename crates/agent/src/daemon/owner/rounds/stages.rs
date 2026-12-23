@@ -183,7 +183,7 @@ impl Owner {
                 if !missing || !queued.insert((lead.task.clone(), commit.clone())) {
                     continue;
                 }
-                self.start_stage(&team_id, &lead, pull.number, StageName::AfterPrMerged, Some(&commit))
+                self.start_after_pr_merged_stage(&team_id, &lead, pull.number, Some(&commit))
                     .await;
             }
         }
@@ -1097,6 +1097,10 @@ impl Owner {
                         .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
                 {
                     self.defer_acceptance(&team).await?;
+                }
+                if stage == StageName::AfterPrMerged {
+                    self.watch.after_merge_pending.remove(&team);
+                    self.look_at(&team);
                 }
                 return Ok(());
             }
