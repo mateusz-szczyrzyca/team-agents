@@ -458,8 +458,10 @@ pub enum AfterMergeQuestionState {
     Deferred,
     /// The question file is written and the human has not answered yet.
     Waiting,
-    /// The human answered `a`: the failed checks run again, and the entry goes once that rerun is queued.
+    /// The human answered `a`: the failed checks run again. The entry stays until the records of that rerun arrive; a
+    /// rerun the gate refuses or whose job fails is queued again at the next look of the team.
     RunAgain,
-    /// The human answered `b`: nothing is run again, and the entry stays so that a restart does not ask the failure again.
+    /// The human answered `b`: nothing is run again. The entry stays for good, so that a restart does not ask the
+    /// failure again.
     Dismissed,
 }

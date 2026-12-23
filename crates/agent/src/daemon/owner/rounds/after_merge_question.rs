@@ -263,8 +263,9 @@ impl Owner {
         Ok(())
     }
 
-    /// Applies the human's answer `file` to after-merge question `number` of `task`: `a` keeps the rerun until it is
-    /// queued, `b` drops the question. An answer that is neither changes nothing.
+    /// Applies the human's answer `file` to after-merge question `number` of `task`: `a` starts the rerun of the failed
+    /// checks and keeps the entry until its records arrive, `b` dismisses the question and keeps it so. An answer that
+    /// is neither changes nothing.
     ///
     /// # Errors
     /// [`OwnerError`] when the sidecar cannot be written or the rerun cannot be started.
@@ -321,7 +322,7 @@ impl Owner {
             )
             .await
         {
-            // Refused for now: the entry stays `RunAgain`, so the restart recovery tries the rerun again.
+            // Refused for now: the entry stays `RunAgain`, and the next look of the team starts the rerun again.
             return Ok(());
         }
         Ok(())
