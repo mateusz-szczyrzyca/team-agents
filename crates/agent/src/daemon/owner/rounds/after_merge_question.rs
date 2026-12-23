@@ -149,16 +149,12 @@ impl Owner {
             }
         };
         match self.member_mut(task)?.1.status() {
-            TaskStatus::Running | TaskStatus::Waiting => self.move_to(task, team, status, &mut events)?,
+            TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Done => self.move_to(task, team, status, &mut events)?,
             TaskStatus::Queued => {
                 self.move_to(task, team, TaskStatus::Running, &mut events)?;
                 self.move_to(task, team, status, &mut events)?;
             }
-            TaskStatus::Stopped
-            | TaskStatus::Questions
-            | TaskStatus::Paused
-            | TaskStatus::Failed
-            | TaskStatus::Done => {}
+            TaskStatus::Stopped | TaskStatus::Questions | TaskStatus::Paused | TaskStatus::Failed => {}
         }
         self.commit(task, &located, now, events, notice).await
     }

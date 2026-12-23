@@ -149,6 +149,10 @@ impl Owner {
             (_, Some(Acceptance::Failed { .. })) => return Ok(Hold::Human),
             _ => {}
         }
+        // The lead's answer to a failed after-merge check is the human's to give: the team is not idle until it is.
+        if team.after_merge_question().is_some() {
+            return Ok(Hold::Human);
+        }
         if team.delivery_waits().next().is_some() {
             return Ok(Hold::ExternalMerge);
         }
