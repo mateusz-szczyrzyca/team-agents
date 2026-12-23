@@ -1050,3 +1050,34 @@ async fn a_restart_during_a_retry_answer_runs_the_failed_check_once() {
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
 }
+
+#[tokio::test]
+async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_records() {
+    let mut rig = two_agent_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&format!("[repo]\npublication = \"per-item\"\n{}", marker_rules(&marker)));
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
+    let lead = tasks[0].clone();
+    let publisher = tasks[1].clone();
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    let failed = stage_records(&rig, &publisher, 1).await;
+    let lead_has_records = rig.home.stages_file(&lead).exists();
+    std::fs::write(&marker, "").unwrap();
+    answer_after_merge(&rig, &lead, 1, "a").await;
+    let rerun = stage_records_until_passed(&rig, &publisher).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("publish-check"), "{text}");
+    assert_eq!(failed[0].outcome, StageCheckOutcome::Failed);
+    assert!(!lead_has_records, "the lead's own records are not written for a member's check");
+    assert_eq!(rerun.len(), 1, "the rerun replaces the failed record in the publisher's file");
+    assert_eq!(rerun[0].outcome, StageCheckOutcome::Passed);
+}
