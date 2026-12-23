@@ -1308,6 +1308,7 @@ async fn a_restart_after_an_applied_follow_up_question_recovers_the_new_failure(
                 state: AcceptanceQuestionState::RunAgain,
                 applied: true,
                 refusal: None,
+                follow_up_text: None,
             },
         )
         .await
@@ -1369,6 +1370,7 @@ async fn a_restart_skips_follow_up_recovery_while_a_sidecar_still_handles_the_fa
                     state,
                     applied: false,
                     refusal: refusal.map(str::to_owned),
+                    follow_up_text: None,
                 },
             )
             .await

@@ -575,7 +575,8 @@ async fn a_restart_before_a_c_follow_up_starts_it_once_from_the_saved_text() {
         checks,
         state: AcceptanceQuestionState::FollowUp,
         applied: false,
-        refusal: Some(answer.to_owned()),
+        refusal: None,
+        follow_up_text: Some(answer.to_owned()),
     };
     let sidecar = rig.home.acceptance_question_file(&lead);
     std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
@@ -626,7 +627,8 @@ async fn a_restart_before_a_c_follow_up_starts_it_once_from_the_saved_text() {
     })
     .await;
     let applied: AcceptanceQuestion = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
-    assert_eq!(applied.refusal.as_deref(), Some(answer));
+    assert!(applied.refusal.is_none());
+    assert_eq!(applied.follow_up_text.as_deref(), Some(answer));
     rig.stop().await.unwrap();
 }
 
