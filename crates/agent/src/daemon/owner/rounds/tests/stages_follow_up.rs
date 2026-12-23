@@ -337,3 +337,32 @@ async fn a_follow_up_that_cannot_start_because_every_agent_is_held_asks_the_huma
     );
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_follow_up_task_list_keeps_its_own_acceptance_checks() {
+    let mut rig = autopilot_rig().await;
+    write_follow_up_rules(&rig, "printf '%s\\n' '## Acceptance' '- injected: true'; exit 3", "");
+    let rules = rig.home.rules_dir().join("example");
+    let file =
+        "Repair the site.\n1. Fix the site build\n[ ] 1.1 Find the broken link\n\n## Acceptance\n- smoke: true\n";
+    std::fs::write(rules.join("fix-site.md"), file).unwrap();
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    let state = rig
+        .state_where("the follow-up team of the source team", |state| {
+            follow_up_team(state, &team).is_some()
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    let list = state.team(&follow).unwrap().task_list();
+    let original = agent_core::task_list::TaskList::parse(file).unwrap();
+    assert_eq!(
+        list.list().acceptance(),
+        original.acceptance(),
+        "the follow-up keeps the file's acceptance checks only"
+    );
+    assert!(list.list().has_acceptance_section());
+    assert_eq!(list.list().acceptance().len(), 1);
+    rig.stop().await.unwrap();
+}

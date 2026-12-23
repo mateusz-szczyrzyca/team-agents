@@ -49,3 +49,15 @@ fn a_file_without_features_gets_the_output_at_its_end() {
     let text = task_list_with_output("Just a brief.\n", "Follow-up of team team-1.", &["done"]);
     assert_eq!(text, "Just a brief.\nFollow-up of team team-1.\n    > done\n");
 }
+
+#[test]
+fn the_acceptance_checks_of_the_file_stay_the_files_acceptance_checks() {
+    let file =
+        "Brief.\n1. Feature\n[ ] 1.1 Item\n    Do it.\n\n## Acceptance\n- build: make build\n- smoke: make test\n";
+    let original = TaskList::parse(file).unwrap();
+    let text = task_list_with_output(file, "Follow-up of team team-1: check site failed on abc.", &OUTPUT);
+    let parsed = TaskList::parse(&text).unwrap();
+    assert_eq!(parsed.acceptance(), original.acceptance());
+    assert_eq!(parsed.has_acceptance_section(), original.has_acceptance_section());
+    assert_eq!(parsed.acceptance().len(), 2);
+}

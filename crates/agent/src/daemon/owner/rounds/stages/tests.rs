@@ -920,3 +920,346 @@ async fn a_refused_follow_up_while_the_lead_runs_keeps_its_question_across_a_res
         "no follow-up team is started for a refused start"
     );
 }
+
+#[tokio::test]
+async fn a_deferred_refused_follow_up_keeps_a_deferred_sidecar_without_a_waiting_question() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::StageCheckResult;
+    use agent_core::status::TaskStatus;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, owner, _sinks) = closing_owner(rules).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })));
+    let sidecar = owner
+        .parts
+        .store
+        .load_acceptance_question(&lead.task)
+        .await
+        .unwrap()
+        .expect("the deferred refusal is kept in the sidecar");
+    assert_eq!(
+        format!("{:?}", sidecar.state),
+        "Deferred",
+        "a deferred refusal is not Waiting"
+    );
+    assert_eq!(sidecar.number, NonZeroU32::MIN);
+    assert!(
+        sidecar
+            .refusal
+            .as_deref()
+            .is_some_and(|text| text.contains("fix-site.md")),
+        "the refusal keeps the file name: {:?}",
+        sidecar.refusal
+    );
+    assert!(
+        !owner.acceptance_question_waits(&lead.task, NonZeroU32::MIN),
+        "a deferred refusal never looks like a waiting question"
+    );
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    assert!(!path.exists(), "no question file is written while deferred");
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_leaves_the_leads_own_question_and_asks_its_second_after_rest() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::{Question, StageCheckResult};
+    use agent_core::status::TaskStatus;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, owner, _sinks) = closing_owner(rules).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    let own_path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let own_text = "# Questions\n\n## 1. Own?\n**Verdict:**\n";
+    std::fs::write(&own_path, own_text).unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .ask_question(Question::new(
+            NonZeroU32::MIN,
+            AbsolutePath::from_str(own_path.to_str().unwrap()).unwrap(),
+            crate::fixtures::at(0),
+        ))
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Questions)
+        .unwrap();
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&own_path).unwrap(),
+        own_text,
+        "the lead's own question file is left unchanged"
+    );
+    let second_path = owner
+        .parts
+        .store
+        .home()
+        .questions_file(&lead.task, NonZeroU32::new(2).unwrap());
+    assert!(
+        !second_path.exists(),
+        "no acceptance question file is written while the lead's own question is open"
+    );
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.questions().len(), 1, "no question number is taken");
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    let sidecar = owner
+        .parts
+        .store
+        .load_acceptance_question(&lead.task)
+        .await
+        .unwrap()
+        .expect("the deferred refusal is kept in the sidecar");
+    assert_eq!(format!("{:?}", sidecar.state), "Deferred");
+    assert_eq!(sidecar.number, NonZeroU32::MIN);
+    assert!(
+        sidecar
+            .refusal
+            .as_deref()
+            .is_some_and(|text| text.contains("fix-site.md"))
+    );
+
+    answer_first_acceptance_question_a(&mut owner, &team, &lead).await;
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let text = std::fs::read_to_string(&second_path).expect("the refusal is asked as question 2 once the lead rests");
+    assert!(text.contains("was not started"), "{text}");
+    assert!(text.contains("fix-site.md"), "{text}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 2);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(2)
+    );
+    assert!(owner.acceptance_question_waits(&lead.task, NonZeroU32::new(2).unwrap()));
+}
+
+#[tokio::test]
+async fn a_lost_follow_up_start_after_a_restart_asks_the_human_instead() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::StageCheckResult;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, mut owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let checkout = owner.parts.store.home().worktree_dir(&repo(), &task(1));
+    let commit = head_commit(&checkout);
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit: commit.clone(),
+            checks: vec!["site".parse().unwrap()],
+            since: crate::fixtures::at(10),
+            next_look: crate::fixtures::at(70),
+        });
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner.recover_follow_ups().await.unwrap();
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&path).expect("the lost follow-up start asks the human");
+    assert!(text.contains("was not started"), "{text}");
+    assert!(text.contains("fix-site.md"), "{text}");
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+        "the failed acceptance waits for the human"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_retries_a_follow_up_start_that_was_interrupted() {
+    use agent_core::state::StageCheckResult;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, mut owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let checkout = owner.parts.store.home().worktree_dir(&repo(), &task(1));
+    let commit = head_commit(&checkout);
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit: commit.clone(),
+            checks: vec!["site".parse().unwrap()],
+            since: crate::fixtures::at(10),
+            next_look: crate::fixtures::at(70),
+        });
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    std::fs::write(record.log.as_path(), "site is down\n").unwrap();
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    let rules_dir = owner.parts.store.home().rules_dir().join(repo().as_str());
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    std::fs::write(
+        rules_dir.join("fix-site.md"),
+        "Repair the site.\n1. Fix the site\n[ ] 1.1 Find the broken link\n",
+    )
+    .unwrap();
+    owner.recover_follow_ups().await.unwrap();
+    assert!(
+        owner.watch.follow_up_pending.contains(&team) || !owner.watch.follow_up_answers.is_empty(),
+        "the interrupted follow-up start is attempted again"
+    );
+}
+
+#[tokio::test]
+async fn a_recovered_follow_up_sends_the_started_notice_before_the_done_notice() {
+    use agent_core::state::{AcceptanceBy, Crew, MergeMode, StageCheckResult, State, TaskListText, Team};
+
+    use crate::fixtures::{at, member, normal};
+
+    let source = team_id(0);
+    let commit: CommitId = "a".repeat(40).parse().unwrap();
+    let check: CheckName = "site".parse().unwrap();
+    let list = "Build the thing.\n1. First\n[x] 1.1 Done item\n";
+    let mut lead_member = member(1, normal("claude-1"));
+    lead_member.transition(agent_core::status::TaskStatus::Running).unwrap();
+    lead_member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+    let crew = Crew::solo(lead_member).unwrap();
+    let mut team = Team::new(
+        source.clone(),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(list.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_acceptance(Acceptance::Failed {
+        commit: commit.clone(),
+        checks: vec![check.clone()],
+        since: at(10),
+        next_look: at(70),
+    });
+    let mut follow = Team::new(
+        team_id(1),
+        repo(),
+        at(20),
+        MergeMode::Autopilot,
+        TaskListText::new("Follow the site.\n1. Fix\n[ ] 1.1 Fix it\n".to_owned()).unwrap(),
+        Crew::solo(member(2, normal("claude-1"))).unwrap(),
+    );
+    follow.record_follow_up_of(source.clone());
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state.insert_team(follow).unwrap();
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let daemon = Daemon::new(&state, None);
+    daemon.rules(rules);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&source).unwrap();
+    let record = closing_record(
+        &owner,
+        &commit,
+        "site",
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(3).unwrap(),
+        },
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    let mut notices = observe_notices(&mut owner);
+    owner.recover_follow_ups().await.unwrap();
+    let bodies = deliver_bodies(&mut notices);
+    let started = bodies
+        .iter()
+        .position(|body| {
+            body.contains(&format!(
+                "Team {} started to follow up check site of team {source}",
+                team_id(1)
+            ))
+        })
+        .unwrap_or_else(|| panic!("the recovered follow-up tells its start: {bodies:?}"));
+    let done = bodies
+        .iter()
+        .position(|body| body.contains(&format!("Team {source} is finished")))
+        .unwrap_or_else(|| panic!("the accepted source team is done: {bodies:?}"));
+    assert!(
+        started < done,
+        "the started notice precedes the done notice: {bodies:?}"
+    );
+    assert!(
+        matches!(
+            acceptance_of(&owner, &source),
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::FollowUp(id),
+                ..
+            }) if id == team_id(1)
+        ),
+        "the source is accepted by its follow-up"
+    );
+}
