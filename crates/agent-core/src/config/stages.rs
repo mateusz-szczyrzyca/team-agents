@@ -18,9 +18,6 @@ const MAX_STAGE_CHECKS: usize = 10;
 /// Longest timeout of one stage check, in minutes.
 const MAX_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 240;
 
-/// Timeout of one stage check when `timeout_minutes` is absent, in minutes.
-const DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES: i64 = 10;
-
 /// Timeout of one stage check when `timeout_minutes` is absent, as a nonzero count.
 const DEFAULT_STAGE_CHECK_TIMEOUT: NonZeroU32 = NonZeroU32::new(10).unwrap();
 
@@ -302,8 +299,8 @@ struct RawStageCheck {
 }
 
 /// The default of `timeout_minutes` in a stage check.
-const fn default_stage_check_timeout() -> i64 {
-    DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES
+fn default_stage_check_timeout() -> i64 {
+    i64::from(DEFAULT_STAGE_CHECK_TIMEOUT.get())
 }
 
 /// The default of `retry_minutes` in `[repo.stages]`.
