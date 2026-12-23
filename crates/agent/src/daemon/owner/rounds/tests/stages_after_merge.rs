@@ -1537,3 +1537,49 @@ async fn a_second_failing_check_of_the_same_merge_commit_joins_the_question_afte
     assert!(joined[0].checks.contains(&first.checks[0]), "{:?}", joined[0].checks);
     assert!(joined[0].checks.contains(&second), "{:?}", joined[0].checks);
 }
+
+#[tokio::test]
+async fn answering_a_reruns_only_the_checks_of_its_question_beside_a_notify_check() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nafter_pr_merged = [\
+         { name = \"notify-check\", run = [\"sh\", \"-c\", \"exit 3\"] }, \
+         { name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" }]\n",
+    );
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (queue, _gates) = GateQueue::new();
+    let (queue, mut stage_lane) = queue.with_stage_lane();
+    stepped.owner.gate = Some(queue);
+    stepped.owner.recover().await.unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = stepped
+        .owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    let job = stage_lane.try_recv();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    let job = job.expect("the answer queues the rerun");
+    let names: Vec<&str> = job.checks.iter().map(|check| check.name.as_str()).collect();
+    assert_eq!(names, ["publish-check"], "the rerun runs the question's checks only");
+}
