@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, Config, InvalidValue, StageName};
+use agent_core::config::{AbsolutePath, CheckName, Config, InvalidValue, RepoName, StageName};
 use agent_core::decide::team::{TeamPlan, TeamPlanError, TeamRequest, plan_team};
 use agent_core::ids::{
     AgentName, BranchName, Clock, GenerateIdError, InvalidBranchName, InvalidName, ItemId, RoundId, TaskId, TeamId,
@@ -122,6 +122,22 @@ pub(in crate::daemon) enum FormError {
         /// The name.
         name: String,
     },
+    /// The task list has an `## Acceptance` section but the rules file sets `task_checks = false`.
+    #[error("the task list has an `## Acceptance` section, but rules/{repo}.toml sets task_checks = false")]
+    TaskChecksDisabled {
+        /// The repository whose rules file refused the section.
+        repo: RepoName,
+    },
+    /// A task list check uses the name of a rules file `before_task_closes` check.
+    #[error(
+        "the task list's `## Acceptance` check {name} is already a `before_task_closes` check of rules/{repo}.toml"
+    )]
+    DuplicateTaskCheck {
+        /// The repository whose rules file already uses the name.
+        repo: RepoName,
+        /// The repeated check name.
+        name: CheckName,
+    },
 }
 
 impl FormError {
@@ -133,6 +149,7 @@ impl FormError {
             Self::Plan(TeamPlanError::TooManyInvestigators { .. } | TeamPlanError::TooFewInvestigators { .. }) => {
                 FailureKind::Refused
             }
+            Self::TaskChecksDisabled { .. } | Self::DuplicateTaskCheck { .. } => FailureKind::Refused,
             Self::UnknownRepo { .. } | Self::NothingToDo | Self::Plan(_) => FailureKind::Invalid,
             Self::Id(_)
             | Self::IdCollision
@@ -212,6 +229,24 @@ pub(in crate::daemon) fn form_avoiding(
         repo: request.repo.to_string(),
     })?;
     let list = request.task_list.list();
+    if !list.acceptance().is_empty() {
+        if !repo.stages().task_checks() {
+            return Err(FormError::TaskChecksDisabled {
+                repo: request.repo.clone(),
+            });
+        }
+        let rules_checks = repo.stages().checks(StageName::BeforeTaskCloses);
+        if let Some(check) = list
+            .acceptance()
+            .iter()
+            .find(|check| rules_checks.iter().any(|rule| rule.name() == check.name()))
+        {
+            return Err(FormError::DuplicateTaskCheck {
+                repo: request.repo.clone(),
+                name: check.name().clone(),
+            });
+        }
+    }
     if list.items().next().is_some() && list.items().all(Item::is_done) {
         return Err(FormError::NothingToDo);
     }
@@ -248,7 +283,7 @@ pub(in crate::daemon) fn form_avoiding(
         crew,
     );
     team.record_publication(repo.publication);
-    if !repo.stages().checks(StageName::BeforeTaskCloses).is_empty() {
+    if !repo.stages().checks(StageName::BeforeTaskCloses).is_empty() || !list.acceptance().is_empty() {
         team.record_acceptance(Acceptance::Pending);
     }
     let given = assignable(&team)?;
