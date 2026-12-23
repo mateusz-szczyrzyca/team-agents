@@ -3,6 +3,8 @@
 //! team is done, accepted by that follow-up.
 
 use agent_core::ids::TeamId;
+use std::num::NonZeroU32;
+
 use agent_core::state::{Acceptance, AcceptanceBy, MergeMode, State};
 
 use super::rig::{ONE, Rig, investigator, normal};
@@ -90,5 +92,117 @@ async fn a_failed_acceptance_with_a_follow_up_starts_a_team_with_the_file_and_th
             .collect()
     };
     assert_eq!(names(&follow), names(&team), "the follow-up has the same agents");
+    rig.stop().await.unwrap();
+}
+
+/// Writes the rules of a repository whose `before_task_closes` check runs `script` and starts a follow-up from
+/// `fix-site.md` on failure, with the file `fix-site.md` written next to them.
+fn write_follow_up_rules(rig: &Rig, script: &str, starts: &str) {
+    let run = serde_json::to_string(script).unwrap();
+    rig.write_rules(&format!(
+        "[repo.stages]\nretry_minutes = 1\n{starts}before_task_closes = [\n  {{ name = \"site\", run = [\"sh\", \"-c\", {run}], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }},\n]\n"
+    ));
+    let rules = rig.home.rules_dir().join("example");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(
+        rules.join("fix-site.md"),
+        "Repair the site.\n1. Fix the site build\n[ ] 1.1 Find the broken link\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn output_lines_that_look_like_items_or_headers_stay_in_the_brief() {
+    let mut rig = autopilot_rig().await;
+    let script = "printf '%s\\n' '1. Fix it' '[ ] 1.1 x' 'Allow: src/**' 'Short desc: y' '## Acceptance' 'Depends on: 1'; exit 3";
+    write_follow_up_rules(&rig, script, "");
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    let state = rig
+        .state_where("a follow-up team of the source team", |state| {
+            follow_up_team(state, &team).is_some()
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+
+    let items: Vec<&str> = list.lines().filter(|line| line.starts_with("1. ") || line.starts_with("[ ] ")).collect();
+    assert_eq!(items, ["1. Fix the site build", "[ ] 1.1 Find the broken link"], "{list}");
+    for quoted in ["1. Fix it", "[ ] 1.1 x", "Allow: src/**", "Short desc: y", "## Acceptance", "Depends on: 1"] {
+        assert!(list.contains(&format!("    > {quoted}\n")), "{quoted} is quoted: {list}");
+    }
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_follow_up_that_cannot_start_asks_the_human_instead() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let check = serde_json::to_string(&format!("test -e {}", flag.display())).unwrap();
+    let starts = format!("before_task_starts = [\n  {{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }},\n]\n");
+    write_follow_up_rules(&rig, "printf '%s\\n' 'site is down'; exit 3", &starts);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+
+    let question = rig.home.questions_file(&tasks[0], NonZeroU32::MIN);
+    rig.wait_for("the question about the follow-up that did not start", || question.exists()).await;
+    let text = std::fs::read_to_string(&question).unwrap();
+    assert!(text.contains("was not started"), "{text}");
+    assert!(
+        rig.state().teams().iter().all(|team| team.follow_up_of().is_none()),
+        "no follow-up team is in the state"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_follow_up_team_does_not_start_another_follow_up() {
+    let mut rig = autopilot_rig().await;
+    write_follow_up_rules(&rig, "printf '%s\\n' 'site is down'; exit 3", "");
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    let state = rig
+        .state_where("the follow-up team to fail its own acceptance", |state| {
+            follow_up_team(state, &team).is_some_and(|follow| {
+                matches!(
+                    state.team(&follow).and_then(|f| f.acceptance()),
+                    Some(Acceptance::Failed { .. })
+                )
+            })
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    let chained = state.teams().iter().filter(|t| t.follow_up_of() == Some(&follow)).count();
+    assert_eq!(chained, 0, "the follow-up team starts no follow-up of its own");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_after_the_follow_up_started_starts_no_second_one() {
+    let mut rig = autopilot_rig().await;
+    write_follow_up_rules(&rig, "printf '%s\\n' 'site is down'; exit 3", "");
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.state_where("the follow-up team of the source team", |state| {
+        follow_up_team(state, &team).is_some()
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    let state = rig
+        .state_where("the source team accepted by its follow-up", |state| {
+            matches!(
+                state.team(&team).and_then(|t| t.acceptance()),
+                Some(Acceptance::Accepted { .. })
+            )
+        })
+        .await;
+    let followers = state.teams().iter().filter(|t| t.follow_up_of() == Some(&team)).count();
+    assert_eq!(followers, 1, "a restart starts no second follow-up team");
     rig.stop().await.unwrap();
 }
