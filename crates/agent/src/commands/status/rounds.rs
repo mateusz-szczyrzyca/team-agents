@@ -190,8 +190,7 @@ pub(super) async fn told(
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
         if !detail.stages.is_empty() {
-            told.stages
-                .insert(round.id().clone(), stage_line(&detail.stages));
+            told.stages.insert(round.id().clone(), stage_line(&detail.stages));
         }
         if let Some(waiting) = &detail.waiting
             && statuses_agree(&detail.statuses, &listed)
