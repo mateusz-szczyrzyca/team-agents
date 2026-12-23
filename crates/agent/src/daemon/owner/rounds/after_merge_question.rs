@@ -206,6 +206,19 @@ impl Owner {
         &mut self,
         team: &TeamId,
     ) -> Result<(), OwnerError> {
+        // A rerun the gate refused stays `RunAgain`; each look queues it again. A rerun already in flight is
+        // a no-op: the stage runs are deduplicated.
+        let refused: Vec<AfterMergeQuestion> = self
+            .watch
+            .after_merge_questions
+            .values()
+            .flatten()
+            .filter(|question| question.team == *team && question.state == AfterMergeQuestionState::RunAgain)
+            .cloned()
+            .collect();
+        for question in refused {
+            self.apply_after_merge_rerun(question).await?;
+        }
         let tasks: Vec<TaskId> = self
             .watch
             .after_merge_questions
