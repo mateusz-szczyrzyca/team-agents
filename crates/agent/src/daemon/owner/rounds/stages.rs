@@ -300,19 +300,25 @@ impl Owner {
         self.save().await
     }
 
-    /// The `before_task_closes` checks of `team`: the rules file's checks, then the checks of the team's task list
-    /// `## Acceptance` section.
-    pub(super) fn closing_checks(&self, team: &TeamId, repo: &RepoName) -> Vec<StageCheck> {
+    /// The checks of `stage` for `team`: the rules file's checks, and in `before_task_closes` also the checks of the
+    /// team's task list `## Acceptance` section.
+    fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
         let mut checks = self
             .config_for_team(team)
             .repo(repo)
-            .map_or_else(Vec::new, |configured| {
-                configured.stages().checks(StageName::BeforeTaskCloses).to_vec()
-            });
-        if let Some(found) = self.parts.state.team(team) {
+            .map_or_else(Vec::new, |configured| configured.stages().checks(stage).to_vec());
+        if stage == StageName::BeforeTaskCloses
+            && let Some(found) = self.parts.state.team(team)
+        {
             checks.extend(found.task_list().list().acceptance().iter().cloned());
         }
         checks
+    }
+
+    /// The `before_task_closes` checks of `team`: the rules file's checks, then the checks of the team's task list
+    /// `## Acceptance` section.
+    pub(super) fn closing_checks(&self, team: &TeamId, repo: &RepoName) -> Vec<StageCheck> {
+        self.stage_checks(team, repo, StageName::BeforeTaskCloses)
     }
 
     /// Starts the acceptance checks of a finished team on origin's base tip, or polls a failed one.
@@ -520,14 +526,7 @@ impl Owner {
         commit: Option<&CommitId>,
     ) {
         let pr = pr.into();
-        let checks: Vec<StageCheck> = if stage == StageName::BeforeTaskCloses {
-            self.closing_checks(team, &lead.repo)
-        } else {
-            let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
-                return;
-            };
-            configured.stages().checks(stage).to_vec()
-        };
+        let checks = self.stage_checks(team, &lead.repo, stage);
         if checks.is_empty() {
             return;
         }
