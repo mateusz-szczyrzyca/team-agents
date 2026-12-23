@@ -1819,7 +1819,7 @@ b) Accept the team as done.
 
 a) Run the failed checks again.
 b) Accept the team as done.
-c) Start a follow-up task with the text you write after c).
+c) Start a follow-up task with your text, answered as `c <text>`.
 
 **Recommended:** a)
 
