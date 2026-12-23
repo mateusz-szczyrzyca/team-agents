@@ -706,18 +706,21 @@ fn classify(line: &str) -> LineKind<'_> {
         return LineKind::Item;
     }
     match line.split_once('.') {
-        Some((digits, rest))
-            if !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace)) =>
-        {
-            LineKind::Feature {
-                digits,
-                title: rest.trim(),
-            }
-        }
+        Some((digits, rest)) if is_feature_line(line) => LineKind::Feature {
+            digits,
+            title: rest.trim(),
+        },
         _ => LineKind::Text,
     }
+}
+
+/// Whether `line` is a feature line: digits, a dot, then the end of the line or a space.
+pub(crate) fn is_feature_line(line: &str) -> bool {
+    line.split_once('.').is_some_and(|(digits, rest)| {
+        !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
 }
 
 /// Whether `line` starts with the mark of a valid item line: `[ ]`, `[x]` or `[X]`.

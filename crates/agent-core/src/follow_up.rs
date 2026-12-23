@@ -1,6 +1,8 @@
 //! The task list of a follow-up team: the file a failed `follow_up_task` check names, with the check's output quoted in
 //! its brief so that no line of the output can be read as an item, a header line or a section.
 
+use crate::task_list::is_feature_line;
+
 /// The text of a follow-up task list: `file` with `header` and the quoted `output` inserted just before its first
 /// feature line, or at its end when it has none.
 ///
@@ -37,15 +39,6 @@ fn first_feature_offset(file: &str) -> Option<usize> {
         offset += line.len();
     }
     None
-}
-
-/// Whether `line` is a feature line: digits, a dot, then the end of the line or a space.
-fn is_feature_line(line: &str) -> bool {
-    line.split_once('.').is_some_and(|(digits, rest)| {
-        !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-    })
 }
 
 #[cfg(test)]

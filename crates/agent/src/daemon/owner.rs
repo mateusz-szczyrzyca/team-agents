@@ -1485,6 +1485,9 @@ impl Owner {
         self.shift_tracking.start_checks.pending.clear();
         self.shift_tracking.start_checks.retrying.clear();
         self.shift_tracking.start_checks.answers.abort_all();
+        // A follow-up start still waiting for its answer is left for recovery after the next start.
+        self.watch.follow_up_pending.clear();
+        self.watch.follow_up_answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
@@ -1629,10 +1632,10 @@ impl Owner {
         self.ask_unanswered_reviews().await?;
         self.recover_security_checks().await?;
         self.recover_after_pr_merged_stages().await?;
-        self.recover_follow_ups().await?;
+        Box::pin(self.recover_follow_ups()).await?;
         self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
-        self.recover_acceptance_questions().await?;
+        Box::pin(self.recover_acceptance_questions()).await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

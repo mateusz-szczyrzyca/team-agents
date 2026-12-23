@@ -28,7 +28,7 @@ impl Owner {
     /// The acceptance question of `task` that still waits for its answer, if its question is open in the task.
     fn open_acceptance_question(&self, task: &TaskId) -> Option<&AcceptanceQuestion> {
         let question = self.watch.acceptance_questions.get(task)?;
-        if question.state != AcceptanceQuestionState::Waiting {
+        if !question.is_asked() {
             return None;
         }
         let open = self.parts.state.find_task(task)?.member.open_question()?;
@@ -40,7 +40,15 @@ impl Owner {
         self.watch
             .acceptance_questions
             .get(task)
-            .is_some_and(|question| question.number == number && question.state == AcceptanceQuestionState::Waiting)
+            .is_some_and(|question| question.is_asked() && question.number == number)
+    }
+
+    /// Whether the lead of `task` cannot take an acceptance question now: it runs or has a question open.
+    fn lead_is_busy(&self, task: &TaskId) -> bool {
+        self.parts.state.find_task(task).is_some_and(|found| {
+            matches!(found.member.status(), TaskStatus::Running | TaskStatus::Questions)
+                || found.member.open_question().is_some()
+        })
     }
 
     /// Writes the question of a failed `ask_human` acceptance to its lead task and waits; asked once for an open
@@ -61,17 +69,16 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(());
         }
-        // A lead that still runs keeps its status until its run ends: the question waits for a later look.
-        if self.member_mut(task)?.1.status() == TaskStatus::Running {
+        // A lead that still runs, or has its own question open, keeps its status until that ends: the question waits
+        // for a later look. A refusal is kept in a deferred sidecar with no question number reserved.
+        if self.lead_is_busy(task) {
             if let Some(refusal) = refusal {
-                let number = next_number(&self.member_mut(task)?.1)
-                    .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
                 let question = AcceptanceQuestion {
-                    number,
+                    number: NonZeroU32::MIN,
                     team: team.clone(),
                     commit: commit.clone(),
                     checks: failed.iter().map(|record| record.check.clone()).collect(),
-                    state: AcceptanceQuestionState::Waiting,
+                    state: AcceptanceQuestionState::Deferred,
                     applied: false,
                     refusal: Some(refusal.to_owned()),
                 };
@@ -146,8 +153,12 @@ impl Owner {
     ) -> Result<bool, OwnerError> {
         let lead = self.lead_of(team)?;
         let pending = self.watch.acceptance_questions.get(&lead.task).and_then(|question| {
-            (question.team == *team && question.state == AcceptanceQuestionState::Waiting && question.refusal.is_some())
-                .then(|| question.refusal.clone())?
+            (question.team == *team && question.is_deferred_refusal()).then(|| {
+                question
+                    .refusal
+                    .clone()
+                    .unwrap_or_else(|| "the follow-up team did not start".to_owned())
+            })
         });
         let Some(Acceptance::Failed { commit, checks, .. }) =
             self.parts.state.team(team).and_then(Team::acceptance).cloned()
@@ -159,9 +170,14 @@ impl Owner {
             return Ok(false);
         };
         // A question still waiting or an answer not yet applied belongs to this failure; an applied answer of an
-        // earlier failure must not keep a new failed acceptance from asking again.
+        // earlier failure, or a deferred refusal waiting to be asked, must not keep a new failed acceptance from
+        // asking again.
         let current = self.watch.acceptance_questions.get(&lead.task).is_some_and(|question| {
-            question.refusal.is_none() && (question.state == AcceptanceQuestionState::Waiting || !question.applied)
+            question.is_asked()
+                || (matches!(
+                    question.state,
+                    AcceptanceQuestionState::RunAgain | AcceptanceQuestionState::Accept
+                ) && !question.applied)
         });
         if current {
             self.watch.acceptance_question_deferred.remove(team);
@@ -182,7 +198,7 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
-        if self.member_mut(&lead.task)?.1.status() == TaskStatus::Running {
+        if self.lead_is_busy(&lead.task) {
             self.watch.acceptance_question_deferred.insert(team.clone());
             return Ok(true);
         }
@@ -273,7 +289,7 @@ impl Owner {
         let Some(question) = self.watch.acceptance_questions.get(task).cloned() else {
             return Ok(());
         };
-        if question.number != number || question.state != AcceptanceQuestionState::Waiting {
+        if question.number != number || !question.is_asked() {
             return Ok(());
         }
         let answer = match file.entries().first().and_then(Entry::verdict) {
@@ -302,7 +318,7 @@ impl Owner {
             return Ok(());
         }
         match question.state {
-            AcceptanceQuestionState::Waiting => Ok(()),
+            AcceptanceQuestionState::Deferred | AcceptanceQuestionState::Waiting => Ok(()),
             AcceptanceQuestionState::RunAgain => {
                 let lead = self.lead_of(&question.team)?;
                 let Some(commit) = self.acceptance_base_tip(&lead).await else {
@@ -373,7 +389,14 @@ impl Owner {
         let Some(question) = self.watch.acceptance_questions.get(&lead.task).cloned() else {
             return Ok(());
         };
-        if question.team != *team || question.state != AcceptanceQuestionState::Waiting {
+        if question.team != *team {
+            return Ok(());
+        }
+        if question.is_deferred_refusal() {
+            self.watch.acceptance_question_deferred.remove(team);
+            return self.put_acceptance_question(&lead.task, None).await;
+        }
+        if !question.is_asked() {
             return Ok(());
         }
         let open = self
@@ -416,11 +439,22 @@ impl Owner {
             let Some(question) = question else {
                 continue;
             };
+            if question.is_deferred_refusal() {
+                if question.state == AcceptanceQuestionState::Deferred && question.number == NonZeroU32::MIN {
+                    self.watch.acceptance_questions.insert(task.clone(), question);
+                } else {
+                    let normalized = AcceptanceQuestion {
+                        number: NonZeroU32::MIN,
+                        state: AcceptanceQuestionState::Deferred,
+                        ..question
+                    };
+                    self.put_acceptance_question(&task, Some(normalized)).await?;
+                }
+                continue;
+            }
             self.watch.acceptance_questions.insert(task.clone(), question.clone());
             if question.state == AcceptanceQuestionState::Waiting {
-                if question.refusal.is_none() {
-                    self.reconcile_waiting_acceptance_question(&task, question).await?;
-                }
+                self.reconcile_waiting_acceptance_question(&task, question).await?;
             } else if !question.applied {
                 self.apply_acceptance_answer(&task, question).await?;
             }
