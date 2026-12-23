@@ -97,6 +97,6 @@ fn acceptance_before_the_first_feature_stays_brief_text() {
 fn a_stored_task_list_without_the_section_parses_as_before() {
     let list =
         TaskList::parse(include_str!("../../tests/fixtures/rust-agent-plan.md")).expect("the fixture of today parses");
-    assert!(list.acceptance().is_empty());
-    assert!(!list.features().is_empty());
+    assert_eq!(list.acceptance(), []);
+    assert_ne!(list.features(), []);
 }
