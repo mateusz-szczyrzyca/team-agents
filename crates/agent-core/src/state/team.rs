@@ -594,6 +594,9 @@ pub struct Team {
     /// Failed `before_task_starts` checks that keep the team's tasks queued; absent when the team is not held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_hold: Option<super::StartHold>,
+    /// The team whose failed `follow_up_task` check started this team; absent in every other team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up_of: Option<TeamId>,
 }
 
 /// How a [`Team`] is read; see [`checked!`].
@@ -668,6 +671,9 @@ struct TeamWire {
     /// Older teams have no start hold.
     #[serde(default)]
     start_hold: Option<super::StartHold>,
+    /// Older teams were not started by a follow-up.
+    #[serde(default)]
+    follow_up_of: Option<TeamId>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -843,12 +849,15 @@ impl Team {
             share_files_asked: Vec::new(),
             share_answers_owed: Vec::new(),
             start_hold: None,
+            follow_up_of: None,
         };
         team.record_activities(created_at);
         team
     }
 
     getter!("The failed `before_task_starts` checks that keep the team's tasks queued, if any.", pub const fn start_hold(&self) -> Option<&super::StartHold> = self.start_hold.as_ref());
+
+    getter!("The team whose failed `follow_up_task` check started this team, if any.", pub const fn follow_up_of(&self) -> Option<&TeamId> = None);
 
     /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.
     pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
