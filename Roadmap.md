@@ -69,17 +69,20 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 ## Supervisor outside the daemon
 
-One or more strong models work outside the daemon:
-- they know the project's goals, watch the teams, unblock them, answer questions, keep the roadmap and the bug fixes,
-  and report to the human;
-- several supervisors agree on one approach before they speak to the human; the way of agreeing is configurable
-  (`lead`, `consensus_or_human`, `majority`);
-- a systemd service of its own, independent of the daemon (it may bring the daemon up);
-- permissions as keys in `agents.toml`, models from a `[supervisors]` list;
-- the chat with a supervisor lives in the terminal console (below), over `agent.sock`, not on the dashboard (writes
-  through the web are a risk).
+One or more strong models do the owner's duty — watch the teams, unblock them, answer questions, keep the roadmap and
+the bug fixes, report to the human — without becoming a hole:
+- the model runs sandboxed in a container of its own, with no host shell and no owner token;
+- it talks to the daemon only through `supervisor.sock` with a token of its own; the daemon allows only the commands
+  its permission keys name and records who decided every answer, allowance and control;
+- some decisions stay the human's (security questions, protected paths, removed tests, markers);
+- what must touch the host (restart, rebuild, revive) is `agent hostctl`, a small host service with fixed verbs and
+  no model;
+- several supervisors agree before they act (`lead`, `consensus_or_human`, `majority`);
+- the chat with a supervisor lives in the terminal console, over the socket, not on the dashboard.
 
-- task file to be written; comes before "Autonomy level".
+- task files: `task-supervisor-plan.md` and `task-supervisor-1-identity.md` … `task-supervisor-5-chat.md`
+  (1 and 2 first, in parallel); the skills a supervisor reads are in `skills/`;
+- comes before "Autonomy level".
 
 ## Terminal console
 
