@@ -1140,7 +1140,8 @@ impl Owner {
         // The question takes every failed check of the commit on record, not only this job's: a failure recorded
         // before a restart belongs to the same question.
         let stored = self.parts.store.load_stage_records(task).await?;
-        self.reconcile_after_merge_failures(team, task, pr, commit, &stored).await
+        self.reconcile_after_merge_failures(team, task, pr, commit, &stored)
+            .await
     }
 
     /// Finishes a stage job. An `after_pr_merged` job tells the human once for each failed or timed-out check; an
