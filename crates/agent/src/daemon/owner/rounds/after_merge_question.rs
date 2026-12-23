@@ -390,7 +390,11 @@ impl Owner {
         commit: &CommitId,
         records: &[StageCheckRecord],
     ) -> Result<(), OwnerError> {
-        let lead = self.lead_of(team)?;
+        let Ok(lead) = self.lead_of(team) else {
+            // A team without a lead has no task to ask: its failures wait, and startup recovery goes on.
+            tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, "the after-merge failures of a team without a lead are not kept");
+            return Ok(());
+        };
         let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
         let names: Vec<CheckName> = records
             .iter()

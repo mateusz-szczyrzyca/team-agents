@@ -1186,7 +1186,7 @@ impl Owner {
                 tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, "an after-merge stage had no pull request");
                 return Ok(());
             };
-            return self.after_merge_failures(&team, &task, pr, &commit, &records).await;
+            self.after_merge_failures(&team, &task, pr, &commit, &records).await?;
         }
         self.look_at(&team);
         Ok(())
