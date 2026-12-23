@@ -844,7 +844,7 @@ async fn the_status_of_a_team_lists_the_stage_results_of_a_closed_round() {
     let state = rounds_state();
     let team = state.teams()[0].clone();
     let closed = team.round(&round_id(1)).unwrap().clone();
-    let mut detail = RoundDetail::new(&team, &closed, Vec::new());
+    let detail = RoundDetail::new(&team, &closed, Vec::new());
     let mut wire = serde_json::to_value(&detail).unwrap();
     wire["stages"] = serde_json::json!([{
         "stage": "before_pr_merged",
@@ -856,44 +856,62 @@ async fn the_status_of_a_team_lists_the_stage_results_of_a_closed_round() {
         "finished_at": "2026-11-11T19:15:20Z"
     }]);
     let detail: RoundDetail = serde_json::from_value(wire).unwrap();
-    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
-        let reply = match &request.command {
-            Command::Status(_) => Reply::Teams {
-                teams: vec![TeamSummary::from(&team)],
-            },
-            Command::Show(show) => {
-                let Target::Round(id) = &show.target else {
-                    panic!("only rounds are shown: {show:?}");
-                };
-                let shown = if *id == round_id(1) {
-                    detail.clone()
-                } else {
-                    RoundDetail::new(&team, team.round(id).unwrap(), Vec::new())
-                };
-                Reply::Round { round: Box::new(shown) }
-            }
-            other => panic!("the status asks for teams and rounds only: {other:?}"),
-        };
-        Answer::Lines(vec![
-            Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
-        ])
-    });
-    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
-    let mut out = Vec::new();
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    status_active(
+        use agent_core::protocol::Request;
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = match &request.command {
+                Command::Status(_) => Reply::Teams {
+                    teams: vec![TeamSummary::from(&team)],
+                },
+                Command::Show(show) => {
+                    let Target::Round(id) = &show.target else {
+                        panic!("only rounds are shown: {show:?}");
+                    };
+                    let shown = if *id == round_id(1) {
+                        detail.clone()
+                    } else {
+                        RoundDetail::new(&team, team.round(id).unwrap(), Vec::new())
+                    };
+                    Reply::Round { round: Box::new(shown) }
+                }
+                other => panic!("the status asks for teams and rounds only: {other:?}"),
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+
+    use super::super::{Detail, VersionsQuery, listing_text};
+    let shown = listing_text(
         &mut connection,
         None,
         &Activity::new(home(dir.path()), Zone::Fixed(warsaw())),
-        &mut out,
+        Detail::Tasks,
+        VersionsQuery::Include,
     )
     .await
     .unwrap();
 
-    let text = String::from_utf8(out).unwrap();
+    let text = shown.text;
     assert!(
         text.lines()
             .any(|line| line == "    stages: before_pr_merged build-pdf passed at 2222222"),
         "{text}"
     );
+    drop(connection);
+    server.await.unwrap();
 }
