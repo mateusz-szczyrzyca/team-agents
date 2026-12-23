@@ -464,6 +464,13 @@ async fn answering_c_with_plain_text_starts_a_follow_up_with_one_item_and_the_ch
         .lines()
         .filter(|line| line.starts_with("1. ") || line.starts_with("[ ] "))
         .collect();
-    assert_eq!(items, ["[ ] 1.1 Fix the broken link and rebuild the site"], "{list}");
+    assert_eq!(
+        items,
+        [
+            "1. Follow-up",
+            "[ ] 1.1 Fix the broken link and rebuild the site"
+        ],
+        "{list}"
+    );
     assert!(list.contains("    > site is down\n"), "the check output is kept: {list}");
 }
