@@ -1809,6 +1809,39 @@ b) Accept the team as done.
         );
     }
 
+    /// The after-merge question of a failed `after_pr_merged` check, as the harness writes it: `a` and `b` only.
+    const AFTER_MERGE_QUESTION: &str = "\
+# Questions — task-20261222-081938-grg9
+
+## 1. Pull request 12 of team team-1 is merged, but these after_pr_merged checks failed on 0123456789abcdef0123456789abcdef01234567: what now?
+- site: failed
+
+a) Run the failed checks again.
+b) Do nothing.
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
+    #[test]
+    fn after_merge_question_takes_a_and_b_only() {
+        for answer in ["a", "b"] {
+            let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let answers = parsed.answers().unwrap_or_else(|error| panic!("{answer}: {error}"));
+            assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
+        }
+        for answer in ["ok", "c fix the site", "yes"] {
+            let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(answer);
+            assert_eq!(error.problems[0].0, n(1), "{answer}");
+        }
+    }
+
     /// The acceptance question of [`ACCEPTANCE_QUESTION`] with the `c)` option that a question written from this
     /// version on offers: its answer `c <text>` starts a follow-up task.
     const ACCEPTANCE_QUESTION_WITH_COMMENT: &str = "\
