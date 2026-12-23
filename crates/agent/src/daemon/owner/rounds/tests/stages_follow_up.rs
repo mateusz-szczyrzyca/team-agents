@@ -768,51 +768,65 @@ async fn a_refused_c_follow_up_asks_the_human_again_and_overwrites_the_answer_si
     rig.stop().await.unwrap();
 }
 
+/// A failed source team on `commit` with `failed_check`, used by the keyed follow-up recovery test.
+fn keyed_source_team(
+    id: TeamId,
+    member_index: u32,
+    failed_check: agent_core::config::CheckName,
+    commit: agent_core::state::CommitId,
+) -> agent_core::state::Team {
+    use agent_core::state::{Acceptance, Crew, MergeMode, TaskListText, Team};
+
+    use crate::fixtures::{at, member, normal, repo};
+
+    let mut lead = member(member_index, normal("claude-1"));
+    lead.transition(TaskStatus::Running).unwrap();
+    lead.transition(TaskStatus::Waiting).unwrap();
+    let mut team = Team::new(
+        id,
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Build the thing.\n1. First\n[ ] 1.1 Do it\n".to_owned()).unwrap(),
+        Crew::solo(lead).unwrap(),
+    );
+    team.record_acceptance(Acceptance::Failed {
+        commit,
+        checks: vec![failed_check],
+        since: at(10),
+        next_look: at(70),
+    });
+    team
+}
+
+/// A follow-up team with the given key or legacy source, used by the keyed follow-up recovery test.
+fn keyed_follow_up_team(id: TeamId, member_index: u32) -> agent_core::state::Team {
+    use agent_core::state::{Crew, MergeMode, TaskListText, Team};
+
+    use crate::fixtures::{at, member, normal, repo};
+
+    Team::new(
+        id,
+        repo(),
+        at(20),
+        MergeMode::Autopilot,
+        TaskListText::new("Follow the site.\n1. Fix\n[ ] 1.1 Fix it\n".to_owned()).unwrap(),
+        Crew::solo(member(member_index, normal("claude-1"))).unwrap(),
+    )
+}
+
 #[tokio::test]
 async fn an_unrelated_keyed_follow_up_does_not_accept_a_failed_source_but_a_legacy_one_does() {
     use agent_core::config::{CheckName, StageName};
-    use agent_core::state::{
-        Acceptance, AcceptanceBy, CommitId, Crew, FollowUpKey, MergeMode, State, TaskListText, Team,
-    };
+    use agent_core::state::{Acceptance, AcceptanceBy, CommitId, FollowUpKey, State};
 
     use crate::daemon::owner::fixture::Daemon;
-    use crate::fixtures::{at, member, normal, repo, team_id};
+    use crate::fixtures::team_id;
 
     let commit: CommitId = "a".repeat(40).parse().unwrap();
     let other_commit: CommitId = "b".repeat(40).parse().unwrap();
     let check: CheckName = "site".parse().unwrap();
     let other_check: CheckName = "build".parse().unwrap();
-    let list = "Build the thing.\n1. First\n[ ] 1.1 Do it\n";
-    let source = |id: TeamId, member_index: u32, failed_check: CheckName| {
-        let mut lead = member(member_index, normal("claude-1"));
-        lead.transition(TaskStatus::Running).unwrap();
-        lead.transition(TaskStatus::Waiting).unwrap();
-        let mut team = Team::new(
-            id.clone(),
-            repo(),
-            at(0),
-            MergeMode::Autopilot,
-            TaskListText::new(list.to_owned()).unwrap(),
-            Crew::solo(lead).unwrap(),
-        );
-        team.record_acceptance(Acceptance::Failed {
-            commit: commit.clone(),
-            checks: vec![failed_check],
-            since: at(10),
-            next_look: at(70),
-        });
-        team
-    };
-    let follow = |id: TeamId, member_index: u32| {
-        Team::new(
-            id,
-            repo(),
-            at(20),
-            MergeMode::Autopilot,
-            TaskListText::new("Follow the site.\n1. Fix\n[ ] 1.1 Fix it\n".to_owned()).unwrap(),
-            Crew::solo(member(member_index, normal("claude-1"))).unwrap(),
-        )
-    };
     let mut state = State::new();
     let mut failed_sources = Vec::new();
     for (offset, stage, key_check, key_commit, key_source) in [
@@ -841,9 +855,9 @@ async fn an_unrelated_keyed_follow_up_does_not_accept_a_failed_source_but_a_lega
     ] {
         let id = team_id(offset);
         state
-            .insert_team(source(id.clone(), offset + 1, check.clone()))
+            .insert_team(keyed_source_team(id.clone(), offset + 1, check.clone(), commit.clone()))
             .unwrap();
-        let mut wrong = follow(team_id(offset + 1), offset + 2);
+        let mut wrong = keyed_follow_up_team(team_id(offset + 1), offset + 2);
         wrong.record_follow_up_key(FollowUpKey {
             source: key_source.unwrap_or_else(|| id.clone()),
             stage,
@@ -855,8 +869,10 @@ async fn an_unrelated_keyed_follow_up_does_not_accept_a_failed_source_but_a_lega
     }
     let legacy = team_id(8);
     let legacy_follow = team_id(9);
-    state.insert_team(source(legacy.clone(), 9, check.clone())).unwrap();
-    let mut old = follow(legacy_follow.clone(), 10);
+    state
+        .insert_team(keyed_source_team(legacy.clone(), 9, check, commit))
+        .unwrap();
+    let mut old = keyed_follow_up_team(legacy_follow.clone(), 10);
     old.record_follow_up_of(legacy.clone());
     state.insert_team(old).unwrap();
     let daemon = Daemon::new(&state, None);
