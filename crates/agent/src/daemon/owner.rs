@@ -1413,13 +1413,7 @@ impl Owner {
                 }
                 Some(joined) = self.watch.follow_up_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
-                    Box::pin(self.follow_up_answer_done(joined)).await?;
-                    let ended = Timestamp::now(&self.parts.clock)?;
-                    self.note_busy(OwnerStep::StageAnswer, started, ended);
-                }
-                Some(joined) = self.watch.follow_up_starts.join_next_with_id() => {
-                    let started = Timestamp::now(&self.parts.clock)?;
-                    Box::pin(self.follow_up_start_done(joined)).await?;
+                    self.follow_up_answer_done(joined).await?;
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
@@ -1494,7 +1488,6 @@ impl Owner {
         // A follow-up start still waiting for its answer is left for recovery after the next start.
         self.watch.follow_up_pending.clear();
         self.watch.follow_up_answers.abort_all();
-        self.watch.follow_up_starts.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
@@ -1643,7 +1636,6 @@ impl Owner {
         self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
         Box::pin(self.recover_acceptance_questions()).await?;
-        Box::pin(self.recover_after_merge_questions()).await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

@@ -13,9 +13,7 @@ pub(in crate::daemon) fn is_finished(team: &Team) -> bool {
         .all(|progress| matches!(progress.phase(), ItemPhase::Done { .. }));
     // A list without items is one piece of work for the lead: it is over when the lead says so.
     let lead_done = !team.items().is_empty() || lead_said_done(team);
-    // A team that waits for the answer to its after-merge question is not over: the lead's answer may start a follow-up.
-    let question_open = team.after_merge_question().is_some();
-    items_done && lead_done && !question_open && team.crew().roster().into_iter().all(|(_, member)| at_rest(member))
+    items_done && lead_done && team.crew().roster().into_iter().all(|(_, member)| at_rest(member))
 }
 
 /// Whether the lead's last run ended with `DONE`.

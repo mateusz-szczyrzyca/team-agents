@@ -3435,7 +3435,7 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
-        if self.closed.contains(team_id) || !is_finished(team) || self.watch.after_merge_pending.contains(team_id) {
+        if self.closed.contains(team_id) || !is_finished(team) {
             return Ok(());
         }
         match team.acceptance().cloned() {

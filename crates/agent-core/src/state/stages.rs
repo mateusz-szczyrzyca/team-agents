@@ -420,21 +420,4 @@ pub enum AcceptanceQuestionState {
     RunAgain,
     /// The human answered `b`: the team is accepted as done.
     Accept,
-    /// The human answered `c <text>`: a follow-up team was started with the text, and nothing is left to apply.
-    FollowUp,
-}
-
-/// The question the human answers when a failed `after_pr_merged` check with `on_fail = "ask_human"` asks the lead:
-/// kept in the team until its answer is applied, so that a restart neither asks twice nor forgets the answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AfterMergeQuestion {
-    /// The question number in the lead's file.
-    pub number: NonZeroU32,
-    /// The pull request whose merge commit failed the checks.
-    pub pr: PrNumber,
-    /// The merge commit whose checks failed.
-    pub commit: CommitId,
-    /// The names of the failed checks, in the order of the stage.
-    pub checks: Vec<CheckName>,
 }

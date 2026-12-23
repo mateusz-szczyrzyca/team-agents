@@ -449,13 +449,6 @@ impl Crew {
 /// another, so the roles, names and task IDs the crew checked stay as they were.
 pub type CrewMut<'a> = CheckedMut<'a, Crew>;
 
-impl CheckedMut<'_, Team> {
-    /// See [`Team::record_after_merge_question`].
-    pub fn record_after_merge_question(&mut self, question: Option<super::stages::AfterMergeQuestion>) {
-        self.value.record_after_merge_question(question);
-    }
-}
-
 impl<'a> CheckedMut<'a, Crew> {
     /// The member of task `task` with its role, to change its task. Takes the handle, so that the member handle
     /// lives as long as the borrow of the team, not as long as this temporary.
@@ -604,9 +597,6 @@ pub struct Team {
     /// The team whose failed `follow_up_task` check started this team; absent in every other team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow_up_of: Option<TeamId>,
-    /// The question about failed `after_pr_merged` checks waiting for the human's answer; absent when none waits.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    after_merge_question: Option<super::stages::AfterMergeQuestion>,
 }
 
 /// How a [`Team`] is read; see [`checked!`].
@@ -684,9 +674,6 @@ struct TeamWire {
     /// Older teams were not started by a follow-up.
     #[serde(default)]
     follow_up_of: Option<TeamId>,
-    /// Older teams have no question about failed `after_pr_merged` checks waiting.
-    #[serde(default)]
-    after_merge_question: Option<super::stages::AfterMergeQuestion>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -863,7 +850,6 @@ impl Team {
             share_answers_owed: Vec::new(),
             start_hold: None,
             follow_up_of: None,
-            after_merge_question: None,
         };
         team.record_activities(created_at);
         team
@@ -876,13 +862,6 @@ impl Team {
     /// Records the team whose failed `follow_up_task` check started this team; called once, before the team is saved.
     pub fn record_follow_up_of(&mut self, source: TeamId) {
         self.follow_up_of = Some(source);
-    }
-
-    getter!("The question about failed `after_pr_merged` checks that waits for the human's answer, if any.", pub const fn after_merge_question(&self) -> Option<&super::stages::AfterMergeQuestion> = self.after_merge_question.as_ref());
-
-    /// Records the question about failed `after_pr_merged` checks that waits for the human, or clears it with `None`.
-    pub fn record_after_merge_question(&mut self, question: Option<super::stages::AfterMergeQuestion>) {
-        self.after_merge_question = question;
     }
 
     /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.

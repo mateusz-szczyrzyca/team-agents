@@ -17,7 +17,6 @@ use agent_core::state::{
 use agent_core::status::TaskStatus;
 use agent_runtime::process::error_chain;
 
-use super::follow_up::FollowUpList;
 use super::{Lead, Owner, OwnerError};
 use crate::daemon::owner::stage_output::read_log_tail;
 use crate::daemon::owner::start::next_number;
@@ -27,7 +26,7 @@ use crate::daemon::questions::{self, Judgement};
 
 impl Owner {
     /// The acceptance question of `task` that still waits for its answer, if its question is open in the task.
-    pub(super) fn open_acceptance_question(&self, task: &TaskId) -> Option<&AcceptanceQuestion> {
+    fn open_acceptance_question(&self, task: &TaskId) -> Option<&AcceptanceQuestion> {
         let question = self.watch.acceptance_questions.get(task)?;
         if !question.is_asked() {
             return None;
@@ -45,7 +44,7 @@ impl Owner {
     }
 
     /// Whether the lead of `task` cannot take an acceptance question now: it runs or has a question open.
-    pub(super) fn lead_is_busy(&self, task: &TaskId) -> bool {
+    fn lead_is_busy(&self, task: &TaskId) -> bool {
         self.parts.state.find_task(task).is_some_and(|found| {
             matches!(found.member.status(), TaskStatus::Running | TaskStatus::Questions)
                 || found.member.open_question().is_some()
@@ -173,10 +172,6 @@ impl Owner {
         // A question still waiting or an answer not yet applied belongs to this failure; an applied answer of an
         // earlier failure, or a deferred refusal waiting to be asked, must not keep a new failed acceptance from
         // asking again.
-        // A follow-up start in flight answers this failure: it is not asked again.
-        if self.watch.follow_up_pending.contains(team) {
-            return Ok(false);
-        }
         let current = self.watch.acceptance_questions.get(&lead.task).is_some_and(|question| {
             question.is_asked()
                 || (matches!(
@@ -237,7 +232,7 @@ impl Owner {
     }
 
     /// The failed checks with their outcome and the last lines of their log, as the question shows them.
-    pub(super) async fn acceptance_checks_text(&self, failed: &[StageCheckRecord]) -> String {
+    async fn acceptance_checks_text(&self, failed: &[StageCheckRecord]) -> String {
         let mut sections = Vec::new();
         for record in failed {
             let tail = match read_log_tail(record.log.as_path()).await {
@@ -304,47 +299,12 @@ impl Owner {
         let state = match answer {
             Some(AcceptanceAnswer::RunAgain) => AcceptanceQuestionState::RunAgain,
             Some(AcceptanceAnswer::Accept) => AcceptanceQuestionState::Accept,
-            Some(AcceptanceAnswer::Comment(text)) => {
-                return Box::pin(self.follow_up_from_acceptance_comment(task, question, text)).await;
-            }
-            None => return Ok(()),
+            // The reserved comment is refused before it reaches the sidecar, as a missing answer is.
+            Some(AcceptanceAnswer::Comment(_)) | None => return Ok(()),
         };
         let answered = AcceptanceQuestion { state, ..question };
         self.put_acceptance_question(task, Some(answered.clone())).await?;
         self.apply_acceptance_answer(task, answered).await
-    }
-
-    /// Starts the follow-up team of a `c <text>` answer to the acceptance question: the text is its task list. The
-    /// question is marked applied before the start, so that a refused start asks a new question instead.
-    async fn follow_up_from_acceptance_comment(
-        &mut self,
-        task: &TaskId,
-        question: AcceptanceQuestion,
-        text: String,
-    ) -> Result<(), OwnerError> {
-        let lead = self.lead_of(&question.team)?;
-        let failed = self
-            .failed_stage_records(&lead, StageName::BeforeTaskCloses, &question.commit, &question.checks)
-            .await?;
-        let Some(record) = failed.first().cloned() else {
-            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, "the failed records of the acceptance question cannot be found; no follow-up team is started");
-            return Ok(());
-        };
-        let applied = AcceptanceQuestion {
-            state: AcceptanceQuestionState::FollowUp,
-            applied: true,
-            ..question.clone()
-        };
-        self.put_acceptance_question(task, Some(applied)).await?;
-        self.start_follow_up(
-            &question.team,
-            &lead,
-            &failed,
-            &record,
-            &FollowUpList::Answer(text),
-            None,
-        )
-        .await
     }
 
     /// Applies the answer of `question` once: `a` reruns the failed checks on origin's base tip now, `b` accepts the
@@ -358,10 +318,7 @@ impl Owner {
             return Ok(());
         }
         match question.state {
-            // A deferred or waiting question has nothing to apply, and a follow-up answer was applied when it was given.
-            AcceptanceQuestionState::Deferred
-            | AcceptanceQuestionState::Waiting
-            | AcceptanceQuestionState::FollowUp => Ok(()),
+            AcceptanceQuestionState::Deferred | AcceptanceQuestionState::Waiting => Ok(()),
             AcceptanceQuestionState::RunAgain => {
                 let lead = self.lead_of(&question.team)?;
                 let Some(commit) = self.acceptance_base_tip(&lead).await else {

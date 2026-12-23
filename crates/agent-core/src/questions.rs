@@ -475,17 +475,14 @@ impl Entry {
         })
     }
 
-    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks, or the one about
-    /// failed `after_pr_merged` checks. Its answers are `a`, `b` or `c <text>`.
+    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks. Its answers are
+    /// `a`, `b` or `c <text>`.
     #[must_use]
     pub fn is_acceptance_question(&self) -> bool {
-        let before_close = self.title.starts_with("Every item of team ")
+        self.title.starts_with("Every item of team ")
             && self.title.contains("before_task_closes checks failed on")
-            && self.has_line("b) Accept the team as done.");
-        let after_merge = self.title.starts_with("Pull request #")
-            && self.title.contains("after_pr_merged checks failed on")
-            && self.has_line("b) Nothing to do.");
-        (before_close || after_merge) && self.has_line("a) Run the failed checks again.")
+            && self.has_line("a) Run the failed checks again.")
+            && self.has_line("b) Accept the team as done.")
     }
 
     /// Whether the body has a line that is `line` once its surrounding blanks are removed.

@@ -866,12 +866,11 @@ impl Owner {
         let security_item = self.security_question_item(&open.located.team, task, open.number);
         let stage_question = self.stage_question_waits(task, open.number);
         let acceptance_question = self.acceptance_question_waits(task, open.number);
-        let after_merge_question = self.after_merge_question_waits(task, open.number);
         let applied = self.apply_plan_answer(task, open.number, file)?;
         let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
         if settled_done {
             self.settle_plan_answer_done(task, &open.located, &mut events)?;
-        } else if stage_question || acceptance_question || after_merge_question {
+        } else if stage_question || acceptance_question {
             self.wait_after_stage_answer(task, &open.located, &mut events)?;
         } else {
             let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
@@ -879,7 +878,7 @@ impl Owner {
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
-        self.settle_question_answer(task, open, file, acceptance_question, after_merge_question)
+        self.settle_question_answer(task, open, file, acceptance_question)
             .await?;
         if let Some(id) = security_item {
             self.send_back_refused_check(&open.located, id, now).await?;
@@ -910,13 +909,6 @@ impl Owner {
                 },
             );
         }
-        Self::log_questions_answered(task, open.number, via);
-        self.look_at(&open.located.team);
-        Ok(decision.acknowledgement)
-    }
-
-    /// Logs that `task`'s question `number` was answered through `via`.
-    fn log_questions_answered(task: &TaskId, number: NonZeroU32, via: AnsweredVia) {
         let channel = match via {
             AnsweredVia::Command => "agent answer",
             AnsweredVia::SavedFile => "a saved file",
@@ -925,10 +917,12 @@ impl Owner {
         tracing::info!(
             event = LogEvent::QuestionsAnswered.as_str(),
             task = %task,
-            number = %number,
+            number = %open.number,
             channel,
             "the questions are answered"
         );
+        self.look_at(&open.located.team);
+        Ok(decision.acknowledgement)
     }
 
     /// Applies the answer to a stage or acceptance question of `task` after its state was committed.
@@ -938,14 +932,10 @@ impl Owner {
         open: &WaitingQuestions,
         file: &agent_core::questions::QuestionsFile,
         acceptance: bool,
-        after_merge: bool,
     ) -> Result<(), OwnerError> {
         self.settle_stage_answer(&open.located, task, open.number, file).await?;
         if acceptance {
             self.settle_acceptance_answer(task, open.number, file).await?;
-        }
-        if after_merge {
-            Box::pin(self.settle_after_merge_answer(task, open.number, file)).await?;
         }
         Ok(())
     }

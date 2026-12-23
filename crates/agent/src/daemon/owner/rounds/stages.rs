@@ -4,7 +4,6 @@
 
 use super::super::removal::checkout_of;
 use super::super::stage_output::read_log_tail;
-use super::follow_up::FollowUpList;
 use super::publish::Site;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
@@ -183,7 +182,7 @@ impl Owner {
                 if !missing || !queued.insert((lead.task.clone(), commit.clone())) {
                     continue;
                 }
-                self.start_after_pr_merged_stage(&team_id, &lead, pull.number, Some(&commit))
+                self.start_stage(&team_id, &lead, pull.number, StageName::AfterPrMerged, Some(&commit))
                     .await;
             }
         }
@@ -303,7 +302,7 @@ impl Owner {
 
     /// The checks of `stage` for `team`: the rules file's checks, and in `before_task_closes` also the checks of the
     /// team's task list `## Acceptance` section.
-    pub(super) fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
+    fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
         let mut checks = self
             .config_for_team(team)
             .repo(repo)
@@ -468,8 +467,7 @@ impl Owner {
         if asks_human {
             self.ask_acceptance_question(team, &lead, tip, &failed, None).await?;
         } else if let Some((record, file)) = follow_up {
-            self.start_follow_up(team, &lead, &failed, &record, &FollowUpList::File(file), None)
-                .await?;
+            self.start_follow_up(team, &lead, &failed, &record, &file).await?;
         } else {
             for record in &failed {
                 let notified = (team.clone(), record.check.clone(), tip.clone());
@@ -544,24 +542,6 @@ impl Owner {
         stage: StageName,
         commit: Option<&CommitId>,
     ) {
-        let again = if stage == StageName::BeforeTaskCloses {
-            RunAgain::Failed
-        } else {
-            RunAgain::Never
-        };
-        self.start_stage_again(team, lead, pr, stage, commit, again).await;
-    }
-
-    /// Queues the checks of `stage` at `commit` for `lead`; `again` decides which recorded checks run once more.
-    pub(super) async fn start_stage_again(
-        &mut self,
-        team: &TeamId,
-        lead: &Lead,
-        pr: impl Into<Option<PrNumber>>,
-        stage: StageName,
-        commit: Option<&CommitId>,
-        again: RunAgain,
-    ) {
         let pr = pr.into();
         let checks = self.stage_checks(team, &lead.repo, stage);
         if checks.is_empty() {
@@ -603,6 +583,11 @@ impl Owner {
                 timeout: check.timeout().as_duration(),
             })
             .collect();
+        let again = if stage == StageName::BeforeTaskCloses {
+            RunAgain::Failed
+        } else {
+            RunAgain::Never
+        };
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
@@ -664,19 +649,6 @@ impl Owner {
         pr: PrNumber,
         commit: Option<&CommitId>,
     ) {
-        let asks = self
-            .parts
-            .state
-            .team(team)
-            .map(|found| found.repo().clone())
-            .is_some_and(|repo| {
-                self.stage_checks(team, &repo, StageName::AfterPrMerged)
-                    .iter()
-                    .any(|check| check.on_fail() != OnFail::Notify)
-            });
-        if asks {
-            self.watch.after_merge_pending.insert(team.clone());
-        }
         self.start_stage(team, lead, pr, StageName::AfterPrMerged, commit).await;
     }
 
@@ -1098,10 +1070,6 @@ impl Owner {
                 {
                     self.defer_acceptance(&team).await?;
                 }
-                if stage == StageName::AfterPrMerged {
-                    self.watch.after_merge_pending.remove(&team);
-                    self.look_at(&team);
-                }
                 return Ok(());
             }
         };
@@ -1113,7 +1081,7 @@ impl Owner {
                 tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, "an after-merge stage had no pull request");
                 return Ok(());
             };
-            return Box::pin(self.after_merge_failures_done(&team, &task, pr, &records)).await;
+            return self.notify_stage_failures(&team, &task, pr, &records);
         }
         self.look_at(&team);
         Ok(())

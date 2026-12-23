@@ -1,2 +1,2 @@
 ### New features
-- [agent] A failed `after_pr_merged` check can now ask you (`on_fail = "ask_human"`) or start a follow-up team (`on_fail = "follow_up_task"`); in the questions about a failed check, `c <text>` starts a follow-up team whose task is your text.
+- [agent] A failed `before_task_closes` check starts a follow-up team from the file named by `follow_up`, quoting the check's output in its brief. In the question about a failed check, answering `c <text>` starts a follow-up team whose task is your text; the source team closes as accepted by that follow-up.
