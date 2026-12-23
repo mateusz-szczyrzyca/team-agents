@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Team;
 use crate::config::CheckName;
+use crate::ids::TeamId;
 use crate::state::checked::CheckedMut;
 use crate::state::strict::strict_enum;
 use crate::state::values::{CommitId, Timestamp};
@@ -44,13 +45,15 @@ pub enum Acceptance {
 }
 
 /// What accepted a finished team.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AcceptanceBy {
     /// The checks of `before_task_closes` passed on the base branch.
     Checks,
     /// The human accepted the team before its checks passed.
     Human,
+    /// A follow-up team, started by a failed `follow_up_task` check, does the work the checks asked for.
+    FollowUp(TeamId),
 }
 
 /// How an [`Acceptance`] is read; see [`strict_enum!`].

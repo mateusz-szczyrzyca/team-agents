@@ -1667,6 +1667,9 @@ mod stages_accepting_tests;
 #[path = "rounds/tests/stages_after_merge.rs"]
 mod stages_after_merge_tests;
 #[cfg(test)]
+#[path = "rounds/tests/stages_follow_up.rs"]
+mod stages_follow_up_tests;
+#[cfg(test)]
 #[path = "rounds/tests/stages_merge.rs"]
 mod stages_merge_tests;
 #[cfg(test)]
