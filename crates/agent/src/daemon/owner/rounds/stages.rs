@@ -10,7 +10,7 @@ use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::pr::publisher_of_pr;
-use agent_core::config::{AbsolutePath, CheckName, OnFail, RepoName, StageName};
+use agent_core::config::{AbsolutePath, CheckName, OnFail, RepoName, StageCheck, StageName};
 use agent_core::decide::round::RoundPolicy;
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::{ItemId, TaskId, TeamId};
@@ -300,6 +300,27 @@ impl Owner {
         self.save().await
     }
 
+    /// The checks of `stage` for `team`: the rules file's checks, and in `before_task_closes` also the checks of the
+    /// team's task list `## Acceptance` section.
+    fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
+        let mut checks = self
+            .config_for_team(team)
+            .repo(repo)
+            .map_or_else(Vec::new, |configured| configured.stages().checks(stage).to_vec());
+        if stage == StageName::BeforeTaskCloses
+            && let Some(found) = self.parts.state.team(team)
+        {
+            checks.extend(found.task_list().list().acceptance().iter().cloned());
+        }
+        checks
+    }
+
+    /// The `before_task_closes` checks of `team`: the rules file's checks, then the checks of the team's task list
+    /// `## Acceptance` section.
+    pub(super) fn closing_checks(&self, team: &TeamId, repo: &RepoName) -> Vec<StageCheck> {
+        self.stage_checks(team, repo, StageName::BeforeTaskCloses)
+    }
+
     /// Starts the acceptance checks of a finished team on origin's base tip, or polls a failed one.
     pub(in crate::daemon::owner) async fn look_acceptance(
         &mut self,
@@ -312,8 +333,8 @@ impl Owner {
             return Ok(());
         }
         let now = Timestamp::now(&self.parts.clock)?;
-        let closing = self.config_for_team(team).repo(&lead.repo);
-        if acceptance.is_some() && closing.is_none_or(|f| f.stages().checks(StageName::BeforeTaskCloses).is_empty()) {
+        let closing = self.closing_checks(team, &lead.repo);
+        if acceptance.is_some() && closing.is_empty() {
             let accepted = Acceptance::Accepted {
                 at: now,
                 by: AcceptanceBy::Checks,
@@ -382,9 +403,9 @@ impl Owner {
             return Ok(());
         }
         let stage = StageName::BeforeTaskCloses;
-        let config = self.config_for_team(team);
-        let listed = config.repo(found.repo()).map(|f| f.stages().checks(stage));
-        let checks: Vec<CheckName> = listed.unwrap_or_default().iter().map(|c| c.name().clone()).collect();
+        let repo = found.repo().clone();
+        let listed = self.closing_checks(team, &repo);
+        let checks: Vec<CheckName> = listed.iter().map(|c| c.name().clone()).collect();
         let record = |name: &CheckName| {
             done.iter()
                 .find(|r| r.stage == stage && r.commit == *tip && &r.check == name)
@@ -422,9 +443,8 @@ impl Owner {
             since: now,
             next_look,
         };
-        let checks_listed = listed.unwrap_or_default();
         let fails_with = |record: &StageCheckRecord, on_fail: OnFail| {
-            checks_listed
+            listed
                 .iter()
                 .any(|check| check.name() == &record.check && check.on_fail() == on_fail)
         };
@@ -437,7 +457,7 @@ impl Owner {
             None
         } else {
             failed.iter().find_map(|record| {
-                checks_listed
+                listed
                     .iter()
                     .find(|check| check.name() == &record.check && check.on_fail() == OnFail::FollowUpTask)
                     .and_then(|check| check.follow_up().map(|file| (record.clone(), file.clone())))
@@ -523,10 +543,7 @@ impl Owner {
         commit: Option<&CommitId>,
     ) {
         let pr = pr.into();
-        let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
-            return;
-        };
-        let checks = configured.stages().checks(stage);
+        let checks = self.stage_checks(team, &lead.repo, stage);
         if checks.is_empty() {
             return;
         }

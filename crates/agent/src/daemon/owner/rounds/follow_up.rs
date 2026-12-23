@@ -87,9 +87,7 @@ impl Owner {
     /// The notice values of `source`'s follow-up when a restart recovers the acceptance from the state, if the
     /// configuration and the stage records still name the failed follow-up check.
     async fn recovered_follow_up_notice(&self, source: &TeamId) -> Option<FollowUpNotice> {
-        let Some(found) = self.parts.state.team(source) else {
-            return None;
-        };
+        let found = self.parts.state.team(source)?;
         let Some(Acceptance::Failed { commit, checks, .. }) = found.acceptance().cloned() else {
             return None;
         };

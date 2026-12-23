@@ -153,16 +153,9 @@ impl Owner {
             .state
             .team(team)
             .is_some_and(|found| found.follow_up_of().is_none());
-        let asks_human = self.config_for_team(team).repo(&lead.repo).is_some_and(|configured| {
-            configured
-                .stages()
-                .checks(StageName::BeforeTaskCloses)
-                .iter()
-                .any(|check| {
-                    checks.contains(check.name())
-                        && (check.on_fail() == OnFail::AskHuman
-                            || (!may_follow_up && check.on_fail() == OnFail::FollowUpTask))
-                })
+        let asks_human = self.closing_checks(team, &lead.repo).iter().any(|check| {
+            checks.contains(check.name())
+                && (check.on_fail() == OnFail::AskHuman || (!may_follow_up && check.on_fail() == OnFail::FollowUpTask))
         });
         if !asks_human {
             self.watch.acceptance_question_deferred.remove(team);
