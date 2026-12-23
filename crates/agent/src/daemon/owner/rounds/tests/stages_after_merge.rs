@@ -1072,7 +1072,19 @@ async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_re
     let lead_has_records = rig.home.stages_file(&lead).exists();
     std::fs::write(&marker, "").unwrap();
     answer_after_merge(&rig, &lead, 1, "a").await;
-    let rerun = stage_records_until_passed(&rig, &publisher).await;
+    let commit = failed[0].commit.clone();
+    let path = rig.home.stages_file(&publisher);
+    rig.wait_for("the rerun of the failed commit in the publisher's records", || {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .is_some_and(|records| records.iter().any(|record| record.commit == commit && record.outcome == StageCheckOutcome::Passed))
+    })
+    .await;
+    let rerun: Vec<StageCheckRecord> = stage_records(&rig, &publisher, 1).await
+        .into_iter()
+        .filter(|record| record.commit == commit)
+        .collect();
     rig.stop().await.unwrap();
 
     assert!(text.contains("publish-check"), "{text}");
