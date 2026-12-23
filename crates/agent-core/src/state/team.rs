@@ -857,7 +857,7 @@ impl Team {
 
     getter!("The failed `before_task_starts` checks that keep the team's tasks queued, if any.", pub const fn start_hold(&self) -> Option<&super::StartHold> = self.start_hold.as_ref());
 
-    getter!("The team whose failed `follow_up_task` check started this team, if any.", pub const fn follow_up_of(&self) -> Option<&TeamId> = None);
+    getter!("The team whose failed `follow_up_task` check started this team, if any.", pub const fn follow_up_of(&self) -> Option<&TeamId> = self.follow_up_of.as_ref());
 
     /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.
     pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
