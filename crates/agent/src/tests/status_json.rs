@@ -97,6 +97,130 @@ async fn the_command_prints_what_the_daemon_lists_as_json() {
     assert_eq!(read, teams);
 }
 
+#[tokio::test]
+async fn the_json_status_carries_an_accepting_team_over_the_negotiated_protocol() {
+    use agent_core::protocol::{Frame, Reply, Request, Response};
+    use agent_core::state::Acceptance;
+    use crate::client::Connection;
+    use crate::fixtures::{at, team_id};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Checking {
+            commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+            since: at(0),
+        });
+    let listed = TeamSummary::from(&state.teams()[0]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = Reply::Teams {
+                teams: vec![listed.clone()],
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_json(&mut connection, None, &mut out).await.unwrap();
+
+    drop(connection);
+    server.await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value[0]["acceptance"]["state"], "checking");
+}
+
+#[tokio::test]
+async fn the_json_status_of_a_round_carries_its_stage_results_over_the_negotiated_protocol() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::{Frame, Reply, Request, Response, RoundDetail, Target};
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+    use crate::client::Connection;
+    use crate::fixtures::{at, team_id};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let team = state.teams()[0].clone();
+    let record = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2222222222222222222222222222222222222222".parse().unwrap(),
+        StageCheckResult::Passed,
+        AbsolutePath::try_from("/home/you/agents/tasks/one/stage-1.log".to_owned()).unwrap(),
+        at(20),
+    );
+    let detail = RoundDetail::new(&team, team.round(&round).unwrap(), Vec::new())
+        .with_stages(std::slice::from_ref(&record));
+    let expected_round = round.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = match &request.command {
+                agent_core::protocol::Command::Status(_) => Reply::Teams {
+                    teams: vec![TeamSummary::from(&team)],
+                },
+                agent_core::protocol::Command::Show(show) => {
+                    let Target::Round(id) = &show.target else {
+                        panic!("only rounds are shown: {show:?}");
+                    };
+                    assert_eq!(*id, expected_round);
+                    Reply::Round {
+                        round: Box::new(detail.clone()),
+                    }
+                }
+                other => panic!("the status asks for teams and rounds only: {other:?}"),
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_json(&mut connection, Some(Target::Round(round)), &mut out)
+        .await
+        .unwrap();
+
+    drop(connection);
+    server.await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value["stages"][0]["check"], "build-pdf");
+    let read: RoundDetail = serde_json::from_slice(&out).unwrap();
+    assert_eq!(read.stages, vec![record]);
+}
+
 #[test]
 fn a_status_reply_without_the_new_fields_still_reads() {
     use agent_core::protocol::RoundDetail;

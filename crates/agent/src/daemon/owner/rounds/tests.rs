@@ -3255,3 +3255,60 @@ async fn the_status_of_an_accepting_team_carries_the_outcome_of_its_failed_check
     assert_eq!(checks[0].name.as_str(), "site-check");
     assert_eq!(checks[0].outcome, StageCheckOutcome::TimedOut);
 }
+
+#[tokio::test]
+async fn the_status_fails_when_the_stage_records_of_an_accepting_team_are_corrupt() {
+    use agent_core::protocol::FailureKind;
+    use agent_core::state::Acceptance;
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit: "a".repeat(40).parse().unwrap(),
+            checks: vec!["site-check".parse().unwrap()],
+            since: at(10),
+            next_look: at(70),
+        });
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
+    std::fs::write(daemon.home.stages_file(&lead.task), "not json").unwrap();
+
+    let error = owner.status(None).await.unwrap_err();
+
+    assert_eq!(error.kind, FailureKind::Internal);
+    assert!(error.message.contains("stage records"), "{error:?}");
+}
+
+#[tokio::test]
+async fn the_show_of_a_round_fails_when_its_stage_records_are_corrupt() {
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::{FailureKind, Target};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
+    std::fs::write(daemon.home.stages_file(&lead.task), "not json").unwrap();
+
+    let error = owner.show(&Target::Round(round)).await.unwrap_err();
+
+    assert_eq!(error.kind, FailureKind::Internal);
+    assert!(error.message.contains("stage records"), "{error:?}");
+}

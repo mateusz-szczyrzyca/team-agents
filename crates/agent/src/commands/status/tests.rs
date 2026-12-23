@@ -2582,6 +2582,78 @@ async fn targeted_status_shown_preserves_idle_cause() {
 }
 
 #[tokio::test]
+async fn a_round_status_over_a_negotiating_daemon_shows_its_stage_results() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::protocol::{Frame, Reply, Request, Response, Target};
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = team_with_rounds();
+    let team = state.teams()[0].clone();
+    let record = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2222222222222222222222222222222222222222".parse().unwrap(),
+        StageCheckResult::Passed,
+        AbsolutePath::try_from("/home/you/agents/tasks/one/stage-1.log".to_owned()).unwrap(),
+        at(30),
+    );
+    let shown = detail(&state).with_stages(std::slice::from_ref(&record));
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = tokio::io::BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = match &request.command {
+                Command::Status(_) => Reply::Teams {
+                    teams: vec![TeamSummary::from(&team)],
+                },
+                Command::Show(show) => {
+                    let Target::Round(id) = &show.target else {
+                        panic!("only rounds are shown: {show:?}");
+                    };
+                    assert_eq!(*id, round_id(2));
+                    Reply::Round {
+                        round: Box::new(shown.clone()),
+                    }
+                }
+                other => panic!("the status asks for teams and rounds only: {other:?}"),
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+    status_shown(
+        &mut connection,
+        Some(Target::Round(round_id(2))),
+        &no_activity(dir.path()),
+        Detail::Tasks,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    server.await.unwrap();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line == "  stages: before_pr_merged build-pdf passed at 2222222"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn status_reads_configuration_with_a_gate_only_in_a_repository_rules_file() {
     let dir = tempfile::tempdir().unwrap();
     let abs = agent_core::config::AbsolutePath::try_from(dir.path().to_str().unwrap().to_owned()).unwrap();
