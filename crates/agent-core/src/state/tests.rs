@@ -259,6 +259,19 @@ fn a_state_without_follow_up_of_loads_and_saves_byte_for_byte() {
 }
 
 #[test]
+fn a_legacy_follow_up_without_a_key_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-before-follow-up-key.json");
+    let state = State::from_json(before).unwrap();
+    let team = &state.teams()[0];
+    assert_eq!(
+        team.follow_up_of().map(crate::ids::TeamId::as_str),
+        Some("team-20261111-150000-c3d4")
+    );
+    assert!(team.follow_up_key().is_none());
+    assert_eq!(state.to_json().unwrap(), before);
+}
+
+#[test]
 fn a_team_started_by_a_follow_up_keeps_the_team_it_follows_up() {
     let before = include_str!("../../tests/fixtures/state-before-follow-up.json");
     let mut value: serde_json::Value = serde_json::from_str(before).unwrap();
