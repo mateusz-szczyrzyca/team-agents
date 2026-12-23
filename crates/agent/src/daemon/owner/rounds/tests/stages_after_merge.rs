@@ -839,7 +839,19 @@ async fn status_after_restart(rig: &Rig) -> State {
     rig.state()
 }
 
-/// A rules file for two items: `ask_human` after-merge check `publish-check`, failing until the file `marker` exists.
+/// Waits until the saved stage records of `task` hold a passed check and returns them.
+async fn stage_records_until_passed(rig: &Rig, task: &TaskId) -> Vec<StageCheckRecord> {
+    rig.wait_for(&format!("a passed stage record of {task}"), || {
+        std::fs::read(rig.home.stages_file(task))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .is_some_and(|records| records.iter().any(|record| record.outcome == StageCheckOutcome::Passed))
+    })
+    .await;
+    serde_json::from_slice(&std::fs::read(rig.home.stages_file(task)).unwrap()).unwrap()
+}
+
+/// A rules file with the `ask_human` after-merge check `publish-check`, which fails until the file `marker` exists.
 fn marker_rules(marker: &std::path::Path) -> String {
     after_merge_ask_rules("publish-check", &format!("test -f {marker:?}", marker = marker.display()))
 }
@@ -905,12 +917,12 @@ async fn answering_a_after_merge_question_runs_the_failed_check_again() {
     wait_for_after_merge_question(&rig, &lead, 1).await;
     std::fs::write(&marker, "").unwrap();
     answer_after_merge(&rig, &lead, 1, "a").await;
-    let records = stage_records(&rig, &lead, 2).await;
+    let records = stage_records_until_passed(&rig, &lead).await;
     rig.stop().await.unwrap();
 
-    assert_eq!(records[0].outcome, StageCheckOutcome::Failed);
-    assert_eq!(records[1].check.as_str(), "publish-check");
-    assert_eq!(records[1].outcome, StageCheckOutcome::Passed);
+    assert_eq!(records.len(), 1, "the rerun replaces the failed record of its check");
+    assert_eq!(records[0].check.as_str(), "publish-check");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
 }
 
@@ -1000,10 +1012,10 @@ async fn a_restart_during_a_retry_answer_runs_the_failed_check_once() {
 
     rig.start().await;
     status_after_restart(&rig).await;
-    let records = stage_records(&rig, &lead, 2).await;
+    let records = stage_records_until_passed(&rig, &lead).await;
     rig.stop().await.unwrap();
 
-    assert_eq!(records.len(), 2, "the retry runs the failed check once, restart or not");
-    assert_eq!(records[1].outcome, StageCheckOutcome::Passed);
+    assert_eq!(records.len(), 1, "the retry replaces the failed record once, restart or not");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
 }
