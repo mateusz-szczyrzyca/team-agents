@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.423.0 · agent-core 0.352.0 — 23.12.2026 — PR #1093
+
+### New features
+- [agent] [agent-core] A task file may end with an `## Acceptance` section of lines `- <name>: <command>`: they are checks of that team before it is done, run after those of the rules file; `[repo.stages] task_checks = false` refuses them.
+
 ## agent 0.422.0 · agent-core 0.351.0 · agent-runtime 0.287.0 — 22.12.2026 — PR #1092
 
 ### New features

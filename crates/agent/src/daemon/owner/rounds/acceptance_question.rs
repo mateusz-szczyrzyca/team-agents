@@ -141,13 +141,10 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
-        let asks_human = self.config_for_team(team).repo(&lead.repo).is_some_and(|configured| {
-            configured
-                .stages()
-                .checks(StageName::BeforeTaskCloses)
-                .iter()
-                .any(|check| check.on_fail() == OnFail::AskHuman && checks.contains(check.name()))
-        });
+        let asks_human = self
+            .closing_checks(team, &lead.repo)
+            .iter()
+            .any(|check| check.on_fail() == OnFail::AskHuman && checks.contains(check.name()));
         if !asks_human {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);

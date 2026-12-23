@@ -11,12 +11,13 @@ use agent_core::ids::TaskId;
 use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{
-    AcceptRequest, AnswerInput, AnswerList, AnswerRequest, Client, Command, FailureKind, Reply, StatusRequest,
+    AcceptRequest, AgentList, AnswerInput, AnswerList, AnswerRequest, Client, Command, FailureKind, Reply, RunRequest,
+    StatusRequest,
 };
 use agent_core::questions::{QuestionsFile, Verdict};
 use agent_core::state::{
     Acceptance, AcceptanceBy, AnsweredVia, ItemPhase, MergeMode, QuestionState, StageCheckOutcome, StageCheckRecord,
-    State,
+    State, TaskListText,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
@@ -215,6 +216,28 @@ async fn wait_for_team_changed(rig: &Rig, team: &TeamId, change: &str) {
             })
     })
     .await;
+}
+
+/// Sends a `run` request for `list` to the running daemon and returns the kind and message of its refusal.
+async fn run_refusal(rig: &Rig, list: &str) -> (FailureKind, String) {
+    let request = RunRequest {
+        allow_unpushed_base: false,
+        repo: "example".parse().unwrap(),
+        checkout: rig.repo.to_str().unwrap().parse().unwrap(),
+        agents: AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
+        task_list: TaskListText::new(list.to_owned()).unwrap(),
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    };
+    let result = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Run(request))
+        .await;
+    match result {
+        Err(ClientError::Refused(failure)) => (failure.kind, failure.message),
+        other => panic!("a refusal was expected: {other:?}"),
+    }
 }
 
 /// Moves `origin/main` forward by one commit that adds the file `file`.
@@ -1467,4 +1490,231 @@ async fn accepting_the_team_leaves_the_open_question_unanswered() {
     );
     assert_eq!(lines(&runs), 1, "agent accept does not run the checks again");
     rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_check_runs_after_the_rules_checks_and_can_keep_the_team_accepting() {
+    let mut rig = autopilot_rig().await;
+    let order = rig.home.root().join("check-order");
+    let rules_script = format!("echo rules >> {order:?}; exit 0");
+    let task_script = format!("echo task >> {order:?}; exit 3");
+    rig.write_rules(&closing_rules(&[("rules", &rules_script)]));
+    rig.start().await;
+    let list = format!("{ONE}\n## Acceptance\n- task-check: {task_script}\n");
+    let (team, tasks) = rig.run(&["claude-1"], &list, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let state = rig
+        .state_where("the acceptance to finish or fail", |state| {
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. } | Acceptance::Accepted { .. }))
+        })
+        .await;
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    let Some(Acceptance::Failed { checks, .. }) = acceptance else {
+        panic!("the failed task check must keep the team accepting, was {acceptance:?}");
+    };
+    assert_eq!(check_names(&checks), vec!["task-check"]);
+    assert_eq!(
+        std::fs::read_to_string(&order).unwrap(),
+        "rules\ntask\n",
+        "the task check runs after the rules file's checks"
+    );
+    let records = stage_records(&rig, &lead, 2).await;
+    let names: Vec<&str> = records
+        .iter()
+        .filter(|record| record.stage == StageName::BeforeTaskCloses)
+        .map(|record| record.check.as_str())
+        .collect();
+    assert_eq!(names, vec!["rules", "task-check"]);
+    assert!(
+        rig.worktree(&lead).exists(),
+        "the failed task check keeps the worktrees"
+    );
+    assert!(
+        !rig.notifications().iter().any(|text| text.contains("is finished")),
+        "the team does not close while its task check fails"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_check_without_rules_checks_still_makes_the_team_accepting() {
+    let mut rig = autopilot_rig().await;
+    let task_script = "exit 3";
+    rig.start().await;
+    let list = format!("{ONE}\n## Acceptance\n- task-check: {task_script}\n");
+    let (team, _tasks) = rig.run(&["claude-1"], &list, MergeMode::Autopilot, None).await;
+    rig.wait_for("the task check to fail or the team to close", || {
+        rig.state()
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. }))
+            || rig.notifications().iter().any(|text| text.contains("is finished"))
+    })
+    .await;
+    let state = rig.state();
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    assert!(
+        matches!(acceptance, Some(Acceptance::Failed { .. })),
+        "the task check alone must keep the team accepting, was {acceptance:?}"
+    );
+    assert!(
+        !rig.notifications().iter().any(|text| text.contains("is finished")),
+        "the team does not close while its task check fails"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn task_checks_false_refuses_a_list_with_a_section() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules("[repo.stages]\ntask_checks = false\n");
+    rig.start().await;
+    let list = format!("{ONE}\n## Acceptance\n- build: true\n");
+    let (kind, message) = run_refusal(&rig, &list).await;
+    assert_eq!(kind, FailureKind::Refused);
+    assert!(
+        message.contains("task_checks") && message.contains("## Acceptance"),
+        "{message}"
+    );
+    assert_eq!(rig.state().teams().len(), 0, "a refused run creates no team");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_check_named_like_a_rules_check_is_refused() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&closing_rules(&[("site", "exit 0")]));
+    rig.start().await;
+    let list = format!("{ONE}\n## Acceptance\n- site: exit 0\n");
+    let (kind, message) = run_refusal(&rig, &list).await;
+    assert_eq!(kind, FailureKind::Refused);
+    assert!(
+        message.contains("site") && message.contains("before_task_closes"),
+        "{message}"
+    );
+    assert_eq!(rig.state().teams().len(), 0, "a refused run creates no team");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn task_checks_false_refuses_an_empty_acceptance_section() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules("[repo.stages]\ntask_checks = false\n");
+    rig.start().await;
+    for list in [
+        format!("{ONE}\n## Acceptance\n"),
+        format!("{ONE}\n## Acceptance\n\n   \n"),
+    ] {
+        let (kind, message) = run_refusal(&rig, &list).await;
+        assert_eq!(kind, FailureKind::Refused, "{list:?}");
+        assert!(
+            message.contains("task_checks") && message.contains("## Acceptance"),
+            "{message}"
+        );
+    }
+    assert_eq!(rig.state().teams().len(), 0, "a refused run creates no team");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_blank_acceptance_section_still_makes_the_team_accepting() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.start().await;
+    let list = format!("{ONE}\n## Acceptance\n\n");
+    let (team, tasks) = rig.run(&["claude-1"], &list, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    let state = rig.state();
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    assert!(
+        matches!(acceptance, Some(Acceptance::Pending)),
+        "a list with an empty ## Acceptance section starts accepting, was {acceptance:?}"
+    );
+
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed", || !rig.worktree(&lead).exists())
+        .await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn recovering_a_task_only_failed_acceptance_puts_the_lead_in_questions() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, member, normal, repo, team_id};
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::{CommitId, Crew, StageCheckResult, Team};
+
+    let list = format!("{ONE}\n## Acceptance\n- task-check: exit 3\n");
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(list).unwrap(),
+        crew,
+    );
+    let commit: CommitId = "a".repeat(40).parse().unwrap();
+    let check: CheckName = "task-check".parse().unwrap();
+    team.record_acceptance(Acceptance::Failed {
+        commit: commit.clone(),
+        checks: vec![check.clone()],
+        since: at(10),
+        next_look: at(70),
+    });
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let log = daemon.home.root().join("task-check.log");
+    std::fs::write(&log, "failed\n").unwrap();
+    let log: AbsolutePath = log.to_str().unwrap().parse().unwrap();
+    let record = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        check,
+        commit,
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log,
+        at(10),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+
+    owner.recover_acceptance_questions().await.unwrap();
+
+    let state = daemon.state();
+    let found = state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 1);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    assert!(
+        daemon.home.questions_file(&lead.task, NonZeroU32::MIN).exists(),
+        "question recovery writes the acceptance question of the task-only check"
+    );
 }

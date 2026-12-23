@@ -182,6 +182,27 @@ Both parse with `TaskList::parse`.
   `R1`, `R2`, ... (a nested bullet stays inside its `R`), the lines of `Checks:` keep their `K1`, `K2`, ... and a check
   line with no `K` gets the next free number; an item with no such part has one requirement, `R1`, its title. The
   plan's `For:` line names them ([`plan.md`](plan.md)).
+- **`## Acceptance`** — an optional section after the last item, opened by `## Acceptance` at column 0. From there to
+  the end of the text only blank lines and `- <name>: <command>` lines are allowed; anything else, including a second
+  section or a feature, is an error naming the line. Before the first feature the heading is ordinary brief text, so
+  every task list stored before the section existed reads as before. Each check's name follows the rules file's check
+  name rule (1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit) and its command runs as
+  `sh -c "<command>"` with the default ten-minute timeout and `on_fail = "ask_human"`. The checks are frozen when
+  `agent run` starts the team and run at acceptance after the rules file's `before_task_closes` checks. `agent run`
+  refuses a section when the rules file sets `[repo.stages] task_checks = false`, and refuses a check whose name the
+  rules file's `before_task_closes` already uses. Two checks of the section may not share a name either; the second is
+  refused naming its line. An empty section is still a section: it is refused when `task_checks = false` and makes the
+  team accept at its end even when the rules file lists no closing checks. Example:
+
+  ```text
+  1. Fix the typo
+  [ ] 1.1 Fix the README typo
+      Correct the typo in the title.
+
+  ## Acceptance
+  - docs-build: make docs
+  - links: sh tools/check-links.sh
+  ```
 
 Line ends may be `\n` or `\r\n`, the last line needs no newline, and a byte order mark at the start of a file is
 ignored. A text may be 1 MiB at most.
@@ -216,6 +237,9 @@ mark, blank lines and the coordinator line count). The first fault in the text i
 | `UnexpectedLine` | a line at column 0 inside a feature that is not a feature, an item or `Depends on:` — indent it under its item |
 | `DuplicatePart` | a label twice in one item (the line of the second) |
 | `EmptyPart` | a label with no text after it |
+| `AcceptanceLine` | a line of the `## Acceptance` section that is not blank and not `- <name>: <command>` |
+| `InvalidAcceptanceCheck` | a `- ...` line of the section is not `- <name>: <command>`, or its name or command is invalid |
+| `DuplicateAcceptanceCheck` | two checks of the section have the same name; the error gives the line of the second |
 
 ## What the parser gives
 
@@ -223,6 +247,7 @@ mark, blank lines and the coordinator line count). The first fault in the text i
 TaskList { allowances: Vec<TaskAllowance>, coordinator: Option<AgentName>, brief, features }
 Feature  { number, title, depends_on: Vec<feature number>, items }
 Item     { id: ItemId, title, mark: Open | Done, description, expected_result: Option, checks: Option }
+TaskList { ..., acceptance: Vec<StageCheck> }
 ```
 
 `TaskList` is made only by `parse`, so its parts are consistent: unique numbers, every item in its feature, dependencies

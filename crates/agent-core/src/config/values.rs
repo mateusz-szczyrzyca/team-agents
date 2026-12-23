@@ -616,6 +616,18 @@ pub struct CommandLine {
 }
 
 impl CommandLine {
+    /// A command run by the POSIX shell: `sh -c <script>`.
+    ///
+    /// # Errors
+    /// [`InvalidValue`] when the script is longer than [`MAX_ARG_LEN`] or contains a NUL.
+    pub(crate) fn shell_script(script: &str) -> Result<Self, InvalidValue> {
+        let args = CliArgs::try_from(vec!["-c".to_owned(), script.to_owned()])?;
+        Ok(Self {
+            program: Program::posix_shell(),
+            args,
+        })
+    }
+
     /// What to run.
     #[must_use]
     pub fn program(&self) -> &Program {

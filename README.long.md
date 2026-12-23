@@ -872,9 +872,13 @@ tried again; and `task_checks` (boolean, `true` when absent): whether a task fil
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
 these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
-`before_task_closes` and `retry_minutes`; for `before_task_closes` it acts on `on_fail = "ask_human"` (the default) and
-`on_fail = "notify"`, and does not act on `follow_up_task`, `task_checks` or `after_pr_merged`'s `on_fail` yet; they take
-effect when their items merge. A team formed with `before_task_closes` checks accepts when every item is merged and no
+`before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
+(the default) and `on_fail = "notify"`, and does not act on `follow_up_task` or `after_pr_merged`'s `on_fail` yet; they
+take effect when their items merge. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
+lines are `before_task_closes` checks of that team alone, run with `sh -c "<command>"` after the rules file's checks
+and with `on_fail = "ask_human"`; they are frozen at `agent run`, and a section is refused when the rules file sets
+`task_checks = false` or when a check name is already used by the rules file's `before_task_closes`. A team formed with
+`before_task_closes` checks or a task file's `## Acceptance` section accepts when every item is merged and no
 round is open instead of ending: its checks run for the lead task on origin's base tip from the repository checkout,
 tasks stay done and worktrees stay. A pass records `accepted` (`by = "checks"`) and closes, cleaning worktrees after; a
 failure stays open, tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays
@@ -889,7 +893,24 @@ and replaces the notices. One question is asked for each failed acceptance, neve
 questions-file correction. `agent accept <team>` closes an accepting team as done instead: it cancels a running check
 job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass does. A
 restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
-and closes as before, even if checks are added later.
+and closes as before, even if checks are added later. A task file's own closing checks look like this:
+
+```text
+1. Fix the typo
+[ ] 1.1 Fix the README typo
+    Correct the typo in the title.
+
+## Acceptance
+- docs-build: make docs
+- links: sh tools/check-links.sh
+```
+
+They run after the rules file's `before_task_closes` checks, in the order written, with the default timeout and
+`on_fail = "ask_human"`. Their failure keeps the team accepting and asks the lead in its questions file like any other
+`ask_human` closing check; `agent run` refuses a section when `task_checks = false` or when a name is already used by
+the rules file's `before_task_closes`, and the parser refuses two task checks with the same name. An empty section is
+still a section: it is refused when `task_checks = false` and makes the team accept at its end. A task list stored
+before the section existed has no such checks and reads as before.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
