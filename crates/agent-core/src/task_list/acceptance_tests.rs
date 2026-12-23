@@ -70,18 +70,30 @@ fn a_line_that_is_not_a_check_in_the_section_is_refused_naming_it() {
 
 #[test]
 fn an_invalid_acceptance_check_is_refused_naming_its_line() {
-    for (bad, at) in [
-        ("- Build: make", 8),
-        ("- -bad: make", 8),
-        ("- no-colon", 8),
-        ("- ok:", 8),
+    #[derive(Debug, PartialEq, Eq)]
+    enum Problem {
+        Shape,
+        Name,
+        Command,
+    }
+    for (bad, at, expected) in [
+        ("- Build: make", 8, Problem::Name),
+        ("- -bad: make", 8, Problem::Name),
+        ("- no-colon", 8, Problem::Shape),
+        ("- ok:", 8, Problem::Command),
     ] {
         let text = with_acceptance(&format!("{bad}\n"));
         let err = failure(&text);
-        assert!(
-            matches!(&err, TaskListError::InvalidAcceptanceCheck { line: at_line, .. } if *at_line == line(at)),
-            "{bad:?}: {err:?}"
-        );
+        let TaskListError::InvalidAcceptanceCheck { line: at_line, problem } = &err else {
+            panic!("{bad:?}: {err:?}");
+        };
+        assert_eq!(*at_line, line(at), "{bad:?}: {err:?}");
+        let actual = match problem {
+            AcceptanceCheckProblem::Shape => Problem::Shape,
+            AcceptanceCheckProblem::Name(_) => Problem::Name,
+            AcceptanceCheckProblem::Command(_) => Problem::Command,
+        };
+        assert_eq!(actual, expected, "{bad:?}: {err:?}");
     }
 }
 
