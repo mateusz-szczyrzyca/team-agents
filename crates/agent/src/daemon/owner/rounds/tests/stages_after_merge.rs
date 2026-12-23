@@ -1583,3 +1583,36 @@ async fn answering_a_reruns_only_the_checks_of_its_question_beside_a_notify_chec
     let names: Vec<&str> = job.checks.iter().map(|check| check.name.as_str()).collect();
     assert_eq!(names, ["publish-check"], "the rerun runs the question's checks only");
 }
+
+#[tokio::test]
+async fn a_restart_between_two_failing_ask_human_checks_asks_one_question_naming_both() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("second-check-started");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", &slow));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the second after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::MIN).exists());
+
+    // After the restart the second check fails: the question must name both failed checks.
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", "exit 3"));
+    rig.start().await;
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("first-check"), "{text}");
+    assert!(text.contains("second-check"), "{text}");
+}
+
+/// Rules with two `ask_human` checks of the merged pull request, `first-check` and then `second-check`.
+fn two_after_merge_ask_rules(first: &str, second: &str) -> String {
+    let first = serde_json::to_string(first).unwrap();
+    let second = serde_json::to_string(second).unwrap();
+    format!(
+        "[repo.stages]\nafter_pr_merged = [\n  {{ name = \"first-check\", run = [\"sh\", \"-c\", {first}], on_fail = \"ask_human\" }},\n  {{ name = \"second-check\", run = [\"sh\", \"-c\", {second}], on_fail = \"ask_human\" }},\n]\n"
+    )
+}
