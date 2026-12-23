@@ -2638,7 +2638,8 @@ Only the human answers any question the harness asks (checks before a review, pl
 it after the harness asked, the answers are not taken: the task stays on the same questions, the copy is put back as the
 harness asked it (from `questions-<n>.asked.md` in the records of the task; every saved questions file is checked, also a question asked by an earlier version that has no copy; an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer the copy again or with `agent answer`, which is never
-checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
+checked. The run's own draft of the questions, `tasks/<task>/questions-<n>.md`, is how it asks: writing it never counts as
+writing the answer file in `records/`. A one-line shell command that only reads the file does not count: one whose commands naming the file are
 `grep`, `head`, `tail`, `wc`, `cat`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
 (`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
 command naming the file counts as writing it, and so does a reader on a line with a newline, `>`, `tee`,

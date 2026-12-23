@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.355.0 — 23.12.2026 — PR #1101
+
+### Bug fixes
+- [agent-core] An answer you save in a questions file right after a team asked is no longer refused as written by the team: the run's own draft of the questions in `tasks/` no longer counts as a write of your answer file in `records/`.
+
 ## agent 0.425.0 · agent-core 0.354.0 — 23.12.2026 — PR #1095
 
 ### New features
