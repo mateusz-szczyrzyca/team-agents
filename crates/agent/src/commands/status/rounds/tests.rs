@@ -836,3 +836,52 @@ fn a_round_without_stage_records_shows_no_stage_line() {
     assert!(!rendered.contains("stages:"), "{rendered}");
     assert!(serde_json::to_value(&detail).unwrap().get("stages").is_none());
 }
+
+#[test]
+fn a_round_keeps_each_check_of_a_stage_and_the_newest_when_newest_arrives_first() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+
+    let state = rounds_state();
+    let team = state.teams()[0].clone();
+    let round = team.round(&round_id(2)).unwrap();
+    let log = AbsolutePath::try_from("/home/you/agents/tasks/one/stage-1.log".to_owned()).unwrap();
+    let newest_build = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2222222222222222222222222222222222222222".parse().unwrap(),
+        StageCheckResult::Passed,
+        log.clone(),
+        at(30),
+    );
+    let site = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "site".parse().unwrap(),
+        "1111111111111111111111111111111111111111".parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log.clone(),
+        at(20),
+    );
+    let older_build = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "1111111111111111111111111111111111111111".parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log,
+        at(10),
+    );
+    let detail =
+        RoundDetail::new(&team, round, Vec::new()).with_stages(&[newest_build.clone(), site.clone(), older_build]);
+
+    assert_eq!(detail.stages, vec![newest_build, site]);
+    let rendered = super::super::render_round(&detail);
+    assert!(
+        rendered
+            .contains("stages: before_pr_merged build-pdf passed at 2222222, before_pr_merged site failed at 1111111"),
+        "{rendered}"
+    );
+}

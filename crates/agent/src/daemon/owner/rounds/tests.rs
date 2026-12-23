@@ -3312,3 +3312,66 @@ async fn the_show_of_a_round_fails_when_its_stage_records_are_corrupt() {
     assert_eq!(error.kind, FailureKind::Internal);
     assert!(error.message.contains("stage records"), "{error:?}");
 }
+
+#[tokio::test]
+async fn the_show_of_a_round_keeps_each_check_and_the_newest_when_records_arrive_newest_first() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::Target;
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, task, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let log: AbsolutePath = daemon.home.root().join("stage.log").to_str().unwrap().parse().unwrap();
+    let newest_build = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2".repeat(40).parse().unwrap(),
+        StageCheckResult::Passed,
+        log.clone(),
+        at(30),
+    );
+    let site = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "site".parse().unwrap(),
+        "1".repeat(40).parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log.clone(),
+        at(20),
+    );
+    let older_build = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "1".repeat(40).parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log,
+        at(10),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&task(1), &[newest_build.clone(), site.clone(), older_build])
+        .await
+        .unwrap();
+
+    let reply = owner.show(&Target::Round(round)).await.unwrap();
+
+    let Reply::Round { round } = reply else {
+        panic!("expected a round detail: {reply:?}");
+    };
+    assert_eq!(round.stages, vec![newest_build, site]);
+}

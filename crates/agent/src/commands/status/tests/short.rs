@@ -100,6 +100,19 @@ fn accepting_team_with_failed_check() -> TeamSummary {
     TeamSummary::from(&state.teams()[0])
 }
 
+/// The sample team running its `before_task_closes` checks at commit `26b65de`.
+fn accepting_team_with_checks_running() -> TeamSummary {
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Checking {
+            commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+            since: at(0),
+        });
+    TeamSummary::from(&state.teams()[0])
+}
+
 #[tokio::test]
 async fn an_accepting_team_is_listed_with_its_failed_check() {
     use std::str::FromStr;
@@ -151,6 +164,68 @@ async fn an_accepting_team_is_listed_with_its_failed_check() {
         shown
             .text
             .contains(&format!("{HEADER}, accepting: check docs-build failed on 26b65de\n")),
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("no team has an open round"), "{}", shown.text);
+    drop(connection);
+    server.await.unwrap();
+}
+
+#[test]
+fn a_checking_team_says_its_checks_run() {
+    let team = accepting_team_with_checks_running();
+
+    assert_eq!(
+        short(std::slice::from_ref(&team)),
+        format!("{HEADER}, accepting: checks run\n{QUEUED}  tasks: 4 queued\n")
+    );
+}
+
+#[tokio::test]
+async fn a_checking_team_without_an_open_round_is_listed_in_the_running_view() {
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::local_time::Zone;
+    use agent_core::protocol::{Frame, Reply, Request, Response};
+    use agent_runtime::store::Home;
+    use time::UtcOffset;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::{Activity, VersionsQuery, running_text};
+    use crate::client::Connection;
+
+    let team = accepting_team_with_checks_running();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let listed = team.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = Reply::Teams {
+                teams: vec![listed.clone()],
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let activity = Activity::new(home, Zone::Fixed(UtcOffset::UTC));
+    let shown = running_text(&mut connection, &activity, Detail::Short, VersionsQuery::Include)
+        .await
+        .unwrap();
+    assert!(
+        shown.text.contains(&format!("{HEADER}, accepting: checks run\n")),
         "{}",
         shown.text
     );
