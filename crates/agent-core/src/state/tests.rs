@@ -264,7 +264,7 @@ fn a_team_started_by_a_follow_up_keeps_the_team_it_follows_up() {
     let mut value: serde_json::Value = serde_json::from_str(before).unwrap();
     value["teams"][0]["follow_up_of"] = json!("team-20261111-150000-c3d4");
     let state = State::from_json(&value.to_string()).unwrap();
-    let source = state.teams()[0].follow_up_of().map(|id| id.as_str());
+    let source = state.teams()[0].follow_up_of().map(crate::ids::TeamId::as_str);
     assert_eq!(source, Some("team-20261111-150000-c3d4"));
     let saved: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
     assert_eq!(saved["teams"][0]["follow_up_of"], json!("team-20261111-150000-c3d4"));
