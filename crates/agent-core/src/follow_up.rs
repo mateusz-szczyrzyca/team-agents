@@ -9,9 +9,7 @@
 /// so a line break inside an output line is not allowed; the caller splits the output into lines first.
 #[must_use]
 pub fn task_list_with_output(file: &str, header: &str, output: &[&str]) -> String {
-    let mut block = String::with_capacity(header.len() + 1);
-    block.push_str(header);
-    block.push('\n');
+    let mut block = format!("{header}\n");
     for line in output {
         block.push_str("    > ");
         block.push_str(line);

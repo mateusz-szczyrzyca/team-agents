@@ -1,16 +1,12 @@
-//! The follow-up team of a failed `follow_up_task` check. Its task list is the file the check names, with the check's
-//! output quoted in its brief; it has the agents of the team whose acceptance failed. That team is accepted by the
-//! follow-up once the follow-up starts, and a refused start asks the human instead.
+//! The follow-up team of a failed `follow_up_task` check: its task list is the file the check names, with the check's
+//! output quoted in its brief, and the agents of the team whose acceptance failed, accepted once it starts.
 
-use agent_core::config::{CheckName, OnFail, RulesFileName, StageName};
+use agent_core::config::{RulesFileName, StageName};
 use agent_core::ids::TeamId;
 use agent_core::kinds::Role;
-use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AgentList, Failure, Reply, RunRequest};
-use agent_core::state::{
-    Acceptance, AcceptanceBy, CommitId, StageCheckOutcome, StageCheckRecord, TaskListText, Timestamp,
-};
+use agent_core::state::{Acceptance, AcceptanceBy, StageCheckRecord, TaskListText, Timestamp};
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
@@ -18,30 +14,17 @@ use super::super::stage_output::read_log_tail;
 use super::super::teams::{FollowUpOf, Look};
 use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 
-/// What the notice that a follow-up started names: the failed check, its outcome and commit, and the task list file.
-#[derive(Debug, Clone)]
-struct FollowUpNotice {
-    /// The failed check that asked for the follow-up.
-    check: CheckName,
-    /// How the check ended.
-    outcome: StageCheckOutcome,
-    /// The base commit whose check failed.
-    commit: CommitId,
-    /// The file under `rules/<repo>/` that holds the follow-up task list.
-    file: RulesFileName,
-}
-
 /// The answer of a follow-up start, as the task that awaits it returns it to the owner.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpAnswer {
     /// The team whose failed acceptance asked for the follow-up.
     source: TeamId,
-    /// The commit of the base branch whose checks failed.
-    commit: CommitId,
-    /// The checks that failed on `commit`, as the question for the human lists them when the start is refused.
+    /// The checks that failed, as the question for the human lists them when the start is refused.
     failed: Vec<StageCheckRecord>,
-    /// What the notice of the started follow-up tells the human.
-    notice: FollowUpNotice,
+    /// The failed check that asked for the follow-up.
+    record: StageCheckRecord,
+    /// The file under `rules/<repo>/` that holds the follow-up task list.
+    file: RulesFileName,
     /// The reply of the start, or the lost channel when the owner dropped the request before it answered.
     answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
 }
@@ -63,99 +46,22 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the acceptance cannot be recorded or the source team cannot be closed.
     pub(in crate::daemon::owner) async fn recover_follow_ups(&mut self) -> Result<(), OwnerError> {
-        let mut pending = Vec::new();
-        for team in self.parts.state.teams() {
-            let Some(source) = team.follow_up_of() else {
-                continue;
-            };
-            let failed = self
-                .parts
-                .state
-                .team(source)
-                .is_some_and(|found| matches!(found.acceptance(), Some(Acceptance::Failed { .. })));
-            if failed {
-                pending.push((source.clone(), team.id().clone()));
-            }
-        }
+        let pending: Vec<_> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .filter_map(|team| {
+                let source = team.follow_up_of()?;
+                let found = self.parts.state.team(source)?;
+                matches!(found.acceptance(), Some(Acceptance::Failed { .. }))
+                    .then(|| (source.clone(), team.id().clone()))
+            })
+            .collect();
         for (source, follow) in pending {
-            let notice = self.recovered_follow_up_notice(&source).await;
-            self.accept_by_follow_up(&source, &follow, notice.as_ref()).await?;
+            self.accept_by_follow_up(&source, &follow, None).await?;
         }
         Ok(())
-    }
-
-    /// The notice values of `source`'s follow-up when a restart recovers the acceptance from the state, if the
-    /// configuration and the stage records still name the failed follow-up check.
-    async fn recovered_follow_up_notice(&self, source: &TeamId) -> Option<FollowUpNotice> {
-        let found = self.parts.state.team(source)?;
-        let Some(Acceptance::Failed { commit, checks, .. }) = found.acceptance().cloned() else {
-            return None;
-        };
-        let repo = found.repo().clone();
-        let Some((check, file)) = self.parts.settings.config_for(&repo).repo(&repo).and_then(|repo| {
-            repo.stages()
-                .checks(StageName::BeforeTaskCloses)
-                .iter()
-                .find(|check| check.on_fail() == OnFail::FollowUpTask && checks.contains(check.name()))
-                .and_then(|check| check.follow_up().map(|file| (check.name().clone(), file.clone())))
-        }) else {
-            tracing::warn!(
-                event = LogEvent::HistoryRecordIncomplete.as_str(),
-                team = %source,
-                "the rules of the repository no longer name the follow-up check of a failed acceptance; the notice that its follow-up started is not sent"
-            );
-            return None;
-        };
-        let lead = match self.lead_of(source) {
-            Ok(lead) => lead,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::HistoryRecordIncomplete.as_str(),
-                    team = %source,
-                    error = %error_chain(&error),
-                    "the lead of a failed acceptance cannot be found; the notice that its follow-up started is not sent"
-                );
-                return None;
-            }
-        };
-        let records = match self.parts.store.load_stage_records(&lead.task).await {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::HistoryRecordIncomplete.as_str(),
-                    team = %source,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the stage records of a failed acceptance cannot be read; the notice that its follow-up started is not sent"
-                );
-                return None;
-            }
-        };
-        let Some(outcome) = records
-            .iter()
-            .find(|record| {
-                record.stage == StageName::BeforeTaskCloses
-                    && record.commit == commit
-                    && record.check == check
-                    && record.outcome != StageCheckOutcome::Passed
-            })
-            .map(|record| record.outcome)
-        else {
-            tracing::warn!(
-                event = LogEvent::HistoryRecordIncomplete.as_str(),
-                team = %source,
-                task = %lead.task,
-                check = %check,
-                "the failed record of a failed acceptance cannot be found; the notice that its follow-up started is not sent"
-            );
-            return None;
-        };
-        Some(FollowUpNotice {
-            check,
-            outcome,
-            commit,
-            file,
-        })
     }
 
     /// Starts the follow-up team of the failed check `record` of `source`, reading the task list from `file`; when a
@@ -167,46 +73,39 @@ impl Owner {
         &mut self,
         source: &TeamId,
         lead: &Lead,
-        commit: &CommitId,
         failed: &[StageCheckRecord],
         record: &StageCheckRecord,
         file: &RulesFileName,
     ) -> Result<(), OwnerError> {
-        let notice = FollowUpNotice {
-            check: record.check.clone(),
-            outcome: record.outcome,
-            commit: commit.clone(),
-            file: file.clone(),
-        };
         if let Some(existing) = self.follow_up_team_of(source) {
-            return self.accept_by_follow_up(source, &existing, Some(&notice)).await;
+            return self.accept_by_follow_up(source, &existing, Some((record, file))).await;
         }
         if !self.watch.follow_up_pending.insert(source.clone()) {
             return Ok(());
         }
-        let request = match self.follow_up_request(source, commit, record, file).await {
+        let request = match self.follow_up_request(source, record, file).await {
             Ok(request) => request,
             Err(refusal) => {
                 self.watch.follow_up_pending.remove(source);
-                return self.ask_follow_up_refused(source, lead, commit, failed, &refusal).await;
+                return self
+                    .ask_acceptance_question(source, lead, &record.commit, failed, Some(&refusal))
+                    .await;
             }
         };
         let (reply, answer) = oneshot::channel();
         let follow_up_of = FollowUpOf {
             source: source.clone(),
-            commit: commit.clone(),
+            commit: record.commit.clone(),
         };
         self.run_request_of(request, reply, Some(follow_up_of)).await?;
-        let source_of_answer = source.clone();
-        let commit_of_answer = commit.clone();
-        let failed_of_answer = failed.to_vec();
-        let notice_of_answer = notice;
+        let (source_of_answer, failed_of_answer) = (source.clone(), failed.to_vec());
+        let (record_of_answer, file_of_answer) = (record.clone(), file.clone());
         self.watch.follow_up_answers.spawn(async move {
             FollowUpAnswer {
                 source: source_of_answer,
-                commit: commit_of_answer,
                 failed: failed_of_answer,
-                notice: notice_of_answer,
+                record: record_of_answer,
+                file: file_of_answer,
                 answer: answer.await,
             }
         });
@@ -225,15 +124,15 @@ impl Owner {
         let (_, answer) = joined.map_err(OwnerError::StageAnswer)?;
         let FollowUpAnswer {
             source,
-            commit,
             failed,
-            notice,
+            record,
+            file,
             answer,
         } = answer;
         self.watch.follow_up_pending.remove(&source);
         let refusal = match answer {
             Ok(Ok(Reply::Started { team, .. })) => {
-                return self.accept_by_follow_up(&source, &team, Some(&notice)).await;
+                return self.accept_by_follow_up(&source, &team, Some((&record, &file))).await;
             }
             Ok(Ok(other)) => format!("the follow-up team was not started: the daemon replied {other:?}"),
             Ok(Err(failure)) => failure.message,
@@ -242,26 +141,13 @@ impl Owner {
                     event = agent_core::log::LogEvent::TeamNotStarted.as_str(),
                     team = %source,
                     error = %error_chain(&error),
-                    "the answer of a follow-up start was lost: no follow-up team is started for this failure"
+                    "the answer of a follow-up start was lost"
                 );
                 return Ok(());
             }
         };
         let lead = self.lead_of(&source)?;
-        self.ask_acceptance_question(&source, &lead, &commit, &failed, Some(&refusal))
-            .await
-    }
-
-    /// Asks the human, in the lead's questions file, why the follow-up of `source` did not start.
-    async fn ask_follow_up_refused(
-        &mut self,
-        source: &TeamId,
-        lead: &Lead,
-        commit: &CommitId,
-        failed: &[StageCheckRecord],
-        refusal: &str,
-    ) -> Result<(), OwnerError> {
-        self.ask_acceptance_question(source, lead, commit, failed, Some(refusal))
+        self.ask_acceptance_question(&source, &lead, &record.commit, &failed, Some(&refusal))
             .await
     }
 
@@ -271,11 +157,11 @@ impl Owner {
         &mut self,
         source: &TeamId,
         follow: &TeamId,
-        notice: Option<&FollowUpNotice>,
+        notice: Option<(&StageCheckRecord, &RulesFileName)>,
     ) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
-        if let Some(notice) = notice {
-            self.tell_follow_up_started(source, follow, notice, now)?;
+        if let Some((record, file)) = notice {
+            self.tell_follow_up_started(source, follow, record, file, now)?;
         }
         self.record_acceptance(
             source,
@@ -296,24 +182,25 @@ impl Owner {
         Ok(())
     }
 
-    /// Tells the human that `follow` started to follow up the failed check `notice` names of `source`.
+    /// Tells the human that `follow` started to follow up the failed check `record` of `source`.
     fn tell_follow_up_started(
         &self,
         source: &TeamId,
         follow: &TeamId,
-        notice: &FollowUpNotice,
+        record: &StageCheckRecord,
+        file: &RulesFileName,
         now: Timestamp,
     ) -> Result<(), OwnerError> {
         let lead = self.lead_of(source)?;
         let values = Variables::new()
             .with("team", follow.as_str())
-            .and_then(|values| values.with("check", notice.check.as_str()))
+            .and_then(|values| values.with("check", record.check.as_str()))
             .and_then(|values| values.with("source", source.as_str()))
             .and_then(|values| values.with("stage", StageName::BeforeTaskCloses.as_str()))
-            .and_then(|values| values.with("outcome", notice.outcome.as_str()))
-            .and_then(|values| values.with("commit", notice.commit.as_str()))
+            .and_then(|values| values.with("outcome", record.outcome.as_str()))
+            .and_then(|values| values.with("commit", record.commit.as_str()))
             .and_then(|values| values.with("repo", lead.repo.as_str()))
-            .and_then(|values| values.with("file", notice.file.as_str()));
+            .and_then(|values| values.with("file", file.as_str()));
         self.tell_human_notice(AutopilotNotice::FollowUpStarted, values, &lead, now, |v, c| {
             let text = self.parts.team_texts.render(TeamPrompt::NoticeFollowUpStarted, v)?;
             Ok(layout_notification(AutopilotNotice::FollowUpStarted.kind(), c, &text)?)
@@ -329,49 +216,33 @@ impl Owner {
     async fn follow_up_request(
         &self,
         source: &TeamId,
-        commit: &CommitId,
         record: &StageCheckRecord,
         file: &RulesFileName,
     ) -> Result<RunRequest, String> {
-        let Some(found) = self.parts.state.team(source) else {
-            return Err(format!("team {source} is not in the state any more"));
-        };
-        let repo = found.repo().clone();
-        let Some(checkout) = self.checkout_of_repo(&repo).await else {
-            return Err(format!(
-                "the repository {repo} has no checkout to start the follow-up from"
-            ));
-        };
-        let path = self
+        let found = self
             .parts
-            .store
-            .home()
-            .rules_dir()
-            .join(repo.as_str())
-            .join(file.as_str());
-        let text = tokio::fs::read_to_string(&path).await.map_err(|error| {
-            format!(
-                "cannot read the follow-up file {}: {}",
-                path.display(),
-                error_chain(&error)
-            )
-        })?;
-        let output = read_log_tail(record.log.as_path()).await.map_err(|error| {
-            format!(
-                "cannot read the output of check {}: {}",
-                record.check,
-                error_chain(&error)
-            )
-        })?;
+            .state
+            .team(source)
+            .ok_or_else(|| format!("team {source} is gone"))?;
+        let repo = found.repo().clone();
+        let checkout = self
+            .checkout_of_repo(&repo)
+            .await
+            .ok_or_else(|| format!("repository {repo} has no checkout"))?;
+        let rules = self.parts.store.home().rules_dir();
+        let path = rules.join(repo.as_str()).join(file.as_str());
+        let text = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|error| format!("cannot read {}: {}", path.display(), error_chain(&error)))?;
+        let output = read_log_tail(record.log.as_path())
+            .await
+            .map_err(|error| format!("cannot read check {}: {}", record.check, error_chain(&error)))?;
         let lines: Vec<&str> = output.lines().collect();
-        let header = format!(
-            "Follow-up of team {source}: check {} {} on {commit}. Its output:",
-            record.check,
-            record.outcome.as_str()
-        );
+        let (check, outcome, commit) = (record.check.as_str(), record.outcome.as_str(), record.commit.as_str());
+        let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}. Its output:");
         let list = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
-        let task_list = TaskListText::new(list)
-            .map_err(|error| format!("the follow-up file {file} is not a task list: {}", error_chain(&error)))?;
+        let task_list =
+            TaskListText::new(list).map_err(|error| format!("follow-up file {file}: {}", error_chain(&error)))?;
         let names: Vec<agent_core::ids::AgentName> = found
             .crew()
             .roster()
@@ -379,12 +250,8 @@ impl Owner {
             .filter(|(role, _)| matches!(role, Role::Solo | Role::Coordinator | Role::Member))
             .map(|(_, member)| member.agent().agent_name())
             .collect();
-        let agents = AgentList::try_from(names).map_err(|error| {
-            format!(
-                "the agents of team {source} cannot start a follow-up: {}",
-                error_chain(&error)
-            )
-        })?;
+        let agents =
+            AgentList::try_from(names).map_err(|error| format!("agents of team {source}: {}", error_chain(&error)))?;
         Ok(RunRequest {
             allow_unpushed_base: false,
             repo,

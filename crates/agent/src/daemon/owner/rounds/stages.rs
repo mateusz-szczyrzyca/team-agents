@@ -467,7 +467,7 @@ impl Owner {
         if asks_human {
             self.ask_acceptance_question(team, &lead, tip, &failed, None).await?;
         } else if let Some((record, file)) = follow_up {
-            self.start_follow_up(team, &lead, tip, &failed, &record, &file).await?;
+            self.start_follow_up(team, &lead, &failed, &record, &file).await?;
         } else {
             for record in &failed {
                 let notified = (team.clone(), record.check.clone(), tip.clone());
