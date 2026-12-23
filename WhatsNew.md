@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.425.0 · agent-core 0.354.0 — 23.12.2026 — PR #1095
+
+### New features
+- [agent] [agent-core] A failed `before_task_closes` check with `on_fail = "follow_up_task"` starts a new team in the same repository with the same agents, whose task list is the file named by `follow_up` with the check's output quoted; the accepting team is then done.
+- [agent] [agent-core] A follow-up team starts from the base commit whose checks failed, not from the stale base branch of the checkout.
+- [agent] [agent-core] A failed closing check on a follow-up team asks you instead of starting another follow-up, and a follow-up that cannot be started asks you with the reason.
+
 ## agent 0.424.0 · agent-core 0.353.0 — 23.12.2026 — PR #1094
 
 ### Enhancements

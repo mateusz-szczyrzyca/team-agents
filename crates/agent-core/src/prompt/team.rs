@@ -172,6 +172,9 @@ pub enum TeamPrompt {
     NoticeStartWaits,
     /// The notification that a `before_task_closes` check failed on a finished team.
     NoticeAcceptanceFailed,
+    /// The notification that a failed `before_task_closes` check started a follow-up team, before the source team's
+    /// done notice.
+    NoticeFollowUpStarted,
     /// The question to the lead's human about failed `before_task_closes` checks: run them again or accept the team.
     NoticeAcceptanceQuestion,
     /// The message telling the original solo agent that its task now coordinates a team.
@@ -289,6 +292,7 @@ impl TeamPrompt {
         Self::NoticeTeamDone,
         Self::NoticeStartWaits,
         Self::NoticeAcceptanceFailed,
+        Self::NoticeFollowUpStarted,
         Self::NoticeAcceptanceQuestion,
         Self::SoloBecameTeam,
         Self::ShareGiven,
@@ -550,6 +554,11 @@ impl TeamPrompt {
                 "harness/team/notice-acceptance-failed.md",
                 Audience::Human,
                 &["check", "team", "outcome", "commit", "log"],
+            ),
+            Self::NoticeFollowUpStarted => PromptSpec::new(
+                "harness/team/notice-follow-up-started.md",
+                Audience::Human,
+                &["team", "check", "source", "stage", "outcome", "commit", "repo", "file"],
             ),
             Self::NoticeAcceptanceQuestion => PromptSpec::new(
                 "harness/team/acceptance-question.md",

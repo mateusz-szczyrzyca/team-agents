@@ -471,7 +471,10 @@ impl From<&Acceptance> for AcceptanceSummary {
                 since: *since,
                 next_look: *next_look,
             },
-            Acceptance::Accepted { at, by } => Self::Accepted { at: *at, by: *by },
+            Acceptance::Accepted { at, by } => Self::Accepted {
+                at: *at,
+                by: by.clone(),
+            },
         }
     }
 }

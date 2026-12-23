@@ -478,3 +478,24 @@ async fn records_intake_keeps_an_unchanged_copy() {
     );
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "unchanged text");
 }
+
+#[tokio::test]
+async fn acceptance_question_without_refusal_loads_and_saves_byte_for_byte() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let store = StateStore::open(home.clone()).await.unwrap();
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let path = home.acceptance_question_file(&task);
+    let before = include_str!("fixtures/acceptance-question-before-refusal.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, before).unwrap();
+    let loaded = store
+        .load_acceptance_question(&task)
+        .await
+        .unwrap()
+        .expect("the sidecar loads");
+    assert_eq!(loaded.refusal, None);
+    store.save_acceptance_question(&task, &loaded).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}

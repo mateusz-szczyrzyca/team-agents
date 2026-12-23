@@ -124,6 +124,7 @@ impl Team {
             tier_waits: std::collections::BTreeMap::new(),
             tier_questions: std::collections::BTreeMap::new(),
             start_hold: None,
+            follow_up_of: None,
         };
         check_team(&team)?;
         Ok(team)

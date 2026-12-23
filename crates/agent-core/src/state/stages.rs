@@ -375,7 +375,7 @@ pub enum StageQuestionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptanceQuestion {
-    /// The number of the question in the lead task's question file.
+    /// The question number in the lead's file: 1 while `deferred`, the real number once the question is asked.
     pub number: NonZeroU32,
     /// The team whose acceptance failed.
     pub team: TeamId,
@@ -387,13 +387,34 @@ pub struct AcceptanceQuestion {
     pub state: AcceptanceQuestionState,
     /// Whether the answer has been applied: a restart does not apply it a second time.
     pub applied: bool,
+    /// The refusal of a follow-up start waiting for the lead to rest, kept in `deferred` until the file is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+impl AcceptanceQuestion {
+    /// Whether the question file was written and the human has not answered yet; a `deferred` or legacy `waiting`
+    /// refusal has no open question.
+    #[must_use]
+    pub fn is_asked(&self) -> bool {
+        self.state == AcceptanceQuestionState::Waiting && self.refusal.is_none()
+    }
+
+    /// Whether the refusal of a follow-up start still waits to be asked as a question.
+    #[must_use]
+    pub fn is_deferred_refusal(&self) -> bool {
+        self.state == AcceptanceQuestionState::Deferred
+            || (self.state == AcceptanceQuestionState::Waiting && self.refusal.is_some())
+    }
 }
 
 /// The state of an [`AcceptanceQuestion`]: one variant at a time, so an answer cannot be given twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AcceptanceQuestionState {
-    /// The human has not answered yet.
+    /// The refusal waits for the lead to rest; no file is written and `number` is a placeholder.
+    Deferred,
+    /// The question file is written and the human has not answered yet.
     Waiting,
     /// The human answered `a`: the failed checks run again.
     RunAgain,

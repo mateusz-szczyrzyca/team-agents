@@ -873,8 +873,8 @@ checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
 these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
 `before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
-(the default) and `on_fail = "notify"`, and does not act on `follow_up_task` or `after_pr_merged`'s `on_fail` yet; they
-take effect when their items merge. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
+(the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`, and does not act on `after_pr_merged`'s `on_fail`
+yet; it takes effect when its items merge. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
 lines are `before_task_closes` checks of that team alone, run with `sh -c "<command>"` after the rules file's checks
 and with `on_fail = "ask_human"`; they are frozen at `agent run`, and a section is refused when the rules file sets
 `task_checks = false` or when a check name is already used by the rules file's `before_task_closes`. A team formed with
@@ -890,10 +890,19 @@ if they fail again, a new question asks again. Answer `b` to accept the team as 
 `on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
 and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
 `acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
-questions-file correction. `agent accept <team>` closes an accepting team as done instead: it cancels a running check
-job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass does. A
-restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
-and closes as before, even if checks are added later. While a team is accepting, `agent status` ends its line with
+questions-file correction. Its sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`,
+`checks`, `state`, `applied`, optional `refusal`); `deferred` waits for rest with placeholder number 1. A failed or
+timed-out closing check with `on_fail = "follow_up_task"` starts a follow-up team in the same repository and agents: its
+task list is `follow_up` under `rules/<repo>/` followed by the failed check's brief with its output quoted line by line,
+and its worktrees and start checks use the failed base commit, not the stale base branch. The source is accepted with
+`by = {"follow_up": "<follow-up team>"}`; its notification (check, outcome, commit, task file) precedes its done notice.
+A follow-up starts at most once: pending starts deduplicate, and a restart accepts its source from it. A follow-up never
+starts another: its failed `follow_up_task` check asks `ask_human`, and a refused start asks the lead with the refusal
+text and every failed check. Its source is `follow_up_of` (absent on other teams; `state-before-follow-up.json`).
+`agent accept <team>` closes an accepting team as done instead: it cancels a running
+check job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass
+does. A restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no
+`acceptance` and closes as before, even if checks are added later. While a team is accepting, `agent status` ends its line with
 `, accepting: checks run` or `, accepting: check <name> <outcome> on <short commit>` (for a failed or timed-out check),
 or `, accepting: check outcomes unavailable on <short commit>` when its stage records cannot be read,
 lists it in `--running`, shows the newest result of every stage check under each open round's line in `agent status`
