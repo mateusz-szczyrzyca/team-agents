@@ -2,17 +2,34 @@
 //! output quoted in its brief; it has the agents of the team whose acceptance failed. That team is accepted by the
 //! follow-up once the follow-up starts, and a refused start asks the human instead.
 
-use agent_core::config::RulesFileName;
+use agent_core::config::{CheckName, OnFail, RulesFileName, StageName};
 use agent_core::ids::TeamId;
 use agent_core::kinds::Role;
+use agent_core::log::LogEvent;
+use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AgentList, Failure, Reply, RunRequest};
-use agent_core::state::{Acceptance, AcceptanceBy, CommitId, StageCheckRecord, TaskListText, Timestamp};
+use agent_core::state::{
+    Acceptance, AcceptanceBy, CommitId, StageCheckOutcome, StageCheckRecord, TaskListText, Timestamp,
+};
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
 use super::super::stage_output::read_log_tail;
 use super::super::teams::{FollowUpOf, Look};
-use super::{Lead, Owner, OwnerError};
+use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
+
+/// What the notice that a follow-up started names: the failed check, its outcome and commit, and the task list file.
+#[derive(Debug, Clone)]
+struct FollowUpNotice {
+    /// The failed check that asked for the follow-up.
+    check: CheckName,
+    /// How the check ended.
+    outcome: StageCheckOutcome,
+    /// The base commit whose check failed.
+    commit: CommitId,
+    /// The file under `rules/<repo>/` that holds the follow-up task list.
+    file: RulesFileName,
+}
 
 /// The answer of a follow-up start, as the task that awaits it returns it to the owner.
 #[derive(Debug)]
@@ -23,6 +40,8 @@ pub(in crate::daemon::owner) struct FollowUpAnswer {
     commit: CommitId,
     /// The checks that failed on `commit`, as the question for the human lists them when the start is refused.
     failed: Vec<StageCheckRecord>,
+    /// What the notice of the started follow-up tells the human.
+    notice: FollowUpNotice,
     /// The reply of the start, or the lost channel when the owner dropped the request before it answered.
     answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
 }
@@ -59,9 +78,86 @@ impl Owner {
             }
         }
         for (source, follow) in pending {
-            self.accept_by_follow_up(&source, &follow).await?;
+            let notice = self.recovered_follow_up_notice(&source).await;
+            self.accept_by_follow_up(&source, &follow, notice.as_ref()).await?;
         }
         Ok(())
+    }
+
+    /// The notice values of `source`'s follow-up when a restart recovers the acceptance from the state, if the
+    /// configuration and the stage records still name the failed follow-up check.
+    async fn recovered_follow_up_notice(&self, source: &TeamId) -> Option<FollowUpNotice> {
+        let Some(found) = self.parts.state.team(source) else {
+            return None;
+        };
+        let Some(Acceptance::Failed { commit, checks, .. }) = found.acceptance().cloned() else {
+            return None;
+        };
+        let repo = found.repo().clone();
+        let Some((check, file)) = self.parts.settings.config_for(&repo).repo(&repo).and_then(|repo| {
+            repo.stages()
+                .checks(StageName::BeforeTaskCloses)
+                .iter()
+                .find(|check| check.on_fail() == OnFail::FollowUpTask && checks.contains(check.name()))
+                .and_then(|check| check.follow_up().map(|file| (check.name().clone(), file.clone())))
+        }) else {
+            tracing::warn!(
+                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                team = %source,
+                "the rules of the repository no longer name the follow-up check of a failed acceptance; the notice that its follow-up started is not sent"
+            );
+            return None;
+        };
+        let lead = match self.lead_of(source) {
+            Ok(lead) => lead,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    team = %source,
+                    error = %error_chain(&error),
+                    "the lead of a failed acceptance cannot be found; the notice that its follow-up started is not sent"
+                );
+                return None;
+            }
+        };
+        let records = match self.parts.store.load_stage_records(&lead.task).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    team = %source,
+                    task = %lead.task,
+                    error = %error_chain(&error),
+                    "the stage records of a failed acceptance cannot be read; the notice that its follow-up started is not sent"
+                );
+                return None;
+            }
+        };
+        let Some(outcome) = records
+            .iter()
+            .find(|record| {
+                record.stage == StageName::BeforeTaskCloses
+                    && record.commit == commit
+                    && record.check == check
+                    && record.outcome != StageCheckOutcome::Passed
+            })
+            .map(|record| record.outcome)
+        else {
+            tracing::warn!(
+                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                team = %source,
+                task = %lead.task,
+                check = %check,
+                "the failed record of a failed acceptance cannot be found; the notice that its follow-up started is not sent"
+            );
+            return None;
+        };
+        Some(FollowUpNotice {
+            check,
+            outcome,
+            commit,
+            file,
+        })
     }
 
     /// Starts the follow-up team of the failed check `record` of `source`, reading the task list from `file`; when a
@@ -78,8 +174,14 @@ impl Owner {
         record: &StageCheckRecord,
         file: &RulesFileName,
     ) -> Result<(), OwnerError> {
+        let notice = FollowUpNotice {
+            check: record.check.clone(),
+            outcome: record.outcome,
+            commit: commit.clone(),
+            file: file.clone(),
+        };
         if let Some(existing) = self.follow_up_team_of(source) {
-            return self.accept_by_follow_up(source, &existing).await;
+            return self.accept_by_follow_up(source, &existing, Some(&notice)).await;
         }
         if !self.watch.follow_up_pending.insert(source.clone()) {
             return Ok(());
@@ -100,11 +202,13 @@ impl Owner {
         let source_of_answer = source.clone();
         let commit_of_answer = commit.clone();
         let failed_of_answer = failed.to_vec();
+        let notice_of_answer = notice;
         self.watch.follow_up_answers.spawn(async move {
             FollowUpAnswer {
                 source: source_of_answer,
                 commit: commit_of_answer,
                 failed: failed_of_answer,
+                notice: notice_of_answer,
                 answer: answer.await,
             }
         });
@@ -125,11 +229,14 @@ impl Owner {
             source,
             commit,
             failed,
+            notice,
             answer,
         } = answer;
         self.watch.follow_up_pending.remove(&source);
         let refusal = match answer {
-            Ok(Ok(Reply::Started { team, .. })) => return self.accept_by_follow_up(&source, &team).await,
+            Ok(Ok(Reply::Started { team, .. })) => {
+                return self.accept_by_follow_up(&source, &team, Some(&notice)).await;
+            }
             Ok(Ok(other)) => format!("the follow-up team was not started: the daemon replied {other:?}"),
             Ok(Err(failure)) => failure.message,
             Err(error) => {
@@ -160,9 +267,18 @@ impl Owner {
             .await
     }
 
-    /// Accepts `source` as done by the follow-up team `follow`, and closes it as the checks would have.
-    async fn accept_by_follow_up(&mut self, source: &TeamId, follow: &TeamId) -> Result<(), OwnerError> {
+    /// Accepts `source` as done by the follow-up team `follow`, and closes it as the checks would have; the notice
+    /// that the follow-up started goes before the source team's done notice.
+    async fn accept_by_follow_up(
+        &mut self,
+        source: &TeamId,
+        follow: &TeamId,
+        notice: Option<&FollowUpNotice>,
+    ) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
+        if let Some(notice) = notice {
+            self.tell_follow_up_started(source, follow, notice, now)?;
+        }
         self.record_acceptance(
             source,
             Acceptance::Accepted {
@@ -179,6 +295,31 @@ impl Owner {
         if self.closed.contains(source) {
             self.cleanup_merged_worktrees(source).await;
         }
+        Ok(())
+    }
+
+    /// Tells the human that `follow` started to follow up the failed check `notice` names of `source`.
+    fn tell_follow_up_started(
+        &self,
+        source: &TeamId,
+        follow: &TeamId,
+        notice: &FollowUpNotice,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        let lead = self.lead_of(source)?;
+        let values = Variables::new()
+            .with("team", follow.as_str())
+            .and_then(|values| values.with("check", notice.check.as_str()))
+            .and_then(|values| values.with("source", source.as_str()))
+            .and_then(|values| values.with("stage", StageName::BeforeTaskCloses.as_str()))
+            .and_then(|values| values.with("outcome", notice.outcome.as_str()))
+            .and_then(|values| values.with("commit", notice.commit.as_str()))
+            .and_then(|values| values.with("repo", lead.repo.as_str()))
+            .and_then(|values| values.with("file", notice.file.as_str()));
+        self.tell_human_notice(AutopilotNotice::FollowUpStarted, values, &lead, now, |v, c| {
+            let text = self.parts.team_texts.render(TeamPrompt::NoticeFollowUpStarted, v)?;
+            Ok(layout_notification(AutopilotNotice::FollowUpStarted.kind(), c, &text)?)
+        });
         Ok(())
     }
 

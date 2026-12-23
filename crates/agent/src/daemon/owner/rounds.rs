@@ -588,6 +588,8 @@ pub(super) enum AutopilotNotice {
     StageFailed,
     /// A `before_task_closes` check of a finished team failed or timed out; rendered from the team catalog.
     AcceptanceFailed,
+    /// A failed `before_task_closes` check started a follow-up team; rendered from the team catalog.
+    FollowUpStarted,
     /// A `before_task_starts` check with `wait = true` failed: the team is held until it passes; rendered from the
     /// team catalog.
     StartWaits,
@@ -640,6 +642,7 @@ impl AutopilotNotice {
             Self::Merged => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeMerged),
             Self::StageFailed => NoticeTemplate::Autopilot(AutopilotPrompt::NoticeStageFailed),
             Self::AcceptanceFailed => NoticeTemplate::Team(TeamPrompt::NoticeAcceptanceFailed),
+            Self::FollowUpStarted => NoticeTemplate::Team(TeamPrompt::NoticeFollowUpStarted),
             Self::StartWaits => NoticeTemplate::Team(TeamPrompt::NoticeStartWaits),
         }
     }
@@ -660,7 +663,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed | Self::AcceptanceFailed | Self::StartWaits => NoticeKind::Failed,
+            Self::StageFailed | Self::AcceptanceFailed | Self::FollowUpStarted | Self::StartWaits => NoticeKind::Failed,
         }
     }
 
