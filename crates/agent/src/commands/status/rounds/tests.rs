@@ -836,3 +836,64 @@ fn a_round_without_stage_records_shows_no_stage_line() {
     assert!(!rendered.contains("stages:"), "{rendered}");
     assert!(serde_json::to_value(&detail).unwrap().get("stages").is_none());
 }
+
+#[tokio::test]
+async fn the_status_of_a_team_lists_the_stage_results_of_a_closed_round() {
+    let dir = tempfile::tempdir().unwrap();
+    history(dir.path(), Vec::new());
+    let state = rounds_state();
+    let team = state.teams()[0].clone();
+    let closed = team.round(&round_id(1)).unwrap().clone();
+    let mut detail = RoundDetail::new(&team, &closed, Vec::new());
+    let mut wire = serde_json::to_value(&detail).unwrap();
+    wire["stages"] = serde_json::json!([{
+        "stage": "before_pr_merged",
+        "check": "build-pdf",
+        "commit": "2222222222222222222222222222222222222222",
+        "outcome": "passed",
+        "exit_code": 0,
+        "log": "/home/you/agents/tasks/one/stage-1.log",
+        "finished_at": "2026-11-11T19:15:20Z"
+    }]);
+    let detail: RoundDetail = serde_json::from_value(wire).unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
+        let reply = match &request.command {
+            Command::Status(_) => Reply::Teams {
+                teams: vec![TeamSummary::from(&team)],
+            },
+            Command::Show(show) => {
+                let Target::Round(id) = &show.target else {
+                    panic!("only rounds are shown: {show:?}");
+                };
+                let shown = if *id == round_id(1) {
+                    detail.clone()
+                } else {
+                    RoundDetail::new(&team, team.round(id).unwrap(), Vec::new())
+                };
+                Reply::Round { round: Box::new(shown) }
+            }
+            other => panic!("the status asks for teams and rounds only: {other:?}"),
+        };
+        Answer::Lines(vec![
+            Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
+        ])
+    });
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let mut out = Vec::new();
+
+    status_active(
+        &mut connection,
+        None,
+        &Activity::new(home(dir.path()), Zone::Fixed(warsaw())),
+        &mut out,
+    )
+    .await
+    .unwrap();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line == "    stages: before_pr_merged build-pdf passed at 2222222"),
+        "{text}"
+    );
+}
