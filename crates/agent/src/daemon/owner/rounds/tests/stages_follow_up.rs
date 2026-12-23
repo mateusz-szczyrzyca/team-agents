@@ -374,14 +374,19 @@ async fn a_follow_up_task_list_keeps_its_own_acceptance_checks() {
 /// A rules file with one `after_pr_merged` check that fails with `on_fail`, and `fix-site.md` written as its follow-up
 /// file.
 fn after_merge_follow_up_rig_rules(rig: &Rig, on_fail: &str) {
+    let follow_up = if on_fail == "follow_up_task" {
+        ", follow_up = \"fix-site.md\""
+    } else {
+        ""
+    };
     rig.write_rules(&format!(
-        "[repo.stages]\nafter_pr_merged = [{{ name = \"publish-check\", run = [\"sh\", \"-c\", \"echo broken; exit 3\"], on_fail = {on_fail:?}, follow_up = \"fix-site.md\" }}]\n"
+        "[repo.stages]\nafter_pr_merged = [{{ name = \"publish-check\", run = [\"sh\", \"-c\", \"echo broken; exit 3\"], on_fail = {on_fail:?}{follow_up} }}]\n"
     ));
     let rules = rig.home.rules_dir().join("example");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(
         rules.join("fix-site.md"),
-        "Repair the site.\n[ ] 1.1 Find the broken link\n",
+        "Repair the site.\n1. Fix the site build\n[ ] 1.1 Find the broken link\n",
     )
     .unwrap();
 }
