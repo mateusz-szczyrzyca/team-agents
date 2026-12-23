@@ -248,14 +248,8 @@ pub(super) enum PoolDispatchError {
     Timestamp(#[from] agent_core::state::InvalidTimestamp),
 }
 
-/// The source of a follow-up team: the team whose failed `follow_up_task` check starts it, and the commit of the base
-/// branch on origin whose checks failed, from which its worktrees start.
-pub(super) struct FollowUpOf {
-    /// The team whose acceptance failed.
-    pub(super) source: TeamId,
-    /// The commit whose `before_task_closes` checks failed; the checkout has it, fetched for the checks.
-    pub(super) commit: CommitId,
-}
+/// The provenance of a follow-up team: the failed key whose commit its worktrees start from.
+pub(super) type FollowUpOf = agent_core::state::FollowUpKey;
 
 impl Owner {
     // ---- starting a team ------------------------------------------------------------------------------------
@@ -391,8 +385,9 @@ impl Owner {
                 return Ok(());
             }
         };
-        let start = follow_up_of.map(|FollowUpOf { source, commit }| {
-            formed.team.record_follow_up_of(source);
+        let start = follow_up_of.map(|key| {
+            let commit = key.commit.clone();
+            formed.team.record_follow_up_key(key);
             commit
         });
         let now = Timestamp::now(&self.parts.clock)?;

@@ -209,7 +209,7 @@ pub(super) struct PullWatch {
     /// When each pending acceptance may read origin's base tip again after a failed read, in memory.
     pub(super) acceptance_retry: HashMap<TeamId, Timestamp>,
     /// The answers the owner awaits of the follow-up teams that failed `follow_up_task` checks asked for.
-    pub(super) follow_up_answers: tokio::task::JoinSet<follow_up::FollowUpAnswer>,
+    pub(super) follow_up_answers: tokio::task::JoinSet<follow_up::FollowUpCompletion>,
     /// The source teams whose follow-up team is being started: a second failure of the same acceptance starts none.
     pub(super) follow_up_pending: HashSet<TeamId>,
 }

@@ -475,7 +475,8 @@ impl Entry {
         })
     }
 
-    /// Whether this is the acceptance question about failed `before_task_closes` checks.
+    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks. Its answers are
+    /// `a`, `b` or `c <text>`.
     #[must_use]
     pub fn is_acceptance_question(&self) -> bool {
         self.title.starts_with("Every item of team ")
@@ -488,6 +489,15 @@ impl Entry {
                 .body
                 .lines()
                 .any(|line| line.trim() == "b) Accept the team as done.")
+    }
+
+    /// Whether an acceptance question takes `text` as its answer: `a` or `b`, or `c <text>` when it offers `c)`.
+    fn takes_acceptance_answer(&self, text: &str) -> bool {
+        match acceptance_answer(text) {
+            Some(AcceptanceAnswer::Comment(_)) => self.body.lines().any(|line| line.trim().starts_with("c) ")),
+            Some(_) => true,
+            None => false,
+        }
     }
 }
 
@@ -507,12 +517,7 @@ impl Entry {
         if self.is_acceptance_question() {
             return match self.verdict() {
                 None => Err(AnswerProblem::MissingVerdict),
-                Some(Verdict::Own(own))
-                    if matches!(
-                        acceptance_answer(own.as_str()),
-                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept)
-                    ) =>
-                {
+                Some(Verdict::Own(own)) if self.takes_acceptance_answer(own.as_str()) => {
                     Ok(Choice::Own(own.as_str().to_owned()))
                 }
                 Some(_) => Err(AnswerProblem::AcceptanceAnswer),
@@ -759,7 +764,7 @@ impl QuestionsFile {
     ///
     /// # Errors
     /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts and
-    /// acceptance answers that are neither `a` nor `b`.
+    /// acceptance answers that are neither `a`, `b` nor a comment `c <text>` on a question that offers `c)`.
     pub fn answers(&self) -> Result<Vec<Answer>, AnswersError> {
         let mut answers = Vec::with_capacity(self.entries.len());
         let mut problems = Vec::new();
@@ -1802,6 +1807,49 @@ b) Accept the team as done.
             [(n(1), AnswerProblem::MissingVerdict)],
             "an empty verdict is reported like any other missing verdict"
         );
+    }
+
+    /// The acceptance question of [`ACCEPTANCE_QUESTION`] with the `c)` option that a question written from this
+    /// version on offers: its answer `c <text>` starts a follow-up task.
+    const ACCEPTANCE_QUESTION_WITH_COMMENT: &str = "\
+# Questions — task-20261222-081938-grg9
+
+## 1. Every item of team team-1 is merged, but these before_task_closes checks failed on 0123456789abcdef0123456789abcdef01234567 of the base branch: what now?
+- site: failed
+
+a) Run the failed checks again.
+b) Accept the team as done.
+c) Start a follow-up task with your text, answered as `c <text>`.
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
+    #[test]
+    fn a_comment_is_accepted_only_when_the_question_offers_c() {
+        let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION_WITH_COMMENT).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap())
+            .unwrap();
+        let parsed = QuestionsFile::parse(&file.render()).unwrap();
+        let answers = parsed
+            .answers()
+            .unwrap_or_else(|error| panic!("c fix the site: {error}"));
+        assert_eq!(answers[0].choice, Choice::Own("c fix the site".to_owned()));
+        for answer in ["c", "yes"] {
+            let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION_WITH_COMMENT).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(answer);
+            assert_eq!(error.problems[0].0, n(1), "{answer}");
+        }
+        let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap())
+            .unwrap();
+        let parsed = QuestionsFile::parse(&file.render()).unwrap();
+        parsed
+            .answers()
+            .expect_err("a question without c) does not take a comment");
     }
 
     #[test]

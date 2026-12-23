@@ -1131,6 +1131,89 @@ async fn a_lost_follow_up_start_after_a_restart_asks_the_human_instead() {
 }
 
 #[tokio::test]
+async fn a_recovered_follow_up_without_stage_records_keeps_the_failed_checks_in_its_question() {
+    use std::num::NonZeroU32;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, mut owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let checkout = owner.parts.store.home().worktree_dir(&repo(), &task(1));
+    let commit = head_commit(&checkout);
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit,
+            checks: vec!["site".parse().unwrap()],
+            since: crate::fixtures::at(10),
+            next_look: crate::fixtures::at(70),
+        });
+    owner.recover_follow_ups().await.unwrap();
+    let sidecar = owner
+        .parts
+        .store
+        .load_acceptance_question(&lead.task)
+        .await
+        .unwrap()
+        .expect("the fallback question is kept in the sidecar");
+    assert_eq!(sidecar.checks, vec!["site".parse().unwrap()]);
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&path).expect("the fallback question is asked");
+    assert!(
+        text.contains("- site"),
+        "the fallback question lists the failed check: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_recovered_follow_up_with_unreadable_stage_records_keeps_the_failed_checks_in_its_question() {
+    use std::num::NonZeroU32;
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, mut owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let checkout = owner.parts.store.home().worktree_dir(&repo(), &task(1));
+    let commit = head_commit(&checkout);
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit,
+            checks: vec!["site".parse().unwrap()],
+            since: crate::fixtures::at(10),
+            next_look: crate::fixtures::at(70),
+        });
+    let stages = owner.parts.store.home().stages_file(&lead.task);
+    std::fs::create_dir_all(stages.parent().unwrap()).unwrap();
+    std::fs::write(&stages, "{not json").unwrap();
+    owner.recover_follow_ups().await.unwrap();
+    let sidecar = owner
+        .parts
+        .store
+        .load_acceptance_question(&lead.task)
+        .await
+        .unwrap()
+        .expect("the fallback question is kept in the sidecar");
+    assert_eq!(sidecar.checks, vec!["site".parse().unwrap()]);
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&path).expect("the fallback question is asked");
+    assert!(
+        text.contains("the failed check records cannot be read"),
+        "the question names the unreadable records: {text}"
+    );
+    assert!(
+        text.contains("- site"),
+        "the fallback question lists the failed check: {text}"
+    );
+}
+
+#[tokio::test]
 async fn a_restart_retries_a_follow_up_start_that_was_interrupted() {
     use agent_core::state::StageCheckResult;
 
@@ -1308,6 +1391,7 @@ async fn a_restart_after_an_applied_follow_up_question_recovers_the_new_failure(
                 state: AcceptanceQuestionState::RunAgain,
                 applied: true,
                 refusal: None,
+                follow_up_text: None,
             },
         )
         .await
@@ -1369,6 +1453,7 @@ async fn a_restart_skips_follow_up_recovery_while_a_sidecar_still_handles_the_fa
                     state,
                     applied: false,
                     refusal: refusal.map(str::to_owned),
+                    follow_up_text: None,
                 },
             )
             .await

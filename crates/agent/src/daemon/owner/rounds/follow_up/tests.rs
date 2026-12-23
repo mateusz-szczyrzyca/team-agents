@@ -11,7 +11,7 @@ use agent_core::state::{Acceptance, AcceptanceBy, CommitId, StageCheckRecord, St
 use agent_core::status::TaskStatus;
 use tokio::sync::oneshot;
 
-use super::{FollowUpAnswer, Owner};
+use super::{FollowUpCompletion, FollowUpList, Owner};
 use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::fixtures::{at, repo, team_id, team_state};
 
@@ -98,7 +98,10 @@ const LIST: &str = "Repair the site.\n1. Fix the site\n[ ] 1.1 Find the broken l
 #[tokio::test]
 async fn a_follow_up_refusal_is_a_typed_error_with_the_cause() {
     let (_daemon, owner, _sinks, source, record, file, _commit) = request_owner(None).await;
-    let refusal = owner.follow_up_request(&source, &record, &file).await.unwrap_err();
+    let refusal = owner
+        .follow_up_request(&source, &record, FollowUpList::File(file))
+        .await
+        .unwrap_err();
     let name = std::any::type_name_of_val(&refusal);
     assert!(
         name.contains("FollowUpRefusal"),
@@ -113,7 +116,10 @@ async fn a_follow_up_refusal_is_a_typed_error_with_the_cause() {
 #[tokio::test]
 async fn the_follow_up_request_keeps_the_workers_of_the_crew() {
     let (_daemon, owner, _sinks, source, record, file, _commit) = request_owner(Some(LIST)).await;
-    let request = owner.follow_up_request(&source, &record, &file).await.unwrap();
+    let request = owner
+        .follow_up_request(&source, &record, FollowUpList::File(file))
+        .await
+        .unwrap();
     let names: Vec<String> = request.agents.as_slice().iter().map(ToString::to_string).collect();
     assert!(
         names.iter().any(|name| name == "glm-1"),
@@ -126,7 +132,10 @@ async fn the_follow_up_request_keeps_the_workers_of_the_crew() {
 async fn a_follow_up_file_with_suspect_items_is_refused() {
     let file_text = "Repair the site.\n- [ ] 1.1 Hidden item\n1. Fix the site\n[ ] 1.1 Find the broken link\n";
     let (_daemon, owner, _sinks, source, record, file, _commit) = request_owner(Some(file_text)).await;
-    let refusal = owner.follow_up_request(&source, &record, &file).await.unwrap_err();
+    let refusal = owner
+        .follow_up_request(&source, &record, FollowUpList::File(file))
+        .await
+        .unwrap_err();
     let text = refusal.to_string();
     assert!(text.contains("look like items"), "{text}");
     assert!(text.contains("line 2"), "{text}");
@@ -137,7 +146,10 @@ async fn a_follow_up_file_with_suspect_items_is_refused() {
 async fn a_follow_up_file_with_invalid_worker_steps_is_refused() {
     let file_text = "Repair the site.\n\n1. Fix the site\n[ ] 1.1 Find the broken link\n    Worker steps:\n    - W1\n";
     let (_daemon, owner, _sinks, source, record, file, _commit) = request_owner(Some(file_text)).await;
-    let refusal = owner.follow_up_request(&source, &record, &file).await.unwrap_err();
+    let refusal = owner
+        .follow_up_request(&source, &record, FollowUpList::File(file))
+        .await
+        .unwrap_err();
     let text = refusal.to_string();
     assert!(text.contains("fix-site.md"), "{text}");
     assert!(text.contains("worker step has no title"), "{text}");
@@ -147,11 +159,11 @@ async fn a_follow_up_file_with_invalid_worker_steps_is_refused() {
 async fn a_lost_follow_up_start_answer_asks_the_human_instead() {
     let (_daemon, mut owner, _sinks, source, record, file, _commit) = request_owner(Some(LIST)).await;
     let lead = owner.lead_of(&source).unwrap();
-    let answer = FollowUpAnswer {
+    let answer = FollowUpCompletion {
         source: source.clone(),
         failed: vec![record.clone()],
         record,
-        file,
+        list: FollowUpList::File(file),
         answer: Err(lost_answer().await),
     };
     let task_id = finished_task_id().await;
@@ -198,7 +210,7 @@ async fn accepting_a_source_that_is_not_failed_leaves_its_acceptance_alone() {
     let file: RulesFileName = "fix-site.md".parse().unwrap();
     let mut notices = observe_notices(&mut owner);
     owner
-        .accept_by_follow_up(&source, &team_id(1), Some((&record, &file)))
+        .accept_by_follow_up(&source, &team_id(1), Some((&record, FollowUpList::File(file))))
         .await
         .unwrap();
     assert_eq!(
@@ -236,11 +248,11 @@ async fn a_late_follow_up_start_answer_does_not_overwrite_a_non_failed_acceptanc
         AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
         at(10),
     );
-    let answer = FollowUpAnswer {
+    let answer = FollowUpCompletion {
         source: source.clone(),
         failed: vec![record.clone()],
         record,
-        file: "fix-site.md".parse().unwrap(),
+        list: FollowUpList::File("fix-site.md".parse().unwrap()),
         answer: Ok(Ok(Reply::Started {
             team: team_id(1),
             tasks: vec![],
@@ -256,4 +268,33 @@ async fn a_late_follow_up_start_answer_does_not_overwrite_a_non_failed_acceptanc
         "a late started answer does not overwrite an acceptance that is no longer failed"
     );
     assert!(deliver_bodies(&mut notices).is_empty(), "no started notice is sent");
+}
+
+#[tokio::test]
+async fn a_missing_c_text_fallback_question_lists_its_failed_checks() {
+    let (daemon, mut owner, _sinks, source, _record, _file, commit) = request_owner(None).await;
+    let lead = owner.lead_of(&source).unwrap();
+    let sidecar = daemon.home.acceptance_question_file(&lead.task);
+    std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    let saved = serde_json::json!({
+        "number": 1,
+        "team": source,
+        "commit": commit,
+        "checks": ["site"],
+        "state": "follow_up",
+        "applied": false,
+        "refusal": null,
+    });
+    std::fs::write(&sidecar, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+    owner.recover_acceptance_questions().await.unwrap();
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved["state"], "waiting");
+    assert_eq!(saved["checks"], serde_json::json!(["site"]));
+    let text = std::fs::read_to_string(daemon.home.questions_file(&lead.task, NonZeroU32::MIN)).unwrap();
+    assert!(
+        text.contains("- site"),
+        "the new question lists the failed check: {text}"
+    );
 }

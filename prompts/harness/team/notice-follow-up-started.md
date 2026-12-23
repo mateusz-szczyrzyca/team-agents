@@ -1,2 +1,2 @@
 Team {{team}} started to follow up check {{check}} of team {{source}}
-The {{stage}} check {{check}} {{outcome}} on {{commit}}, so team {{team}} was started with the task list rules/{{repo}}/{{file}} and the check's output. Team {{source}} is done.
+The {{stage}} check {{check}} {{outcome}} on {{commit}}, so team {{team}} was started with the task list {{list}} and the check's output. Team {{source}} is done.

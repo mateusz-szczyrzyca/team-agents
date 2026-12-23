@@ -11,7 +11,7 @@ use super::member::{Member, MemberMut, Participant};
 use super::round::{Round, RoundEnd};
 use super::strict::checked;
 use super::values::Timestamp;
-use crate::config::{PublicationMode, RepoName};
+use crate::config::{CheckName, PublicationMode, RepoName, StageName};
 use crate::ids::{ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::{Keyword, Role, Tier, UnknownKeyword};
 use crate::task_list::{AllowLines, ItemMark, ShortDescLines, TaskList, TaskListError};
@@ -597,6 +597,23 @@ pub struct Team {
     /// The team whose failed `follow_up_task` check started this team; absent in every other team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow_up_of: Option<TeamId>,
+    /// The source, stage, check and commit a follow-up team was started for; absent in other teams and older follow-ups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up_key: Option<FollowUpKey>,
+}
+
+/// The provenance of a follow-up team: the source team, stage, check and commit of the failure it follows up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowUpKey {
+    /// The source team whose check failed.
+    pub source: TeamId,
+    /// The stage whose check failed.
+    pub stage: StageName,
+    /// The check that failed.
+    pub check: CheckName,
+    /// The commit whose check failed.
+    pub commit: super::values::CommitId,
 }
 
 /// How a [`Team`] is read; see [`checked!`].
@@ -674,6 +691,9 @@ struct TeamWire {
     /// Older teams were not started by a follow-up.
     #[serde(default)]
     follow_up_of: Option<TeamId>,
+    /// Older teams have no follow-up provenance key.
+    #[serde(default)]
+    follow_up_key: Option<FollowUpKey>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -850,6 +870,7 @@ impl Team {
             share_answers_owed: Vec::new(),
             start_hold: None,
             follow_up_of: None,
+            follow_up_key: None,
         };
         team.record_activities(created_at);
         team
@@ -859,9 +880,17 @@ impl Team {
 
     getter!("The team whose failed `follow_up_task` check started this team, if any.", pub const fn follow_up_of(&self) -> Option<&TeamId> = self.follow_up_of.as_ref());
 
+    getter!("The provenance of a follow-up team, if this team was started by a keyed follow-up.", pub const fn follow_up_key(&self) -> Option<&FollowUpKey> = self.follow_up_key.as_ref());
+
     /// Records the team whose failed `follow_up_task` check started this team; called once, before the team is saved.
     pub fn record_follow_up_of(&mut self, source: TeamId) {
         self.follow_up_of = Some(source);
+    }
+
+    /// Records the provenance key of a follow-up team and its legacy source link, before the team is saved.
+    pub fn record_follow_up_key(&mut self, key: FollowUpKey) {
+        self.follow_up_of = Some(key.source.clone());
+        self.follow_up_key = Some(key);
     }
 
     /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.

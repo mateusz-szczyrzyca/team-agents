@@ -884,18 +884,25 @@ tasks stay done and worktrees stay. A pass records `accepted` (`by = "checks"`) 
 failure stays open, tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays
 `failed` without a rerun or second notice, a moved base reruns every check). When a failed or timed-out closing check has
 `on_fail = "ask_human"`, the lead task gets a question in its questions file instead of the notice: it names every failed
-check with its outcome and the last 30 lines of its log, offers `a) Run the failed checks again.` and
-`b) Accept the team as done.`, and recommends `a)`. Answer `a` to run the failed checks again on origin's base tip now;
-if they fail again, a new question asks again. Answer `b` to accept the team as done as `agent accept` does. Checks with
+check with its outcome and the last 30 lines of its log, offers `a) Run the failed checks again.`,
+`b) Accept the team as done.` and `c) Start a follow-up task with your text`, answered as `c <text>`, and recommends `a)`.
+Answer `a` to run the failed checks again on origin's base tip now; if they fail again, a new question asks again.
+Answer `b` to accept the team as done as `agent accept` does. Answer `c <text>` starts a follow-up team whose task
+list is your text (plain text is one `1.1` item, a structured list kept) with the failed check's output quoted. Checks with
 `on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
 and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
-`acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
-questions-file correction. Its sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`,
-`checks`, `state`, `applied`, optional `refusal`); `deferred` waits for rest with placeholder number 1. A failed or
-timed-out closing check with `on_fail = "follow_up_task"` starts a follow-up team in the same repository and agents: its
-task list is `follow_up` under `rules/<repo>/` followed by the failed check's brief with its output quoted line by line,
-and its worktrees and start checks use the failed base commit, not the stale base branch. The source is accepted with
-`by = {"follow_up": "<follow-up team>"}`; its notification (check, outcome, commit, task file) precedes its done notice.
+`acceptance-questions.json` keeps it across a restart, and any verdict other than `a`, `b` or `c <text>` (only on a
+question offering `c)`) gets the usual questions-file correction. Its sidecar is
+`records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`, `checks`, `state`, `applied`, optional
+`refusal` and `follow_up_text`); `deferred` waits for rest with placeholder number 1. A `c <text>` answer keeps
+`state = "follow_up"` and its text in `follow_up_text` until the start is recorded, so a restart finishes the same
+follow-up without a second one. A failed or timed-out closing check with `on_fail = "follow_up_task"` starts a follow-up
+team in the same repository and agents: its task list is `follow_up` under `rules/<repo>/` or, for `c <text>`, your text,
+followed by the failed check's brief with its output quoted line by line, and its worktrees and start checks use the failed
+base commit, not the stale base branch. The source is accepted with `by = {"follow_up": "<follow-up team>"}` only by its
+own follow-up, whose `follow_up_key` matches source, stage, check and commit; an older one without a key matches by
+`follow_up_of`. Its notification (check, outcome, commit, task-list source) precedes its done notice and names
+`rules/<repo>/<file>` or your answer after `c)`.
 A follow-up starts at most once: pending starts deduplicate, and a restart accepts its source from it. A follow-up never
 starts another: its failed `follow_up_task` check asks `ask_human`, and a refused start asks the lead with the refusal
 text and every failed check. Its source is `follow_up_of` (absent on other teams; `state-before-follow-up.json`).

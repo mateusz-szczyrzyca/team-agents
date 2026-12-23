@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.426.0 · agent-core 0.356.0 — 23.12.2026 — PR #1099
+
+### New features
+- [agent] [agent-core] In the question about a failed `before_task_closes` check, answering `c <text>` starts a follow-up team whose task is your text; the source team closes as accepted by that follow-up.
+
 ## agent-core 0.355.0 — 23.12.2026 — PR #1101
 
 ### Bug fixes

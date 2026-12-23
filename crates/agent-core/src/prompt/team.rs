@@ -558,7 +558,7 @@ impl TeamPrompt {
             Self::NoticeFollowUpStarted => PromptSpec::new(
                 "harness/team/notice-follow-up-started.md",
                 Audience::Human,
-                &["team", "check", "source", "stage", "outcome", "commit", "repo", "file"],
+                &["team", "check", "source", "stage", "outcome", "commit", "list"],
             ),
             Self::NoticeAcceptanceQuestion => PromptSpec::new(
                 "harness/team/acceptance-question.md",

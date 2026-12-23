@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use agent_core::config::{OnFail, StageName};
+use agent_core::config::{CheckName, OnFail, StageName};
 use agent_core::decide::acceptance::{AcceptanceAnswer, acceptance_answer};
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -17,6 +17,7 @@ use agent_core::state::{
 use agent_core::status::TaskStatus;
 use agent_runtime::process::error_chain;
 
+use super::follow_up::{FollowUpList, failed_closes};
 use super::{Lead, Owner, OwnerError};
 use crate::daemon::owner::stage_output::read_log_tail;
 use crate::daemon::owner::start::next_number;
@@ -62,6 +63,7 @@ impl Owner {
         lead: &Lead,
         commit: &CommitId,
         failed: &[StageCheckRecord],
+        checks: Option<&[CheckName]>,
         refusal: Option<&str>,
     ) -> Result<(), OwnerError> {
         let task = &lead.task;
@@ -69,6 +71,8 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(());
         }
+        let failed_checks: Vec<_> = failed.iter().map(|r| r.check.clone()).collect();
+        let failed_checks = checks.map_or(failed_checks, <[CheckName]>::to_vec);
         // A lead that still runs, or has its own question open, keeps its status until that ends: the question waits
         // for a later look. A refusal is kept in a deferred sidecar with no question number reserved.
         if self.lead_is_busy(task) {
@@ -77,10 +81,11 @@ impl Owner {
                     number: NonZeroU32::MIN,
                     team: team.clone(),
                     commit: commit.clone(),
-                    checks: failed.iter().map(|record| record.check.clone()).collect(),
+                    checks: failed_checks,
                     state: AcceptanceQuestionState::Deferred,
                     applied: false,
                     refusal: Some(refusal.to_owned()),
+                    follow_up_text: None,
                 };
                 self.put_acceptance_question(task, Some(question)).await?;
             }
@@ -90,17 +95,22 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
-        let checks = self.acceptance_checks_text(failed).await;
-        let checks = if let Some(refusal) = refusal {
-            format!("{checks}\n\nThe follow-up team that the failed check asked for was not started: {refusal}")
+        let mut checks_text = if failed.is_empty() {
+            let lines: Vec<_> = failed_checks.iter().map(|c| format!("- {c}")).collect();
+            lines.join("\n")
         } else {
-            checks
+            self.acceptance_checks_text(failed).await
         };
+        if let Some(refusal) = refusal {
+            checks_text = format!(
+                "{checks_text}\n\nThe follow-up team that the failed check asked for was not started: {refusal}"
+            );
+        }
         let values = Variables::new()
             .with("task", task.as_str())?
             .with("team", team.as_str())?
             .with("commit", commit.as_str())?
-            .with("checks", checks)?;
+            .with("checks", checks_text)?;
         let text = self
             .parts
             .team_texts
@@ -110,10 +120,11 @@ impl Owner {
             number,
             team: team.clone(),
             commit: commit.clone(),
-            checks: failed.iter().map(|record| record.check.clone()).collect(),
+            checks: failed_checks,
             state: AcceptanceQuestionState::Waiting,
             applied: false,
             refusal: None,
+            follow_up_text: None,
         };
         self.put_acceptance_question(task, Some(question)).await?;
         let located = self.locate(task)?;
@@ -176,7 +187,9 @@ impl Owner {
             question.is_asked()
                 || (matches!(
                     question.state,
-                    AcceptanceQuestionState::RunAgain | AcceptanceQuestionState::Accept
+                    AcceptanceQuestionState::RunAgain
+                        | AcceptanceQuestionState::Accept
+                        | AcceptanceQuestionState::FollowUp
                 ) && !question.applied)
         });
         if current {
@@ -226,7 +239,7 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
-        self.ask_acceptance_question(team, &lead, &commit, &failed, pending.as_deref())
+        self.ask_acceptance_question(team, &lead, &commit, &failed, None, pending.as_deref())
             .await?;
         Ok(true)
     }
@@ -255,7 +268,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the sidecar cannot be written or removed.
-    async fn put_acceptance_question(
+    pub(super) async fn put_acceptance_question(
         &mut self,
         task: &TaskId,
         question: Option<AcceptanceQuestion>,
@@ -299,8 +312,16 @@ impl Owner {
         let state = match answer {
             Some(AcceptanceAnswer::RunAgain) => AcceptanceQuestionState::RunAgain,
             Some(AcceptanceAnswer::Accept) => AcceptanceQuestionState::Accept,
-            // The reserved comment is refused before it reaches the sidecar, as a missing answer is.
-            Some(AcceptanceAnswer::Comment(_)) | None => return Ok(()),
+            Some(AcceptanceAnswer::Comment(text)) => {
+                let answered = AcceptanceQuestion {
+                    state: AcceptanceQuestionState::FollowUp,
+                    follow_up_text: Some(text),
+                    ..question
+                };
+                self.put_acceptance_question(task, Some(answered.clone())).await?;
+                return self.apply_acceptance_answer(task, answered).await;
+            }
+            None => return Ok(()),
         };
         let answered = AcceptanceQuestion { state, ..question };
         self.put_acceptance_question(task, Some(answered.clone())).await?;
@@ -319,6 +340,7 @@ impl Owner {
         }
         match question.state {
             AcceptanceQuestionState::Deferred | AcceptanceQuestionState::Waiting => Ok(()),
+            AcceptanceQuestionState::FollowUp => Box::pin(self.apply_follow_up_answer(task, question)).await,
             AcceptanceQuestionState::RunAgain => {
                 let lead = self.lead_of(&question.team)?;
                 let Some(commit) = self.acceptance_base_tip(&lead).await else {
@@ -373,6 +395,46 @@ impl Owner {
                 self.put_acceptance_question(task, Some(applied)).await
             }
         }
+    }
+
+    /// Applies a `c <text>` answer once: starts its follow-up, accepts a matching one, or asks the human with the
+    /// refusal.
+    async fn apply_follow_up_answer(&mut self, task: &TaskId, question: AcceptanceQuestion) -> Result<(), OwnerError> {
+        let lead = self.lead_of(&question.team)?;
+        let (team, commit, checks) = (&question.team, &question.commit, question.checks.as_slice());
+        let failed_now = matches!(
+            self.parts.state.team(&question.team).and_then(Team::acceptance),
+            Some(Acceptance::Failed { commit, checks, .. })
+                if commit == &question.commit && question.checks.iter().all(|check| checks.contains(check))
+        );
+        if !failed_now {
+            let mut applied = question;
+            applied.applied = true;
+            return self.put_acceptance_question(task, Some(applied)).await;
+        }
+        let records = match self.parts.store.load_stage_records(&lead.task).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, error = %error_chain(&error), "the failed check records cannot be loaded; asking the human");
+                let refusal = format!("the failed check records cannot be read: {}", error_chain(&error));
+                let ask = self.ask_acceptance_question(team, &lead, commit, &[], Some(checks), Some(&refusal));
+                return ask.await;
+            }
+        };
+        let mut failed = records;
+        failed.retain(|r| failed_closes(r, &question.commit, &question.checks));
+        let Some((text, record)) = question.follow_up_text.clone().zip(failed.first().cloned()) else {
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %task, "the text or failed record of the acceptance answer c is missing; asking the human");
+            let refusal = if question.follow_up_text.is_some() {
+                "the failed check records cannot be found"
+            } else {
+                "the text of the answer after c was not kept"
+            };
+            let ask = self.ask_acceptance_question(team, &lead, commit, &failed, Some(checks), Some(refusal));
+            return ask.await;
+        };
+        self.start_follow_up(team, &lead, &failed, &record, FollowUpList::Answer(text))
+            .await
     }
 
     /// Closes the open acceptance question of `team` when the human accepts it with `agent accept`: the question stays
