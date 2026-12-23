@@ -98,6 +98,52 @@ async fn the_command_prints_what_the_daemon_lists_as_json() {
 }
 
 #[test]
+fn a_status_reply_without_the_new_fields_still_reads() {
+    use agent_core::protocol::RoundDetail;
+    use agent_core::state::Acceptance;
+
+    use crate::fixtures::{at, team_id};
+
+    let mut state = team_state();
+    let round: agent_core::ids::RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.record_acceptance(Acceptance::Failed {
+            commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+            checks: vec!["docs-build".parse().unwrap()],
+            since: at(0),
+            next_look: at(600),
+        });
+        team.open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+            .unwrap();
+    }
+    let team = state.teams()[0].clone();
+
+    let mut wire = serde_json::to_value(TeamSummary::from(&team)).unwrap();
+    assert!(wire.get("acceptance").is_some(), "{wire}");
+    wire.as_object_mut().unwrap().remove("acceptance");
+    let read: TeamSummary = serde_json::from_value(wire).unwrap();
+    assert!(serde_json::to_value(&read).unwrap().get("acceptance").is_none());
+
+    let detail = RoundDetail::new(&team, team.round(&round).unwrap(), Vec::new());
+    let mut wire = serde_json::to_value(&detail).unwrap();
+    wire["stages"] = serde_json::json!([{
+        "stage": "before_pr_merged",
+        "check": "build-pdf",
+        "commit": "2222222222222222222222222222222222222222",
+        "outcome": "passed",
+        "exit_code": 0,
+        "log": "/home/you/agents/tasks/one/stage-1.log",
+        "finished_at": "2026-11-11T19:15:20Z"
+    }]);
+    let read: RoundDetail = serde_json::from_value(wire.clone()).unwrap();
+    assert!(serde_json::to_value(&read).unwrap().get("stages").is_some());
+    wire.as_object_mut().unwrap().remove("stages");
+    let old: RoundDetail = serde_json::from_value(wire).unwrap();
+    assert!(serde_json::to_value(&old).unwrap().get("stages").is_none());
+}
+
+#[test]
 fn the_json_is_byte_for_byte_what_it_was_before_local_times() {
     let text = render_json(&[summary(Some("Fix the typo in the README"))]).unwrap();
 

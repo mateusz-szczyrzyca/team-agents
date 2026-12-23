@@ -7,7 +7,7 @@ use agent_core::ids::RoundId;
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::state::Round;
-use agent_core::state::{StageCheckOutcome, StartHold, StartHoldCheck};
+use agent_core::state::{Acceptance, StageCheckOutcome, StartHold, StartHoldCheck};
 use agent_core::status::TaskStatus;
 use time::UtcOffset;
 
@@ -83,6 +83,66 @@ fn set_status(team: &mut TeamSummary, index: usize, status: TaskStatus) {
 fn ask(team: &mut TeamSummary, index: usize, number: u32) {
     team.members[index].open_question = NonZeroU32::new(number);
     team.members[index].status = TaskStatus::Questions;
+}
+
+/// The sample team accepting its failed `docs-build` check at commit `26b65de`.
+fn accepting_team_with_failed_check() -> TeamSummary {
+    let mut state = team_state();
+    state.team_mut(&team_id(0)).unwrap().record_acceptance(Acceptance::Failed {
+        commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+        checks: vec!["docs-build".parse().unwrap()],
+        since: at(0),
+        next_look: at(600),
+    });
+    TeamSummary::from(&state.teams()[0])
+}
+
+#[tokio::test]
+async fn an_accepting_team_is_listed_with_its_failed_check() {
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::local_time::Zone;
+    use agent_core::protocol::{Frame, Reply, Response};
+    use agent_runtime::store::Home;
+    use time::UtcOffset;
+
+    use super::{Activity, VersionsQuery, running_text};
+    use crate::client::Connection;
+    use crate::testing::{Answer, FakeDaemon};
+
+    let team = accepting_team_with_failed_check();
+    assert_eq!(
+        short(&[team.clone()]),
+        format!(
+            "{HEADER}, accepting: check docs-build failed on 26b65de\n{QUEUED}  tasks: 4 queued\n"
+        )
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let listed = team.clone();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
+        let reply = Reply::Teams {
+            teams: vec![listed.clone()],
+        };
+        Answer::Lines(vec![
+            Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
+        ])
+    });
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let activity = Activity::new(home, Zone::Fixed(UtcOffset::UTC));
+    let shown = running_text(&mut connection, &activity, Detail::Short, VersionsQuery::Omit)
+        .await
+        .unwrap();
+    assert!(
+        shown.text.contains(&format!(
+            "{HEADER}, accepting: check docs-build failed on 26b65de\n"
+        )),
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("no team has an open round"), "{}", shown.text);
 }
 
 #[test]

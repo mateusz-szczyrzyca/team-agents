@@ -724,3 +724,104 @@ async fn unreadable_runs_name_their_round_once_and_leave_the_draft_line_out() {
     );
     assert!(!text.contains("the history cannot say whether a draft pull request is open"));
 }
+
+/// The round 2 of [`rounds_state`] with stage records that hold an old and a new result for the same check, and a
+/// result for another stage.
+fn round_with_stage_records() -> RoundDetail {
+    let state = rounds_state();
+    let team = state.teams()[0].clone();
+    let round = team.round(&round_id(2)).unwrap();
+    let detail = RoundDetail::new(&team, round, Vec::new());
+    let mut wire = serde_json::to_value(&detail).unwrap();
+    wire["stages"] = serde_json::json!([
+        {
+            "stage": "before_pr_merged",
+            "check": "build-pdf",
+            "commit": "1111111111111111111111111111111111111111",
+            "outcome": "failed",
+            "exit_code": 1,
+            "log": "/home/you/agents/tasks/one/stage-1.log",
+            "finished_at": "2026-11-11T19:15:10Z"
+        },
+        {
+            "stage": "before_pr_merged",
+            "check": "build-pdf",
+            "commit": "2222222222222222222222222222222222222222",
+            "outcome": "passed",
+            "exit_code": 0,
+            "log": "/home/you/agents/tasks/one/stage-2.log",
+            "finished_at": "2026-11-11T19:15:20Z"
+        },
+        {
+            "stage": "after_pr_merged",
+            "check": "site",
+            "commit": "2222222222222222222222222222222222222222",
+            "outcome": "timed_out",
+            "exit_code": null,
+            "log": "/home/you/agents/tasks/one/stage-3.log",
+            "finished_at": "2026-11-11T19:15:15Z"
+        }
+    ]);
+    serde_json::from_value(wire).unwrap()
+}
+
+#[tokio::test]
+async fn a_round_lists_the_newest_result_of_each_stage_check() {
+    let detail = round_with_stage_records();
+    let rendered = super::super::render_round(&detail);
+    let expected =
+        "  stages: before_pr_merged build-pdf passed at 2222222, after_pr_merged site timed_out at 2222222";
+    assert!(
+        rendered.lines().any(|line| line == expected),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("1111111"), "{rendered}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = rounds_state();
+    let team = state.teams()[0].clone();
+    let shown = detail.clone();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
+        let reply = match &request.command {
+            Command::Status(_) => Reply::Teams {
+                teams: vec![TeamSummary::from(&team)],
+            },
+            Command::Show(_) => Reply::Round {
+                round: Box::new(shown.clone()),
+            },
+            other => panic!("unexpected status request: {other:?}"),
+        };
+        Answer::Lines(vec![
+            Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
+        ])
+    });
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let mut out = Vec::new();
+    status_running(
+        &mut connection,
+        &Activity::new(home(dir.path()), Zone::Fixed(warsaw())),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.lines().any(|line| line == format!("    {expected}")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_round_without_stage_records_shows_no_stage_line() {
+    let state = rounds_state();
+    let team = state.teams()[0].clone();
+    let round = team.round(&round_id(2)).unwrap();
+    let detail = RoundDetail::new(&team, round, Vec::new());
+    let mut wire = serde_json::to_value(&detail).unwrap();
+    wire["stages"] = serde_json::json!([]);
+    let detail: RoundDetail = serde_json::from_value(wire).unwrap();
+
+    let rendered = super::super::render_round(&detail);
+    assert!(!rendered.contains("stages:"), "{rendered}");
+    assert!(serde_json::to_value(&detail).unwrap().get("stages").is_none());
+}
