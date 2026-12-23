@@ -100,3 +100,32 @@ fn a_stored_task_list_without_the_section_parses_as_before() {
     assert_eq!(list.acceptance(), []);
     assert_ne!(list.features(), []);
 }
+
+#[test]
+fn an_empty_acceptance_section_is_still_a_section() {
+    for text in [
+        with_acceptance(""),
+        with_acceptance("\n\n"),
+        with_acceptance("  \n\t\n"),
+    ] {
+        let list = parsed(&text);
+        assert!(list.has_acceptance_section(), "the section is present: {text:?}");
+        assert_eq!(list.acceptance(), []);
+    }
+    let list = parsed("Brief.\n\n1. Feature\n[ ] 1.1 Item\n");
+    assert!(!list.has_acceptance_section(), "a list without the section has none");
+}
+
+#[test]
+fn duplicate_task_check_names_are_refused_naming_the_second_line() {
+    let text = with_acceptance("- build: exit 1\n- build: true\n");
+    let err = failure(&text);
+    assert!(
+        matches!(
+            &err,
+            TaskListError::DuplicateAcceptanceCheck { line: at_line, name }
+                if *at_line == line(9) && name.as_str() == "build"
+        ),
+        "{err:?}"
+    );
+}

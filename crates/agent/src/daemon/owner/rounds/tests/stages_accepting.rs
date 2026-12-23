@@ -1598,3 +1598,57 @@ async fn a_task_check_named_like_a_rules_check_is_refused() {
     assert_eq!(rig.state().teams().len(), 0, "a refused run creates no team");
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn task_checks_false_refuses_an_empty_acceptance_section() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules("[repo.stages]\ntask_checks = false\n");
+    rig.start().await;
+    for list in [
+        format!("{ONE}\n## Acceptance\n"),
+        format!("{ONE}\n## Acceptance\n\n   \n"),
+    ] {
+        let (kind, message) = run_refusal(&rig, &list).await;
+        assert_eq!(kind, FailureKind::Refused, "{list:?}");
+        assert!(
+            message.contains("task_checks") && message.contains("## Acceptance"),
+            "{message}"
+        );
+    }
+    assert_eq!(rig.state().teams().len(), 0, "a refused run creates no team");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_blank_acceptance_section_still_makes_the_team_accepting() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.start().await;
+    let list = format!("{ONE}\n## Acceptance\n\n");
+    let (team, tasks) = rig.run(&["claude-1"], &list, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    let state = rig.state();
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    assert!(
+        matches!(acceptance, Some(Acceptance::Pending)),
+        "a list with an empty ## Acceptance section starts accepting, was {acceptance:?}"
+    );
+
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed", || !rig.worktree(&lead).exists())
+        .await;
+    rig.stop().await.unwrap();
+}

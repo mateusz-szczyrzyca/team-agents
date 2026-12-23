@@ -420,6 +420,14 @@ pub enum TaskListError {
         #[source]
         problem: AcceptanceCheckProblem,
     },
+    /// A check of the `## Acceptance` section uses a name that an earlier check of the section uses.
+    #[error("line {line}: the `## Acceptance` check {name} is already defined")]
+    DuplicateAcceptanceCheck {
+        /// The line of the second check.
+        line: NonZeroUsize,
+        /// The repeated name.
+        name: CheckName,
+    },
 }
 
 impl TaskList {
@@ -564,6 +572,12 @@ impl TaskList {
     #[must_use]
     pub fn acceptance(&self) -> &[StageCheck] {
         &self.acceptance
+    }
+
+    /// Whether the task list has an `## Acceptance` section, even one with no checks.
+    #[must_use]
+    pub fn has_acceptance_section(&self) -> bool {
+        false
     }
 }
 
