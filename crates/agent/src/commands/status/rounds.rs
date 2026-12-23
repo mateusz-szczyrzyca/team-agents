@@ -150,10 +150,9 @@ impl Drafts {
     }
 }
 
-/// Asks the daemon about every round of `teams` that goes on, or about every round when `with_closed` is set, and the
-/// history of the home of `activity` about the drafts of the rounds that go on. A history that cannot be read stops
-/// nothing: the rounds whose draft it would tell say that they cannot tell, and [`Told::unread`] says why. Closed
-/// rounds contribute only their stage check results.
+/// Asks the daemon about every round of `teams` that goes on, and the history of the home of `activity` about their
+/// drafts. A history that cannot be read stops nothing: the rounds whose draft it would tell say that they cannot tell,
+/// and [`Told::unread`] says why.
 ///
 /// # Errors
 /// [`StatusError`] when the daemon cannot be asked or answers with something else than the round, or when the clock
@@ -162,7 +161,6 @@ pub(super) async fn told(
     connection: &mut Connection,
     activity: &Activity,
     teams: &[TeamSummary],
-    with_closed: bool,
 ) -> Result<Told, StatusError> {
     let mut told = Told {
         tasks: given_tasks(teams),
@@ -175,10 +173,10 @@ pub(super) async fn told(
         worker_time: HashMap::new(),
         stages: HashMap::new(),
     };
-    let listed_rounds = teams
+    let going = teams
         .iter()
         .flat_map(|team| &team.rounds)
-        .filter(|round| with_closed || *round.life() == RoundLife::Open);
+        .filter(|round| *round.life() == RoundLife::Open);
     // The status of every listed task, so a round's wait line is kept only when the listing agrees with it.
     let listed: HashMap<TaskId, TaskStatus> = teams
         .iter()
@@ -188,15 +186,12 @@ pub(super) async fn told(
     let mut drafts: Option<Drafts> = None;
     // The first round whose runs cannot be read, kept apart from the draft's line and told once after the loop.
     let mut first_runs_unread: Option<String> = None;
-    for round in listed_rounds {
+    for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
+        told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
         if !detail.stages.is_empty() {
             told.stages.insert(round.id().clone(), stage_line(&detail.stages));
         }
-        if *round.life() != RoundLife::Open {
-            continue;
-        }
-        told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
         if let Some(waiting) = &detail.waiting
             && statuses_agree(&detail.statuses, &listed)
         {

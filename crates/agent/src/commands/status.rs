@@ -573,7 +573,7 @@ async fn listing_text(
             .flat_map(|team| &team.members)
             .any(|member| member.task == *task_id && member.status == TaskStatus::Running)
     });
-    let told = rounds::told(connection, activity, &listing.teams, true).await?;
+    let told = rounds::told(connection, activity, &listing.teams).await?;
     let requests = requests_of(activity, &listing.teams, detail).await;
     let reads = activity.reads(&listing.teams).await?;
     let text = render_with_notes(
@@ -656,7 +656,7 @@ async fn running_text(
     let text = if listed.is_empty() {
         NO_OPEN_ROUNDS.to_owned()
     } else {
-        let told = rounds::told(connection, activity, &listed, false).await?;
+        let told = rounds::told(connection, activity, &listed).await?;
         let requests = requests_of(activity, &listed, detail).await;
         let text = render_with_round_notes(
             &listed,
