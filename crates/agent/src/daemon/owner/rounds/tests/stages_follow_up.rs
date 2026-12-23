@@ -127,10 +127,27 @@ async fn output_lines_that_look_like_items_or_headers_stay_in_the_brief() {
     let follow = follow_up_team(&state, &team).unwrap();
     let list = state.team(&follow).unwrap().task_list().text().to_owned();
 
-    let items: Vec<&str> = list.lines().filter(|line| line.starts_with("1. ") || line.starts_with("[ ] ")).collect();
-    assert_eq!(items, ["1. Fix the site build", "[ ] 1.1 Find the broken link"], "{list}");
-    for quoted in ["1. Fix it", "[ ] 1.1 x", "Allow: src/**", "Short desc: y", "## Acceptance", "Depends on: 1"] {
-        assert!(list.contains(&format!("    > {quoted}\n")), "{quoted} is quoted: {list}");
+    let items: Vec<&str> = list
+        .lines()
+        .filter(|line| line.starts_with("1. ") || line.starts_with("[ ] "))
+        .collect();
+    assert_eq!(
+        items,
+        ["1. Fix the site build", "[ ] 1.1 Find the broken link"],
+        "{list}"
+    );
+    for quoted in [
+        "1. Fix it",
+        "[ ] 1.1 x",
+        "Allow: src/**",
+        "Short desc: y",
+        "## Acceptance",
+        "Depends on: 1",
+    ] {
+        assert!(
+            list.contains(&format!("    > {quoted}\n")),
+            "{quoted} is quoted: {list}"
+        );
     }
     rig.stop().await.unwrap();
 }
@@ -148,7 +165,10 @@ async fn a_follow_up_that_cannot_start_asks_the_human_instead() {
     std::fs::remove_file(&flag).unwrap();
 
     let question = rig.home.questions_file(&tasks[0], NonZeroU32::MIN);
-    rig.wait_for("the question about the follow-up that did not start", || question.exists()).await;
+    rig.wait_for("the question about the follow-up that did not start", || {
+        question.exists()
+    })
+    .await;
     let text = std::fs::read_to_string(&question).unwrap();
     assert!(text.contains("was not started"), "{text}");
     assert!(
@@ -176,7 +196,11 @@ async fn a_follow_up_team_does_not_start_another_follow_up() {
         })
         .await;
     let follow = follow_up_team(&state, &team).unwrap();
-    let chained = state.teams().iter().filter(|t| t.follow_up_of() == Some(&follow)).count();
+    let chained = state
+        .teams()
+        .iter()
+        .filter(|t| t.follow_up_of() == Some(&follow))
+        .count();
     assert_eq!(chained, 0, "the follow-up team starts no follow-up of its own");
     rig.stop().await.unwrap();
 }
