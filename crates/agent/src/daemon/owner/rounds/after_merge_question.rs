@@ -17,6 +17,7 @@ use agent_runtime::process::error_chain;
 use super::follow_up::FollowUpList;
 use super::{Lead, Owner, OwnerError};
 use crate::daemon::owner::start::next_number;
+use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
 use crate::daemon::gate::RunAgain;
@@ -28,6 +29,27 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when a question or a follow-up start cannot be recorded.
     pub(in crate::daemon::owner) async fn after_merge_failures_done(
+        &mut self,
+        team: &TeamId,
+        task: &TaskId,
+        pr: PrNumber,
+        records: &[StageCheckRecord],
+    ) -> Result<(), OwnerError> {
+        self.watch.after_merge_pending.remove(team);
+        self.decide_after_merge_failures(team, task, pr, records).await?;
+        let mut look = Look {
+            changed: true,
+            ..Look::default()
+        };
+        self.close_if_finished(team, &mut look).await?;
+        self.finish_look(team, look).await
+    }
+
+    /// Acts on the failed records of an `after_pr_merged` job; see [`Self::after_merge_failures_done`].
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a question or a follow-up start cannot be recorded.
+    async fn decide_after_merge_failures(
         &mut self,
         team: &TeamId,
         task: &TaskId,

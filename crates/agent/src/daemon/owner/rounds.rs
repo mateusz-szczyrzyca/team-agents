@@ -205,6 +205,9 @@ pub(super) struct PullWatch {
     pub(super) acceptance_questions: HashMap<TaskId, agent_core::state::AcceptanceQuestion>,
     /// The teams whose failed acceptance question waited because the lead was still running when it was due.
     pub(super) acceptance_question_deferred: HashSet<TeamId>,
+    /// The teams whose `after_pr_merged` checks may ask the human or start a follow-up and are not decided yet: such a
+    /// team stays open until its stage is handled. Kept in memory: after a restart the team closes as before.
+    pub(super) after_merge_pending: HashSet<TeamId>,
     /// The team, check and commit of each acceptance failure the human was told about.
     pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
     /// When each pending acceptance may read origin's base tip again after a failed read, in memory.

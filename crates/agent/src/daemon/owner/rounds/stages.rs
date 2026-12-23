@@ -664,6 +664,19 @@ impl Owner {
         pr: PrNumber,
         commit: Option<&CommitId>,
     ) {
+        let asks = self
+            .parts
+            .state
+            .team(team)
+            .map(|found| found.repo().clone())
+            .is_some_and(|repo| {
+                self.stage_checks(team, &repo, StageName::AfterPrMerged)
+                    .iter()
+                    .any(|check| check.on_fail() != OnFail::Notify)
+            });
+        if asks {
+            self.watch.after_merge_pending.insert(team.clone());
+        }
         self.start_stage(team, lead, pr, StageName::AfterPrMerged, commit).await;
     }
 
