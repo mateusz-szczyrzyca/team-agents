@@ -20,7 +20,7 @@ use super::super::stage_output::read_log_tail;
 use super::super::teams::Look;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 
-/// The answer of a follow-up start from a rules file: source team, failed checks, check, file and reply or lost channel.
+/// The answer of a follow-up start: source team, failed checks, check, file and reply or lost channel.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpAnswer {
     source: TeamId,
@@ -40,8 +40,20 @@ pub(in crate::daemon::owner) struct FollowUpCompletion {
     answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
 }
 
-/// Where the task list of a follow-up team comes from: the file that a check names, or the text that the human wrote
-/// after `c` in a question.
+impl From<FollowUpAnswer> for FollowUpCompletion {
+    /// A file follow-up answer is a completion whose list is its rules file.
+    fn from(answer: FollowUpAnswer) -> Self {
+        Self {
+            source: answer.source,
+            failed: answer.failed,
+            record: answer.record,
+            list: FollowUpList::File(answer.file),
+            answer: answer.answer,
+        }
+    }
+}
+
+/// The task list of a follow-up: a check's file or the text the human wrote after `c`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::daemon::owner) enum FollowUpList {
     /// The file `follow_up` of the rules directory of the repository.
@@ -51,18 +63,18 @@ pub(in crate::daemon::owner) enum FollowUpList {
 }
 
 impl From<&RulesFileName> for FollowUpList {
-    /// The rules file `file` is the task list of a file follow-up.
+    /// A borrowed rules file clones its name for a file follow-up.
     fn from(file: &RulesFileName) -> Self {
         Self::File(file.clone())
     }
 }
 
-impl std::fmt::Display for FollowUpList {
+impl FollowUpList {
     /// The list as an error names it: `file <name>`, or `the answer` for a text.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn name(&self) -> String {
         match self {
-            Self::File(file) => write!(f, "file {file}"),
-            Self::Answer(_) => f.write_str("the answer"),
+            Self::File(file) => format!("file {file}"),
+            Self::Answer(_) => "the answer".to_owned(),
         }
     }
 }
@@ -79,13 +91,13 @@ pub(super) enum FollowUpRefusal {
     #[error("cannot read check {0}: {1}")]
     LogUnreadable(CheckName, String),
     #[error("follow-up task list {0}: {1}")]
-    InvalidTaskList(FollowUpList, #[source] TaskListError),
+    InvalidTaskList(String, #[source] TaskListError),
     #[error(
         "follow-up task list {0} has lines that look like items but are not items:\n{1}\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text."
     )]
-    SuspectItems(FollowUpList, String),
+    SuspectItems(String, String),
     #[error("follow-up task list {0}: {1}")]
-    InvalidWorkerSteps(FollowUpList, #[source] WorkerStepsError),
+    InvalidWorkerSteps(String, #[source] WorkerStepsError),
     #[error("agents of team {0}: {1}")]
     InvalidAgents(TeamId, #[source] AgentListError),
 }
@@ -98,40 +110,33 @@ pub(super) fn failed_closes(record: &StageCheckRecord, commit: &CommitId, checks
         && checks.contains(&record.check)
 }
 
-/// The task list of a human's answer `c <text>`: the text as it is when it has items; otherwise one item `1.1`, titled
-/// with its first line and holding the other lines, as `agent run` makes a task of plain text.
+/// The answer as a task list: kept when it has items, else one `1.1` item holding its lines, as `agent run` wraps text.
 fn human_task_list(text: &str) -> String {
     if TaskListText::new(text.to_owned()).is_ok_and(|list| list.list().items().next().is_some()) {
         return text.to_owned();
     }
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let mut indented = String::new();
-    for line in rest.lines() {
-        indented.push_str("    ");
-        indented.push_str(line);
-        indented.push('\n');
+    let body = rest.trim_end_matches('\n').replace('\n', "\n    ");
+    if body.is_empty() {
+        return format!("1. Follow-up\n[ ] 1.1 {first}\n");
     }
-    format!("1. Follow-up\n[ ] 1.1 {first}\n{indented}")
+    format!("1. Follow-up\n[ ] 1.1 {first}\n    {body}\n")
 }
 
 impl Owner {
-    /// Whether `follow` is a follow-up of `source` for the failure on `commit` with `checks`: its keyed provenance
-    /// matches, or an older follow-up without a key names `source`.
+    /// Whether `follow` matches `source`, `commit` and `checks` by its key, or by `follow_up_of` without a key.
     fn is_follow_up_for(&self, source: &TeamId, follow: &TeamId, commit: &CommitId, checks: &[CheckName]) -> bool {
-        let Some(team) = self.parts.state.team(follow) else {
-            return false;
-        };
-        let Some(key) = team.follow_up_key() else {
-            return team.follow_up_of() == Some(source);
-        };
-        key.source == *source
-            && key.stage == StageName::BeforeTaskCloses
-            && key.commit == *commit
-            && checks.contains(&key.check)
+        self.parts.state.team(follow).is_some_and(|team| {
+            team.follow_up_key().map_or(team.follow_up_of() == Some(source), |key| {
+                key.source == *source
+                    && key.stage == StageName::BeforeTaskCloses
+                    && key.commit == *commit
+                    && checks.contains(&key.check)
+            })
+        })
     }
 
-    /// The follow-up team that `source` started for the failure on `commit` with `checks`, if the state holds one:
-    /// a keyed one first, or a legacy follow-up without a key.
+    /// The follow-up of `source` for the failure on `commit` and `checks`: a keyed one first, else a legacy one.
     pub(super) fn matching_follow_up_of(
         &self,
         source: &TeamId,
@@ -141,13 +146,11 @@ impl Owner {
         let teams = self.parts.state.teams();
         let keyed = teams
             .iter()
-            .find(|team| team.follow_up_key().is_some() && self.is_follow_up_for(source, team.id(), commit, checks));
-        let legacy = || {
-            teams
-                .iter()
-                .find(|team| team.follow_up_key().is_none() && team.follow_up_of() == Some(source))
-        };
-        keyed.or_else(legacy).map(|team| team.id().clone())
+            .find(|t| t.follow_up_key().is_some() && self.is_follow_up_for(source, t.id(), commit, checks));
+        let legacy = teams
+            .iter()
+            .find(|t| t.follow_up_key().is_none() && t.follow_up_of() == Some(source));
+        keyed.or(legacy).map(|t| t.id().clone())
     }
 
     /// Accepts every source team whose follow-up the state holds and restarts a lost follow-up start.
@@ -188,25 +191,22 @@ impl Owner {
         let Acceptance::Failed { commit, checks, .. } = found.acceptance()? else {
             return None;
         };
-        let lead = self.lead_of(source).ok()?;
+        let (lead, listed) = (self.lead_of(source).ok()?, self.closing_checks(source, found.repo()));
+        let key = self.parts.state.team(follow).and_then(Team::follow_up_key);
+        let check = match key {
+            Some(key) => listed.iter().find(|c| c.name() == &key.check)?,
+            None => listed
+                .iter()
+                .find(|c| c.on_fail() == OnFail::FollowUpTask && checks.contains(c.name()))?,
+        };
         let answer = match self.parts.store.load_acceptance_question(&lead.task).await {
-            Ok(Some(q)) if q.team == *source && q.commit == *commit && q.state == AcceptanceQuestionState::FollowUp => {
-                q.refusal
-            }
-            Ok(_) => None,
+            Ok(question) => question
+                .filter(|q| q.team == *source && q.commit == *commit && q.state == AcceptanceQuestionState::FollowUp)
+                .and_then(|q| q.refusal),
             Err(error) => {
                 tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %source, task = %lead.task, error = %error_chain(&error), "the acceptance question of a recovered follow-up source cannot be read; its started notice names the follow-up check");
                 None
             }
-        };
-        let listed = self.closing_checks(source, found.repo());
-        let check = match self.parts.state.team(follow).and_then(Team::follow_up_key) {
-            Some(key) => key.check.clone(),
-            None => listed
-                .iter()
-                .find(|c| c.on_fail() == OnFail::FollowUpTask && checks.contains(c.name()))?
-                .name()
-                .clone(),
         };
         let records = match self.parts.store.load_stage_records(&lead.task).await {
             Ok(records) => records,
@@ -217,16 +217,11 @@ impl Owner {
         };
         let record = records
             .into_iter()
-            .find(|r| failed_closes(r, commit, checks) && r.check == check)?;
-        if let Some(text) = answer {
-            return Some((record, FollowUpList::Answer(text)));
+            .find(|r| failed_closes(r, commit, checks) && r.check == *check.name())?;
+        match answer {
+            Some(text) => Some((record, FollowUpList::Answer(text))),
+            None => Some((record, FollowUpList::File(check.follow_up()?.clone()))),
         }
-        let file = listed
-            .iter()
-            .find(|c| c.name() == &record.check && c.on_fail() == OnFail::FollowUpTask)?
-            .follow_up()?
-            .clone();
-        Some((record, FollowUpList::File(file)))
     }
 
     /// Starts the follow-up of `source` again from its failed records, unless a sidecar or `ask_human` check handles it.
@@ -283,14 +278,13 @@ impl Owner {
                 .find(|c| c.name() == &r.check && c.on_fail() == OnFail::FollowUpTask)
                 .and_then(|c| c.follow_up().map(|f| (r.clone(), f.clone())))
         }) {
-            self.start_follow_up(source, &lead, &failed, &record, &FollowUpList::File(file))
+            self.start_follow_up(source, &lead, &failed, &record, FollowUpList::File(file))
                 .await?;
         }
         Ok(())
     }
 
-    /// Starts the follow-up of `source` from `record` and `list`, accepts it by an existing one, or ignores a pending
-    /// one.
+    /// Starts the follow-up of `source` from `record` and `list`, accepts it by an existing one, or ignores pending.
     ///
     /// # Errors
     /// [`OwnerError`] when the start cannot be handed to the owner or the question cannot be asked.
@@ -300,7 +294,7 @@ impl Owner {
         lead: &Lead,
         failed: &[StageCheckRecord],
         record: &StageCheckRecord,
-        list: &FollowUpList,
+        list: FollowUpList,
     ) -> Result<(), OwnerError> {
         let key = FollowUpKey {
             source: source.clone(),
@@ -310,7 +304,7 @@ impl Owner {
         };
         if let Some(existing) = self.matching_follow_up_of(source, &record.commit, std::slice::from_ref(&record.check))
         {
-            self.accept_by_follow_up(source, &existing, Some((record, list.clone())))
+            self.accept_by_follow_up(source, &existing, Some((record, list)))
                 .await?;
             return Ok(());
         }
@@ -331,7 +325,7 @@ impl Owner {
             self.watch.follow_up_pending.remove(source);
             return Err(error);
         }
-        let (source, failed, record, list) = (source.clone(), failed.to_vec(), record.clone(), list.clone());
+        let (source, failed, record) = (source.clone(), failed.to_vec(), record.clone());
         self.watch.follow_up_answers.spawn(async move {
             FollowUpCompletion {
                 source,
@@ -344,70 +338,18 @@ impl Owner {
         Ok(())
     }
 
-    /// Accepts the source team when the follow-up started, or asks the human with the refusal.
+    /// Settles the completion of a follow-up start when its answer arrives.
     ///
     /// # Errors
     /// [`OwnerError`] when the acceptance cannot be recorded or the question cannot be asked.
-    pub(in crate::daemon::owner) async fn follow_up_answer_done(
+    pub(in crate::daemon::owner) async fn follow_up_answer_done<T: Into<FollowUpCompletion>>(
         &mut self,
-        joined: Result<(tokio::task::Id, FollowUpAnswer), tokio::task::JoinError>,
+        joined: Result<(tokio::task::Id, T), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
-        self.settle_follow_up_answer(
-            found.source,
-            found.failed,
-            found.record,
-            FollowUpList::File(found.file),
-            found.answer,
-        )
-        .await
-    }
-
-    /// Settles the completion of any follow-up start when its answer arrives.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when the acceptance cannot be recorded or the question cannot be asked.
-    pub(in crate::daemon::owner) async fn follow_up_completion_done(
-        &mut self,
-        joined: Result<(tokio::task::Id, FollowUpCompletion), tokio::task::JoinError>,
-    ) -> Result<(), OwnerError> {
-        let (task, found) = joined.map_err(OwnerError::StageAnswer)?;
-        match found.list {
-            FollowUpList::File(file) => {
-                let answer = FollowUpAnswer {
-                    source: found.source,
-                    failed: found.failed,
-                    record: found.record,
-                    file,
-                    answer: found.answer,
-                };
-                self.follow_up_answer_done(Ok((task, answer))).await
-            }
-            FollowUpList::Answer(text) => {
-                self.settle_follow_up_answer(
-                    found.source,
-                    found.failed,
-                    found.record,
-                    FollowUpList::Answer(text),
-                    found.answer,
-                )
-                .await
-            }
-        }
-    }
-
-    /// Accepts the source team when the follow-up started, or asks the human with the refusal.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when the acceptance cannot be recorded or the question cannot be asked.
-    async fn settle_follow_up_answer(
-        &mut self,
-        source: TeamId,
-        failed: Vec<StageCheckRecord>,
-        record: StageCheckRecord,
-        list: FollowUpList,
-        answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
-    ) -> Result<(), OwnerError> {
+        let found: FollowUpCompletion = found.into();
+        let (source, failed) = (found.source, found.failed);
+        let (record, list, answer) = (found.record, found.list, found.answer);
         self.watch.follow_up_pending.remove(&source);
         if !self.parts.state.team(&source).is_some_and(
             |team| matches!(team.acceptance(), Some(Acceptance::Failed { commit, .. }) if commit == &record.commit),
@@ -459,19 +401,17 @@ impl Owner {
         L: Into<FollowUpList>,
     {
         let state = &self.parts.state;
-        let Some(source_team) = state.team(source) else {
-            return Ok(false);
-        };
-        if matches!(source_team.acceptance(), Some(Acceptance::Accepted { by: AcceptanceBy::FollowUp(id), .. }) if id == follow)
-        {
-            self.mark_follow_up_applied(source).await?;
-            return Ok(true);
-        }
-        let Some(Acceptance::Failed { commit, checks, .. }) = source_team.acceptance() else {
-            return Ok(false);
-        };
-        if !self.is_follow_up_for(source, follow, commit, checks) {
-            return Ok(false);
+        match state.team(source).and_then(Team::acceptance) {
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::FollowUp(id),
+                ..
+            }) if id == follow => {
+                self.mark_follow_up_applied(source).await?;
+                return Ok(true);
+            }
+            Some(Acceptance::Failed { commit, checks, .. })
+                if self.is_follow_up_for(source, follow, commit, checks) => {}
+            _ => return Ok(false),
         }
         let now = Timestamp::now(&self.parts.clock)?;
         if let Some((record, list)) = notice {
@@ -555,20 +495,20 @@ impl Owner {
         let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
         let task_list =
-            TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.clone(), e))?;
+            TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;
         let suspect = suspect_item_lines(task_list.text());
         if !suspect.is_empty() {
             let rows: Vec<String> = suspect
                 .iter()
                 .map(|l| format!("  line {}: {}", l.line, l.text))
                 .collect();
-            return Err(FollowUpRefusal::SuspectItems(list.clone(), rows.join("\n")));
+            return Err(FollowUpRefusal::SuspectItems(list.name(), rows.join("\n")));
         }
         for item in task_list.list().items() {
             task_list
                 .list()
                 .worker_steps(item.id)
-                .map_err(|e| FollowUpRefusal::InvalidWorkerSteps(list.clone(), e))?;
+                .map_err(|e| FollowUpRefusal::InvalidWorkerSteps(list.name(), e))?;
         }
         let mut names: Vec<AgentName> = Vec::new();
         for (role, member) in found.crew().roster() {

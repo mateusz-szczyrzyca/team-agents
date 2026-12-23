@@ -481,26 +481,21 @@ impl Entry {
     pub fn is_acceptance_question(&self) -> bool {
         self.title.starts_with("Every item of team ")
             && self.title.contains("before_task_closes checks failed on")
-            && self.has_line("a) Run the failed checks again.")
-            && self.has_line("b) Accept the team as done.")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "a) Run the failed checks again.")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "b) Accept the team as done.")
     }
 
-    /// Whether the body has a line that is `line` once its surrounding blanks are removed.
-    fn has_line(&self, line: &str) -> bool {
-        self.body.lines().any(|candidate| candidate.trim() == line)
-    }
-
-    /// Whether the question offers the `c)` option, which takes a comment `c <text>` as its answer.
-    fn offers_comment(&self) -> bool {
-        self.body.lines().any(|line| line.trim().starts_with("c) "))
-    }
-
-    /// Whether an acceptance question takes `text` as its answer: `a` or `b`, or `c <text>` when the question offers
-    /// `c)`. A bare `c` takes nothing.
+    /// Whether an acceptance question takes `text` as its answer: `a` or `b`, or `c <text>` when it offers `c)`.
     fn takes_acceptance_answer(&self, text: &str) -> bool {
         match acceptance_answer(text) {
-            Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept) => true,
-            Some(AcceptanceAnswer::Comment(_)) => self.offers_comment(),
+            Some(AcceptanceAnswer::Comment(_)) => self.body.lines().any(|line| line.trim().starts_with("c) ")),
+            Some(_) => true,
             None => false,
         }
     }

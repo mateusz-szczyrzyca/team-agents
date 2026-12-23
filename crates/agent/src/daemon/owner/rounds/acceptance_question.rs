@@ -410,11 +410,6 @@ impl Owner {
             };
             return self.put_acceptance_question(task, Some(applied)).await;
         }
-        if let Some(follow) = self.matching_follow_up_of(&question.team, &question.commit, &question.checks) {
-            self.accept_by_follow_up::<FollowUpList>(&question.team, &follow, None)
-                .await?;
-            return Ok(());
-        }
         let records = match self.parts.store.load_stage_records(&lead.task).await {
             Ok(records) => records,
             Err(error) => {
@@ -425,10 +420,8 @@ impl Owner {
                     .await;
             }
         };
-        let failed: Vec<StageCheckRecord> = records
-            .into_iter()
-            .filter(|r| failed_closes(r, &question.commit, &question.checks))
-            .collect();
+        let mut failed = records;
+        failed.retain(|r| failed_closes(r, &question.commit, &question.checks));
         let Some(record) = failed.first().cloned() else {
             tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, "the failed check records cannot be found; asking the human");
             let refusal = "the failed check records cannot be found";
@@ -436,7 +429,7 @@ impl Owner {
                 .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(refusal))
                 .await;
         };
-        self.start_follow_up(&question.team, &lead, &failed, &record, &FollowUpList::Answer(text))
+        self.start_follow_up(&question.team, &lead, &failed, &record, FollowUpList::Answer(text))
             .await
     }
 
