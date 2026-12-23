@@ -136,8 +136,8 @@ use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::task_list::ShareId;
 
 use agent_core::protocol::{
-    Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail,
-    RoundTask, Target, TeamSummary, mark_runs_elsewhere,
+    AcceptanceSummary, Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply,
+    RoundDetail, RoundTask, Target, TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
@@ -4903,10 +4903,47 @@ impl Owner {
                 vec![found]
             }
         };
+        let teams = self.with_acceptance_outcomes(teams).await;
         Ok(match health_to_tell(&self.history) {
             Some(history) => Reply::Overview { teams, history },
             None => Reply::Teams { teams },
         })
+    }
+
+    /// The teams with the outcomes of their failed acceptance checks refined from each lead task's stage records.
+    async fn with_acceptance_outcomes(&self, mut teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
+        for team in &mut teams {
+            if !matches!(team.acceptance, Some(AcceptanceSummary::Failed { .. })) {
+                continue;
+            }
+            let task = match self.lead_of(&team.id) {
+                Ok(lead) => lead.task,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::HistoryRecordIncomplete.as_str(),
+                        team = %team.id,
+                        error = %error_chain(&error),
+                        "the lead of an accepting team cannot be found; its failed check outcomes are left out"
+                    );
+                    continue;
+                }
+            };
+            match self.parts.store.load_stage_records(&task).await {
+                Ok(records) => {
+                    if let Some(acceptance) = team.acceptance.take() {
+                        team.acceptance = Some(acceptance.with_stage_records(&records));
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    team = %team.id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the stage records of an accepting team cannot be read; its failed check outcomes are left out"
+                ),
+            }
+        }
+        teams
     }
 
     /// A whole team, or one task with its role, or one round with the tasks that worked for it.

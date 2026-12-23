@@ -1332,11 +1332,11 @@ fn start_wait(hold: &agent_core::state::StartHold, zone: Zone) -> String {
     )
 }
 
-/// Whether `team` is accepting: its closing checks are pending, running or failed and not accepted yet.
+/// Whether `team` is accepting: its closing checks are running or failed and it is not accepted yet.
 fn is_accepting(team: &TeamSummary) -> bool {
     matches!(
         team.acceptance,
-        Some(AcceptanceSummary::Pending | AcceptanceSummary::Checking { .. } | AcceptanceSummary::Failed { .. })
+        Some(AcceptanceSummary::Checking { .. } | AcceptanceSummary::Failed { .. })
     )
 }
 
@@ -1348,12 +1348,12 @@ fn short_commit(commit: &agent_core::state::CommitId) -> String {
 /// What the line of an accepting team says after its counts, or nothing for a team that is not accepting.
 fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
     match acceptance {
-        Some(AcceptanceSummary::Pending | AcceptanceSummary::Checking { .. }) => ", accepting: checks run".to_owned(),
+        Some(AcceptanceSummary::Checking { .. }) => ", accepting: checks run".to_owned(),
         Some(AcceptanceSummary::Failed { commit, checks, .. }) => {
             let short = short_commit(commit);
             let named: Vec<String> = checks
                 .iter()
-                .map(|check| format!("check {} failed on {short}", check.name))
+                .map(|check| format!("check {} {} on {short}", check.name, check.outcome.as_str()))
                 .collect();
             if named.is_empty() {
                 format!(", accepting: checks failed on {short}")
@@ -1361,7 +1361,7 @@ fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
                 format!(", accepting: {}", named.join(", "))
             }
         }
-        Some(AcceptanceSummary::Accepted { .. }) | None => String::new(),
+        Some(AcceptanceSummary::Pending | AcceptanceSummary::Accepted { .. }) | None => String::new(),
     }
 }
 

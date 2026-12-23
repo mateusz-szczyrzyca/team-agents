@@ -893,10 +893,11 @@ and replaces the notices. One question is asked for each failed acceptance, neve
 questions-file correction. `agent accept <team>` closes an accepting team as done instead: it cancels a running check
 job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass does. A
 restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no `acceptance`
-and closes as before, even if checks are added later. `agent status` ends the line of an accepting team with
-`, accepting: checks run` or `, accepting: check <name> failed on <short commit>`, lists it in `--running`, and under each
-round's line and in `agent status <round>` shows the newest result of every stage check, for example
-`stages: before_pr_merged build-pdf passed at 1a2b3c4`. A task file's own closing checks look like this:
+and closes as before, even if checks are added later. While a team is accepting, `agent status` ends its line with
+`, accepting: checks run` or `, accepting: check <name> <outcome> on <short commit>` (for a failed or timed-out check),
+lists it in `--running`, and under each round's line and in `agent status <round>` shows the newest result of every
+stage check, for example `stages: before_pr_merged build-pdf passed at 1a2b3c4`. A team whose acceptance is still
+pending while its items are worked on is not shown as accepting. A task file's own closing checks look like this:
 
 ```text
 1. Fix the typo
