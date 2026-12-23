@@ -99,10 +99,10 @@ async fn the_command_prints_what_the_daemon_lists_as_json() {
 
 #[tokio::test]
 async fn the_json_status_carries_an_accepting_team_over_the_negotiated_protocol() {
-    use agent_core::protocol::{Frame, Reply, Request, Response};
-    use agent_core::state::Acceptance;
     use crate::client::Connection;
     use crate::fixtures::{at, team_id};
+    use agent_core::protocol::{Frame, Reply, Request, Response};
+    use agent_core::state::Acceptance;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut state = team_state();
@@ -147,12 +147,12 @@ async fn the_json_status_carries_an_accepting_team_over_the_negotiated_protocol(
 
 #[tokio::test]
 async fn the_json_status_of_a_round_carries_its_stage_results_over_the_negotiated_protocol() {
+    use crate::client::Connection;
+    use crate::fixtures::{at, team_id};
     use agent_core::config::{AbsolutePath, StageName};
     use agent_core::ids::RoundId;
     use agent_core::protocol::{Frame, Reply, Request, Response, RoundDetail, Target};
     use agent_core::state::{StageCheckRecord, StageCheckResult};
-    use crate::client::Connection;
-    use crate::fixtures::{at, team_id};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut state = team_state();
@@ -171,8 +171,8 @@ async fn the_json_status_of_a_round_carries_its_stage_results_over_the_negotiate
         AbsolutePath::try_from("/home/you/agents/tasks/one/stage-1.log".to_owned()).unwrap(),
         at(20),
     );
-    let detail = RoundDetail::new(&team, team.round(&round).unwrap(), Vec::new())
-        .with_stages(std::slice::from_ref(&record));
+    let detail =
+        RoundDetail::new(&team, team.round(&round).unwrap(), Vec::new()).with_stages(std::slice::from_ref(&record));
     let expected_round = round.clone();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent.sock");
