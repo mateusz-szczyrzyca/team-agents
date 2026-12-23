@@ -224,12 +224,25 @@ async fn a_follow_up_start_notice_precedes_the_done_notice() {
         .await;
     let follow = follow_up_team(&state, &team).unwrap();
 
-    let done = rig.notification_with(&format!("Team {team} is finished")).await;
-    let notifications = rig.notifications();
-    let started = notifications
+    rig.notification_with(&format!("Team {team} is finished")).await;
+    let mut notifications: Vec<(std::ffi::OsString, String)> = std::fs::read_dir(rig.home.notifications_dir())
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read_to_string(entry.path()).unwrap())
+        })
+        .collect();
+    notifications.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let started_at = notifications
         .iter()
-        .find(|text| text.contains(&format!("Team {follow} started to follow up check site of team {team}")))
-        .unwrap_or_else(|| panic!("no notice that the follow-up started: {notifications:?}"));
+        .position(|(_, text)| text.contains(&format!("Team {follow} started to follow up check site of team {team}")))
+        .unwrap_or_else(|| {
+            panic!(
+                "no notice that the follow-up started: {:?}",
+                notifications.iter().map(|(_, text)| text).collect::<Vec<_>>()
+            )
+        });
+    let started = &notifications[started_at].1;
     assert!(
         started.contains("The before_task_closes check site failed on "),
         "{started}"
@@ -240,8 +253,10 @@ async fn a_follow_up_start_notice_precedes_the_done_notice() {
         )),
         "{started}"
     );
-    let started_at = notifications.iter().position(|text| *text == *started).unwrap();
-    let done_at = notifications.iter().position(|text| text.contains(&done)).unwrap();
+    let done_at = notifications
+        .iter()
+        .position(|(_, text)| text.contains(&format!("Team {team} is finished")))
+        .unwrap();
     assert!(started_at < done_at, "the follow-up notice precedes the done notice");
     rig.stop().await.unwrap();
 }
