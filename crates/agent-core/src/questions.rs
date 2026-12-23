@@ -1804,6 +1804,76 @@ b) Accept the team as done.
         );
     }
 
+    /// The acceptance question of [`ACCEPTANCE_QUESTION`] with the `c)` option that a question written from this
+    /// version on offers: its answer `c <text>` starts a follow-up task.
+    const ACCEPTANCE_QUESTION_WITH_COMMENT: &str = "\
+# Questions — task-20261222-081938-grg9
+
+## 1. Every item of team team-1 is merged, but these before_task_closes checks failed on 0123456789abcdef0123456789abcdef01234567 of the base branch: what now?
+- site: failed
+
+a) Run the failed checks again.
+b) Accept the team as done.
+c) Start a follow-up task with the text you write after c).
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
+    /// The after-merge question about failed `after_pr_merged` checks, as `NoticeAfterMergeQuestion` writes it.
+    const AFTER_MERGE_QUESTION: &str = "\
+# Questions — task-20261222-081938-grg9
+
+## 1. Pull request #12 of team team-1 is merged, but these after_pr_merged checks failed on 0123456789abcdef0123456789abcdef01234567: what now?
+- publish-check: failed
+
+a) Run the failed checks again.
+b) Nothing to do.
+c) Start a follow-up task with the text you write after c).
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
+    #[test]
+    fn a_comment_is_accepted_only_when_the_question_offers_c() {
+        let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION_WITH_COMMENT).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap()).unwrap();
+        let parsed = QuestionsFile::parse(&file.render()).unwrap();
+        let answers = parsed.answers().unwrap_or_else(|error| panic!("c fix the site: {error}"));
+        assert_eq!(answers[0].choice, Choice::Own("c fix the site".to_owned()));
+        for answer in ["c", "yes"] {
+            let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION_WITH_COMMENT).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(answer);
+            assert_eq!(error.problems[0].0, n(1), "{answer}");
+        }
+        let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap()).unwrap();
+        let parsed = QuestionsFile::parse(&file.render()).unwrap();
+        parsed.answers().expect_err("a question without c) does not take a comment");
+    }
+
+    #[test]
+    fn an_after_merge_question_takes_a_and_b_and_a_comment_with_c() {
+        for answer in ["a", "b — fine", "c fix the site"] {
+            let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let answers = parsed.answers().unwrap_or_else(|error| panic!("{answer}: {error}"));
+            assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
+        }
+        for answer in ["ok", "c"] {
+            let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            parsed.answers().expect_err(answer);
+        }
+    }
+
     #[test]
     fn the_questions_without_a_recommendation_are_listed() {
         let file = QuestionsFile::parse("## 1. A\n**Recommended:** r\n## 2. B\n## 3. C\n**Recommended:**\n").unwrap();
