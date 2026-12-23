@@ -1263,3 +1263,125 @@ async fn a_recovered_follow_up_sends_the_started_notice_before_the_done_notice()
         "the source is accepted by its follow-up"
     );
 }
+
+#[tokio::test]
+async fn a_restart_after_an_applied_follow_up_question_recovers_the_new_failure() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::{AcceptanceQuestion, AcceptanceQuestionState, StageCheckResult};
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    let (_daemon, mut owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let checkout = owner.parts.store.home().worktree_dir(&repo(), &task(1));
+    let commit = head_commit(&checkout);
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit: commit.clone(),
+            checks: vec!["site".parse().unwrap()],
+            since: crate::fixtures::at(10),
+            next_look: crate::fixtures::at(70),
+        });
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    std::fs::write(record.log.as_path(), "site is down\n").unwrap();
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .parts
+        .store
+        .save_acceptance_question(
+            &lead.task,
+            &AcceptanceQuestion {
+                number: NonZeroU32::MIN,
+                team: team.clone(),
+                commit: commit.clone(),
+                checks: vec!["site".parse().unwrap()],
+                state: AcceptanceQuestionState::RunAgain,
+                applied: true,
+                refusal: None,
+            },
+        )
+        .await
+        .unwrap();
+    owner.recover_follow_ups().await.unwrap();
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&path).expect("restart recovers the follow-up or reports its refusal");
+    assert!(text.contains("was not started"), "{text}");
+    assert!(text.contains("fix-site.md"), "{text}");
+    assert!(matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })));
+}
+
+#[tokio::test]
+async fn a_restart_skips_follow_up_recovery_while_a_sidecar_still_handles_the_failure() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::{AcceptanceQuestion, AcceptanceQuestionState, StageCheckResult};
+
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n";
+    for (state, refusal) in [
+        (AcceptanceQuestionState::Waiting, None),
+        (AcceptanceQuestionState::Deferred, Some("refused")),
+        (AcceptanceQuestionState::RunAgain, None),
+        (AcceptanceQuestionState::Accept, None),
+    ] {
+        let (_daemon, mut owner, _sinks) = closing_owner(rules).await;
+        let team = team_id(0);
+        let lead = owner.lead_of(&team).unwrap();
+        let checkout = owner.parts.store.home().worktree_dir(&repo(), &task(1));
+        let commit = head_commit(&checkout);
+        owner
+            .parts
+            .state
+            .team_mut(&team)
+            .unwrap()
+            .record_acceptance(Acceptance::Failed {
+                commit: commit.clone(),
+                checks: vec!["site".parse().unwrap()],
+                since: crate::fixtures::at(10),
+                next_look: crate::fixtures::at(70),
+            });
+        let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+        owner
+            .parts
+            .store
+            .save_stage_records(&lead.task, std::slice::from_ref(&record))
+            .await
+            .unwrap();
+        owner
+            .parts
+            .store
+            .save_acceptance_question(
+                &lead.task,
+                &AcceptanceQuestion {
+                    number: NonZeroU32::MIN,
+                    team: team.clone(),
+                    commit: commit.clone(),
+                    checks: vec!["site".parse().unwrap()],
+                    state,
+                    applied: false,
+                    refusal: refusal.map(str::to_owned),
+                },
+            )
+            .await
+            .unwrap();
+        owner.recover_follow_ups().await.unwrap();
+        let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+        assert!(
+            !path.exists(),
+            "an unapplied sidecar still handles this failure: {state:?}"
+        );
+        assert!(
+            matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+            "the acceptance stays failed: {state:?}"
+        );
+    }
+}
