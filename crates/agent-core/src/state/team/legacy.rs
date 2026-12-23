@@ -125,6 +125,7 @@ impl Team {
             tier_questions: std::collections::BTreeMap::new(),
             start_hold: None,
             follow_up_of: None,
+            after_merge_question: None,
         };
         check_team(&team)?;
         Ok(team)

@@ -19,6 +19,7 @@ mod release_commit;
 mod release_conflicts;
 pub(crate) use delivery::DeliveryDaemonError;
 mod acceptance_question;
+mod after_merge_question;
 mod follow_up;
 mod human;
 mod merges;
@@ -210,6 +211,8 @@ pub(super) struct PullWatch {
     pub(super) acceptance_retry: HashMap<TeamId, Timestamp>,
     /// The answers the owner awaits of the follow-up teams that failed `follow_up_task` checks asked for.
     pub(super) follow_up_answers: tokio::task::JoinSet<follow_up::FollowUpAnswer>,
+    /// The answers the owner awaits of the follow-up starts that take a text or follow an after-merge failure.
+    pub(super) follow_up_starts: tokio::task::JoinSet<follow_up::FollowUpStart>,
     /// The source teams whose follow-up team is being started: a second failure of the same acceptance starts none.
     pub(super) follow_up_pending: HashSet<TeamId>,
 }

@@ -4,6 +4,7 @@
 
 use super::super::removal::checkout_of;
 use super::super::stage_output::read_log_tail;
+use super::follow_up::FollowUpList;
 use super::publish::Site;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
@@ -302,7 +303,7 @@ impl Owner {
 
     /// The checks of `stage` for `team`: the rules file's checks, and in `before_task_closes` also the checks of the
     /// team's task list `## Acceptance` section.
-    fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
+    pub(super) fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
         let mut checks = self
             .config_for_team(team)
             .repo(repo)
@@ -467,7 +468,8 @@ impl Owner {
         if asks_human {
             self.ask_acceptance_question(team, &lead, tip, &failed, None).await?;
         } else if let Some((record, file)) = follow_up {
-            self.start_follow_up(team, &lead, &failed, &record, &file).await?;
+            self.start_follow_up(team, &lead, &failed, &record, &FollowUpList::File(file), None)
+                .await?;
         } else {
             for record in &failed {
                 let notified = (team.clone(), record.check.clone(), tip.clone());
@@ -542,6 +544,24 @@ impl Owner {
         stage: StageName,
         commit: Option<&CommitId>,
     ) {
+        let again = if stage == StageName::BeforeTaskCloses {
+            RunAgain::Failed
+        } else {
+            RunAgain::Never
+        };
+        self.start_stage_again(team, lead, pr, stage, commit, again).await;
+    }
+
+    /// Queues the checks of `stage` at `commit` for `lead`; `again` decides which recorded checks run once more.
+    pub(super) async fn start_stage_again(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: impl Into<Option<PrNumber>>,
+        stage: StageName,
+        commit: Option<&CommitId>,
+        again: RunAgain,
+    ) {
         let pr = pr.into();
         let checks = self.stage_checks(team, &lead.repo, stage);
         if checks.is_empty() {
@@ -583,11 +603,6 @@ impl Owner {
                 timeout: check.timeout().as_duration(),
             })
             .collect();
-        let again = if stage == StageName::BeforeTaskCloses {
-            RunAgain::Failed
-        } else {
-            RunAgain::Never
-        };
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
@@ -1081,7 +1096,7 @@ impl Owner {
                 tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, "an after-merge stage had no pull request");
                 return Ok(());
             };
-            return self.notify_stage_failures(&team, &task, pr, &records);
+            return self.after_merge_failures_done(&team, &task, pr, &records).await;
         }
         self.look_at(&team);
         Ok(())
