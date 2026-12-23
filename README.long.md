@@ -890,7 +890,8 @@ if they fail again, a new question asks again. Answer `b` to accept the team as 
 `on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
 and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
 `acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
-questions-file correction. When a failed or timed-out closing check has `on_fail = "follow_up_task"`, the daemon starts a
+questions-file correction. The sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`,
+`checks`, `state`, `applied`, optional `refusal`; `deferred` waits for rest with placeholder number 1). When a failed or timed-out closing check has `on_fail = "follow_up_task"`, the daemon starts a
 follow-up team in the same repository with the same agents: its task list is the `follow_up` file of the check under
 `rules/<repo>/`, followed by the failed check's brief with its output quoted line by line, and its worktrees and start
 checks use the base commit whose check failed, not the stale local base branch. The source team is then accepted as
