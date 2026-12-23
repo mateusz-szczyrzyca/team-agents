@@ -872,9 +872,9 @@ tried again; and `task_checks` (boolean, `true` when absent): whether a task fil
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
 these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
-`before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
-(the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`, and does not act on `after_pr_merged`'s `on_fail`
-yet; it takes effect when its items merge. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
+`before_task_closes`, `after_pr_merged`, `retry_minutes` and `task_checks`. For `before_task_closes` it acts on
+`on_fail = "ask_human"` (the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`; for `after_pr_merged`
+it acts on `on_fail = "notify"` (the default), `on_fail = "ask_human"` and `on_fail = "follow_up_task"`. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
 lines are `before_task_closes` checks of that team alone, run with `sh -c "<command>"` after the rules file's checks
 and with `on_fail = "ask_human"`; they are frozen at `agent run`, and a section is refused when the rules file sets
 `task_checks = false` or when a check name is already used by the rules file's `before_task_closes`. A team formed with
@@ -884,21 +884,25 @@ tasks stay done and worktrees stay. A pass records `accepted` (`by = "checks"`) 
 failure stays open, tells you once per check and base commit, and polls after `retry_minutes` (unchanged base stays
 `failed` without a rerun or second notice, a moved base reruns every check). When a failed or timed-out closing check has
 `on_fail = "ask_human"`, the lead task gets a question in its questions file instead of the notice: it names every failed
-check with its outcome and the last 30 lines of its log, offers `a) Run the failed checks again.` and
-`b) Accept the team as done.`, and recommends `a)`. Answer `a` to run the failed checks again on origin's base tip now;
-if they fail again, a new question asks again. Answer `b` to accept the team as done as `agent accept` does. Checks with
-`on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
-and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
-`acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
-questions-file correction. Its sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`,
-`checks`, `state`, `applied`, optional `refusal`); `deferred` waits for rest with placeholder number 1. A failed or
-timed-out closing check with `on_fail = "follow_up_task"` starts a follow-up team in the same repository and agents: its
-task list is `follow_up` under `rules/<repo>/` followed by the failed check's brief with its output quoted line by line,
-and its worktrees and start checks use the failed base commit, not the stale base branch. The source is accepted with
-`by = {"follow_up": "<follow-up team>"}`; its notification (check, outcome, commit, task file) precedes its done notice.
-A follow-up starts at most once: pending starts deduplicate, and a restart accepts its source from it. A follow-up never
-starts another: its failed `follow_up_task` check asks `ask_human`, and a refused start asks the lead with the refusal
-text and every failed check. Its source is `follow_up_of` (absent on other teams; `state-before-follow-up.json`).
+check with its outcome and the last 30 lines of its log, offers `a) Run the failed checks again.`,
+`b) Accept the team as done.` and `c) Start a follow-up task with the text you write after c).`, and recommends `a)`.
+Answer `a` to run the failed checks again on origin's base tip now; if they fail again, a new question asks again.
+Answer `b` to accept the team as done as `agent accept` does. Answer `c <text>` starts a follow-up team whose task list is
+`<text>` (one item `1.1` when the text has no items) and accepts the team with `by = {"follow_up": "<follow-up
+team>"}`, as a `follow_up_task` check does. Checks with `on_fail = "notify"` keep the notice once per check and base
+commit; when both kinds fail, the question names all of them and replaces the notices. One question is asked for each
+failed acceptance, never two open at once, its sidecar `acceptance-questions.json` keeps it across a restart, and any
+verdict other than `a`, `b` or `c <text>` gets the usual questions-file correction (a bare `c` is refused too). Its
+sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`, `checks`, `state`, `applied`,
+optional `refusal`); `deferred` waits for rest with placeholder number 1, and `state` is `follow_up` once a `c <text>`
+answer started its follow-up. A failed or timed-out check with `on_fail = "follow_up_task"` starts a follow-up team in
+the same repository and agents: its task list is `follow_up` under `rules/<repo>/` followed by the failed check's brief
+with its output quoted line by line, and its worktrees and start checks use the failed base commit, not the stale base
+branch. The source is accepted with `by = {"follow_up": "<follow-up team>"}`; its notification (check, outcome, commit,
+task file) precedes its done notice. A follow-up starts at most once: pending starts deduplicate, and a restart accepts
+its source from it. A follow-up never starts another: its failed `follow_up_task` check asks `ask_human`, and a refused
+start asks the lead with the refusal text and every failed check. Its source is `follow_up_of` (absent on other teams;
+`state-before-follow-up.json`).
 `agent accept <team>` closes an accepting team as done instead: it cancels a running
 check job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass
 does. A restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no
@@ -971,8 +975,19 @@ finished; a check that has a record at the same commit is not run again, and a d
 a merge in the last 24 hours that lack a record. Every recorded check is also logged as the event
 `stage_check_finished` (`info` when it passed, `warn` otherwise) with the team, the task, its stage, its name, the
 commit it judged, its outcome, its exit code and its log file, so `agent log` and the history show it. A failed or
-timed-out check is told to the human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
-is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
+timed-out check acts by its `on_fail`. `notify` (the default) tells the human once, in a notification naming the check,
+the pull request and the team. `ask_human` asks the lead in its questions file, worded for the merged pull request
+(`a) Run the failed checks again.`, `b) Nothing to do.`, `c) Start a follow-up task with the text you write after c).`);
+the team stays open until the answer is applied, and `a` runs the failed checks again at the merge commit, `b` closes
+the team, and `c <text>` starts a follow-up team whose task list is `<text>` (one item `1.1` when it has no items).
+`follow_up_task` starts a follow-up team in the same repository with the same agents, whose task list is `follow_up`
+under `rules/<repo>/` followed by the failed check's brief with its output quoted line by line and the pull request
+number; its worktrees start from the merge commit, and the merged round and source team are not changed. At most one
+follow-up starts per team, check and merge commit; a follow-up team's own `follow_up_task` failure asks `ask_human`
+instead. The merge stays as it is and no round is undone. The after-merge question is kept in the team
+(`after_merge_question`, `number`, `pr`, `commit`, `checks`) until its answer is applied, so a restart neither asks
+twice nor forgets the answer; the question itself is asked in the lead's normal questions file. A repository that lists
+no `after_pr_merged` check merges as before. The `after_pr_published` checks run
 on each pushed tip, the merge waits for them at the approved tip, and a failed check sends the round to a fix pass.
 At the fix-pass limit the lead asks you a stage question in its questions file: `a` allows the merge for all items of the
 pull request, any other answer refuses it, which renews the fix-pass limit once and sends the items back with the checks' output. The question
@@ -2671,8 +2686,9 @@ With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an i
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
 branches in their worktree. All their approvals merge it and start the next item. When the repository's rules file
-lists `after_pr_merged` checks, they run on the merge commit right after that merge; a failed or timed-out check is
-told to the human once and nothing is undone (see [`[repo.stages]`](#rules-of-a-project)). A pull request merged on
+lists `after_pr_merged` checks, they run on the merge commit right after that merge; a failed or timed-out check acts by
+its `on_fail` (`notify` by default — the human is told once; `ask_human` asks the lead; `follow_up_task` starts a
+follow-up team) and nothing is undone (see [`[repo.stages]`](#rules-of-a-project)). A pull request merged on
 GitHub by a human while in review or during a fix pass also completes its items, closes their rounds as merged, and
 announces the merge. Other in-progress items of the same team also close with that pull request when their exact branch
 commits are now ancestors of the base through a merge. Their rounds close as merged without another round or pull
