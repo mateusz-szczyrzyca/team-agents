@@ -1853,9 +1853,12 @@ c) Start a follow-up task with the text you write after c).
     #[test]
     fn a_comment_is_accepted_only_when_the_question_offers_c() {
         let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION_WITH_COMMENT).unwrap();
-        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap()).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap())
+            .unwrap();
         let parsed = QuestionsFile::parse(&file.render()).unwrap();
-        let answers = parsed.answers().unwrap_or_else(|error| panic!("c fix the site: {error}"));
+        let answers = parsed
+            .answers()
+            .unwrap_or_else(|error| panic!("c fix the site: {error}"));
         assert_eq!(answers[0].choice, Choice::Own("c fix the site".to_owned()));
         for answer in ["c", "yes"] {
             let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION_WITH_COMMENT).unwrap();
@@ -1865,9 +1868,12 @@ c) Start a follow-up task with the text you write after c).
             assert_eq!(error.problems[0].0, n(1), "{answer}");
         }
         let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
-        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap()).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("c fix the site").unwrap())
+            .unwrap();
         let parsed = QuestionsFile::parse(&file.render()).unwrap();
-        parsed.answers().expect_err("a question without c) does not take a comment");
+        parsed
+            .answers()
+            .expect_err("a question without c) does not take a comment");
     }
 
     #[test]
