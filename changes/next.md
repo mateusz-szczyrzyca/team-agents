@@ -1,0 +1,2 @@
+### New features
+- [agent] A failed `before_task_closes` check with `on_fail = "follow_up_task"` starts a new team in the same repository with the same agents, whose task list is the file named by `follow_up` with the check's output quoted; the accepting team is then done.
