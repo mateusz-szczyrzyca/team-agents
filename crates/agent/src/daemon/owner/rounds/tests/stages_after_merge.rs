@@ -1453,3 +1453,45 @@ async fn a_deferred_after_merge_question_is_not_asked_of_a_lead_that_is_done() {
     assert_eq!(kept[0].team, team);
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
 }
+
+#[tokio::test]
+async fn an_answer_written_while_the_daemon_is_stopped_does_not_queue_the_lead_again() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // The human answers `b` in the file while the daemon is stopped.
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let file = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("b").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let answered = crate::daemon::questions::apply(&file, &answers).unwrap();
+    std::fs::write(&path, answered.render()).unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    stepped.owner.adopt_open_questions().await.unwrap();
+    let status = stepped.owner.parts.state.find_task(&lead).unwrap().member.status();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert!(
+        !matches!(status, TaskStatus::Queued | TaskStatus::Running),
+        "the answered question queues no run of the lead: {status:?}"
+    );
+    assert_eq!(kept[0].state, AfterMergeQuestionState::Dismissed);
+}
