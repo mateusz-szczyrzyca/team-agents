@@ -257,3 +257,32 @@ async fn a_late_follow_up_start_answer_does_not_overwrite_a_non_failed_acceptanc
     );
     assert!(deliver_bodies(&mut notices).is_empty(), "no started notice is sent");
 }
+
+#[tokio::test]
+async fn a_missing_c_text_fallback_question_lists_its_failed_checks() {
+    let (daemon, mut owner, _sinks, source, _record, _file, commit) = request_owner(None).await;
+    let lead = owner.lead_of(&source).unwrap();
+    let sidecar = daemon.home.acceptance_question_file(&lead.task);
+    std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    let saved = serde_json::json!({
+        "number": 1,
+        "team": source,
+        "commit": commit,
+        "checks": ["site"],
+        "state": "follow_up",
+        "applied": false,
+        "refusal": null,
+    });
+    std::fs::write(&sidecar, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+    owner.recover_acceptance_questions().await.unwrap();
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved["state"], "waiting");
+    assert_eq!(saved["checks"], serde_json::json!(["site"]));
+    let text = std::fs::read_to_string(daemon.home.questions_file(&lead.task, NonZeroU32::MIN)).unwrap();
+    assert!(
+        text.contains("- site"),
+        "the new question lists the failed check: {text}"
+    );
+}
