@@ -1,5 +1,4 @@
 //! The follow-up team of a failed `follow_up_task` check: the check's file with the output quoted, and the source agents.
-
 use agent_core::config::{RulesFileName, StageName};
 use agent_core::ids::{AgentName, TeamId};
 use agent_core::kinds::Role;
@@ -12,7 +11,6 @@ use tokio::sync::oneshot;
 use super::super::stage_output::read_log_tail;
 use super::super::teams::{FollowUpOf, Look};
 use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
-
 /// The answer of a follow-up start, as the task that awaits it returns it to the owner.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpAnswer {
@@ -145,8 +143,10 @@ impl Owner {
         }
         let by = AcceptanceBy::FollowUp(follow.clone());
         self.record_acceptance(source, Acceptance::Accepted { at: now, by });
-        let mut look = Look::default();
-        look.changed = true;
+        let mut look = Look {
+            changed: true,
+            ..Look::default()
+        };
         self.close_if_finished(source, &mut look).await?;
         self.finish_look(source, look).await?;
         if self.closed.contains(source) {
