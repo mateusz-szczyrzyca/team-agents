@@ -3141,3 +3141,64 @@ async fn short_status_lists_every_failed_reviewer_from_fake_cli_runs() {
         "{shown}"
     );
 }
+
+// Rule: the show of a round reads its lead task's stages.json and keeps the newest record of each stage and check.
+#[tokio::test]
+async fn the_show_of_a_round_carries_the_newest_stage_records_of_its_lead_task() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::Target;
+    use agent_core::state::{StageCheckRecord, StageCheckResult};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, task, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let log: AbsolutePath = daemon
+        .home
+        .root()
+        .join("stage.log")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let older = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "1".repeat(40).parse().unwrap(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log.clone(),
+        at(10),
+    );
+    let newer = StageCheckRecord::new(
+        StageName::BeforePrMerged,
+        "build-pdf".parse().unwrap(),
+        "2".repeat(40).parse().unwrap(),
+        StageCheckResult::Passed,
+        log,
+        at(20),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&task(1), &[older, newer.clone()])
+        .await
+        .unwrap();
+
+    let reply = owner.show(&Target::Round(round)).await.unwrap();
+
+    let Reply::Round { round } = reply else {
+        panic!("expected a round detail: {reply:?}");
+    };
+    assert_eq!(round.stages, vec![newer]);
+}
