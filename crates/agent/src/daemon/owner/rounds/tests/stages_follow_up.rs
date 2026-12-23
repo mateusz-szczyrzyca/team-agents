@@ -466,11 +466,420 @@ async fn answering_c_with_plain_text_starts_a_follow_up_with_one_item_and_the_ch
         .collect();
     assert_eq!(
         items,
-        [
-            "1. Follow-up",
-            "[ ] 1.1 Fix the broken link and rebuild the site"
-        ],
+        ["1. Follow-up", "[ ] 1.1 Fix the broken link and rebuild the site"],
         "{list}"
     );
-    assert!(list.contains("    > site is down\n"), "the check output is kept: {list}");
+    assert!(
+        list.contains("    > site is down\n"),
+        "the check output is kept: {list}"
+    );
+}
+
+#[tokio::test]
+async fn answering_c_with_a_structured_list_keeps_it_and_notices_the_human_answer() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"-c\", \"printf '%s\\\\n' 'site is down'; exit 3\"] }]\n",
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the acceptance question of the lead", || path.exists())
+        .await;
+    rig.state_where("the lead to wait for the acceptance question", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+    })
+    .await;
+    let answer = "c Repair the site.\n1. Fix the build\n[ ] 1.1 Rebuild the site";
+    answer_first_question(&rig, &lead, answer).await;
+    let state = rig
+        .state_where("a follow-up team with the human's structured list", |state| {
+            follow_up_team(state, &team).is_some_and(|follow| {
+                state.team(&team).is_some_and(|source| {
+                    matches!(
+                        source.acceptance(),
+                        Some(Acceptance::Accepted { by: AcceptanceBy::FollowUp(id), .. }) if *id == follow
+                    )
+                })
+            })
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    let notice = rig
+        .notification_with(&format!("Team {follow} started to follow up check site of team {team}"))
+        .await;
+    rig.stop().await.unwrap();
+
+    let items: Vec<&str> = list
+        .lines()
+        .filter(|line| line.starts_with("1. ") || line.starts_with("[ ] "))
+        .collect();
+    assert_eq!(
+        items,
+        ["1. Fix the build", "[ ] 1.1 Rebuild the site"],
+        "the structured list is kept: {list}"
+    );
+    assert!(list.starts_with("Repair the site.\n"), "{list}");
+    assert!(
+        list.contains("    > site is down\n"),
+        "the check output is kept: {list}"
+    );
+    assert!(
+        notice.contains(&format!(
+            "so team {follow} was started with the task list from your answer after c) and the check's output. Team {team} is done."
+        )),
+        "the notice names the human answer truthfully: {notice}"
+    );
+    assert!(
+        !notice.contains("rules/"),
+        "the notice names no rules file for a human answer: {notice}"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_before_a_c_follow_up_starts_it_once_from_the_saved_text() {
+    use agent_core::config::{CheckName, StageName};
+    use agent_core::state::{AcceptanceQuestion, AcceptanceQuestionState};
+
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"-c\", \"printf '%s\\\\n' 'site is down'; exit 3\"], on_fail = \"ask_human\" }]\n",
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the acceptance question of the lead", || path.exists())
+        .await;
+    let state = rig
+        .state_where("the lead to wait for the acceptance question", |state| {
+            state
+                .find_task(&lead)
+                .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+        })
+        .await;
+    let Some(Acceptance::Failed { commit, checks, .. }) = state.team(&team).unwrap().acceptance().cloned() else {
+        panic!("the source team has a failed acceptance");
+    };
+    rig.stop().await.unwrap();
+
+    let answer = "Fix the broken link and rebuild the site";
+    let saved = AcceptanceQuestion {
+        number: NonZeroU32::MIN,
+        team: team.clone(),
+        commit: commit.clone(),
+        checks,
+        state: AcceptanceQuestionState::FollowUp,
+        applied: false,
+        refusal: Some(answer.to_owned()),
+    };
+    let sidecar = rig.home.acceptance_question_file(&lead);
+    std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    std::fs::write(&sidecar, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+    rig.start().await;
+    let state = rig
+        .state_where("the restart to start the follow-up of the saved c answer", |state| {
+            follow_up_team(state, &team).is_some_and(|follow| {
+                state.team(&team).is_some_and(|source| {
+                    matches!(
+                        source.acceptance(),
+                        Some(Acceptance::Accepted { by: AcceptanceBy::FollowUp(id), .. }) if *id == follow
+                    )
+                })
+            })
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    assert_eq!(
+        state.teams().iter().filter(|t| t.follow_up_of() == Some(&team)).count(),
+        1,
+        "the restart starts one follow-up, not two"
+    );
+    let key = state
+        .team(&follow)
+        .unwrap()
+        .follow_up_key()
+        .expect("the follow-up is keyed");
+    assert_eq!(key.source, team);
+    assert_eq!(key.stage, StageName::BeforeTaskCloses);
+    assert_eq!(key.check, "site".parse::<CheckName>().unwrap());
+    assert_eq!(key.commit, commit);
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    assert!(
+        list.contains("[ ] 1.1 Fix the broken link and rebuild the site"),
+        "{list}"
+    );
+    assert!(
+        list.contains("    > site is down\n"),
+        "the check output is kept: {list}"
+    );
+    rig.wait_for("the answer sidecar to be marked applied", || {
+        std::fs::read(&sidecar)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AcceptanceQuestion>(&bytes).ok())
+            .is_some_and(|question| question.state == AcceptanceQuestionState::FollowUp && question.applied)
+    })
+    .await;
+    let applied: AcceptanceQuestion = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(applied.refusal.as_deref(), Some(answer));
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_after_a_c_follow_up_was_saved_accepts_the_source_once_without_a_second_team() {
+    use agent_core::state::{AcceptanceQuestion, AcceptanceQuestionState};
+
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"-c\", \"printf '%s\\\\n' 'site is down'; exit 3\"], on_fail = \"ask_human\" }]\n",
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the acceptance question of the lead", || question.exists())
+        .await;
+    let state = rig
+        .state_where("the lead to wait for the acceptance question", |state| {
+            state
+                .find_task(&lead)
+                .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+        })
+        .await;
+    let failed = state
+        .team(&team)
+        .unwrap()
+        .acceptance()
+        .cloned()
+        .expect("the source team has a failed acceptance");
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    answer_first_question(&rig, &lead, "c Fix the broken link and rebuild the site").await;
+    let state = rig
+        .state_where("the team accepted by a follow-up with the human's text", |state| {
+            follow_up_team(state, &team).is_some_and(|follow| {
+                state.team(&team).is_some_and(|source| {
+                    matches!(
+                        source.acceptance(),
+                        Some(Acceptance::Accepted { by: AcceptanceBy::FollowUp(id), .. }) if *id == follow
+                    )
+                })
+            })
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    rig.stop().await.unwrap();
+
+    // As a crash between saving the follow-up team and recording the source acceptance leaves the state.
+    let state_file = rig.home.state_file();
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+    let team_value = value["teams"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"] == serde_json::json!(team.as_str()))
+        .unwrap_or_else(|| panic!("the source team in the state"));
+    team_value["acceptance"] = serde_json::to_value(&failed).unwrap();
+    std::fs::write(&state_file, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    let sidecar = rig.home.acceptance_question_file(&lead);
+    let mut saved: AcceptanceQuestion = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    saved.applied = false;
+    std::fs::write(&sidecar, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+    rig.start().await;
+    let state = rig
+        .state_where("the recovered follow-up to accept the source once", |state| {
+            state.team(&team).is_some_and(|source| {
+                matches!(
+                    source.acceptance(),
+                    Some(Acceptance::Accepted { by: AcceptanceBy::FollowUp(id), .. }) if *id == follow
+                )
+            })
+        })
+        .await;
+    assert_eq!(
+        state.teams().iter().filter(|t| t.follow_up_of() == Some(&team)).count(),
+        1,
+        "the saved follow-up is accepted, not started again"
+    );
+    rig.wait_for("the recovered answer sidecar to be marked applied", || {
+        std::fs::read(&sidecar)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AcceptanceQuestion>(&bytes).ok())
+            .is_some_and(|question| question.state == AcceptanceQuestionState::FollowUp && question.applied)
+    })
+    .await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_c_follow_up_asks_the_human_again_and_overwrites_the_answer_sidecar_durably() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"-c\", \"printf '%s\\\\n' 'site is down'; exit 3\"], on_fail = \"ask_human\" }]\n",
+    );
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let first = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the acceptance question of the lead", || first.exists())
+        .await;
+    rig.state_where("the lead to wait for the acceptance question", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+    })
+    .await;
+    answer_first_question(&rig, &lead, "c Fix it\nWorker steps:\n- W1").await;
+    let second = rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap());
+    rig.wait_for("the refusal question of the follow-up that did not start", || {
+        second.exists()
+    })
+    .await;
+    let text = std::fs::read_to_string(&second).unwrap();
+    assert!(text.contains("was not started"), "{text}");
+    assert!(text.contains("worker step has no title"), "{text}");
+    assert!(
+        rig.state().teams().iter().all(|team| team.follow_up_of().is_none()),
+        "no follow-up team is in the state"
+    );
+    let sidecar = rig.home.acceptance_question_file(&lead);
+    let saved: agent_core::state::AcceptanceQuestion =
+        serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved.state, agent_core::state::AcceptanceQuestionState::Waiting);
+    assert!(saved.refusal.is_none());
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    assert!(second.exists(), "the refusal question stays after a restart");
+    assert!(
+        rig.state().teams().iter().all(|team| team.follow_up_of().is_none()),
+        "no follow-up team is started after a restart"
+    );
+    let saved: agent_core::state::AcceptanceQuestion =
+        serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved.state, agent_core::state::AcceptanceQuestionState::Waiting);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unrelated_keyed_follow_up_does_not_accept_a_failed_source_but_a_legacy_one_does() {
+    use agent_core::config::{CheckName, StageName};
+    use agent_core::state::{
+        Acceptance, AcceptanceBy, CommitId, Crew, FollowUpKey, MergeMode, State, TaskListText, Team,
+    };
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, member, normal, repo, team_id};
+
+    let commit: CommitId = "a".repeat(40).parse().unwrap();
+    let other_commit: CommitId = "b".repeat(40).parse().unwrap();
+    let check: CheckName = "site".parse().unwrap();
+    let other_check: CheckName = "build".parse().unwrap();
+    let list = "Build the thing.\n1. First\n[ ] 1.1 Do it\n";
+    let source = |id: TeamId, member_index: u32, failed_check: CheckName| {
+        let mut lead = member(member_index, normal("claude-1"));
+        lead.transition(TaskStatus::Running).unwrap();
+        lead.transition(TaskStatus::Waiting).unwrap();
+        let mut team = Team::new(
+            id.clone(),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(list.to_owned()).unwrap(),
+            Crew::solo(lead).unwrap(),
+        );
+        team.record_acceptance(Acceptance::Failed {
+            commit: commit.clone(),
+            checks: vec![failed_check],
+            since: at(10),
+            next_look: at(70),
+        });
+        team
+    };
+    let follow = |id: TeamId, member_index: u32| {
+        Team::new(
+            id,
+            repo(),
+            at(20),
+            MergeMode::Autopilot,
+            TaskListText::new("Follow the site.\n1. Fix\n[ ] 1.1 Fix it\n".to_owned()).unwrap(),
+            Crew::solo(member(member_index, normal("claude-1"))).unwrap(),
+        )
+    };
+    let mut state = State::new();
+    let mut failed_sources = Vec::new();
+    for (offset, stage, key_check, key_commit, key_source) in [
+        (0, StageName::AfterPrMerged, check.clone(), commit.clone(), None),
+        (
+            2,
+            StageName::BeforeTaskCloses,
+            other_check.clone(),
+            commit.clone(),
+            None,
+        ),
+        (
+            4,
+            StageName::BeforeTaskCloses,
+            check.clone(),
+            other_commit.clone(),
+            None,
+        ),
+        (
+            6,
+            StageName::BeforeTaskCloses,
+            check.clone(),
+            commit.clone(),
+            Some(team_id(20)),
+        ),
+    ] {
+        let id = team_id(offset);
+        state
+            .insert_team(source(id.clone(), offset + 1, check.clone()))
+            .unwrap();
+        let mut wrong = follow(team_id(offset + 1), offset + 2);
+        wrong.record_follow_up_key(FollowUpKey {
+            source: key_source.unwrap_or_else(|| id.clone()),
+            stage,
+            check: key_check,
+            commit: key_commit,
+        });
+        state.insert_team(wrong).unwrap();
+        failed_sources.push(id);
+    }
+    let legacy = team_id(8);
+    let legacy_follow = team_id(9);
+    state.insert_team(source(legacy.clone(), 9, check.clone())).unwrap();
+    let mut old = follow(legacy_follow.clone(), 10);
+    old.record_follow_up_of(legacy.clone());
+    state.insert_team(old).unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.rules(
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"ask_human\" }]\n",
+    );
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.recover_follow_ups().await.unwrap();
+
+    for unrelated in &failed_sources {
+        assert!(
+            matches!(
+                owner.parts.state.team(unrelated).unwrap().acceptance(),
+                Some(Acceptance::Failed { .. })
+            ),
+            "a follow-up with a different key does not accept the before-close failure of {unrelated}"
+        );
+    }
+    assert!(
+        matches!(
+            owner.parts.state.team(&legacy).unwrap().acceptance(),
+            Some(Acceptance::Accepted { by: AcceptanceBy::FollowUp(id), .. }) if *id == legacy_follow
+        ),
+        "the legacy follow-up without a key still accepts its source"
+    );
 }
