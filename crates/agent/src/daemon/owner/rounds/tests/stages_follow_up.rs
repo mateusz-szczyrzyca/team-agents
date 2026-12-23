@@ -430,3 +430,40 @@ async fn answering_c_starts_a_follow_up_with_the_humans_text() {
     assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
     assert!(list.contains("[ ] 1.1 Repair the site: fix the broken link"), "{list}");
 }
+
+#[tokio::test]
+async fn answering_c_with_plain_text_starts_a_follow_up_with_one_item_and_the_check_output() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"-c\", \"printf '%s\\\\n' 'site is down'; exit 3\"] }]\n",
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the acceptance question of the lead", || path.exists())
+        .await;
+    rig.state_where("the lead to wait for the acceptance question", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+    })
+    .await;
+    answer_first_question(&rig, &lead, "c Fix the broken link and rebuild the site").await;
+    let state = rig
+        .state_where("a follow-up team with the human's plain text", |state| {
+            follow_up_team(state, &team).is_some()
+        })
+        .await;
+    let follow = follow_up_team(&state, &team).unwrap();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    rig.stop().await.unwrap();
+
+    let items: Vec<&str> = list
+        .lines()
+        .filter(|line| line.starts_with("1. ") || line.starts_with("[ ] "))
+        .collect();
+    assert_eq!(items, ["[ ] 1.1 Fix the broken link and rebuild the site"], "{list}");
+    assert!(list.contains("    > site is down\n"), "the check output is kept: {list}");
+}
