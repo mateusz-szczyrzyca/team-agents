@@ -105,8 +105,13 @@ fn human_task_list(text: &str) -> String {
         return text.to_owned();
     }
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let rest: String = rest.lines().map(|line| format!("    {line}\n")).collect();
-    format!("1. Follow-up\n[ ] 1.1 {first}\n{rest}")
+    let mut indented = String::new();
+    for line in rest.lines() {
+        indented.push_str("    ");
+        indented.push_str(line);
+        indented.push('\n');
+    }
+    format!("1. Follow-up\n[ ] 1.1 {first}\n{indented}")
 }
 
 impl Owner {
@@ -366,9 +371,29 @@ impl Owner {
         &mut self,
         joined: Result<(tokio::task::Id, FollowUpCompletion), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
-        let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
-        self.settle_follow_up_answer(found.source, found.failed, found.record, found.list, found.answer)
-            .await
+        let (task, found) = joined.map_err(OwnerError::StageAnswer)?;
+        match found.list {
+            FollowUpList::File(file) => {
+                let answer = FollowUpAnswer {
+                    source: found.source,
+                    failed: found.failed,
+                    record: found.record,
+                    file,
+                    answer: found.answer,
+                };
+                self.follow_up_answer_done(Ok((task, answer))).await
+            }
+            FollowUpList::Answer(text) => {
+                self.settle_follow_up_answer(
+                    found.source,
+                    found.failed,
+                    found.record,
+                    FollowUpList::Answer(text),
+                    found.answer,
+                )
+                .await
+            }
+        }
     }
 
     /// Accepts the source team when the follow-up started, or asks the human with the refusal.

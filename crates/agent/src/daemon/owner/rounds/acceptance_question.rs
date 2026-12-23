@@ -330,56 +330,7 @@ impl Owner {
         }
         match question.state {
             AcceptanceQuestionState::Deferred | AcceptanceQuestionState::Waiting => Ok(()),
-            AcceptanceQuestionState::FollowUp => {
-                let lead = self.lead_of(&question.team)?;
-                let Some(text) = question.refusal.clone() else {
-                    tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, "the text of the acceptance answer c is missing; asking the human");
-                    let refusal = "the text of the answer after c was not kept";
-                    return self
-                        .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(refusal))
-                        .await;
-                };
-                let failed_now = matches!(
-                    self.parts.state.team(&question.team).and_then(Team::acceptance),
-                    Some(Acceptance::Failed { commit, checks, .. })
-                        if commit == &question.commit && question.checks.iter().all(|check| checks.contains(check))
-                );
-                if !failed_now {
-                    let applied = AcceptanceQuestion {
-                        applied: true,
-                        ..question
-                    };
-                    return self.put_acceptance_question(task, Some(applied)).await;
-                }
-                if let Some(follow) = self.matching_follow_up_of(&question.team, &question.commit, &question.checks) {
-                    self.accept_by_follow_up::<FollowUpList>(&question.team, &follow, None)
-                        .await?;
-                    return Ok(());
-                }
-                let records = match self.parts.store.load_stage_records(&lead.task).await {
-                    Ok(records) => records,
-                    Err(error) => {
-                        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, error = %error_chain(&error), "the failed check records cannot be loaded; asking the human");
-                        let refusal = format!("the failed check records cannot be read: {}", error_chain(&error));
-                        return self
-                            .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(&refusal))
-                            .await;
-                    }
-                };
-                let failed: Vec<StageCheckRecord> = records
-                    .into_iter()
-                    .filter(|r| failed_closes(r, &question.commit, &question.checks))
-                    .collect();
-                if failed.is_empty() {
-                    tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, "the failed check records cannot be found; asking the human");
-                    let refusal = "the failed check records cannot be found";
-                    return self
-                        .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(refusal))
-                        .await;
-                }
-                self.start_follow_up(&question.team, &lead, &failed, &failed[0], &FollowUpList::Answer(text))
-                    .await
-            }
+            AcceptanceQuestionState::FollowUp => Box::pin(self.apply_follow_up_answer(task, question)).await,
             AcceptanceQuestionState::RunAgain => {
                 let lead = self.lead_of(&question.team)?;
                 let Some(commit) = self.acceptance_base_tip(&lead).await else {
@@ -434,6 +385,59 @@ impl Owner {
                 self.put_acceptance_question(task, Some(applied)).await
             }
         }
+    }
+
+    /// Applies a `c <text>` answer once: starts its follow-up, accepts a matching one, or asks the human with the
+    /// refusal.
+    async fn apply_follow_up_answer(&mut self, task: &TaskId, question: AcceptanceQuestion) -> Result<(), OwnerError> {
+        let lead = self.lead_of(&question.team)?;
+        let Some(text) = question.refusal.clone() else {
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, "the text of the acceptance answer c is missing; asking the human");
+            let refusal = "the text of the answer after c was not kept";
+            return self
+                .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(refusal))
+                .await;
+        };
+        let failed_now = matches!(
+            self.parts.state.team(&question.team).and_then(Team::acceptance),
+            Some(Acceptance::Failed { commit, checks, .. })
+                if commit == &question.commit && question.checks.iter().all(|check| checks.contains(check))
+        );
+        if !failed_now {
+            let applied = AcceptanceQuestion {
+                applied: true,
+                ..question
+            };
+            return self.put_acceptance_question(task, Some(applied)).await;
+        }
+        if let Some(follow) = self.matching_follow_up_of(&question.team, &question.commit, &question.checks) {
+            self.accept_by_follow_up::<FollowUpList>(&question.team, &follow, None)
+                .await?;
+            return Ok(());
+        }
+        let records = match self.parts.store.load_stage_records(&lead.task).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, error = %error_chain(&error), "the failed check records cannot be loaded; asking the human");
+                let refusal = format!("the failed check records cannot be read: {}", error_chain(&error));
+                return self
+                    .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(&refusal))
+                    .await;
+            }
+        };
+        let failed: Vec<StageCheckRecord> = records
+            .into_iter()
+            .filter(|r| failed_closes(r, &question.commit, &question.checks))
+            .collect();
+        let Some(record) = failed.first().cloned() else {
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %question.team, task = %task, "the failed check records cannot be found; asking the human");
+            let refusal = "the failed check records cannot be found";
+            return self
+                .ask_acceptance_question(&question.team, &lead, &question.commit, &[], Some(refusal))
+                .await;
+        };
+        self.start_follow_up(&question.team, &lead, &failed, &record, &FollowUpList::Answer(text))
+            .await
     }
 
     /// Closes the open acceptance question of `team` when the human accepts it with `agent accept`: the question stays
