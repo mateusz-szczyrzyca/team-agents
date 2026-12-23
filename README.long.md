@@ -890,19 +890,16 @@ if they fail again, a new question asks again. Answer `b` to accept the team as 
 `on_fail = "notify"` keep the notice once per check and base commit; when both kinds fail, the question names all of them
 and replaces the notices. One question is asked for each failed acceptance, never two open at once, its sidecar
 `acceptance-questions.json` keeps it across a restart, and any verdict other than `a` or `b` gets the usual
-questions-file correction. The sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`,
-`checks`, `state`, `applied`, optional `refusal`; `deferred` waits for rest with placeholder number 1). When a failed or timed-out closing check has `on_fail = "follow_up_task"`, the daemon starts a
-follow-up team in the same repository with the same agents: its task list is the `follow_up` file of the check under
-`rules/<repo>/`, followed by the failed check's brief with its output quoted line by line, and its worktrees and start
-checks use the base commit whose check failed, not the stale local base branch. The source team is then accepted as
-`accepted` with `by = {"follow_up": "<follow-up team>"}` and closes as a pass does; a notification that the follow-up
-started (naming the check, its outcome, the commit and the task list file) goes before the source team's done notice.
-A follow-up starts at most once: a pending start is deduplicated and a restart that finds the follow-up in the state
-accepts its source from it instead of starting another. A follow-up team never starts another follow-up: if a closing
-check with `on_fail = "follow_up_task"` fails on a follow-up team, the lead gets the `ask_human` question instead. When
-the follow-up cannot be started (it is refused), the lead gets the `ask_human` question naming every failed check and
-the refusal text. The team state stores the source team as `follow_up_of` on the follow-up (absent on other teams;
-`state-before-follow-up.json`). `agent accept <team>` closes an accepting team as done instead: it cancels a running
+questions-file correction. Its sidecar is `records/<lead>/acceptance-questions.json` (`number`, `team`, `commit`,
+`checks`, `state`, `applied`, optional `refusal`); `deferred` waits for rest with placeholder number 1. A failed or
+timed-out closing check with `on_fail = "follow_up_task"` starts a follow-up team in the same repository and agents: its
+task list is `follow_up` under `rules/<repo>/` followed by the failed check's brief with its output quoted line by line,
+and its worktrees and start checks use the failed base commit, not the stale base branch. The source is accepted with
+`by = {"follow_up": "<follow-up team>"}`; its notification (check, outcome, commit, task file) precedes its done notice.
+A follow-up starts at most once: pending starts deduplicate, and a restart accepts its source from it. A follow-up never
+starts another: its failed `follow_up_task` check asks `ask_human`, and a refused start asks the lead with the refusal
+text and every failed check. Its source is `follow_up_of` (absent on other teams; `state-before-follow-up.json`).
+`agent accept <team>` closes an accepting team as done instead: it cancels a running
 check job, records `accepted` (`by = "human"`), leaves an open acceptance question unanswered, then closes as a pass
 does. A restart re-queues `checking`; a check that cannot queue stays retryable; a team formed without checks has no
 `acceptance` and closes as before, even if checks are added later. While a team is accepting, `agent status` ends its line with
