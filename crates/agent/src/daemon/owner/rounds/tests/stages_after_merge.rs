@@ -1616,3 +1616,41 @@ fn two_after_merge_ask_rules(first: &str, second: &str) -> String {
         "[repo.stages]\nafter_pr_merged = [\n  {{ name = \"first-check\", run = [\"sh\", \"-c\", {first}], on_fail = \"ask_human\" }},\n  {{ name = \"second-check\", run = [\"sh\", \"-c\", {second}], on_fail = \"ask_human\" }},\n]\n"
     )
 }
+
+#[tokio::test]
+async fn an_answer_a_whose_checks_are_no_longer_configured_drops_the_question_at_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // The human answers `a` in the file while the daemon is stopped, and the rules no longer configure the check.
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let file = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let answered = crate::daemon::questions::apply(&file, &answers).unwrap();
+    std::fs::write(&path, answered.render()).unwrap();
+    rig.write_rules(&stage_rules(&[("other-check", "exit 0")]));
+
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    stepped.owner.adopt_open_questions().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert!(kept.is_empty(), "a rerun with no configured check is dropped, so it holds no team: {kept:?}");
+}
