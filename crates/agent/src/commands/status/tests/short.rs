@@ -343,9 +343,7 @@ fn an_accepting_team_says_when_its_check_outcomes_cannot_be_read() {
 
     assert_eq!(
         short(std::slice::from_ref(&team)),
-        format!(
-            "{HEADER}, accepting: check outcomes unavailable on 26b65de\n{QUEUED}  tasks: 4 queued\n"
-        )
+        format!("{HEADER}, accepting: check outcomes unavailable on 26b65de\n{QUEUED}  tasks: 4 queued\n")
     );
 }
 
