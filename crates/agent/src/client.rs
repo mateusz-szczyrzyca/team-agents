@@ -424,12 +424,12 @@ impl Connection {
         for &format in formats {
             let probe = Command::Status(agent_core::protocol::StatusRequest { target: None });
             match self
-                .converse_format(client.clone(), probe, Some(REQUEST_TIMEOUT), format)
+                .converse_format_with_format(client.clone(), probe, Some(REQUEST_TIMEOUT), format)
                 .await
             {
-                Ok(reply) => {
-                    self.format = Some(format);
-                    return Ok((format, Some(reply)));
+                Ok((reply, actual)) => {
+                    self.format = Some(actual);
+                    return Ok((actual, Some(reply)));
                 }
                 Err(error)
                     if matches!(
@@ -463,10 +463,10 @@ impl Connection {
         }
         let probe = Command::Status(agent_core::protocol::StatusRequest { target: None });
         let format = match self
-            .converse_format(client.clone(), probe, Some(REQUEST_TIMEOUT), ReplyFormat::Split)
+            .converse_format_with_format(client.clone(), probe, Some(REQUEST_TIMEOUT), ReplyFormat::Split)
             .await
         {
-            Ok(_) => ReplyFormat::Split,
+            Ok((_, actual)) => actual,
             Err(error)
                 if matches!(
                     &error,
@@ -510,6 +510,20 @@ impl Connection {
         limit: Option<Duration>,
         format: ReplyFormat,
     ) -> Result<Reply, ClientError> {
+        self.converse_format_with_format(client, command, limit, format)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    /// Uses the selected wire format for the request and returns the reply with the format the daemon's answer
+    /// declared.
+    async fn converse_format_with_format(
+        &mut self,
+        client: Client,
+        command: Command,
+        limit: Option<Duration>,
+        format: ReplyFormat,
+    ) -> Result<(Reply, ReplyFormat), ClientError> {
         let id = RequestId(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
         let home = self.socket.parent().unwrap_or_else(|| Path::new("."));
@@ -529,22 +543,28 @@ impl Connection {
             },
             None => conversation.await?,
         };
+        let (response, actual) = response;
         self.split = response.split;
         self.daemon_versions = response.daemon_versions;
         match response.result {
-            Outcome::Ok { reply } => Ok(reply),
+            Outcome::Ok { reply } => Ok((reply, actual)),
             Outcome::Error { error } => Err(ClientError::Refused(error)),
         }
     }
 
-    /// Reads frames until the answer to request `id`; events a subscription would send are skipped.
-    async fn read_response(&mut self, id: RequestId, format: ReplyFormat) -> Result<Response, ClientError> {
+    /// Reads frames until the answer to request `id`; events a subscription would send are skipped. Returns the
+    /// response with the format its protocol version declares.
+    async fn read_response(
+        &mut self,
+        id: RequestId,
+        format: ReplyFormat,
+    ) -> Result<(Response, ReplyFormat), ClientError> {
         loop {
             let line = read_line(&mut self.reader, MAX_FRAME_BYTES)
                 .await?
                 .ok_or(ClientError::Closed)?;
-            let frame = match format {
-                ReplyFormat::Legacy => Frame::from_line(&line)?,
+            let (frame, actual) = match format {
+                ReplyFormat::Legacy => (Frame::from_line(&line)?, ReplyFormat::Legacy),
                 ReplyFormat::Split
                 | ReplyFormat::Plan
                 | ReplyFormat::Executor
@@ -553,10 +573,10 @@ impl Connection {
                 | ReplyFormat::Swap
                 | ReplyFormat::Shares
                 | ReplyFormat::Resume
-                | ReplyFormat::IdleCause => Frame::from_line_negotiated(&line)?,
+                | ReplyFormat::IdleCause => Frame::from_line_negotiated_with_format(&line)?,
             };
             match frame {
-                Frame::Response(response) if response.id == id => return Ok(response),
+                Frame::Response(response) if response.id == id => return Ok((response, actual)),
                 Frame::Response(response) => {
                     return Err(ClientError::WrongAnswer {
                         expected: id,

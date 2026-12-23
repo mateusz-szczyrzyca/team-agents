@@ -697,6 +697,15 @@ impl Frame {
         decode_negotiated(line, MAX_FRAME_BYTES).map(|(frame, _format)| frame)
     }
 
+    /// Reads a frame from a daemon supporting either legacy or split-aware clients, and returns the format its
+    /// protocol version declares.
+    ///
+    /// # Errors
+    /// [`ProtocolError`] for an oversized, malformed or unsupported frame.
+    pub fn from_line_negotiated_with_format(line: &str) -> Result<(Self, ReplyFormat), ProtocolError> {
+        decode_negotiated(line, MAX_FRAME_BYTES)
+    }
+
     /// Reads a line the daemon sent.
     ///
     /// # Errors
