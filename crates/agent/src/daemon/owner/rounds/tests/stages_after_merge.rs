@@ -1405,3 +1405,51 @@ async fn a_rerun_job_that_fails_is_queued_again_at_the_next_look() {
     assert_eq!(second.commit, failed[0].commit);
     assert_eq!(second.again, RunAgain::Failed);
 }
+
+#[tokio::test]
+async fn a_deferred_after_merge_question_is_not_asked_of_a_lead_that_is_done() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    rig.state_where("the lead to be done", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Done)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // A failure kept as deferred for the done lead: the same entry as the dismissed one, waiting to be asked.
+    let store = open_store(&rig).await;
+    let mut questions = store.load_after_merge_questions(&lead).await.unwrap();
+    for question in &mut questions {
+        question.state = AfterMergeQuestionState::Deferred;
+    }
+    store.save_after_merge_questions(&lead, &questions).await.unwrap();
+    drop(store);
+
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover_after_merge_questions().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert_eq!(
+        kept[0].state,
+        AfterMergeQuestionState::Deferred,
+        "a done lead takes no question"
+    );
+    assert_eq!(kept[0].team, team);
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+}
