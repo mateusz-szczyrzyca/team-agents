@@ -1082,6 +1082,7 @@ impl Owner {
         let Ok(lead) = self.lead_of(team) else {
             return self.notify_stage_failures(team, task, pr, records);
         };
+        self.finish_after_merge_rerun(&lead.task, pr, commit).await?;
         let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
         let (asked, told): (Vec<StageCheckRecord>, Vec<StageCheckRecord>) = records
             .iter()

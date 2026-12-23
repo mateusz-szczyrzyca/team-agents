@@ -243,24 +243,43 @@ impl Owner {
                     ..question
                 };
                 self.replace_after_merge(task, question.clone()).await?;
-                self.apply_after_merge_rerun(task, question).await
+                self.apply_after_merge_rerun(question).await
             }
             Some(AcceptanceAnswer::Accept) => self.drop_after_merge(task, &question).await,
             Some(AcceptanceAnswer::Comment(_)) | None => Ok(()),
         }
     }
 
-    /// Starts the rerun of the failed checks of `question`; the question is dropped once the rerun is queued. Until
-    /// then the answer `a` stays in the sidecar, so a restart runs the rerun.
-    async fn apply_after_merge_rerun(&mut self, task: &TaskId, question: AfterMergeQuestion) -> Result<(), OwnerError> {
+    /// Starts the rerun of the failed checks of `question`. The entry stays in the sidecar as `RunAgain` until the
+    /// rerun's records arrive ([`Self::finish_after_merge_rerun`]): a restart before that cancels the job, and the
+    /// restart recovery then runs the rerun again.
+    async fn apply_after_merge_rerun(&mut self, question: AfterMergeQuestion) -> Result<(), OwnerError> {
         let lead = self.lead_of(&question.team)?;
-        let queued = self
-            .start_after_merge_rerun(&question.team, &lead, question.pr, &question.commit)
-            .await;
-        if queued {
-            return self.drop_after_merge(task, &question).await;
+        if !self.start_after_merge_rerun(&question.team, &lead, question.pr, &question.commit).await {
+            // Refused for now: the entry stays `RunAgain`, so the restart recovery tries the rerun again.
+            return Ok(());
         }
         Ok(())
+    }
+
+    /// Drops the `RunAgain` entry of `pr` at `commit` from the sidecar of `task`, once the rerun's records are in.
+    pub(super) async fn finish_after_merge_rerun(
+        &mut self,
+        task: &TaskId,
+        pr: PrNumber,
+        commit: &CommitId,
+    ) -> Result<(), OwnerError> {
+        let running = self.watch.after_merge_questions.get(task).and_then(|list| {
+            list.iter()
+                .find(|entry| {
+                    entry.pr == pr && &entry.commit == commit && entry.state == AfterMergeQuestionState::RunAgain
+                })
+                .cloned()
+        });
+        match running {
+            Some(question) => self.drop_after_merge(task, &question).await,
+            None => Ok(()),
+        }
     }
 
     /// Drops `question` from the sidecar of `task` and asks the next deferred question of it.
@@ -334,7 +353,7 @@ impl Owner {
                 match question.state {
                     AfterMergeQuestionState::Deferred => {}
                     AfterMergeQuestionState::Waiting => self.reconcile_waiting_after_merge(&task, question).await?,
-                    AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(&task, question).await?,
+                    AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(question).await?,
                 }
             }
             self.ask_deferred_after_merge(&task).await?;

@@ -816,6 +816,23 @@ impl Owner {
         }
     }
 
+    /// Moves `task` after its answered question: a question that waits for a stage, an acceptance or an after-merge
+    /// answer keeps the task waiting; any other question goes on with the next step of the task.
+    fn move_after_question_answer(
+        &mut self,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        file: &agent_core::questions::QuestionsFile,
+        stage_question: bool,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        if stage_question {
+            return self.wait_after_stage_answer(task, &open.located, events);
+        }
+        let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
+        self.move_after_answer(task, &open.located, next, cause, events)
+    }
+
     /// Records that the human answered `open` through `via` and queues the task, which goes on with the answers.
     async fn record_answer(
         &mut self,
@@ -864,18 +881,16 @@ impl Owner {
             via,
         });
         let security_item = self.security_question_item(&open.located.team, task, open.number);
-        let stage_question = self.stage_question_waits(task, open.number);
         let acceptance_question = self.acceptance_question_waits(task, open.number);
-        let after_merge_question = self.after_merge_question_waits(task, open.number);
+        let stage_question = self.stage_question_waits(task, open.number)
+            || acceptance_question
+            || self.after_merge_question_waits(task, open.number);
         let applied = self.apply_plan_answer(task, open.number, file)?;
         let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
         if settled_done {
             self.settle_plan_answer_done(task, &open.located, &mut events)?;
-        } else if stage_question || acceptance_question || after_merge_question {
-            self.wait_after_stage_answer(task, &open.located, &mut events)?;
         } else {
-            let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
-            self.move_after_answer(task, &open.located, next, cause, &mut events)?;
+            self.move_after_question_answer(task, open, file, stage_question, &mut events)?;
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
