@@ -28,7 +28,25 @@ use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Comma
 use agent_core::questions::Verdict;
 use agent_core::status::TaskStatus;
 
+use super::rig::open_store;
 use crate::client::Connection;
+use crate::daemon::gate::{GateQueue, RunAgain};
+use crate::daemon::owner::{MAX_RUNS, OwnerParts};
+use agent_core::state::AfterMergeQuestionState;
+use agent_runtime::agentbus::AgentBus;
+use agent_runtime::autopilot_prompts::AutopilotPrompts;
+use agent_runtime::checks_prompts::ChecksPrompts;
+use agent_runtime::harness_prompts::HarnessPrompts;
+use agent_runtime::history::Writer;
+use agent_runtime::process::Supervisor;
+use agent_runtime::prompts::PromptLoader;
+use agent_runtime::questions_prompts::QuestionsPrompts;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+use agent_runtime::settings::Settings;
+use agent_runtime::team_prompts::TeamPrompts;
+use rand::{SeedableRng, rngs::StdRng};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// A rules file with one `after_pr_merged` check `name` that runs `script`.
 fn after_merge_rules(name: &str, script: &str) -> String {
@@ -1148,4 +1166,146 @@ async fn a_dismissed_after_merge_failure_is_not_asked_again_after_a_restart() {
     rig.stop().await.unwrap();
 
     assert!(!asked_again, "a dismissed failure is not asked again after a restart");
+}
+
+/// Holds the channel consumers of a stepped owner, so that the owner's sends do not fail.
+struct Stepped {
+    /// The production owner, driven method by method: no scheduling loop runs.
+    owner: Owner,
+    /// The history writer to drain before the test ends.
+    writer: Option<Writer>,
+    /// Notices are retained for the whole test.
+    _notices: mpsc::Receiver<crate::daemon::notifier::Delivery>,
+    /// Events are retained for the whole test.
+    _events: broadcast::Receiver<agent_core::protocol::Event>,
+}
+
+/// Opens a production owner over the stopped rig's home, without its scheduling loop.
+async fn stepped(rig: &Rig) -> Stepped {
+    let store = open_store(rig).await;
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, language).await.unwrap());
+    let opened = crate::daemon::history::open(&settings, &rig.home).await;
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: rig.history_test_clock(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: std::time::Duration::from_millis(20),
+            hang: std::time::Duration::from_secs(20),
+            stop_grace: std::time::Duration::from_secs(5),
+        },
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+    })
+    .with_history(opened.history.clone());
+    let (notices, deliveries) = mpsc::channel(64);
+    let (events, kept) = broadcast::channel(64);
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: rig.history_test_clock(),
+        rng: StdRng::seed_from_u64(88),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: std::time::Duration::from_millis(25),
+        store,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(rig.free_space.clone()),
+        settings,
+        texts,
+    };
+    Stepped {
+        owner: Owner::new(parts, CancellationToken::new())
+            .with_history(opened.history)
+            .with_pulls(pulls),
+        writer: opened.writer,
+        _notices: deliveries,
+        _events: kept,
+    }
+}
+
+#[tokio::test]
+async fn a_rerun_refused_by_the_gate_is_queued_again_at_the_next_look() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let failed = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (refusing, _gates) = GateQueue::new();
+    let (refusing, lane) = refusing.with_stage_lane();
+    drop(lane);
+    stepped.owner.gate = Some(refusing);
+    stepped.owner.recover().await.unwrap();
+    std::fs::write(&marker, "").unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = stepped
+        .owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    assert_eq!(kept[0].state, AfterMergeQuestionState::RunAgain);
+
+    let (queue, _gates) = GateQueue::new();
+    let (queue, mut stage_lane) = queue.with_stage_lane();
+    stepped.owner.gate = Some(queue);
+    stepped.owner.look_at_every_team();
+    stepped.owner.team_life().await.unwrap();
+    let job = stage_lane.try_recv();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+    let job = job.expect("the next look queues the refused rerun again");
+    assert_eq!(job.stage, StageName::AfterPrMerged);
+    assert_eq!(job.commit, failed[0].commit);
+    assert_eq!(job.again, RunAgain::Failed);
 }
