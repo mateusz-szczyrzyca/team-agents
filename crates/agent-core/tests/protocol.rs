@@ -244,6 +244,7 @@ mod protocol_lines {
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
             start_hold: None,
+            acceptance: None,
         };
 
         let frame = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: vec![summary] }));
@@ -293,6 +294,7 @@ mod protocol_lines {
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
             start_hold: None,
+            acceptance: None,
         };
 
         let frame = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: vec![summary] }));
@@ -365,6 +367,7 @@ mod protocol_lines {
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
             start_hold: None,
+            acceptance: None,
         };
 
         let frame = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: vec![summary] }));

@@ -641,6 +641,7 @@ fn told_with_worker_time(round: &Round, time: WorkerTime) -> Told {
         unread: None,
         runs_unread: None,
         worker_time: HashMap::from([(round.id().clone(), time)]),
+        stages: HashMap::new(),
     }
 }
 
@@ -769,10 +770,10 @@ fn round_with_stage_records() -> RoundDetail {
 async fn a_round_lists_the_newest_result_of_each_stage_check() {
     let detail = round_with_stage_records();
     let rendered = super::super::render_round(&detail);
-    let expected =
-        "  stages: before_pr_merged build-pdf passed at 2222222, after_pr_merged site timed_out at 2222222";
+    let stages =
+        "stages: before_pr_merged build-pdf passed at 2222222, after_pr_merged site timed_out at 2222222";
     assert!(
-        rendered.lines().any(|line| line == expected),
+        rendered.lines().any(|line| line == format!("  {stages}")),
         "{rendered}"
     );
     assert!(!rendered.contains("1111111"), "{rendered}");
@@ -781,34 +782,51 @@ async fn a_round_lists_the_newest_result_of_each_stage_check() {
     let state = rounds_state();
     let team = state.teams()[0].clone();
     let shown = detail.clone();
-    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
-        let reply = match &request.command {
-            Command::Status(_) => Reply::Teams {
-                teams: vec![TeamSummary::from(&team)],
-            },
-            Command::Show(_) => Reply::Round {
-                round: Box::new(shown.clone()),
-            },
-            other => panic!("unexpected status request: {other:?}"),
-        };
-        Answer::Lines(vec![
-            Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
-        ])
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        use agent_core::protocol::Request;
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = match &request.command {
+                Command::Status(_) => Reply::Teams {
+                    teams: vec![TeamSummary::from(&team)],
+                },
+                Command::Show(_) => Reply::Round {
+                    round: Box::new(shown.clone()),
+                },
+                other => panic!("unexpected status request: {other:?}"),
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
     });
-    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
-    let mut out = Vec::new();
-    status_running(
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let text = super::super::running_text(
         &mut connection,
         &Activity::new(home(dir.path()), Zone::Fixed(warsaw())),
-        &mut out,
+        super::super::Detail::Tasks,
+        super::super::VersionsQuery::Include,
     )
     .await
-    .unwrap();
-    let text = String::from_utf8(out).unwrap();
+    .unwrap()
+    .text;
     assert!(
-        text.lines().any(|line| line == format!("    {expected}")),
+        text.lines().any(|line| line == format!("    {stages}")),
         "{text}"
     );
+    drop(connection);
+    server.await.unwrap();
 }
 
 #[test]

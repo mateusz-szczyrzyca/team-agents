@@ -103,13 +103,13 @@ async fn an_accepting_team_is_listed_with_its_failed_check() {
 
     use agent_core::config::AbsolutePath;
     use agent_core::local_time::Zone;
-    use agent_core::protocol::{Frame, Reply, Response};
+    use agent_core::protocol::{Frame, Reply, Request, Response};
     use agent_runtime::store::Home;
     use time::UtcOffset;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     use super::{Activity, VersionsQuery, running_text};
     use crate::client::Connection;
-    use crate::testing::{Answer, FakeDaemon};
 
     let team = accepting_team_with_failed_check();
     assert_eq!(
@@ -120,19 +120,30 @@ async fn an_accepting_team_is_listed_with_its_failed_check() {
     );
 
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
     let listed = team.clone();
-    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
-        let reply = Reply::Teams {
-            teams: vec![listed.clone()],
-        };
-        Answer::Lines(vec![
-            Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
-        ])
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = Reply::Teams {
+                teams: vec![listed.clone()],
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
     });
-    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let mut connection = Connection::connect(&path).await.unwrap();
     let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
     let activity = Activity::new(home, Zone::Fixed(UtcOffset::UTC));
-    let shown = running_text(&mut connection, &activity, Detail::Short, VersionsQuery::Omit)
+    let shown = running_text(&mut connection, &activity, Detail::Short, VersionsQuery::Include)
         .await
         .unwrap();
     assert!(
@@ -143,6 +154,8 @@ async fn an_accepting_team_is_listed_with_its_failed_check() {
         shown.text
     );
     assert!(!shown.text.contains("no team has an open round"), "{}", shown.text);
+    drop(connection);
+    server.await.unwrap();
 }
 
 #[test]
