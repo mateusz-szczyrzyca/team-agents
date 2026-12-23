@@ -190,8 +190,9 @@ Both parse with `TaskList::parse`.
   `sh -c "<command>"` with the default ten-minute timeout and `on_fail = "ask_human"`. The checks are frozen when
   `agent run` starts the team and run at acceptance after the rules file's `before_task_closes` checks. `agent run`
   refuses a section when the rules file sets `[repo.stages] task_checks = false`, and refuses a check whose name the
-  rules file's `before_task_closes` already uses. A list with a section accepts at its end even when the rules file
-  lists no closing checks. Example:
+  rules file's `before_task_closes` already uses. Two checks of the section may not share a name either; the second is
+  refused naming its line. An empty section is still a section: it is refused when `task_checks = false` and makes the
+  team accept at its end even when the rules file lists no closing checks. Example:
 
   ```text
   1. Fix the typo
@@ -238,6 +239,7 @@ mark, blank lines and the coordinator line count). The first fault in the text i
 | `EmptyPart` | a label with no text after it |
 | `AcceptanceLine` | a line of the `## Acceptance` section that is not blank and not `- <name>: <command>` |
 | `InvalidAcceptanceCheck` | a `- ...` line of the section is not `- <name>: <command>`, or its name or command is invalid |
+| `DuplicateAcceptanceCheck` | two checks of the section have the same name; the error gives the line of the second |
 
 ## What the parser gives
 

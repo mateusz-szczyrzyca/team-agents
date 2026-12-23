@@ -908,8 +908,9 @@ and closes as before, even if checks are added later. A task file's own closing 
 They run after the rules file's `before_task_closes` checks, in the order written, with the default timeout and
 `on_fail = "ask_human"`. Their failure keeps the team accepting and asks the lead in its questions file like any other
 `ask_human` closing check; `agent run` refuses a section when `task_checks = false` or when a name is already used by
-the rules file's `before_task_closes`. A task list stored before the section existed has no such checks and reads as
-before.
+the rules file's `before_task_closes`, and the parser refuses two task checks with the same name. An empty section is
+still a section: it is refused when `task_checks = false` and makes the team accept at its end. A task list stored
+before the section existed has no such checks and reads as before.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
