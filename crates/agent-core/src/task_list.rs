@@ -25,6 +25,7 @@ use std::fmt;
 use std::num::{NonZeroU16, NonZeroUsize, ParseIntError};
 use std::str::FromStr;
 
+use crate::config::StageCheck;
 use crate::ids::{AgentName, InvalidItemId, InvalidName, ItemId};
 use crate::kinds::{Tier, UnknownKeyword};
 use crate::task_title::{MAX_SHORT_DESC_CHARS, derived_short_desc};
@@ -151,6 +152,8 @@ pub struct TaskList {
     shares: HashMap<ItemId, Vec<String>>,
     /// Physical item-body lines for worker blocks, retained without validating old lists.
     worker_step_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
+    /// The checks of the `## Acceptance` section, in the order written; empty when there is no section.
+    acceptance: Vec<StageCheck>,
 }
 
 /// An item part that a label starts: `Expected result:` or `Checks:`.
@@ -388,6 +391,21 @@ pub enum TaskListError {
         /// The label.
         part: ItemPart,
     },
+    /// A line of the `## Acceptance` section is not blank and not `- <name>: <command>`.
+    #[error("line {line}: an `## Acceptance` line must be `- <name>: <command>`")]
+    AcceptanceLine {
+        /// The line.
+        line: NonZeroUsize,
+    },
+    /// A check of the `## Acceptance` section has an invalid name or command.
+    #[error("line {line}: invalid acceptance check")]
+    InvalidAcceptanceCheck {
+        /// The line.
+        line: NonZeroUsize,
+        /// What is wrong with the check.
+        #[source]
+        source: crate::config::InvalidValue,
+    },
 }
 
 impl TaskList {
@@ -526,6 +544,12 @@ impl TaskList {
     #[must_use]
     pub fn shares(&self, id: ItemId) -> &[String] {
         self.shares.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The checks of the `## Acceptance` section, in the order written; empty when there is none.
+    #[must_use]
+    pub fn acceptance(&self) -> &[StageCheck] {
+        &self.acceptance
     }
 }
 
@@ -1210,6 +1234,7 @@ impl<'a> Parser<'a> {
             tiers: self.tiers,
             shares: self.shares,
             worker_step_lines: self.worker_step_lines,
+            acceptance: Vec::new(),
         })
     }
 }
@@ -1893,3 +1918,6 @@ mod share_tests;
 
 #[cfg(test)]
 mod suspect_tests;
+
+#[cfg(test)]
+mod acceptance_tests;
