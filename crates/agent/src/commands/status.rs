@@ -14,11 +14,11 @@ use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::{
-    Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest, Target,
-    TeamSummary, Versions,
+    AcceptanceSummary, Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest,
+    Target, TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
-use agent_core::state::{Acceptance, LimitReadings, Round, RoundLife, RunState, StageCheckRecord, Timestamp};
+use agent_core::state::{LimitReadings, Round, RoundLife, RunState, StageCheckRecord, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, HelperEntry, HelperRecord};
 use agent_runtime::clock::{SharedClock, SystemClock};
@@ -1336,7 +1336,7 @@ fn start_wait(hold: &agent_core::state::StartHold, zone: Zone) -> String {
 fn is_accepting(team: &TeamSummary) -> bool {
     matches!(
         team.acceptance,
-        Some(Acceptance::Pending | Acceptance::Checking { .. } | Acceptance::Failed { .. })
+        Some(AcceptanceSummary::Pending | AcceptanceSummary::Checking { .. } | AcceptanceSummary::Failed { .. })
     )
 }
 
@@ -1346,14 +1346,14 @@ fn short_commit(commit: &agent_core::state::CommitId) -> String {
 }
 
 /// What the line of an accepting team says after its counts, or nothing for a team that is not accepting.
-fn acceptance_line(acceptance: Option<&Acceptance>) -> String {
+fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
     match acceptance {
-        Some(Acceptance::Pending | Acceptance::Checking { .. }) => ", accepting: checks run".to_owned(),
-        Some(Acceptance::Failed { commit, checks, .. }) => {
+        Some(AcceptanceSummary::Pending | AcceptanceSummary::Checking { .. }) => ", accepting: checks run".to_owned(),
+        Some(AcceptanceSummary::Failed { commit, checks, .. }) => {
             let short = short_commit(commit);
             let named: Vec<String> = checks
                 .iter()
-                .map(|name| format!("check {name} failed on {short}"))
+                .map(|check| format!("check {} failed on {short}", check.name))
                 .collect();
             if named.is_empty() {
                 format!(", accepting: checks failed on {short}")
@@ -1361,7 +1361,7 @@ fn acceptance_line(acceptance: Option<&Acceptance>) -> String {
                 format!(", accepting: {}", named.join(", "))
             }
         }
-        Some(Acceptance::Accepted { .. }) | None => String::new(),
+        Some(AcceptanceSummary::Accepted { .. }) | None => String::new(),
     }
 }
 

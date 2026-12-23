@@ -3195,3 +3195,63 @@ async fn the_show_of_a_round_carries_the_newest_stage_records_of_its_lead_task()
     };
     assert_eq!(round.stages, vec![newer]);
 }
+
+// Rule: the status of an accepting team carries the outcome of its failed check from the lead task's stages.json.
+#[tokio::test]
+async fn the_status_of_an_accepting_team_carries_the_outcome_of_its_failed_check() {
+    use agent_core::config::{AbsolutePath, StageName};
+    use agent_core::protocol::AcceptanceSummary;
+    use agent_core::state::{Acceptance, StageCheckOutcome, StageCheckRecord, StageCheckResult};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let commit = "a".repeat(40).parse().unwrap();
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit,
+            checks: vec!["site-check".parse().unwrap()],
+            since: at(10),
+            next_look: at(70),
+        });
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let log: AbsolutePath = daemon
+        .home
+        .root()
+        .join("site-check.log")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let record = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        "site-check".parse().unwrap(),
+        "a".repeat(40).parse().unwrap(),
+        StageCheckResult::TimedOut,
+        log,
+        at(10),
+    );
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+
+    let reply = owner.status(None).await.unwrap();
+
+    let Reply::Teams { teams } = reply else {
+        panic!("expected team summaries: {reply:?}");
+    };
+    let Some(AcceptanceSummary::Failed { checks, .. }) = &teams[0].acceptance else {
+        panic!("expected a failed acceptance: {:?}", teams[0].acceptance);
+    };
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].name.as_str(), "site-check");
+    assert_eq!(checks[0].outcome, StageCheckOutcome::TimedOut);
+}

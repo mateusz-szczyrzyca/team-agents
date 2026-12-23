@@ -6,15 +6,16 @@ use serde::{Deserialize, Serialize};
 
 use super::ProtocolVersion;
 use super::request::RequestId;
-use crate::config::{AbsolutePath, Limits, RepoName};
+use crate::config::{AbsolutePath, CheckName, Limits, RepoName, StageName};
 use crate::decide::slot::{Going, busy_run, limit_for};
 use crate::history::HistoryHealth;
 use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
 use crate::plan::judge::JudgementState;
 use crate::state::{
-    Acceptance, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode, Participant,
-    PullRequest, Question, Review, Round, Run, RunEnd, RunState, StageCheckRecord, StartHold, Team, Timestamp,
+    Acceptance, AcceptanceBy, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode,
+    Participant, PullRequest, Question, Review, Round, Run, RunEnd, RunState, StageCheckOutcome, StageCheckRecord,
+    StartHold, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
 
@@ -402,6 +403,103 @@ pub struct Removal {
     pub left_behind: Vec<String>,
 }
 
+/// One failed check of an accepting team, with the outcome it ended with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptanceCheck {
+    /// The check's name in `before_task_closes`.
+    pub name: CheckName,
+    /// How the check ended: failed or timed out.
+    pub outcome: StageCheckOutcome,
+}
+
+/// Where a team is in its `before_task_closes` checks, as `agent status` and its JSON show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AcceptanceSummary {
+    /// Every item is done; the checks have not started.
+    Pending,
+    /// The checks run on the base branch's `commit`.
+    Checking {
+        /// The commit of the base branch whose checks run.
+        commit: crate::state::CommitId,
+        /// When the checks started.
+        since: Timestamp,
+    },
+    /// The checks failed on `commit`; the team stays open until they pass or the base moves.
+    Failed {
+        /// The commit of the base branch whose checks failed.
+        commit: crate::state::CommitId,
+        /// The failed checks with their outcomes, in the order of the stage.
+        checks: Vec<AcceptanceCheck>,
+        /// When the failure was recorded.
+        since: Timestamp,
+        /// When the failed checks are tried again.
+        next_look: Timestamp,
+    },
+    /// The checks passed; the team is closed.
+    Accepted {
+        /// When the checks passed.
+        at: Timestamp,
+        /// What accepted the team.
+        by: AcceptanceBy,
+    },
+}
+
+impl From<&Acceptance> for AcceptanceSummary {
+    fn from(acceptance: &Acceptance) -> Self {
+        match acceptance {
+            Acceptance::Pending => Self::Pending,
+            Acceptance::Checking { commit, since } => Self::Checking {
+                commit: commit.clone(),
+                since: *since,
+            },
+            Acceptance::Failed {
+                commit,
+                checks,
+                since,
+                next_look,
+            } => Self::Failed {
+                commit: commit.clone(),
+                checks: checks
+                    .iter()
+                    .map(|name| AcceptanceCheck {
+                        name: name.clone(),
+                        outcome: StageCheckOutcome::Failed,
+                    })
+                    .collect(),
+                since: *since,
+                next_look: *next_look,
+            },
+            Acceptance::Accepted { at, by } => Self::Accepted { at: *at, by: *by },
+        }
+    }
+}
+
+impl AcceptanceSummary {
+    /// Refines the outcomes of the failed checks from the newest matching `before_task_closes` stage records.
+    #[must_use]
+    pub fn with_stage_records(mut self, records: &[StageCheckRecord]) -> Self {
+        let Self::Failed { commit, checks, .. } = &mut self else {
+            return self;
+        };
+        for check in checks {
+            let newest = records
+                .iter()
+                .filter(|record| {
+                    record.stage == StageName::BeforeTaskCloses
+                        && record.check == check.name
+                        && record.commit == *commit
+                })
+                .max_by_key(|record| record.finished_at);
+            if let Some(record) = newest {
+                check.outcome = record.outcome;
+            }
+        }
+        self
+    }
+}
+
 /// A team in short: for `status` and the dashboard's list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -448,7 +546,7 @@ pub struct TeamSummary {
     pub start_hold: Option<StartHold>,
     /// Where the team is in its `before_task_closes` checks; absent for a team that closes as soon as its items are done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acceptance: Option<Acceptance>,
+    pub acceptance: Option<AcceptanceSummary>,
 }
 
 /// An agent of a team that has just started and that works in another open team too: `agent run` names it, since
@@ -909,7 +1007,7 @@ impl From<&Team> for TeamSummary {
             task_plans: std::collections::BTreeMap::new(),
             shares: team.shares().to_vec(),
             start_hold: team.start_hold().cloned(),
-            acceptance: team.acceptance().cloned(),
+            acceptance: team.acceptance().map(AcceptanceSummary::from),
         }
     }
 }

@@ -4815,7 +4815,7 @@ impl Owner {
     /// The answer to a request.
     async fn answer(&self, command: &Command) -> Result<Reply, Failure> {
         match command {
-            Command::Status(request) => self.status(request.target.as_ref()),
+            Command::Status(request) => self.status(request.target.as_ref()).await,
             Command::Show(request) => self.show(&request.target).await,
             Command::Run(_) => Err(Failure {
                 kind: FailureKind::Internal,
@@ -4862,7 +4862,7 @@ impl Owner {
     }
 
     /// The teams, all or the one a target belongs to.
-    fn status(&self, target: Option<&Target>) -> Result<Reply, Failure> {
+    async fn status(&self, target: Option<&Target>) -> Result<Reply, Failure> {
         let teams = match target {
             None => self.summaries(None),
             Some(Target::Team(team)) => {
