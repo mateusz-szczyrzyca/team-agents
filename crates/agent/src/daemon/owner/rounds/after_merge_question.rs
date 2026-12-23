@@ -37,8 +37,8 @@ impl Owner {
     }
 
     /// Keeps the failed `ask_human` checks `checks` of merged pull request `pr` at `commit` as a question of `task`,
-    /// then asks it when the lead can take it. A failure already kept for the same pull request and commit is not
-    /// kept twice.
+    /// then asks it when the lead can take it. A failure of a check already kept for the same pull request and commit
+    /// joins that question; a dismissed question takes no more checks.
     ///
     /// # Errors
     /// [`OwnerError`] when the sidecar cannot be written or the question cannot be asked.
@@ -52,11 +52,22 @@ impl Owner {
         checks: Vec<CheckName>,
     ) -> Result<(), OwnerError> {
         let mut questions = self.watch.after_merge_questions.get(task).cloned().unwrap_or_default();
-        if !questions
-            .iter()
-            .any(|question| question.pr == pr && question.commit == *commit)
+        let mut changed = true;
+        match questions
+            .iter_mut()
+            .find(|question| question.pr == pr && question.commit == *commit)
         {
-            questions.push(AfterMergeQuestion {
+            // A failure of another check at the same commit joins the question. A dismissed question stays
+            // dismissed: the human has decided about it.
+            Some(existing) if existing.state == AfterMergeQuestionState::Dismissed => changed = false,
+            Some(existing) => {
+                for check in checks {
+                    if !existing.checks.contains(&check) {
+                        existing.checks.push(check);
+                    }
+                }
+            }
+            None => questions.push(AfterMergeQuestion {
                 number: NonZeroU32::MIN,
                 team: team.clone(),
                 publisher: publisher.clone(),
@@ -64,7 +75,9 @@ impl Owner {
                 commit: commit.clone(),
                 checks,
                 state: AfterMergeQuestionState::Deferred,
-            });
+            }),
+        }
+        if changed {
             self.put_after_merge_questions(task, questions).await?;
         }
         self.ask_deferred_after_merge(task).await
