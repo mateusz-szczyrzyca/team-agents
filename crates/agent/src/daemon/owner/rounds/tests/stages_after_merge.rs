@@ -2,16 +2,11 @@
 //! a pull request; a failed check tells the human and changes nothing.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
 
-use crate::client::Connection;
 use agent_core::config::StageName;
 use agent_core::ids::TaskId;
 use agent_core::log::{LogEvent, LogLevel};
-use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
-use agent_core::questions::Verdict;
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
-use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 use serde_json::json;
 
@@ -755,114 +750,4 @@ async fn two_merge_commits_for_the_same_pull_request_are_ambiguous_and_skipped_a
 
     assert!(!rig.home.stages_file(&lead).exists());
     assert!(!counter.exists());
-}
-
-/// A rules file with one `after_pr_merged` check `name` that runs `script` and acts by `on_fail`, with `follow_up` as
-/// its follow-up file when one is given.
-fn after_merge_rules_with(name: &str, script: &str, on_fail: &str, follow_up: Option<&str>) -> String {
-    let run = serde_json::to_string(script).unwrap();
-    let follow = follow_up.map_or_else(String::new, |file| format!(", follow_up = {file:?}"));
-    format!(
-        "[repo.stages]\nafter_pr_merged = [{{ name = {name:?}, run = [\"sh\", \"-c\", {run}], on_fail = {on_fail:?}{follow} }}]\n"
-    )
-}
-
-#[tokio::test]
-async fn an_after_merge_failure_with_ask_human_asks_the_lead() {
-    let mut rig = autopilot_rig().await;
-    rig.write_rules(&after_merge_rules_with("publish-check", "exit 3", "ask_human", None));
-    rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let lead = tasks[0].clone();
-
-    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
-        .await;
-    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
-    rig.wait_for("the after-merge question of the lead", || path.exists())
-        .await;
-    rig.state_where("the lead to wait for the after-merge question", |state| {
-        state
-            .find_task(&lead)
-            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
-    })
-    .await;
-    let text = std::fs::read_to_string(&path).unwrap();
-    let notices = rig.notifications();
-    rig.stop().await.unwrap();
-
-    assert!(text.contains("Pull request #1 of team"), "{text}");
-    assert!(text.contains("publish-check"), "{text}");
-    assert!(text.contains("c) Start a follow-up task"), "{text}");
-    assert!(
-        !notices
-            .iter()
-            .any(|note| note.contains("Check publish-check after the merge")),
-        "the lead is asked, not the human notified: {notices:?}"
-    );
-}
-
-#[tokio::test]
-async fn an_after_merge_failure_with_notify_is_as_before() {
-    let mut rig = autopilot_rig().await;
-    rig.write_rules(&after_merge_rules_with("publish-check", "exit 3", "notify", None));
-    rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let lead = tasks[0].clone();
-
-    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
-        .await;
-    stage_records(&rig, &lead, 1).await;
-    rig.notification_with("Check publish-check after the merge of pull request 1")
-        .await;
-    let question_exists = rig.home.questions_file(&lead, NonZeroU32::MIN).exists();
-    rig.stop().await.unwrap();
-
-    assert!(!question_exists, "notify asks nobody");
-}
-
-/// Sends the answer `text` to question 1 of `task` through the socket, as `agent answer` does.
-async fn answer_first_question(rig: &Rig, task: &TaskId, text: &str) -> Reply {
-    let answers = AnswerList::try_from(vec![AnswerInput {
-        question: NonZeroU32::MIN,
-        verdict: Verdict::from_text(text).unwrap().unwrap(),
-    }])
-    .unwrap();
-    Connection::connect(&rig.home.socket_file())
-        .await
-        .unwrap()
-        .request(
-            Client::Cli,
-            Command::Answer(AnswerRequest {
-                task: task.clone(),
-                number: NonZeroU32::MIN,
-                answers,
-            }),
-        )
-        .await
-        .unwrap()
-}
-
-#[tokio::test]
-async fn answering_a_to_an_after_merge_question_runs_the_failed_check_again() {
-    let mut rig = autopilot_rig().await;
-    let counter = rig.home.root().join("publish-runs");
-    let script = format!("echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2");
-    rig.write_rules(&after_merge_rules_with("publish-check", &script, "ask_human", None));
-    rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let lead = tasks[0].clone();
-
-    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
-        .await;
-    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
-    rig.wait_for("the after-merge question of the lead", || path.exists())
-        .await;
-    let reply = answer_first_question(&rig, &lead, "a").await;
-    rig.wait_for("the failed check to run a second time", || {
-        std::fs::read_to_string(&counter).is_ok_and(|text| text.lines().count() >= 2)
-    })
-    .await;
-    rig.stop().await.unwrap();
-
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
 }

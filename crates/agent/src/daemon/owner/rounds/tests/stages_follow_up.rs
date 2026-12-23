@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 
 use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
 use agent_core::questions::Verdict;
-use agent_core::state::{Acceptance, AcceptanceBy, MergeMode, RoundEnd, State};
+use agent_core::state::{Acceptance, AcceptanceBy, MergeMode, State};
 use agent_core::status::TaskStatus;
 
 use super::rig::{ONE, Rig, investigator, normal};
@@ -371,26 +371,6 @@ async fn a_follow_up_task_list_keeps_its_own_acceptance_checks() {
     rig.stop().await.unwrap();
 }
 
-/// A rules file with one `after_pr_merged` check that fails with `on_fail`, and `fix-site.md` written as its follow-up
-/// file.
-fn after_merge_follow_up_rig_rules(rig: &Rig, on_fail: &str) {
-    let follow_up = if on_fail == "follow_up_task" {
-        ", follow_up = \"fix-site.md\""
-    } else {
-        ""
-    };
-    rig.write_rules(&format!(
-        "[repo.stages]\nafter_pr_merged = [{{ name = \"publish-check\", run = [\"sh\", \"-c\", \"echo broken; exit 3\"], on_fail = {on_fail:?}{follow_up} }}]\n"
-    ));
-    let rules = rig.home.rules_dir().join("example");
-    std::fs::create_dir_all(&rules).unwrap();
-    std::fs::write(
-        rules.join("fix-site.md"),
-        "Repair the site.\n1. Fix the site build\n[ ] 1.1 Find the broken link\n",
-    )
-    .unwrap();
-}
-
 /// Sends the answer `text` to question 1 of `task` through the socket, as `agent answer` does.
 async fn answer_first_question(rig: &Rig, task: &TaskId, text: &str) -> Reply {
     let answers = AnswerList::try_from(vec![AnswerInput {
@@ -411,39 +391,6 @@ async fn answer_first_question(rig: &Rig, task: &TaskId, text: &str) -> Reply {
         )
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn an_after_merge_failure_with_follow_up_starts_a_team_and_keeps_the_round() {
-    let mut rig = autopilot_rig().await;
-    after_merge_follow_up_rig_rules(&rig, "follow_up_task");
-    rig.start().await;
-    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-
-    let state = rig
-        .state_where("a follow-up team of the merged team", |state| {
-            follow_up_team(state, &team).is_some()
-        })
-        .await;
-    let follow = follow_up_team(&state, &team).unwrap();
-    let source = state.team(&team).unwrap();
-    let list = state.team(&follow).unwrap().task_list().text().to_owned();
-    rig.stop().await.unwrap();
-
-    assert!(source.acceptance().is_none(), "{:?}", source.acceptance());
-    assert_eq!(
-        source.rounds().last().and_then(agent_core::state::Round::ended),
-        Some(RoundEnd::Merged)
-    );
-    assert!(list.starts_with("Repair the site.\n"), "{list}");
-    assert!(
-        list.contains(&format!(
-            "Follow-up of team {team}: after_pr_merged check publish-check failed on "
-        )),
-        "{list}"
-    );
-    assert!(list.contains("(pull request #1)"), "{list}");
-    assert!(list.contains("    > broken\n"), "{list}");
 }
 
 #[tokio::test]
@@ -481,36 +428,5 @@ async fn answering_c_starts_a_follow_up_with_the_humans_text() {
     rig.stop().await.unwrap();
 
     assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
-    assert!(list.contains("[ ] 1.1 Repair the site: fix the broken link"), "{list}");
-}
-
-#[tokio::test]
-async fn answering_c_to_an_after_merge_question_starts_a_follow_up_with_the_humans_text() {
-    let mut rig = autopilot_rig().await;
-    after_merge_follow_up_rig_rules(&rig, "ask_human");
-    rig.start().await;
-    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let lead = tasks[0].clone();
-
-    rig.item_where("1.1", "merged", |phase| {
-        matches!(phase, agent_core::state::ItemPhase::Done { .. })
-    })
-    .await;
-    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
-    rig.wait_for("the after-merge question of the lead", || path.exists())
-        .await;
-    let reply = answer_first_question(&rig, &lead, "c Repair the site: fix the broken link").await;
-    let state = rig
-        .state_where("a follow-up team of the merged team with the human's text", |state| {
-            follow_up_team(state, &team).is_some()
-        })
-        .await;
-    let follow = follow_up_team(&state, &team).unwrap();
-    let list = state.team(&follow).unwrap().task_list().text().to_owned();
-    let source = state.team(&team).unwrap();
-    rig.stop().await.unwrap();
-
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
-    assert!(source.acceptance().is_none(), "{:?}", source.acceptance());
     assert!(list.contains("[ ] 1.1 Repair the site: fix the broken link"), "{list}");
 }
