@@ -439,6 +439,8 @@ fn strip_split_fields(value: &mut serde_json::Value) -> bool {
                 "shares",
                 "idle",
                 "start_hold",
+                "acceptance",
+                "stages",
             ] {
                 changed |= object.remove(key).is_some();
             }
@@ -578,13 +580,15 @@ fn strip_failed_reason_fields(value: &mut serde_json::Value) {
     }
 }
 
-/// Removes the `idle` cause of protocol thirteen and the start hold that only the current format carries from replies
-/// to older clients.
+/// Removes the `idle` cause of protocol thirteen and the fields that only the current format carries from replies to
+/// older clients.
 fn strip_idle_fields(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(object) => {
             object.remove("idle");
             object.remove("start_hold");
+            object.remove("acceptance");
+            object.remove("stages");
             for nested in object.values_mut() {
                 strip_idle_fields(nested);
             }

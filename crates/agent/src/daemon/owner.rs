@@ -4749,7 +4749,7 @@ impl Owner {
                         Command::Swap(request) => self.swap_request(&client, request).await?,
                         Command::Add(request) => self.add_request(request).await?,
                         Command::Accept(request) => self.accept_reply(request).await?,
-                        other => self.answer(&other),
+                        other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
                 }
@@ -4813,10 +4813,10 @@ impl Owner {
     }
 
     /// The answer to a request.
-    fn answer(&self, command: &Command) -> Result<Reply, Failure> {
+    async fn answer(&self, command: &Command) -> Result<Reply, Failure> {
         match command {
             Command::Status(request) => self.status(request.target.as_ref()),
-            Command::Show(request) => self.show(&request.target),
+            Command::Show(request) => self.show(&request.target).await,
             Command::Run(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a run is started by the owner, not answered from the state".to_owned(),
@@ -4910,7 +4910,7 @@ impl Owner {
     }
 
     /// A whole team, or one task with its role, or one round with the tasks that worked for it.
-    fn show(&self, target: &Target) -> Result<Reply, Failure> {
+    async fn show(&self, target: &Target) -> Result<Reply, Failure> {
         match target {
             Target::Team(team) => self
                 .parts
@@ -4950,6 +4950,23 @@ impl Owner {
                     .line_of(team.id(), round, Zone::Utc)
                     .map(|line| format!("GitHub: {line}"))
                     .or_else(|| self.wait_line(team, found));
+                let stage_task = detail
+                    .pr
+                    .as_ref()
+                    .and_then(|pr| crate::daemon::pr::publisher_of_pr(team, pr))
+                    .or_else(|| self.lead_of(team.id()).ok().map(|lead| lead.task));
+                if let Some(task) = stage_task {
+                    match self.parts.store.load_stage_records(&task).await {
+                        Ok(records) => detail = detail.with_stages(&records),
+                        Err(error) => tracing::warn!(
+                            event = LogEvent::HistoryRecordIncomplete.as_str(),
+                            team = %team.id(),
+                            task = %task,
+                            error = %error_chain(&error),
+                            "the stage records of the round cannot be read; its stages are left out"
+                        ),
+                    }
+                }
                 // The status of each task of the round, so a client can drop the wait line when the listing it also
                 // asks disagrees: the two replies are made at different moments.
                 let statuses = team

@@ -18,7 +18,7 @@ use agent_core::protocol::{
     TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
-use agent_core::state::{LimitReadings, Round, RoundLife, RunState, Timestamp};
+use agent_core::state::{Acceptance, LimitReadings, Round, RoundLife, RunState, StageCheckRecord, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, HelperEntry, HelperRecord};
 use agent_runtime::clock::{SharedClock, SystemClock};
@@ -631,6 +631,7 @@ async fn running_text(
                     .iter()
                     .any(|member| matches!(member.status, TaskStatus::Running | TaskStatus::Questions))
                 || waits_to_start(team)
+                || is_accepting(team)
         })
         .cloned()
         .collect();
@@ -1331,6 +1332,56 @@ fn start_wait(hold: &agent_core::state::StartHold, zone: Zone) -> String {
     )
 }
 
+/// Whether `team` is accepting: its closing checks are pending, running or failed and not accepted yet.
+fn is_accepting(team: &TeamSummary) -> bool {
+    matches!(
+        team.acceptance,
+        Some(Acceptance::Pending | Acceptance::Checking { .. } | Acceptance::Failed { .. })
+    )
+}
+
+/// The first seven characters of `commit`, as the status names a commit.
+fn short_commit(commit: &agent_core::state::CommitId) -> String {
+    commit.as_str().chars().take(7).collect()
+}
+
+/// What the line of an accepting team says after its counts, or nothing for a team that is not accepting.
+fn acceptance_line(acceptance: Option<&Acceptance>) -> String {
+    match acceptance {
+        Some(Acceptance::Pending | Acceptance::Checking { .. }) => ", accepting: checks run".to_owned(),
+        Some(Acceptance::Failed { commit, checks, .. }) => {
+            let short = short_commit(commit);
+            let named: Vec<String> = checks
+                .iter()
+                .map(|name| format!("check {name} failed on {short}"))
+                .collect();
+            if named.is_empty() {
+                format!(", accepting: checks failed on {short}")
+            } else {
+                format!(", accepting: {}", named.join(", "))
+            }
+        }
+        Some(Acceptance::Accepted { .. }) | None => String::new(),
+    }
+}
+
+/// One line of the newest stage check results of a round.
+pub(super) fn stage_line(stages: &[StageCheckRecord]) -> String {
+    let entries: Vec<String> = stages
+        .iter()
+        .map(|record| {
+            format!(
+                "{} {} {} at {}",
+                record.stage.as_str(),
+                record.check,
+                record.outcome.as_str(),
+                short_commit(&record.commit)
+            )
+        })
+        .collect();
+    format!("stages: {}", entries.join(", "))
+}
+
 /// The short view's task lines: running tasks and human questions when authoritative notes show no open round.
 fn kept_members<'a>(
     team: &'a TeamSummary,
@@ -1383,8 +1434,9 @@ fn render_with_round_notes(
             .as_ref()
             .filter(|_| waits_to_start(team))
             .map_or_else(String::new, |hold| start_wait(hold, zone));
+        let accepting = acceptance_line(team.acceptance.as_ref());
         lines.push(format!(
-            "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}{wait}",
+            "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}{wait}{accepting}",
             team.id,
             team.repo,
             team.merge.as_str(),
@@ -1743,6 +1795,9 @@ pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accou
     }
     if let Some(pr) = &detail.pr {
         lines.push(format!("  pull request #{} on {}", pr.number, pr.branch));
+    }
+    if !detail.stages.is_empty() {
+        lines.push(format!("  {}", stage_line(&detail.stages)));
     }
     if !detail.findings.is_empty() {
         let count = |severity| {

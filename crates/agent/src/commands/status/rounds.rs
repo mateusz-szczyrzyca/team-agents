@@ -19,7 +19,7 @@ use agent_runtime::history::{Reader, RunRow};
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
 
-use super::{Activity, StatusError, round_detail};
+use super::{Activity, StatusError, round_detail, stage_line};
 use crate::client::Connection;
 
 /// The seconds of a minute.
@@ -54,6 +54,8 @@ pub(super) struct Told {
     runs_unread: Option<String>,
     /// The worker time of each open round that has coding run time; a round without any has no entry.
     worker_time: HashMap<RoundId, WorkerTime>,
+    /// The newest stage check results of each open round that has any, as one line.
+    stages: HashMap<RoundId, String>,
 }
 
 impl Told {
@@ -73,8 +75,12 @@ impl Told {
             Some(opinions) => format!("{suffix}{opinions}"),
             None => suffix,
         };
-        match self.worker_time.get(round.id()).and_then(WorkerTime::text) {
+        let line = match self.worker_time.get(round.id()).and_then(WorkerTime::text) {
             Some(text) => format!("{line}, {text}"),
+            None => line,
+        };
+        match self.stages.get(round.id()) {
+            Some(stages) => format!("{line}\n    {stages}"),
             None => line,
         }
     }
@@ -165,6 +171,7 @@ pub(super) async fn told(
         unread: None,
         runs_unread: None,
         worker_time: HashMap::new(),
+        stages: HashMap::new(),
     };
     let going = teams
         .iter()
@@ -182,6 +189,10 @@ pub(super) async fn told(
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
+        if !detail.stages.is_empty() {
+            told.stages
+                .insert(round.id().clone(), stage_line(&detail.stages));
+        }
         if let Some(waiting) = &detail.waiting
             && statuses_agree(&detail.statuses, &listed)
         {

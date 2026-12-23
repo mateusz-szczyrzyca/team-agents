@@ -13,8 +13,8 @@ use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
 use crate::plan::judge::JudgementState;
 use crate::state::{
-    GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode, Participant, PullRequest, Question,
-    Review, Round, Run, RunEnd, RunState, StartHold, Team, Timestamp,
+    Acceptance, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode, Participant,
+    PullRequest, Question, Review, Round, Run, RunEnd, RunState, StageCheckRecord, StartHold, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
 
@@ -446,6 +446,9 @@ pub struct TeamSummary {
     /// The failed `before_task_starts` checks that hold the team; absent when the team is not held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_hold: Option<StartHold>,
+    /// Where the team is in its `before_task_closes` checks; absent for a team that closes as soon as its items are done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
 }
 
 /// An agent of a team that has just started and that works in another open team too: `agent run` names it, since
@@ -507,6 +510,13 @@ pub struct RoundDetail {
     /// The status of each task of the round when the reply was made; absent from older daemons' replies.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub statuses: std::collections::BTreeMap<TaskId, TaskStatus>,
+    /// The newest stage check record of each stage and check of the round's lead task; absent when it has none.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_newest_stages",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub stages: Vec<StageCheckRecord>,
 }
 
 /// The item of a round in short.
@@ -772,6 +782,7 @@ impl RoundDetail {
         });
         Self {
             waiting: None,
+            stages: Vec::new(),
             team: team.id().clone(),
             round: round.clone(),
             item,
@@ -814,6 +825,43 @@ impl RoundDetail {
         self.statuses = statuses;
         self
     }
+
+    /// The reply `self` with the newest stage check record of each stage and check from `records`.
+    #[must_use]
+    pub fn with_stages(mut self, records: &[StageCheckRecord]) -> Self {
+        self.stages = newest_stage_records(records);
+        self
+    }
+}
+
+/// The newest record of each stage and check in `records`, in the order each pair first appears.
+fn newest_stage_records(records: &[StageCheckRecord]) -> Vec<StageCheckRecord> {
+    let mut newest: Vec<StageCheckRecord> = Vec::new();
+    for record in records {
+        let found = newest
+            .iter()
+            .position(|known| known.stage == record.stage && known.check == record.check);
+        match found {
+            Some(index) => {
+                if let Some(known) = newest.get_mut(index)
+                    && record.finished_at >= known.finished_at
+                {
+                    *known = record.clone();
+                }
+            }
+            None => newest.push(record.clone()),
+        }
+    }
+    newest
+}
+
+/// Deserializes the stage records of a round and keeps only the newest record of each stage and check.
+fn deserialize_newest_stages<'de, D>(deserializer: D) -> Result<Vec<StageCheckRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let records = Vec::<StageCheckRecord>::deserialize(deserializer)?;
+    Ok(newest_stage_records(&records))
 }
 
 impl TeamSummary {
@@ -861,6 +909,7 @@ impl From<&Team> for TeamSummary {
             task_plans: std::collections::BTreeMap::new(),
             shares: team.shares().to_vec(),
             start_hold: team.start_hold().cloned(),
+            acceptance: team.acceptance().cloned(),
         }
     }
 }
