@@ -1309,3 +1309,99 @@ async fn a_rerun_refused_by_the_gate_is_queued_again_at_the_next_look() {
     assert_eq!(job.commit, failed[0].commit);
     assert_eq!(job.again, RunAgain::Failed);
 }
+
+#[tokio::test]
+async fn a_rerun_stopped_while_pending_stays_in_the_sidecar_and_runs_again_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    let started = rig.home.root().join("rerun-started");
+    let release = rig.home.root().join("rerun-release");
+    let script =
+        format!("test -f {marker:?} || exit 3; touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done",);
+    rig.write_rules(&after_merge_ask_rules("publish-check", &script));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    std::fs::write(&marker, "").unwrap();
+    answer_after_merge(&rig, &lead, 1, "a").await;
+    rig.wait_for("the rerun to start", || started.exists()).await;
+    rig.stop().await.unwrap();
+
+    let kept = open_store(&rig).await.load_after_merge_questions(&lead).await.unwrap();
+    assert_eq!(kept.len(), 1, "the pending rerun keeps its entry while it runs");
+    assert_eq!(kept[0].state, AfterMergeQuestionState::RunAgain);
+
+    std::fs::remove_file(&started).unwrap();
+    rig.start().await;
+    status_after_restart(&rig).await;
+    rig.wait_for("the rerun to start again after the restart", || started.exists())
+        .await;
+    std::fs::write(&release, "").unwrap();
+    let records = stage_records_until_passed(&rig, &lead).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1, "the rerun replaces the failed record of its check");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+}
+
+#[tokio::test]
+async fn a_rerun_job_that_fails_is_queued_again_at_the_next_look() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let failed = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (queue, _gates) = GateQueue::new();
+    let (queue, mut stage_lane) = queue.with_stage_lane();
+    stepped.owner.gate = Some(queue);
+    stepped.owner.recover().await.unwrap();
+    std::fs::write(&marker, "").unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = stepped
+        .owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    let first = stage_lane.try_recv().expect("the answer queues the rerun");
+    drop(first);
+    let joined = stepped.owner.watch.stage_answers.join_next_with_id().await.unwrap();
+    stepped.owner.stage_answer_done(joined).await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    assert_eq!(kept[0].state, AfterMergeQuestionState::RunAgain);
+
+    stepped.owner.look_at_every_team();
+    stepped.owner.team_life().await.unwrap();
+    let second = stage_lane.try_recv();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+    let second = second.expect("the next look queues the failed rerun again");
+    assert_eq!(second.stage, StageName::AfterPrMerged);
+    assert_eq!(second.commit, failed[0].commit);
+    assert_eq!(second.again, RunAgain::Failed);
+}
