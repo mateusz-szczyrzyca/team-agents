@@ -180,6 +180,8 @@ impl Owner {
                             && record.check.as_str() == name.as_str()
                     })
                 });
+                self.reconcile_after_merge_failures(&team_id, &lead.task, pull.number, &commit, &records)
+                    .await?;
                 if !missing || !queued.insert((lead.task.clone(), commit.clone())) {
                     continue;
                 }

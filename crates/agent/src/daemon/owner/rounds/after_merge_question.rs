@@ -74,11 +74,11 @@ impl Owner {
     /// `ask_human` after-merge check is still running and may ask one. The lead of such a team is the one that answers,
     /// so the team is not closed under it. A team without such a check closes as before.
     pub(in crate::daemon::owner) fn after_merge_question_open(&self, team: &TeamId) -> bool {
-        let asked = self
-            .watch
-            .after_merge_questions
-            .values()
-            .any(|questions| questions.iter().any(|question| question.team == *team));
+        let asked = self.watch.after_merge_questions.values().any(|questions| {
+            questions
+                .iter()
+                .any(|question| question.team == *team && question.state != AfterMergeQuestionState::Dismissed)
+        });
         if asked {
             return true;
         }
@@ -246,7 +246,7 @@ impl Owner {
                 self.replace_after_merge(task, question.clone()).await?;
                 self.apply_after_merge_rerun(question).await
             }
-            Some(AcceptanceAnswer::Accept) => self.drop_after_merge(task, &question).await,
+            Some(AcceptanceAnswer::Accept) => self.dismiss_after_merge(task, &question).await,
             Some(AcceptanceAnswer::Comment(_)) | None => Ok(()),
         }
     }
@@ -303,6 +303,52 @@ impl Owner {
         self.ask_deferred_after_merge(task).await
     }
 
+    /// Keeps `question` as dismissed in the sidecar of `task`, so that a restart does not ask its failure again, and
+    /// asks the next deferred question of `task`.
+    async fn dismiss_after_merge(&mut self, task: &TaskId, question: &AfterMergeQuestion) -> Result<(), OwnerError> {
+        let dismissed = AfterMergeQuestion {
+            state: AfterMergeQuestionState::Dismissed,
+            ..question.clone()
+        };
+        self.replace_after_merge(task, dismissed).await?;
+        self.ask_deferred_after_merge(task).await
+    }
+
+    /// Keeps the failed `ask_human` checks among `records` of merged pull request `pr` at `commit` as questions of the
+    /// lead, unless the sidecar already holds a question or a dismissal for that pull request and commit. A failure
+    /// whose question was not written before a restart is found here again, from its records.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the team has no lead or the question cannot be kept or asked.
+    pub(in crate::daemon::owner) async fn reconcile_after_merge_failures(
+        &mut self,
+        team: &TeamId,
+        publisher: &TaskId,
+        pr: PrNumber,
+        commit: &CommitId,
+        records: &[StageCheckRecord],
+    ) -> Result<(), OwnerError> {
+        let lead = self.lead_of(team)?;
+        let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
+        let names: Vec<CheckName> = records
+            .iter()
+            .filter(|record| {
+                record.stage == StageName::AfterPrMerged
+                    && record.commit == *commit
+                    && record.outcome != StageCheckOutcome::Passed
+                    && checks
+                        .iter()
+                        .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
+            })
+            .map(|record| record.check.clone())
+            .collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        self.keep_after_merge_question(&lead.task, team, publisher, pr, commit, names)
+            .await
+    }
+
     /// Replaces the question of `question`'s pull request and commit in the sidecar of `task` with `question`.
     async fn replace_after_merge(&mut self, task: &TaskId, question: AfterMergeQuestion) -> Result<(), OwnerError> {
         let mut questions = self.watch.after_merge_questions.get(task).cloned().unwrap_or_default();
@@ -355,7 +401,7 @@ impl Owner {
             self.watch.after_merge_questions.insert(task.clone(), questions.clone());
             for question in questions {
                 match question.state {
-                    AfterMergeQuestionState::Deferred => {}
+                    AfterMergeQuestionState::Deferred | AfterMergeQuestionState::Dismissed => {}
                     AfterMergeQuestionState::Waiting => self.reconcile_waiting_after_merge(&task, question).await?,
                     AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(question).await?,
                 }

@@ -460,4 +460,6 @@ pub enum AfterMergeQuestionState {
     Waiting,
     /// The human answered `a`: the failed checks run again, and the entry goes once that rerun is queued.
     RunAgain,
+    /// The human answered `b`: nothing is run again, and the entry stays so that a restart does not ask the failure again.
+    Dismissed,
 }
