@@ -955,8 +955,7 @@ pub(crate) fn running(teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
 }
 
 /// Asks the daemon for the status of `target` (every team without one) and writes the teams to `out` as one JSON array,
-/// each team with its description; a round target writes the round's detail, including its stage results, as one JSON
-/// object.
+/// each team with its description; a round target keeps that array and adds the round's stage results to its entry.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -965,12 +964,17 @@ pub(crate) async fn status_json(
     target: Option<Target>,
     out: &mut impl Write,
 ) -> Result<(), StatusError> {
-    let text = match target {
-        Some(Target::Round(round)) => render_round_json(&round_detail(connection, round).await?)?,
-        target => {
-            let listing = teams(connection, target, VersionsQuery::Include).await?;
-            render_json(&listing.teams)?
+    let round = match &target {
+        Some(Target::Round(round)) => Some(round.clone()),
+        _ => None,
+    };
+    let listing = teams(connection, target, VersionsQuery::Include).await?;
+    let text = match round {
+        Some(round) => {
+            let detail = round_detail(connection, round).await?;
+            render_round_json(&listing.teams, &detail)?
         }
+        None => render_json(&listing.teams)?,
     };
     out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
     out.flush().map_err(StatusError::Output)
@@ -986,12 +990,30 @@ pub(crate) fn render_json(teams: &[TeamSummary]) -> Result<String, StatusError> 
     Ok(text)
 }
 
-/// The round detail as one JSON object and a newline.
+/// The teams as one JSON array and a newline, with the stage results of `detail`'s round added to that round's entry.
 ///
 /// # Errors
-/// [`StatusError::Json`] when the round detail cannot be written as JSON.
-fn render_round_json(detail: &RoundDetail) -> Result<String, StatusError> {
-    let mut text = serde_json::to_string(detail).map_err(StatusError::Json)?;
+/// [`StatusError::Json`] when the teams or stage results cannot be written as JSON.
+fn render_round_json(teams: &[TeamSummary], detail: &RoundDetail) -> Result<String, StatusError> {
+    if detail.stages.is_empty() {
+        return render_json(teams);
+    }
+    let stages = serde_json::to_value(&detail.stages).map_err(StatusError::Json)?;
+    let mut value = serde_json::to_value(teams).map_err(StatusError::Json)?;
+    let round_id = detail.round.id().as_str();
+    for team in value.as_array_mut().into_iter().flatten() {
+        let Some(rounds) = team.get_mut("rounds").and_then(serde_json::Value::as_array_mut) else {
+            continue;
+        };
+        for round in rounds {
+            if round.get("id").and_then(serde_json::Value::as_str) == Some(round_id)
+                && let Some(object) = round.as_object_mut()
+            {
+                object.insert("stages".to_owned(), stages.clone());
+            }
+        }
+    }
+    let mut text = serde_json::to_string(&value).map_err(StatusError::Json)?;
     text.push('\n');
     Ok(text)
 }
@@ -1373,7 +1395,7 @@ fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
                 .map(|check| format!("check {} {} on {short}", check.name, check.outcome.as_str()))
                 .collect();
             if named.is_empty() {
-                format!(", accepting: checks failed on {short}")
+                format!(", accepting: check outcomes unavailable on {short}")
             } else {
                 format!(", accepting: {}", named.join(", "))
             }

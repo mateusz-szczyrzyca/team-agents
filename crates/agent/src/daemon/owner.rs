@@ -4903,7 +4903,7 @@ impl Owner {
                 vec![found]
             }
         };
-        let teams = self.with_acceptance_outcomes(teams).await?;
+        let teams = self.with_acceptance_outcomes(teams).await;
         Ok(match health_to_tell(&self.history) {
             Some(history) => Reply::Overview { teams, history },
             None => Reply::Teams { teams },
@@ -4912,10 +4912,9 @@ impl Owner {
 
     /// The teams with the outcomes of their failed acceptance checks refined from each lead task's stage records.
     ///
-    /// # Errors
-    /// [`Failure`] when the lead or stage records of an accepting team cannot be read, so its failed check outcomes
-    /// are never invented.
-    async fn with_acceptance_outcomes(&self, mut teams: Vec<TeamSummary>) -> Result<Vec<TeamSummary>, Failure> {
+    /// A team whose lead or stage records cannot be read keeps its failed acceptance without check outcomes, which
+    /// the status line reports as unavailable, so one unreadable team never hides the others.
+    async fn with_acceptance_outcomes(&self, mut teams: Vec<TeamSummary>) -> Vec<TeamSummary> {
         for team in &mut teams {
             if !matches!(team.acceptance, Some(AcceptanceSummary::Failed { .. })) {
                 continue;
@@ -4929,10 +4928,10 @@ impl Owner {
                         error = %error_chain(&error),
                         "the lead of an accepting team cannot be found"
                     );
-                    return Err(Failure {
-                        kind: FailureKind::Internal,
-                        message: format!("the lead of accepting team {} cannot be found", team.id),
-                    });
+                    if let Some(AcceptanceSummary::Failed { checks, .. }) = &mut team.acceptance {
+                        checks.clear();
+                    }
+                    continue;
                 }
             };
             let records = match self.parts.store.load_stage_records(&task).await {
@@ -4945,17 +4944,17 @@ impl Owner {
                         error = %error_chain(&error),
                         "the stage records of an accepting team cannot be read"
                     );
-                    return Err(Failure {
-                        kind: FailureKind::Internal,
-                        message: format!("the stage records of accepting team {} cannot be read", team.id),
-                    });
+                    if let Some(AcceptanceSummary::Failed { checks, .. }) = &mut team.acceptance {
+                        checks.clear();
+                    }
+                    continue;
                 }
             };
             if let Some(acceptance) = team.acceptance.take() {
                 team.acceptance = Some(acceptance.with_stage_records(&records));
             }
         }
-        Ok(teams)
+        teams
     }
 
     /// A whole team, or one task with its role, or one round with the tasks that worked for it.
