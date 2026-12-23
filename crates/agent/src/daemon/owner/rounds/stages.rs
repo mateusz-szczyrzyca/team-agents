@@ -466,7 +466,8 @@ impl Owner {
         };
         self.record_acceptance(team, failed_acceptance);
         if asks_human {
-            self.ask_acceptance_question(team, &lead, tip, &failed, None).await?;
+            self.ask_acceptance_question(team, &lead, tip, &failed, None, None)
+                .await?;
         } else if let Some((record, file)) = follow_up {
             self.start_follow_up(team, &lead, &failed, &record, FollowUpList::File(file))
                 .await?;

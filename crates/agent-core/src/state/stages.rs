@@ -387,10 +387,12 @@ pub struct AcceptanceQuestion {
     pub state: AcceptanceQuestionState,
     /// Whether the answer has been applied: a restart does not apply it a second time.
     pub applied: bool,
-    /// The refusal of a follow-up start waiting for the lead to rest, kept in `deferred` until the file is written;
-    /// for a `follow_up` answer, the human's text after `c` until the follow-up start is recorded.
+    /// The refusal of a follow-up start waiting for the lead to rest, kept in `deferred` until the file is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// The human's text after `c` in a `follow_up` answer, kept until the follow-up start is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_text: Option<String>,
 }
 
 impl AcceptanceQuestion {
@@ -421,7 +423,6 @@ pub enum AcceptanceQuestionState {
     RunAgain,
     /// The human answered `b`: the team is accepted as done.
     Accept,
-    /// The human answered `c <text>`: a follow-up team is to be started with the text kept in `refusal` as its task
-    /// list.
+    /// The human answered `c <text>`: a follow-up team is to be started with `follow_up_text` as its task list.
     FollowUp,
 }
