@@ -2093,9 +2093,9 @@ mod tests {
         let store = StateStore::open(home.clone()).await.unwrap();
         let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
         let text = r#"[{"number":1,"team":"team-20261111-193001-k3x9","pr":1077,
-            "commit":"cccccccccccccccccccccccccccccccccccccccc","checks":["publish-check"],"state":"deferred"},
+            "commit":"cccccccccccccccccccccccccccccccccccccccc","publisher":"task-20261111-193001-k3x9","checks":["publish-check"],"state":"deferred"},
             {"number":2,"team":"team-20261111-193001-k3x9","pr":1078,
-            "commit":"dddddddddddddddddddddddddddddddddddddddd","checks":["publish-check"],"state":"run_again"}]"#;
+            "commit":"dddddddddddddddddddddddddddddddddddddddd","publisher":"task-20261111-193001-k3x9","checks":["publish-check"],"state":"run_again"}]"#;
         let questions: Vec<AfterMergeQuestion> = serde_json::from_str(text).unwrap();
 
         store.save_after_merge_questions(&task, &questions).await.unwrap();

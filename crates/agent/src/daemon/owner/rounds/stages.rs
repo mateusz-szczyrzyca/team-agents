@@ -1098,7 +1098,7 @@ impl Owner {
             return Ok(());
         }
         let names = asked.iter().map(|record| record.check.clone()).collect();
-        self.keep_after_merge_question(&lead.task, team, pr, commit, names)
+        self.keep_after_merge_question(&lead.task, team, task, pr, commit, names)
             .await
     }
 

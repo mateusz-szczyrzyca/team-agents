@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::values::{CommitId, PrNumber, Timestamp};
 use crate::config::{AbsolutePath, CheckName, StageName};
-use crate::ids::{ItemId, TeamId};
+use crate::ids::{ItemId, TaskId, TeamId};
 use crate::review_findings::Report;
 
 /// How one stage check ended.
@@ -437,6 +437,9 @@ pub struct AfterMergeQuestion {
     pub number: NonZeroU32,
     /// The team whose merged pull request failed its check.
     pub team: TeamId,
+    /// The task that published the merged pull request: its stage records hold the failed checks and its rerun runs
+    /// there, while the question itself is asked of the lead (`team`'s lead task, the sidecar's owner).
+    pub publisher: TaskId,
     /// The merged pull request whose checks failed; its rerun is started for this pull request.
     pub pr: PrNumber,
     /// The merge commit whose checks failed.

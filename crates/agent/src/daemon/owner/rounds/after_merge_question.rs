@@ -46,6 +46,7 @@ impl Owner {
         &mut self,
         task: &TaskId,
         team: &TeamId,
+        publisher: &TaskId,
         pr: PrNumber,
         commit: &CommitId,
         checks: Vec<CheckName>,
@@ -58,6 +59,7 @@ impl Owner {
             questions.push(AfterMergeQuestion {
                 number: NonZeroU32::MIN,
                 team: team.clone(),
+                publisher: publisher.clone(),
                 pr,
                 commit: commit.clone(),
                 checks,
@@ -135,7 +137,7 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
-        let records = self.parts.store.load_stage_records(task).await?;
+        let records = self.parts.store.load_stage_records(&question.publisher).await?;
         let failed: Vec<StageCheckRecord> = records
             .into_iter()
             .filter(|record| {
@@ -253,9 +255,9 @@ impl Owner {
     /// rerun's records arrive ([`Self::finish_after_merge_rerun`]): a restart before that cancels the job, and the
     /// restart recovery then runs the rerun again.
     async fn apply_after_merge_rerun(&mut self, question: AfterMergeQuestion) -> Result<(), OwnerError> {
-        let lead = self.lead_of(&question.team)?;
+        let publisher = self.publisher_of(&question.team, &question.publisher)?;
         if !self
-            .start_after_merge_rerun(&question.team, &lead, question.pr, &question.commit)
+            .start_after_merge_rerun(&question.team, &publisher, question.pr, &question.commit)
             .await
         {
             // Refused for now: the entry stays `RunAgain`, so the restart recovery tries the rerun again.
