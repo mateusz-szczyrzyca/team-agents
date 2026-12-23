@@ -174,6 +174,7 @@ async fn the_json_status_of_a_round_carries_its_stage_results_over_the_negotiate
     let detail =
         RoundDetail::new(&team, team.round(&round).unwrap(), Vec::new()).with_stages(std::slice::from_ref(&record));
     let expected_round = round.clone();
+    let round_text = expected_round.as_str().to_owned();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent.sock");
     let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -216,9 +217,79 @@ async fn the_json_status_of_a_round_carries_its_stage_results_over_the_negotiate
     drop(connection);
     server.await.unwrap();
     let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(value["stages"][0]["check"], "build-pdf");
-    let read: RoundDetail = serde_json::from_slice(&out).unwrap();
-    assert_eq!(read.stages, vec![record]);
+    let teams = value.as_array().expect("a round JSON status stays an array of teams");
+    assert_eq!(teams.len(), 1);
+    let rounds = teams[0]["rounds"].as_array().expect("the team lists its rounds");
+    let entry = rounds
+        .iter()
+        .find(|entry| entry["id"] == round_text)
+        .expect("the round is listed");
+    assert_eq!(entry["stages"][0]["check"], "build-pdf");
+    assert!(teams[0].get("stages").is_none(), "{value}");
+}
+
+#[tokio::test]
+async fn the_json_status_of_a_round_without_stage_records_is_the_plain_team_array() {
+    use crate::client::Connection;
+    use crate::fixtures::{at, team_id};
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::{Frame, Reply, Request, Response, RoundDetail, Target};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let team = state.teams()[0].clone();
+    let summary = TeamSummary::from(&team);
+    let expected = render_json(std::slice::from_ref(&summary)).unwrap();
+    let detail = RoundDetail::new(&team, team.round(&round).unwrap(), Vec::new());
+    let expected_round = round.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = Request::from_line_negotiated(&line).unwrap();
+            let reply = match &request.command {
+                agent_core::protocol::Command::Status(_) => Reply::Teams {
+                    teams: vec![summary.clone()],
+                },
+                agent_core::protocol::Command::Show(show) => {
+                    let Target::Round(id) = &show.target else {
+                        panic!("only rounds are shown: {show:?}");
+                    };
+                    assert_eq!(*id, expected_round);
+                    Reply::Round {
+                        round: Box::new(detail.clone()),
+                    }
+                }
+                other => panic!("the status asks for teams and rounds only: {other:?}"),
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_json(&mut connection, Some(Target::Round(round)), &mut out)
+        .await
+        .unwrap();
+
+    drop(connection);
+    server.await.unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
 }
 
 #[test]

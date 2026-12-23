@@ -3257,8 +3257,8 @@ async fn the_status_of_an_accepting_team_carries_the_outcome_of_its_failed_check
 }
 
 #[tokio::test]
-async fn the_status_fails_when_the_stage_records_of_an_accepting_team_are_corrupt() {
-    use agent_core::protocol::FailureKind;
+async fn the_status_reports_unavailable_outcomes_when_the_stage_records_of_an_accepting_team_are_corrupt() {
+    use agent_core::protocol::AcceptanceSummary;
     use agent_core::state::Acceptance;
 
     use crate::daemon::owner::fixture::Daemon;
@@ -3280,10 +3280,15 @@ async fn the_status_fails_when_the_stage_records_of_an_accepting_team_are_corrup
     std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
     std::fs::write(daemon.home.stages_file(&lead.task), "not json").unwrap();
 
-    let error = owner.status(None).await.unwrap_err();
+    let reply = owner.status(None).await.unwrap();
 
-    assert_eq!(error.kind, FailureKind::Internal);
-    assert!(error.message.contains("stage records"), "{error:?}");
+    let Reply::Teams { teams } = reply else {
+        panic!("expected team summaries: {reply:?}");
+    };
+    let Some(AcceptanceSummary::Failed { checks, .. }) = &teams[0].acceptance else {
+        panic!("expected a failed acceptance: {:?}", teams[0].acceptance);
+    };
+    assert!(checks.is_empty(), "{checks:?}");
 }
 
 #[tokio::test]

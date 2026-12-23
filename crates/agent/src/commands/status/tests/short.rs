@@ -330,6 +330,26 @@ fn an_accepting_team_names_a_timed_out_check() {
 }
 
 #[test]
+fn an_accepting_team_says_when_its_check_outcomes_cannot_be_read() {
+    use agent_core::protocol::AcceptanceSummary;
+
+    let mut team = accepting_team_with_failed_check();
+    team.acceptance = Some(AcceptanceSummary::Failed {
+        commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+        checks: Vec::new(),
+        since: at(0),
+        next_look: at(600),
+    });
+
+    assert_eq!(
+        short(std::slice::from_ref(&team)),
+        format!(
+            "{HEADER}, accepting: check outcomes unavailable on 26b65de\n{QUEUED}  tasks: 4 queued\n"
+        )
+    );
+}
+
+#[test]
 fn the_short_status_lists_a_held_team_with_its_check() {
     assert_eq!(
         short(&[held_team()]),
