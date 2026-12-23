@@ -15,8 +15,7 @@ use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
     AcceptanceQuestion, AfterMergeQuestion, ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError,
-    StageCheckRecord,
-    StageQuestion, State, StateError, Timestamp,
+    StageCheckRecord, StageQuestion, State, StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
@@ -1448,8 +1447,8 @@ impl StateStore {
         if questions.is_empty() {
             return self.remove_after_merge_questions(task).await;
         }
-        let text = serde_json::to_vec_pretty(questions)
-            .map_err(|source| StoreError::RenderAfterMergeQuestions { source })?;
+        let text =
+            serde_json::to_vec_pretty(questions).map_err(|source| StoreError::RenderAfterMergeQuestions { source })?;
         let dir = self.home.records_dir(task);
         let target = self.home.after_merge_question_file(task);
         if text.len() > MAX_TASK_FILE_BYTES {

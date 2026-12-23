@@ -1098,7 +1098,8 @@ impl Owner {
             return Ok(());
         }
         let names = asked.iter().map(|record| record.check.clone()).collect();
-        self.keep_after_merge_question(&lead.task, team, pr, commit, names).await
+        self.keep_after_merge_question(&lead.task, team, pr, commit, names)
+            .await
     }
 
     /// Finishes a stage job. An `after_pr_merged` job tells the human once for each failed or timed-out check; an

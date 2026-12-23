@@ -133,9 +133,8 @@ impl Owner {
             return Ok(());
         }
         let now = Timestamp::now(&self.parts.clock)?;
-        let number = next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers {
-            task: task.clone(),
-        })?;
+        let number =
+            next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let records = self.parts.store.load_stage_records(task).await?;
         let failed: Vec<StageCheckRecord> = records
             .into_iter()
@@ -255,7 +254,10 @@ impl Owner {
     /// restart recovery then runs the rerun again.
     async fn apply_after_merge_rerun(&mut self, question: AfterMergeQuestion) -> Result<(), OwnerError> {
         let lead = self.lead_of(&question.team)?;
-        if !self.start_after_merge_rerun(&question.team, &lead, question.pr, &question.commit).await {
+        if !self
+            .start_after_merge_rerun(&question.team, &lead, question.pr, &question.commit)
+            .await
+        {
             // Refused for now: the entry stays `RunAgain`, so the restart recovery tries the rerun again.
             return Ok(());
         }
@@ -386,7 +388,8 @@ impl Owner {
         let path = self.parts.store.home().questions_file(task, question.number);
         match questions::read(&path).await {
             Ok(loaded) if matches!(questions::judge(&loaded.file), Judgement::Answered) => {
-                self.settle_after_merge_answer(task, question.number, &loaded.file).await
+                self.settle_after_merge_answer(task, question.number, &loaded.file)
+                    .await
             }
             Ok(_) => Ok(()),
             Err(problem) => {
