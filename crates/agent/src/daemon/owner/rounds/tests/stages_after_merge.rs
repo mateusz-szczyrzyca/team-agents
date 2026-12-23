@@ -1055,7 +1055,10 @@ async fn a_restart_during_a_retry_answer_runs_the_failed_check_once() {
 async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_records() {
     let mut rig = two_agent_rig().await;
     let marker = rig.home.root().join("pass-now");
-    rig.write_rules(&format!("[repo]\npublication = \"per-item\"\n{}", marker_rules(&marker)));
+    rig.write_rules(&format!(
+        "[repo]\npublication = \"per-item\"\n{}",
+        marker_rules(&marker)
+    ));
     rig.start().await;
     let (_team, tasks) = rig
         .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
@@ -1078,10 +1081,15 @@ async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_re
         std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
-            .is_some_and(|records| records.iter().any(|record| record.commit == commit && record.outcome == StageCheckOutcome::Passed))
+            .is_some_and(|records| {
+                records
+                    .iter()
+                    .any(|record| record.commit == commit && record.outcome == StageCheckOutcome::Passed)
+            })
     })
     .await;
-    let rerun: Vec<StageCheckRecord> = stage_records(&rig, &publisher, 1).await
+    let rerun: Vec<StageCheckRecord> = stage_records(&rig, &publisher, 1)
+        .await
         .into_iter()
         .filter(|record| record.commit == commit)
         .collect();
@@ -1089,8 +1097,15 @@ async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_re
 
     assert!(text.contains("publish-check"), "{text}");
     assert_eq!(failed[0].outcome, StageCheckOutcome::Failed);
-    assert!(!lead_has_records, "the lead's own records are not written for a member's check");
-    assert_eq!(rerun.len(), 1, "the rerun replaces the failed record in the publisher's file");
+    assert!(
+        !lead_has_records,
+        "the lead's own records are not written for a member's check"
+    );
+    assert_eq!(
+        rerun.len(),
+        1,
+        "the rerun replaces the failed record in the publisher's file"
+    );
     assert_eq!(rerun[0].outcome, StageCheckOutcome::Passed);
 }
 
