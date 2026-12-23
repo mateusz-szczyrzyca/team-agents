@@ -1652,5 +1652,8 @@ async fn an_answer_a_whose_checks_are_no_longer_configured_drops_the_question_at
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 
-    assert!(kept.is_empty(), "a rerun with no configured check is dropped, so it holds no team: {kept:?}");
+    assert!(
+        kept.is_empty(),
+        "a rerun with no configured check is dropped, so it holds no team: {kept:?}"
+    );
 }
