@@ -563,9 +563,18 @@ impl Owner {
         lead: &Lead,
         pr: PrNumber,
         commit: &CommitId,
+        checks: &[CheckName],
     ) -> bool {
-        self.queue_stage(team, lead, pr, StageName::AfterPrMerged, Some(commit), RunAgain::Failed)
-            .await
+        self.queue_stage_of(
+            team,
+            lead,
+            pr,
+            StageName::AfterPrMerged,
+            Some(commit),
+            RunAgain::Failed,
+            Some(checks),
+        )
+        .await
     }
 
     /// Queues the checks of `stage` at `commit` with the rerun mode `again`. Returns whether the job is queued, is
@@ -579,8 +588,33 @@ impl Owner {
         commit: Option<&CommitId>,
         again: RunAgain,
     ) -> bool {
+        self.queue_stage_of(team, lead, pr, stage, commit, again, None).await
+    }
+
+    /// Like [`Self::queue_stage`], for the checks named in `only` when it is given; the others of the stage do not run.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the stage job's parts, as queue_stage takes them, plus the filter"
+    )]
+    async fn queue_stage_of(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: impl Into<Option<PrNumber>>,
+        stage: StageName,
+        commit: Option<&CommitId>,
+        again: RunAgain,
+        only: Option<&[CheckName]>,
+    ) -> bool {
         let pr = pr.into();
-        let checks = self.stage_checks(team, &lead.repo, stage);
+        let checks: Vec<StageCheck> = self
+            .stage_checks(team, &lead.repo, stage)
+            .into_iter()
+            .filter(|check| match only {
+                None => true,
+                Some(names) => names.contains(check.name()),
+            })
+            .collect();
         if checks.is_empty() {
             return true;
         }

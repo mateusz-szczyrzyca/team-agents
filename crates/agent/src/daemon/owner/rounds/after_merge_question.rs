@@ -288,9 +288,26 @@ impl Owner {
     /// rerun's records arrive ([`Self::finish_after_merge_rerun`]): a restart before that cancels the job, and the
     /// restart recovery then runs the rerun again.
     async fn apply_after_merge_rerun(&mut self, question: AfterMergeQuestion) -> Result<(), OwnerError> {
+        let lead = self.lead_of(&question.team)?;
+        let configured = self.stage_checks(&question.team, &lead.repo, StageName::AfterPrMerged);
+        if !question
+            .checks
+            .iter()
+            .any(|name| configured.iter().any(|check| check.name() == name))
+        {
+            // None of the question's checks is configured any more: there is nothing to run, and the entry would
+            // keep the team open for ever.
+            return self.drop_after_merge(&lead.task, &question).await;
+        }
         let publisher = self.publisher_of(&question.team, &question.publisher)?;
         if !self
-            .start_after_merge_rerun(&question.team, &publisher, question.pr, &question.commit)
+            .start_after_merge_rerun(
+                &question.team,
+                &publisher,
+                question.pr,
+                &question.commit,
+                &question.checks,
+            )
             .await
         {
             // Refused for now: the entry stays `RunAgain`, so the restart recovery tries the rerun again.
@@ -456,7 +473,7 @@ impl Owner {
                 .questions()
                 .iter()
                 .find(|asked| asked.number() == question.number)
-                .map(|asked| asked.is_open())
+                .map(agent_core::state::Question::is_open)
         });
         let Some(open) = open else {
             // The lead has no such question: the failure waits again as a deferred question, not dropped.
