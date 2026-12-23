@@ -25,7 +25,7 @@ use std::fmt;
 use std::num::{NonZeroU16, NonZeroUsize, ParseIntError};
 use std::str::FromStr;
 
-use crate::config::StageCheck;
+use crate::config::{CheckName, InvalidValue, StageCheck};
 use crate::ids::{AgentName, InvalidItemId, InvalidName, ItemId};
 use crate::kinds::{Tier, UnknownKeyword};
 use crate::task_title::{MAX_SHORT_DESC_CHARS, derived_short_desc};
@@ -200,6 +200,20 @@ pub enum ItemProblem {
     /// There is no title after the item number.
     #[error("the title is missing")]
     MissingTitle,
+}
+
+/// Why a line of the `## Acceptance` section is not a valid check.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AcceptanceCheckProblem {
+    /// The line is not `- <name>: <command>`.
+    #[error("it must be `- <name>: <command>`")]
+    Shape,
+    /// The check's name breaks the rules file's check name rule.
+    #[error("invalid check name")]
+    Name(#[source] InvalidValue),
+    /// The check's command is empty or cannot be run.
+    #[error("invalid check command")]
+    Command(#[source] InvalidValue),
 }
 
 /// Why a text is not a [`TaskList`]. Every variant but [`Empty`](Self::Empty) and [`TooLarge`](Self::TooLarge)
@@ -397,14 +411,14 @@ pub enum TaskListError {
         /// The line.
         line: NonZeroUsize,
     },
-    /// A check of the `## Acceptance` section has an invalid name or command.
-    #[error("line {line}: invalid acceptance check")]
+    /// A check of the `## Acceptance` section is not `- <name>: <command>` or has an invalid name or command.
+    #[error("line {line}: invalid acceptance check: {problem}")]
     InvalidAcceptanceCheck {
         /// The line.
         line: NonZeroUsize,
         /// What is wrong with the check.
         #[source]
-        source: crate::config::InvalidValue,
+        problem: AcceptanceCheckProblem,
     },
 }
 
@@ -973,6 +987,10 @@ struct Parser<'a> {
     depends_allowed: bool,
     /// The item whose body is being read.
     item: Option<OpenItem<'a>>,
+    /// Whether the `## Acceptance` section has started: only blank lines and checks may follow.
+    in_acceptance: bool,
+    /// The checks of the `## Acceptance` section, in the order written.
+    acceptance: Vec<StageCheck>,
 }
 
 impl<'a> Parser<'a> {
@@ -1023,6 +1041,14 @@ impl<'a> Parser<'a> {
             self.tiers.insert(id, tier);
             return Ok(());
         }
+        if self.in_acceptance {
+            return self.acceptance_line(line, text);
+        }
+        if !self.features.is_empty() && text.trim_end() == "## Acceptance" {
+            self.close_item()?;
+            self.in_acceptance = true;
+            return Ok(());
+        }
         match classify(text) {
             LineKind::Blank => self.blank(line, text),
             LineKind::Indented => self.indented(line, text)?,
@@ -1063,6 +1089,27 @@ impl<'a> Parser<'a> {
             });
         }
         self.short_desc = Some((line, desc.to_owned()));
+        Ok(())
+    }
+
+    /// A line of the `## Acceptance` section: blank, or a check `- <name>: <command>`.
+    fn acceptance_line(&mut self, line: NonZeroUsize, text: &'a str) -> Result<(), TaskListError> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let Some(rest) = text.strip_prefix("- ") else {
+            return Err(TaskListError::AcceptanceLine { line });
+        };
+        let check = |problem| TaskListError::InvalidAcceptanceCheck { line, problem };
+        let Some((name, command)) = rest.split_once(':') else {
+            return Err(check(AcceptanceCheckProblem::Shape));
+        };
+        let name = CheckName::try_from(name.trim().to_owned())
+            .map_err(|source| check(AcceptanceCheckProblem::Name(source)))?;
+        let command = command.trim();
+        let check_value =
+            StageCheck::task_check(name, command).map_err(|source| check(AcceptanceCheckProblem::Command(source)))?;
+        self.acceptance.push(check_value);
         Ok(())
     }
 
@@ -1234,7 +1281,7 @@ impl<'a> Parser<'a> {
             tiers: self.tiers,
             shares: self.shares,
             worker_step_lines: self.worker_step_lines,
-            acceptance: Vec::new(),
+            acceptance: self.acceptance,
         })
     }
 }

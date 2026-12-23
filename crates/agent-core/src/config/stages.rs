@@ -21,6 +21,9 @@ const MAX_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 240;
 /// Timeout of one stage check when `timeout_minutes` is absent, in minutes.
 const DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES: i64 = 10;
 
+/// Timeout of one stage check when `timeout_minutes` is absent, as a nonzero count.
+const DEFAULT_STAGE_CHECK_TIMEOUT: NonZeroU32 = NonZeroU32::new(10).unwrap();
+
 /// `retry_minutes` of `[repo.stages]` when absent, in minutes.
 const DEFAULT_RETRY_MINUTES: i64 = 10;
 
@@ -216,6 +219,29 @@ impl<'de> Deserialize<'de> for StageCheck {
 }
 
 impl StageCheck {
+    /// A check of a task list's `## Acceptance` section: `sh -c <command>`, the default timeout and
+    /// `on_fail = "ask_human"`.
+    ///
+    /// # Errors
+    /// [`InvalidValue`] when the command is empty or cannot be run.
+    pub(crate) fn task_check(name: CheckName, command: &str) -> Result<Self, InvalidValue> {
+        if command.is_empty() {
+            return Err(InvalidValue {
+                what: "acceptance check command",
+                value: String::new(),
+                rule: ValueRule::Empty,
+            });
+        }
+        Ok(Self {
+            name,
+            run: CommandLine::shell_script(command)?,
+            timeout: Minutes::literal(DEFAULT_STAGE_CHECK_TIMEOUT),
+            wait: false,
+            on_fail: OnFail::AskHuman,
+            follow_up: None,
+        })
+    }
+
     /// The check's name, unique within its stage.
     #[must_use]
     pub fn name(&self) -> &CheckName {
