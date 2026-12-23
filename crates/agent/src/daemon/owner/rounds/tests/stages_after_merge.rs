@@ -1136,12 +1136,12 @@ async fn a_failed_check_whose_sidecar_was_lost_is_asked_again_after_a_restart() 
     let lead = tasks[0].clone();
 
     wait_for_after_merge_question(&rig, &lead, 1).await;
-    answer_after_merge(&rig, &lead, 1, "b").await;
     std::fs::remove_file(rig.home.after_merge_question_file(&lead)).unwrap();
     rig.stop().await.unwrap();
 
     rig.start().await;
     status_after_restart(&rig).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
     let text = wait_for_after_merge_question(&rig, &lead, 2).await;
     rig.stop().await.unwrap();
 
