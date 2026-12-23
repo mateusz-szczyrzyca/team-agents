@@ -1317,7 +1317,7 @@ async fn a_rerun_stopped_while_pending_stays_in_the_sidecar_and_runs_again_after
     let started = rig.home.root().join("rerun-started");
     let release = rig.home.root().join("rerun-release");
     let script =
-        format!("test -f {marker:?} || exit 3; touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done",);
+        format!("test -f {marker:?} || exit 3; touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done");
     rig.write_rules(&after_merge_ask_rules("publish-check", &script));
     rig.start().await;
     let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
