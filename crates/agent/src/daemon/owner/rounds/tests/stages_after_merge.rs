@@ -772,7 +772,7 @@ fn after_merge_ask_rules(name: &str, script: &str) -> String {
 async fn two_agent_rig() -> Rig {
     let rig = Rig::new(
         &[
-            normal("claude-1", "work"),
+            investigator("claude-1", "integrate"),
             normal("claude-2", "work"),
             investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
             investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
@@ -956,10 +956,14 @@ async fn answering_b_after_merge_question_dismisses_it_and_runs_nothing_again() 
 #[tokio::test]
 async fn an_after_merge_failure_waits_while_the_lead_has_a_question_open() {
     let mut rig = two_agent_rig().await;
-    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    let fail_now = rig.home.root().join("fail-now");
+    let script = format!("while ! test -e {}; do sleep 0.05; done; exit 3", fail_now.display());
+    rig.write_rules(&after_merge_ask_rules("publish-check", &script));
     rig.start().await;
     let (_team, tasks) = rig.run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| matches!(phase, ItemPhase::Done { .. })).await;
+    std::fs::write(&fail_now, "").unwrap();
 
     wait_for_after_merge_question(&rig, &lead, 1).await;
     stage_records(&rig, &lead, 2).await;
@@ -975,10 +979,14 @@ async fn an_after_merge_failure_waits_while_the_lead_has_a_question_open() {
 #[tokio::test]
 async fn a_restart_keeps_a_deferred_after_merge_failure_until_the_lead_rests() {
     let mut rig = two_agent_rig().await;
-    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    let fail_now = rig.home.root().join("fail-now");
+    let script = format!("while ! test -e {}; do sleep 0.05; done; exit 3", fail_now.display());
+    rig.write_rules(&after_merge_ask_rules("publish-check", &script));
     rig.start().await;
     let (_team, tasks) = rig.run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| matches!(phase, ItemPhase::Done { .. })).await;
+    std::fs::write(&fail_now, "").unwrap();
 
     wait_for_after_merge_question(&rig, &lead, 1).await;
     stage_records(&rig, &lead, 2).await;
