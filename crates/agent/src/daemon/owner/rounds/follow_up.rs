@@ -20,6 +20,16 @@ use super::super::stage_output::read_log_tail;
 use super::super::teams::Look;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 
+/// The answer of a follow-up start from a rules file: source team, failed checks, check, file and reply or lost channel.
+#[derive(Debug)]
+pub(in crate::daemon::owner) struct FollowUpAnswer {
+    source: TeamId,
+    failed: Vec<StageCheckRecord>,
+    record: StageCheckRecord,
+    file: RulesFileName,
+    answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
+}
+
 /// The answer of a follow-up start: source team, failed checks, check, task-list source and reply or lost channel.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpCompletion {
