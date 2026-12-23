@@ -348,8 +348,15 @@ impl Owner {
         joined: Result<(tokio::task::Id, FollowUpStart), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
-        self.settle_follow_up(found.source, found.failed, found.record, found.list, found.pr, found.answer)
-            .await
+        self.settle_follow_up(
+            found.source,
+            found.failed,
+            found.record,
+            found.list,
+            found.pr,
+            found.answer,
+        )
+        .await
     }
 
     /// Settles the answer of a follow-up start: the started follow-up accepts or notices, a refused one is asked again.

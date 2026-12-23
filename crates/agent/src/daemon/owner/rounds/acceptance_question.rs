@@ -336,8 +336,15 @@ impl Owner {
             ..question.clone()
         };
         self.put_acceptance_question(task, Some(applied)).await?;
-        self.start_follow_up(&question.team, &lead, &failed, &record, &FollowUpList::Answer(text), None)
-            .await
+        self.start_follow_up(
+            &question.team,
+            &lead,
+            &failed,
+            &record,
+            &FollowUpList::Answer(text),
+            None,
+        )
+        .await
     }
 
     /// Applies the answer of `question` once: `a` reruns the failed checks on origin's base tip now, `b` accepts the
@@ -352,9 +359,9 @@ impl Owner {
         }
         match question.state {
             // A deferred or waiting question has nothing to apply, and a follow-up answer was applied when it was given.
-            AcceptanceQuestionState::Deferred | AcceptanceQuestionState::Waiting | AcceptanceQuestionState::FollowUp => {
-                Ok(())
-            }
+            AcceptanceQuestionState::Deferred
+            | AcceptanceQuestionState::Waiting
+            | AcceptanceQuestionState::FollowUp => Ok(()),
             AcceptanceQuestionState::RunAgain => {
                 let lead = self.lead_of(&question.team)?;
                 let Some(commit) = self.acceptance_base_tip(&lead).await else {

@@ -16,11 +16,11 @@ use agent_runtime::process::error_chain;
 
 use super::follow_up::FollowUpList;
 use super::{Lead, Owner, OwnerError};
+use crate::daemon::gate::RunAgain;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
-use crate::daemon::gate::RunAgain;
 
 impl Owner {
     /// Handles the failed records of an `after_pr_merged` job of `pr`: each failed check acts by its `on_fail`. Only one
@@ -142,7 +142,9 @@ impl Owner {
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let checks = self.acceptance_checks_text(failed).await;
         let checks = match refusal {
-            Some(refusal) => format!("{checks}\n\nThe follow-up team that the failed check asked for was not started: {refusal}"),
+            Some(refusal) => {
+                format!("{checks}\n\nThe follow-up team that the failed check asked for was not started: {refusal}")
+            }
             None => checks,
         };
         let values = Variables::new()
@@ -151,7 +153,10 @@ impl Owner {
             .with("pr", pr.to_string())?
             .with("commit", commit.as_str())?
             .with("checks", checks)?;
-        let text = self.parts.team_texts.render(TeamPrompt::NoticeAfterMergeQuestion, &values)?;
+        let text = self
+            .parts
+            .team_texts
+            .render(TeamPrompt::NoticeAfterMergeQuestion, &values)?;
         self.write_question_rendered(task, &text, number, now).await?;
         let question = AfterMergeQuestion {
             number,
@@ -163,7 +168,10 @@ impl Owner {
         self.save().await?;
         let located = self.locate(task)?;
         let mut events = Vec::new();
-        let (status, notice) = match self.ask(task, &located, now, &mut events, QuestionOrigin::Harness).await? {
+        let (status, notice) = match self
+            .ask(task, &located, now, &mut events, QuestionOrigin::Harness)
+            .await?
+        {
             Asked::Recorded(_) => (TaskStatus::Questions, None),
             Asked::Unusable { notice, .. } => {
                 self.clear_after_merge_question(team).await?;
@@ -171,7 +179,9 @@ impl Owner {
             }
         };
         match self.member_mut(task)?.1.status() {
-            TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Done => self.move_to(task, team, status, &mut events)?,
+            TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Done => {
+                self.move_to(task, team, status, &mut events)?
+            }
             TaskStatus::Queued => {
                 self.move_to(task, team, TaskStatus::Running, &mut events)?;
                 self.move_to(task, team, status, &mut events)?;
@@ -296,7 +306,10 @@ impl Owner {
             .state
             .teams()
             .iter()
-            .filter_map(|team| team.after_merge_question().map(|question| (team.id().clone(), question.clone())))
+            .filter_map(|team| {
+                team.after_merge_question()
+                    .map(|question| (team.id().clone(), question.clone()))
+            })
             .collect();
         for (team, question) in waiting {
             let lead = self.lead_of(&team)?;
