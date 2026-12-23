@@ -768,6 +768,41 @@ async fn a_refused_c_follow_up_asks_the_human_again_and_overwrites_the_answer_si
     rig.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_structured_c_answer_with_an_invalid_list_asks_the_human_again() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" }]\n",
+    );
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let first = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the acceptance question of the lead", || first.exists())
+        .await;
+    rig.state_where("the lead to wait for the acceptance question", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+    })
+    .await;
+    answer_first_question(&rig, &lead, "c 1. A\n[ ] 1.1 x\n[ ] 1.1 y").await;
+    let second = rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap());
+    rig.wait_for("the refusal question or a wrongly started follow-up", || {
+        second.exists() || rig.state().teams().iter().any(|team| team.follow_up_of().is_some())
+    })
+    .await;
+    assert!(second.exists(), "the invalid structured answer asks the human again");
+    let text = std::fs::read_to_string(&second).unwrap();
+    assert!(text.contains("follow-up task list the answer"), "{text}");
+    assert!(text.contains("item 1.1 is already defined"), "{text}");
+    assert!(
+        rig.state().teams().iter().all(|team| team.follow_up_of().is_none()),
+        "no follow-up team is in the state"
+    );
+    rig.stop().await.unwrap();
+}
+
 /// A failed source team on `commit` with `failed_check`, used by the keyed follow-up recovery test.
 fn keyed_source_team(
     id: TeamId,
