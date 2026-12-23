@@ -11,7 +11,7 @@ use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
 use super::super::stage_output::read_log_tail;
-use super::super::teams::Look;
+use super::super::teams::{FollowUpOf, Look};
 use super::{Lead, Owner, OwnerError};
 
 /// The answer of a follow-up start, as the task that awaits it returns it to the owner.
@@ -36,6 +36,32 @@ impl Owner {
             .iter()
             .find(|team| team.follow_up_of() == Some(source))
             .map(|team| team.id().clone())
+    }
+
+    /// Accepts every source team whose follow-up team the state holds and whose acceptance was not recorded before the
+    /// daemon stopped, so a restart starts no second follow-up.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the acceptance cannot be recorded or the source team cannot be closed.
+    pub(in crate::daemon::owner) async fn recover_follow_ups(&mut self) -> Result<(), OwnerError> {
+        let mut pending = Vec::new();
+        for team in self.parts.state.teams() {
+            let Some(source) = team.follow_up_of() else {
+                continue;
+            };
+            let failed = self
+                .parts
+                .state
+                .team(source)
+                .is_some_and(|found| matches!(found.acceptance(), Some(Acceptance::Failed { .. })));
+            if failed {
+                pending.push((source.clone(), team.id().clone()));
+            }
+        }
+        for (source, follow) in pending {
+            self.accept_by_follow_up(&source, &follow).await?;
+        }
+        Ok(())
     }
 
     /// Starts the follow-up team of the failed check `record` of `source`, reading the task list from `file`; when a
@@ -66,7 +92,11 @@ impl Owner {
             }
         };
         let (reply, answer) = oneshot::channel();
-        self.run_request_of(request, reply, Some(source.clone())).await?;
+        let follow_up_of = FollowUpOf {
+            source: source.clone(),
+            commit: commit.clone(),
+        };
+        self.run_request_of(request, reply, Some(follow_up_of)).await?;
         let source_of_answer = source.clone();
         let commit_of_answer = commit.clone();
         let failed_of_answer = failed.to_vec();

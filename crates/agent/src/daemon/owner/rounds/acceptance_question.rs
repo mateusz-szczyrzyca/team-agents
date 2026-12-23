@@ -148,12 +148,21 @@ impl Owner {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
+        let may_follow_up = self
+            .parts
+            .state
+            .team(team)
+            .is_some_and(|found| found.follow_up_of().is_none());
         let asks_human = self.config_for_team(team).repo(&lead.repo).is_some_and(|configured| {
             configured
                 .stages()
                 .checks(StageName::BeforeTaskCloses)
                 .iter()
-                .any(|check| check.on_fail() == OnFail::AskHuman && checks.contains(check.name()))
+                .any(|check| {
+                    checks.contains(check.name())
+                        && (check.on_fail() == OnFail::AskHuman
+                            || (!may_follow_up && check.on_fail() == OnFail::FollowUpTask))
+                })
         });
         if !asks_human {
             self.watch.acceptance_question_deferred.remove(team);

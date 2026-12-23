@@ -1629,6 +1629,7 @@ impl Owner {
         self.ask_unanswered_reviews().await?;
         self.recover_security_checks().await?;
         self.recover_after_pr_merged_stages().await?;
+        self.recover_follow_ups().await?;
         self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
         self.recover_acceptance_questions().await?;

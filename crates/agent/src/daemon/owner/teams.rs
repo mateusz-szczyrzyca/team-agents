@@ -248,6 +248,15 @@ pub(super) enum PoolDispatchError {
     Timestamp(#[from] agent_core::state::InvalidTimestamp),
 }
 
+/// The source of a follow-up team: the team whose failed `follow_up_task` check starts it, and the commit of the base
+/// branch on origin whose checks failed, from which its worktrees start.
+pub(super) struct FollowUpOf {
+    /// The team whose acceptance failed.
+    pub(super) source: TeamId,
+    /// The commit whose `before_task_closes` checks failed; the checkout has it, fetched for the checks.
+    pub(super) commit: CommitId,
+}
+
 impl Owner {
     // ---- starting a team ------------------------------------------------------------------------------------
 
@@ -359,8 +368,9 @@ impl Owner {
         self.run_request_of(request, reply, None).await
     }
 
-    /// [`Owner::run_request`] for the team a failed `follow_up_task` check of `follow_up_of` starts: the team records
-    /// the source before it is saved.
+    /// [`Owner::run_request`] for the team a failed `follow_up_task` check starts: the team records the source before
+    /// it is saved, and its worktrees start from the commit whose checks failed, not from the checkout's base branch,
+    /// which nobody moved since the source's pull requests were merged on origin.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
@@ -368,7 +378,7 @@ impl Owner {
         &mut self,
         request: RunRequest,
         reply: oneshot::Sender<Result<Reply, Failure>>,
-        follow_up_of: Option<TeamId>,
+        follow_up_of: Option<FollowUpOf>,
     ) -> Result<(), OwnerError> {
         if let Err(refusal) = self.check_disk_for_run() {
             super::deliver_answer(reply, Err(refusal));
@@ -381,9 +391,10 @@ impl Owner {
                 return Ok(());
             }
         };
-        if let Some(source) = follow_up_of {
+        let start = follow_up_of.map(|FollowUpOf { source, commit }| {
             formed.team.record_follow_up_of(source);
-        }
+            commit
+        });
         let now = Timestamp::now(&self.parts.clock)?;
         if let Err(refusal) = self.check_holds_for_run(&formed, now) {
             super::deliver_answer(reply, Err(refusal));
@@ -399,19 +410,21 @@ impl Owner {
             None => Vec::new(),
         };
         if checks.is_empty() {
-            let answer = self.start_formed_run(&request, formed, None).await?;
+            let answer = self.start_formed_run(&request, formed, start).await?;
             super::deliver_answer(reply, answer);
             return Ok(());
         }
-        self.start_checked_run(request, formed, &checks, reply).await
+        self.start_checked_run(request, formed, &checks, start, reply).await
     }
 
-    /// Enqueues the `before_task_starts` stage job for `formed` and keeps the run pending until it answers.
+    /// Enqueues the `before_task_starts` stage job for `formed` on `start`, or on the checkout's base tip when it is
+    /// `None`, and keeps the run pending until it answers.
     async fn start_checked_run(
         &mut self,
         request: RunRequest,
         formed: Formed,
         checks: &[StageCheck],
+        start: Option<CommitId>,
         reply: oneshot::Sender<Result<Reply, Failure>>,
     ) -> Result<(), OwnerError> {
         let Some(lead) = formed.workspaces.first() else {
@@ -419,12 +432,15 @@ impl Owner {
             return Ok(());
         };
         let lead_task = lead.task.clone();
-        let commit = match self.checkout_base_tip(&request, &formed).await {
-            Ok(commit) => commit,
-            Err(failure) => {
-                super::deliver_answer(reply, Err(failure));
-                return Ok(());
-            }
+        let commit = match start {
+            Some(commit) => commit,
+            None => match self.checkout_base_tip(&request, &formed).await {
+                Ok(commit) => commit,
+                Err(failure) => {
+                    super::deliver_answer(reply, Err(failure));
+                    return Ok(());
+                }
+            },
         };
         let Some(queue) = self.gate.clone() else {
             super::deliver_answer(
