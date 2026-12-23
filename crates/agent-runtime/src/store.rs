@@ -2105,7 +2105,7 @@ mod tests {
         assert_eq!(questions[1].state, AfterMergeQuestionState::RunAgain);
         store.save_after_merge_questions(&task, &[]).await.unwrap();
         assert!(!home.after_merge_question_file(&task).exists());
-        assert!(store.load_after_merge_questions(&task).await.unwrap().is_empty());
+        assert_eq!(store.load_after_merge_questions(&task).await.unwrap(), Vec::new());
     }
 
     #[tokio::test]
