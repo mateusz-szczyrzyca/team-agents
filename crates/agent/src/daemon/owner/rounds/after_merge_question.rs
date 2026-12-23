@@ -131,7 +131,14 @@ impl Owner {
         else {
             return Ok(());
         };
-        if waiting || self.open_acceptance_question(task).is_some() || self.lead_is_busy(task) {
+        // A lead that is done, failed, stopped or paused takes no question: the failure waits for a lead that can.
+        let can_take = self.parts.state.find_task(task).is_some_and(|found| {
+            matches!(
+                found.member.status(),
+                TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued
+            )
+        });
+        if waiting || !can_take || self.open_acceptance_question(task).is_some() || self.lead_is_busy(task) {
             return Ok(());
         }
         let now = Timestamp::now(&self.parts.clock)?;
