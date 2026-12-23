@@ -3162,14 +3162,7 @@ async fn the_show_of_a_round_carries_the_newest_stage_records_of_its_lead_task()
         .unwrap();
     let daemon = Daemon::new(&state, None);
     let (owner, _sinks) = daemon.bare_owner().await;
-    let log: AbsolutePath = daemon
-        .home
-        .root()
-        .join("stage.log")
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let log: AbsolutePath = daemon.home.root().join("stage.log").to_str().unwrap().parse().unwrap();
     let older = StageCheckRecord::new(
         StageName::BeforePrMerged,
         "build-pdf".parse().unwrap(),

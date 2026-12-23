@@ -88,12 +88,15 @@ fn ask(team: &mut TeamSummary, index: usize, number: u32) {
 /// The sample team accepting its failed `docs-build` check at commit `26b65de`.
 fn accepting_team_with_failed_check() -> TeamSummary {
     let mut state = team_state();
-    state.team_mut(&team_id(0)).unwrap().record_acceptance(Acceptance::Failed {
-        commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
-        checks: vec!["docs-build".parse().unwrap()],
-        since: at(0),
-        next_look: at(600),
-    });
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+            checks: vec!["docs-build".parse().unwrap()],
+            since: at(0),
+            next_look: at(600),
+        });
     TeamSummary::from(&state.teams()[0])
 }
 
@@ -113,10 +116,8 @@ async fn an_accepting_team_is_listed_with_its_failed_check() {
 
     let team = accepting_team_with_failed_check();
     assert_eq!(
-        short(&[team.clone()]),
-        format!(
-            "{HEADER}, accepting: check docs-build failed on 26b65de\n{QUEUED}  tasks: 4 queued\n"
-        )
+        short(std::slice::from_ref(&team)),
+        format!("{HEADER}, accepting: check docs-build failed on 26b65de\n{QUEUED}  tasks: 4 queued\n")
     );
 
     let dir = tempfile::tempdir().unwrap();
@@ -147,9 +148,9 @@ async fn an_accepting_team_is_listed_with_its_failed_check() {
         .await
         .unwrap();
     assert!(
-        shown.text.contains(&format!(
-            "{HEADER}, accepting: check docs-build failed on 26b65de\n"
-        )),
+        shown
+            .text
+            .contains(&format!("{HEADER}, accepting: check docs-build failed on 26b65de\n")),
         "{}",
         shown.text
     );

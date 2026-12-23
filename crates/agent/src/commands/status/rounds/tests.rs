@@ -770,12 +770,8 @@ fn round_with_stage_records() -> RoundDetail {
 async fn a_round_lists_the_newest_result_of_each_stage_check() {
     let detail = round_with_stage_records();
     let rendered = super::super::render_round(&detail);
-    let stages =
-        "stages: before_pr_merged build-pdf passed at 2222222, after_pr_merged site timed_out at 2222222";
-    assert!(
-        rendered.lines().any(|line| line == format!("  {stages}")),
-        "{rendered}"
-    );
+    let stages = "stages: before_pr_merged build-pdf passed at 2222222, after_pr_merged site timed_out at 2222222";
+    assert!(rendered.lines().any(|line| line == format!("  {stages}")), "{rendered}");
     assert!(!rendered.contains("1111111"), "{rendered}");
 
     let dir = tempfile::tempdir().unwrap();
@@ -821,10 +817,7 @@ async fn a_round_lists_the_newest_result_of_each_stage_check() {
     .await
     .unwrap()
     .text;
-    assert!(
-        text.lines().any(|line| line == format!("    {stages}")),
-        "{text}"
-    );
+    assert!(text.lines().any(|line| line == format!("    {stages}")), "{text}");
     drop(connection);
     server.await.unwrap();
 }
