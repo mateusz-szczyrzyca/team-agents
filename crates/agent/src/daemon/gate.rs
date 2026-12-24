@@ -169,6 +169,18 @@ pub(super) struct StageCheckJob {
     pub(super) timeout: Duration,
 }
 
+impl StageCheckJob {
+    /// The job of `check`, or `None` for an agent check: agent checks are read and validated, but not run yet, so they
+    /// are left out of every stage job and record nothing.
+    pub(super) fn from_check(check: &StageCheck) -> Option<Self> {
+        Some(Self {
+            name: check.name().clone(),
+            run: check.run()?.clone(),
+            timeout: check.timeout().as_duration(),
+        })
+    }
+}
+
 /// Whether a stage job runs a check again when a record of it exists at the same stage and commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunAgain {
@@ -1655,12 +1667,11 @@ impl Service {
                 path: log.to_path_buf(),
                 source,
             })?;
-            let spec = self.command_spec(
-                stage_check.run().program(),
-                stage_check.run().args().as_slice(),
-                checkout.checkout(),
-                log,
-            )?;
+            // `before_pr_published` refuses agent checks when the rules file is read, so every check has a command.
+            let Some(run) = stage_check.run() else {
+                continue;
+            };
+            let spec = self.command_spec(run.program(), run.args().as_slice(), checkout.checkout(), log)?;
             let run = RunControl {
                 timeout: stage_check.timeout().as_duration(),
                 cancel: &job.cancel,

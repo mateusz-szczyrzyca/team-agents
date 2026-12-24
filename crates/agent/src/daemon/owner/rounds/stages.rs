@@ -653,14 +653,7 @@ impl Owner {
         let Some(source) = self.stage_source(team, lead, stage).await else {
             return false;
         };
-        let checks = checks
-            .iter()
-            .map(|check| StageCheckJob {
-                name: check.name().clone(),
-                run: check.run().clone(),
-                timeout: check.timeout().as_duration(),
-            })
-            .collect();
+        let checks = checks.iter().filter_map(StageCheckJob::from_check).collect();
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
