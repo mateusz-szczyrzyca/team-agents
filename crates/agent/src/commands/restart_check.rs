@@ -58,8 +58,9 @@ fn owed(obligation: Obligation) -> String {
         Obligation::FreeSecurityChecker => "a free security checker".to_owned(),
         Obligation::Security => "a security check".to_owned(),
         Obligation::QueuedRun => "a run to start".to_owned(),
+        // A round that waits for another owner is never a harness blocker, so these words only keep the match whole.
         Obligation::Review | Obligation::SecondOpinion | Obligation::Human | Obligation::LeadCorrection => {
-            "an action of the reviewers, the human or the lead".to_owned()
+            "a step that is not the harness's".to_owned()
         }
     }
 }
