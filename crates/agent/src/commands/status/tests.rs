@@ -2891,7 +2891,7 @@ fn devices_text_is_the_device_lines_and_nothing_else() {
     let zone = Zone::Fixed(UtcOffset::UTC);
     let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
 
-    let text = render_devices(&shared_devices(since), false, zone).unwrap();
+    let text = render_devices(&shared_devices(since), DeviceForm::Lines, zone).unwrap();
 
     let expected = format!(
         "resource rp2350: free\nresource scope: held by task-20261224-120000-0000 (flash the board) since {}, 2 waiting\nresource bench: unusable, /dev/ttyACM1 is missing\n",
@@ -2906,7 +2906,7 @@ fn devices_json_is_an_object_whose_only_key_is_the_resources() {
     let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
     let resources = shared_devices(since);
 
-    let text = render_devices(&resources, true, zone).unwrap();
+    let text = render_devices(&resources, DeviceForm::Json, zone).unwrap();
 
     let value: serde_json::Value = serde_json::from_str(&text).expect("the devices as one JSON object");
     let expected = serde_json::json!({ "resources": serde_json::to_value(&resources).unwrap() });
@@ -2917,7 +2917,7 @@ fn devices_json_is_an_object_whose_only_key_is_the_resources() {
 fn devices_json_without_a_resource_is_an_empty_list_in_the_object() {
     let zone = Zone::Fixed(UtcOffset::UTC);
 
-    let text = render_devices(&[], true, zone).unwrap();
+    let text = render_devices(&[], DeviceForm::Json, zone).unwrap();
 
     assert_eq!(text, "{\"resources\":[]}\n");
 }
@@ -2932,9 +2932,14 @@ async fn devices_of_a_daemon_of_protocol_fourteen_are_written_as_lines() {
     let mut connection = Connection::connect(&path).await.unwrap();
     let mut out = Vec::new();
 
-    status_devices(&mut connection, false, Zone::Fixed(UtcOffset::UTC), &mut out)
-        .await
-        .unwrap();
+    status_devices(
+        &mut connection,
+        DeviceForm::Lines,
+        Zone::Fixed(UtcOffset::UTC),
+        &mut out,
+    )
+    .await
+    .unwrap();
     server.abort();
 
     let text = String::from_utf8(out).unwrap();
@@ -2955,7 +2960,7 @@ async fn devices_json_of_a_daemon_of_protocol_fourteen_is_an_object_with_the_res
     let mut connection = Connection::connect(&path).await.unwrap();
     let mut out = Vec::new();
 
-    status_devices(&mut connection, true, Zone::Fixed(UtcOffset::UTC), &mut out)
+    status_devices(&mut connection, DeviceForm::Json, Zone::Fixed(UtcOffset::UTC), &mut out)
         .await
         .unwrap();
     server.abort();
@@ -2975,9 +2980,14 @@ async fn devices_of_a_daemon_that_refuses_protocol_fourteen_are_an_empty_text() 
     let mut connection = Connection::connect(&path).await.unwrap();
     let mut out = Vec::new();
 
-    status_devices(&mut connection, false, Zone::Fixed(UtcOffset::UTC), &mut out)
-        .await
-        .unwrap();
+    status_devices(
+        &mut connection,
+        DeviceForm::Lines,
+        Zone::Fixed(UtcOffset::UTC),
+        &mut out,
+    )
+    .await
+    .unwrap();
     server.abort();
 
     assert_eq!(String::from_utf8(out).unwrap(), "");
