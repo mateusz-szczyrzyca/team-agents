@@ -107,7 +107,7 @@ impl From<&Authority> for DecidedBy {
         match authority {
             Authority::Owner | Authority::Legacy => Self::Human,
             Authority::Run { task, .. } => Self::Run { task: task.clone() },
-            Authority::Supervisor { .. } => Self::Human,
+            Authority::Supervisor { name } => Self::Supervisor { name: name.clone() },
         }
     }
 }
@@ -144,25 +144,42 @@ pub enum Refusal {
 
 /// Decides whether a request may reach the daemon's dispatch.
 ///
-/// Run credentials take precedence over owner credentials, even if a caller supplies a
-/// colliding value. A run identity never receives tokenless compatibility. No request or
+/// The supervisor socket accepts only a configured supervisor's credential, whatever
+/// [`TokenRequirement`] says; a missing, owner or run credential is [`Refusal::NotASupervisor`]
+/// there. On the control socket run credentials take precedence over supervisor and owner
+/// credentials, even if a caller supplies a colliding value; a supervisor's credential is
+/// refused there, and a run identity never receives tokenless compatibility. No request or
 /// credential is changed or recorded here.
 ///
 /// # Errors
-/// Returns [`Refusal::InvalidOwnerToken`] for missing required, wrong, expired or stale
-/// credentials, or an unauthenticated run identity. Returns [`Refusal::RunOnlyOwnGate`]
-/// when a live run credential asks for another task, another command or claims another task.
+/// Returns [`Refusal::NotASupervisor`] for a request on the supervisor socket without a
+/// configured supervisor's credential. Returns [`Refusal::SupervisorTokenOnControl`] when a
+/// supervisor's credential is presented on the control socket. Returns
+/// [`Refusal::InvalidOwnerToken`] for missing required, wrong, expired or stale credentials, or
+/// an unauthenticated run identity. Returns [`Refusal::RunOnlyOwnGate`] when a live run
+/// credential asks for another task, another command or claims another task.
 pub fn authorize(
     request: &Request,
     listener: Listener,
     requirement: TokenRequirement,
     owner: &ControlToken,
     runs: &[LiveRun<'_>],
-    _supervisors: &[LiveSupervisor<'_>],
+    supervisors: &[LiveSupervisor<'_>],
 ) -> Result<Authority, Refusal> {
     match listener {
-        Listener::Supervisor => Err(Refusal::InvalidOwnerToken),
-        Listener::Control => authorize_control(request, requirement, owner, runs),
+        Listener::Supervisor => {
+            let Some(token) = &request.token else {
+                return Err(Refusal::NotASupervisor);
+            };
+            supervisors
+                .iter()
+                .find(|supervisor| supervisor.token.authenticates(token))
+                .map(|supervisor| Authority::Supervisor {
+                    name: supervisor.name.clone(),
+                })
+                .ok_or(Refusal::NotASupervisor)
+        }
+        Listener::Control => authorize_control(request, requirement, owner, runs, supervisors),
     }
 }
 
@@ -172,6 +189,7 @@ fn authorize_control(
     requirement: TokenRequirement,
     owner: &ControlToken,
     runs: &[LiveRun<'_>],
+    supervisors: &[LiveSupervisor<'_>],
 ) -> Result<Authority, Refusal> {
     let Some(token) = &request.token else {
         return match (&request.client, requirement) {
@@ -196,6 +214,14 @@ fn authorize_control(
         return Err(Refusal::RunOnlyOwnGate {
             task: live.task.clone(),
             run: live.run.clone(),
+        });
+    }
+    if let Some(supervisor) = supervisors
+        .iter()
+        .find(|supervisor| supervisor.token.authenticates(token))
+    {
+        return Err(Refusal::SupervisorTokenOnControl {
+            name: supervisor.name.clone(),
         });
     }
     match &request.client {
