@@ -333,3 +333,20 @@ fn a_configuration_without_supervisors_reads_as_before() {
     assert!(!config.control().require_token());
     assert_eq!(config.sandbox().mode(), SandboxMode::Off);
 }
+
+#[test]
+fn an_unused_account_keeps_its_old_message_without_supervisors() {
+    let text = "[accounts.comp-claude]\nowner = \"comp\"\n";
+    let error = Config::from_toml_str(text).expect_err("an unused account should be refused");
+
+    if let ConfigError::Account(AccountError::Unused { ref account }) = error {
+        assert_eq!(account.as_str(), "comp-claude");
+    } else {
+        panic!("expected ConfigError::Account(AccountError::Unused {{ account }}), got {error:?}");
+    }
+
+    assert_eq!(
+        error.to_string(),
+        "account comp-claude is used by no agent or investigator: name it with `account = \"comp-claude\"` or remove it"
+    );
+}
