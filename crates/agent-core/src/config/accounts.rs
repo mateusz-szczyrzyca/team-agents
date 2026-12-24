@@ -12,7 +12,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 
 use super::values::{EnvName, InvalidValue, ValueRule, check_text, keep, refuse, text_value};
-use super::{AgentConfig, Config, ContextKey, InvestigatorConfig, Secrets};
+use super::{AgentConfig, Config, ContextKey, InvestigatorConfig, Secrets, SupervisorConfig, SupervisorName};
 use crate::ids::{AgentName, InvestigatorName};
 
 /// Longest account name, in bytes.
@@ -222,12 +222,12 @@ pub enum AccountError {
         #[source]
         source: HoldAtOutOfRange,
     },
-    /// An agent or an investigator names an account that has no `[accounts.NAME]` table.
+    /// An agent, an investigator or a supervisor names an account that has no `[accounts.NAME]` table.
     #[error("{} of {name}: account {account} is not defined in [accounts]", key.section())]
     UnknownAccount {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that names the account.
+        /// The agent, investigator or supervisor that names the account.
         name: String,
         /// The account that is not defined.
         account: AccountName,
@@ -247,9 +247,9 @@ pub enum AccountError {
         /// The owner of that account.
         owner: OwnerName,
     },
-    /// No agent and no investigator names an account.
+    /// No agent, investigator or supervisor names an account.
     #[error(
-        "account {account} is used by no agent or investigator: name it with `account = \"{account}\"` or remove it"
+        "account {account} is used by no agent, investigator or supervisor: name it with `account = \"{account}\"` or remove it"
     )]
     Unused {
         /// The account nobody uses.
@@ -276,15 +276,18 @@ pub enum AccountSecretsError {
     },
 }
 
-/// Checks the accounts the file defines against the agents and the investigators that use them and returns them.
+/// Checks the accounts the file defines against the agents, investigators and supervisors that use them and returns
+/// them.
 ///
 /// The first rule broken is the error. Checked in this order: every account's owner, account by account; then every
 /// agent and investigator that names an account, agents first: the account must exist and the name must start with
-/// `<owner>-`; at last that every account is named by one of them.
+/// `<owner>-`; then every supervisor that names an account: the account must exist (a supervisor's name is its own
+/// identity and need not start with the owner); at last that every account is named by one of them.
 pub(super) fn check(
     accounts: BTreeMap<AccountName, RawAccount>,
     agents: &BTreeMap<AgentName, AgentConfig>,
     investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+    supervisors: &BTreeMap<SupervisorName, SupervisorConfig>,
 ) -> Result<BTreeMap<AccountName, Account>, AccountError> {
     let accounts = accounts
         .into_iter()
@@ -303,11 +306,25 @@ pub(super) fn check(
             check_user(&accounts, key, name, account)?;
         }
     }
+    for (name, supervisor) in supervisors {
+        if let Some(account) = supervisor.investigator.account.as_ref()
+            && !accounts.contains_key(account)
+        {
+            return Err(AccountError::UnknownAccount {
+                key: ContextKey::Supervisor,
+                name: name.as_str().to_owned(),
+                account: account.clone(),
+            });
+        }
+    }
     let used = |account: &AccountName| {
         agents.values().any(|agent| agent.account.as_ref() == Some(account))
             || investigators
                 .values()
                 .any(|agent| agent.account.as_ref() == Some(account))
+            || supervisors
+                .values()
+                .any(|supervisor| supervisor.investigator.account.as_ref() == Some(account))
     };
     match accounts.keys().find(|account| !used(account)) {
         Some(account) => Err(AccountError::Unused {

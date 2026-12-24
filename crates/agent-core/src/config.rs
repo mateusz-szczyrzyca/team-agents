@@ -39,7 +39,9 @@ use session::{check_context, check_output};
 mod split;
 pub use split::Split;
 mod supervisor;
-pub use supervisor::{ChecksPermission, Permission, SupervisorConfig, SupervisorName};
+pub use supervisor::{
+    ChecksPermission, InvalidChecksPermission, InvalidPermission, Permission, SupervisorConfig, SupervisorName,
+};
 mod control;
 mod prompts;
 mod review_count;
@@ -1601,7 +1603,9 @@ pub struct Web {
 ///
 /// Made only by [`Config::from_toml_str`], so every value is valid and the lists are consistent: each name in
 /// `normal` and `workers` has a `[agents.NAME]` table, no list names an agent twice, no agent is in both lists or
-/// in neither, and no name is both an agent and an investigator. `Config::default()` is what an empty file gives.
+/// in neither, no name is both an agent and an investigator, no supervisor shares a name with an agent or an
+/// investigator, and a non-empty `[supervisors]` requires `[control] require_token = true` and a `full` sandbox
+/// for every run. `Config::default()` is what an empty file gives.
 ///
 /// ```
 /// # fn main() -> Result<(), agent_core::config::ConfigError> {
@@ -1784,6 +1788,9 @@ struct RawConfig {
     /// The `[investigators.NAME]` tables.
     #[serde(default)]
     investigators: BTreeMap<InvestigatorName, InvestigatorConfig>,
+    /// The `[supervisors.NAME]` tables.
+    #[serde(default)]
+    supervisors: BTreeMap<SupervisorName, SupervisorConfig>,
     /// The `[accounts.NAME]` tables.
     #[serde(default)]
     accounts: BTreeMap<AccountName, accounts::RawAccount>,
@@ -1894,6 +1901,7 @@ impl RawConfig {
             language,
             agents,
             investigators,
+            supervisors,
             accounts,
             tiers: RawTiers {
                 normal,
@@ -1941,10 +1949,11 @@ impl RawConfig {
         check_list(Tier::Normal, &normal, &agents)?;
         check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
+        supervisor::check(&supervisors, &agents, &investigators, &sandbox, control)?;
         // The key is checked after the lists, so that the first thing a file is refused for is a list that does not
         // fit its agents; no file written before these keys had them, so no existing configuration is refused.
-        check_agent_keys(&agents, &investigators)?;
-        let accounts = accounts::check(accounts, &agents, &investigators)?;
+        check_agent_keys(&agents, &investigators, &supervisors)?;
+        let accounts = accounts::check(accounts, &agents, &investigators, &supervisors)?;
         review.check_roster(investigators.len())?;
         Ok(Config {
             language,
@@ -1952,7 +1961,7 @@ impl RawConfig {
             normal,
             workers: worker_names,
             investigators,
-            supervisors: BTreeMap::new(),
+            supervisors,
             accounts,
             binaries,
             build,
@@ -2029,10 +2038,12 @@ fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<Repo
         .collect()
 }
 
-/// Checks the `context`, `output` and `capabilities` of every agent and investigator, agents first, name by name.
+/// Checks the `context`, `output` and `capabilities` of every agent, investigator and supervisor, in that order,
+/// name by name.
 fn check_agent_keys(
     agents: &BTreeMap<AgentName, AgentConfig>,
     investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+    supervisors: &BTreeMap<SupervisorName, SupervisorConfig>,
 ) -> Result<(), ConfigError> {
     for (name, agent) in agents {
         check_context(ContextKey::Agent, name.as_str(), agent.context)?;
@@ -2048,6 +2059,12 @@ fn check_agent_keys(
             investigator.output,
         )?;
         check_capabilities(ContextKey::Investigator, name.as_str(), &investigator.capabilities)?;
+    }
+    for (name, supervisor) in supervisors {
+        let config = &supervisor.investigator;
+        check_context(ContextKey::Supervisor, name.as_str(), config.context)?;
+        check_output(ContextKey::Supervisor, name.as_str(), config.context, config.output)?;
+        check_capabilities(ContextKey::Supervisor, name.as_str(), &config.capabilities)?;
     }
     Ok(())
 }
@@ -2212,8 +2229,10 @@ impl Config {
     /// valid TOML or not the format of the file; [`ConfigError::UnknownName`], [`ConfigError::DuplicateName`],
     /// [`ConfigError::NameInTwoLists`] and [`ConfigError::AgentInNoList`] for lists that do not fit the agents;
     /// [`ConfigError::PlanRole`] and [`ConfigError::PlanRoleTwice`] for a `[plan] roles` list that names a role
-    /// without a plan or a role twice; [`ConfigError::Account`] for accounts or an agent's `account` that are
-    /// refused (see [`AccountError`]).
+    /// without a plan or a role twice; [`ConfigError::SupervisorNameIsAgent`],
+    /// [`ConfigError::SupervisorNameIsInvestigator`], [`ConfigError::SupervisorsRequireToken`] and
+    /// [`ConfigError::SupervisorsRequireFullSandbox`] for a `[supervisors]` table that breaks the supervisor rules;
+    /// [`ConfigError::Account`] for accounts or an agent's `account` that are refused (see [`AccountError`]).
     pub fn from_toml_str(text: &str) -> Result<Self, ConfigError> {
         if text.len() > MAX_CONFIG_BYTES {
             return Err(ConfigError::TooLarge {
