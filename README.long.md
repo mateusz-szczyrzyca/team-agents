@@ -430,9 +430,9 @@ A supervisor talks to the daemon only through the daemon's supervisor socket, `s
 directory, `AGENTS_HOME/supervisor-socket/`: the daemon binds the socket when at least one supervisor is configured,
 with mode `0700` on the directory and `0600` on the socket, and in the container installation a supervisor container
 mounts that directory, as it mounts the token's. A request on that socket must carry the token of a configured
-supervisor; the daemon refuses a supervisor's token sent to `agent.sock` and the owner's token sent to
-`supervisor.sock`, answers the refusal with its reason and logs it as `request_refused` with `reason` and, for a
-token that named a supervisor, `supervisor`, the name. A run of the daemon can never read a supervisor's token or
+supervisor; the daemon refuses a supervisor's token sent to `agent.sock`, the owner's token, a run token or no token
+sent to `supervisor.sock`, answers the refusal with its reason and logs it as `request_refused` with `listener`
+(`control` or `supervisor`), `command`, `reason` and, for a known supervisor on the control socket, `name`. A run of the daemon can never read a supervisor's token or
 the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `supervisor-socket/` of `AGENTS_HOME`
 out of the run's readable places, so a run cannot steal a supervisor's credential.
 
