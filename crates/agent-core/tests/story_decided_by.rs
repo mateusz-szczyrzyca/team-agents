@@ -58,7 +58,10 @@ mod story_decided_by {
             text.contains("task task-20261111-193001-k3x9: the human answered questions 1 (command)"),
             "{text}"
         );
-        assert!(text.contains("the human paused task task-20261111-193001-k3x9"), "{text}");
+        assert!(
+            text.contains("the human paused task task-20261111-193001-k3x9"),
+            "{text}"
+        );
         assert!(!text.contains("answered by"), "{text}");
     }
 
@@ -77,7 +80,13 @@ mod story_decided_by {
     fn a_run_row_names_the_run() {
         let run = DecidedBy::Run { task: task(2) };
         let text = story(vec![answered(Some(run.clone())), controlled(Some(run))]);
-        assert!(text.contains("answered by the run of task task-20261111-193002-k3x9"), "{text}");
-        assert!(text.contains("the run of task task-20261111-193002-k3x9 paused"), "{text}");
+        assert!(
+            text.contains("answered by the run of task task-20261111-193002-k3x9"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the run of task task-20261111-193002-k3x9 paused"),
+            "{text}"
+        );
     }
 }
