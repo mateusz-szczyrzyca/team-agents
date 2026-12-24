@@ -4,7 +4,7 @@
 
 use agent_core::config::{CheckName, OnFail, StageName};
 use agent_core::ids::{TaskId, TeamId};
-use agent_core::prompt::{TeamPrompt, Variables};
+use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::Reply;
 use agent_core::state::{
     AfterMergeQuestion, AfterMergeQuestionState, CommitId, FollowUpKey, PrNumber, StageCheckOutcome, StageCheckRecord,
@@ -14,17 +14,7 @@ use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
 use super::follow_up::{FollowUpCompletion, FollowUpList, MergedStart};
-use super::{AutopilotNotice, Owner, OwnerError, layout_notification};
-
-/// The key of the follow-up of `record`, a failed after-merge check of `source`.
-fn merged_key(source: &TeamId, record: &StageCheckRecord) -> FollowUpKey {
-    FollowUpKey {
-        source: source.clone(),
-        stage: StageName::AfterPrMerged,
-        check: record.check.clone(),
-        commit: record.commit.clone(),
-    }
-}
+use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 
 impl Owner {
     /// Whether `team` is a follow-up team: its own failed checks are asked of the human, never followed up again.
@@ -49,7 +39,12 @@ impl Owner {
         record: &StageCheckRecord,
         list: FollowUpList,
     ) -> Result<(), OwnerError> {
-        let key = merged_key(team, record);
+        let key = FollowUpKey {
+            source: team.clone(),
+            stage: StageName::AfterPrMerged,
+            check: record.check.clone(),
+            commit: record.commit.clone(),
+        };
         let pending = (team.clone(), record.check.clone(), record.commit.clone());
         let exists = self.parts.state.teams().iter().any(|t| t.follow_up_key() == Some(&key));
         if exists || self.watch.after_merge_follow_ups_pending.contains_key(&pending) {
@@ -267,22 +262,12 @@ impl Owner {
                     .and_then(|v| v.with("pr", pr.to_string()))
                     .and_then(|v| v.with("commit", commit.as_str()))
                     .and_then(|v| v.with("refusal", refusal));
-                self.tell_human_notice(
+                self.tell_after_merge_notice(
                     AutopilotNotice::AfterMergeFollowUpRefused,
+                    TeamPrompt::NoticeAfterMergeFollowUpRefused,
                     values,
                     &lead,
                     now,
-                    |v, c| {
-                        let text = self
-                            .parts
-                            .team_texts
-                            .render(TeamPrompt::NoticeAfterMergeFollowUpRefused, v)?;
-                        Ok(layout_notification(
-                            AutopilotNotice::AfterMergeFollowUpRefused.kind(),
-                            c,
-                            &text,
-                        )?)
-                    },
                 );
                 return Ok(());
             }
@@ -313,23 +298,28 @@ impl Owner {
             .and_then(|v| v.with("pr", pr.to_string()))
             .and_then(|v| v.with("commit", record.commit.as_str()))
             .and_then(|v| v.with("list", list_text.as_str()));
-        self.tell_human_notice(
+        self.tell_after_merge_notice(
             AutopilotNotice::AfterMergeFollowUpStarted,
+            TeamPrompt::NoticeAfterMergeFollowUpStarted,
             values,
             &lead,
             now,
-            |v, c| {
-                let text = self
-                    .parts
-                    .team_texts
-                    .render(TeamPrompt::NoticeAfterMergeFollowUpStarted, v)?;
-                Ok(layout_notification(
-                    AutopilotNotice::AfterMergeFollowUpStarted.kind(),
-                    c,
-                    &text,
-                )?)
-            },
         );
         Ok(())
+    }
+
+    /// Notices the human `notice`, its text rendered from the team prompt `prompt` with `values`.
+    fn tell_after_merge_notice(
+        &self,
+        notice: AutopilotNotice,
+        prompt: TeamPrompt,
+        values: Result<Variables, VariablesError>,
+        lead: &Lead,
+        now: Timestamp,
+    ) {
+        self.tell_human_notice(notice, values, lead, now, |v, c| {
+            let text = self.parts.team_texts.render(prompt, v)?;
+            Ok(layout_notification(notice.kind(), c, &text)?)
+        });
     }
 }
