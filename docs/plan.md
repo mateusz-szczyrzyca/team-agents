@@ -265,7 +265,8 @@ release still apply.
 The "no requirement" send-back is for a task of an item whose first run started under numbered requirements (the marker
 `requirements_tied` of its plan in `state.json`). A task whose first run started before is checked only once a step of its plan has a
 `For:` line; a plan with no `For:` line, written before this rule, reads as before: its steps count as "not tied to a
-requirement".
+requirement". The task-file worker steps the harness seeds into stage 1 are the task author's and need no `For:` line: a
+step is one of them when its number and title are the seeded ones (#1115).
 
 **Commits name their step.** In the worktree of a lead, a member or a solo agent whose plan has `For:` lines, the commit
 hook (`agent guard-commit`, [`docs/architecture.md`](architecture.md)) refuses a commit whose message has no `Step: N.M`
