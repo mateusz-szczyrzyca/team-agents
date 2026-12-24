@@ -32,7 +32,8 @@ pub fn decide(used: RestartCount, limit: u32) -> Decision {
 }
 
 /// One thing a restart of the daemon would cut now, as told by `agent restart-check`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RestartBlocker {
     /// A run of a task is in progress: a member, lead, reviewer, investigator or security checker.
     Run {

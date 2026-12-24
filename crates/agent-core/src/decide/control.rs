@@ -126,6 +126,7 @@ fn asks_own_gate(command: &Command, task: &TaskId) -> bool {
         | Command::Remove(_)
         | Command::Swap(_)
         | Command::Add(_)
-        | Command::Accept(_) => false,
+        | Command::Accept(_)
+        | Command::RestartCheck => false,
     }
 }
