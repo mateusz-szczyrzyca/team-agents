@@ -68,7 +68,8 @@ impl ItemChecks {
                 }
                 return;
             }
-            by => by,
+            DecidedBy::Supervisor { name } => DecidedBy::Supervisor { name },
+            DecidedBy::Run { task } => DecidedBy::Run { task },
         };
         for subject in subjects {
             if let Some(entry) = self.allowed_by.iter_mut().find(|entry| entry.subject == *subject) {
