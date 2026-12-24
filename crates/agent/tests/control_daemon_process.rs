@@ -123,6 +123,37 @@ mod control_daemon_process {
         (dir, home)
     }
 
+    /// A supervisor home with a name short enough for the 107-byte Unix socket path of a full-sandbox run.
+    fn short_supervisor_home(names: &[&str]) -> (tempfile::TempDir, Home) {
+        let base_len = std::env::temp_dir().as_os_str().len();
+        let available = 64usize.saturating_sub(base_len + 1);
+        assert!(
+            available >= 2,
+            "the temporary directory path is too long for a full-sandbox run"
+        );
+        let random = available.clamp(2, 7) - 1;
+        let dir = tempfile::Builder::new()
+            .prefix("h")
+            .rand_bytes(random)
+            .tempdir()
+            .unwrap();
+        let short = Home::new(&abs(dir.path()));
+        let (_template_dir, template) = home();
+        let base = std::fs::read_to_string(template.config_file()).unwrap();
+        let base = base.replacen(
+            "[agents.claude-1]\ncli = \"claude\"\n",
+            "[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n",
+            1,
+        );
+        let config_dir = short.root().join("claude-config");
+        let base = format!(
+            "{base}[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+            config_dir.display()
+        );
+        write_supervisor_config(&short, &base, names);
+        (dir, short)
+    }
+
     /// The supervisors' socket of `home`.
     fn supervisor_socket(home: &Home) -> PathBuf {
         home.root().join("supervisor-socket").join("supervisor.sock")
@@ -746,7 +777,7 @@ mod control_daemon_process {
 
     #[test]
     fn the_supervisor_socket_refuses_the_owner_and_runs_and_no_token() {
-        let (_dir, home) = supervisor_home(&["alpha"]);
+        let (_dir, home) = short_supervisor_home(&["alpha"]);
         let results_file = seed_run(&home, "");
         let worktree = results_file.parent().unwrap().to_path_buf();
         std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
