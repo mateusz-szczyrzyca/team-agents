@@ -1708,12 +1708,15 @@ async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_on
             .unwrap();
     }
     drop(stepped.owner);
+    let mut notes = Vec::new();
+    while let Ok(delivery) = stepped._notices.try_recv() {
+        notes.push(format!("{}\n{}", delivery.notification.title(), delivery.notification.body()));
+    }
     crate::daemon::history::close(stepped.writer).await;
 
-    let told: Vec<String> = rig
-        .notifications()
-        .into_iter()
+    let told: Vec<&String> = notes
+        .iter()
         .filter(|note| note.contains("Check second-check after the merge of pull request"))
         .collect();
-    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told.len(), 1, "{notes:?}");
 }
