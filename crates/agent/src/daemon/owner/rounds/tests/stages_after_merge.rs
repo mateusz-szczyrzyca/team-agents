@@ -2397,3 +2397,52 @@ async fn the_owner_logs_a_refused_start_of_a_removed_source_before_it_goes_on() 
         .await
         .expect("the owner goes on after the refusal of a removed source team");
 }
+
+#[tokio::test]
+async fn an_answer_to_an_asked_question_tells_the_kept_refusal() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A refused follow-up start is kept beside the asked question; the human answers `b` while the daemon is stopped.
+    const REFUSAL: &str = "The follow-up task could not start: the start was refused for the test.";
+    let sidecar = rig.home.after_merge_question_file(&lead);
+    let mut entries: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+    entries[0]["refusal"] = json!(REFUSAL);
+    std::fs::write(&sidecar, serde_json::to_string(&entries).unwrap()).unwrap();
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let file = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("b").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let answered = crate::daemon::questions::apply(&file, &answers).unwrap();
+    std::fs::write(&path, answered.render()).unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (notices, mut deliveries) = mpsc::channel(64);
+    stepped.owner.parts.notices = notices;
+    stepped.owner.recover().await.unwrap();
+    stepped.owner.adopt_open_questions().await.unwrap();
+    drop(stepped.owner);
+    let mut notes = Vec::new();
+    while let Ok(delivery) = deliveries.try_recv() {
+        notes.push(format!(
+            "{}\n{}",
+            delivery.notification.title(),
+            delivery.notification.body()
+        ));
+    }
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert!(
+        notes.iter().any(|note| note.contains(REFUSAL)),
+        "the answer to the asked question tells the human the kept refusal: {notes:?}"
+    );
+}
