@@ -6058,3 +6058,48 @@ fn a_stage_job_of_a_round_stops_counting_when_it_is_dropped_unserved() {
 
     assert_eq!(queue.stage_ledger().rounds(), Vec::<RoundId>::new());
 }
+
+#[test]
+fn a_stage_job_the_queue_refuses_is_not_counted() {
+    let (queue, _lanes, _stages) = stage_lanes();
+    let queued: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let refused: RoundId = "round-20261111-153002-q1w2".parse().unwrap();
+    for _ in 0..QUEUE {
+        queue.enqueue_stage(stage_job_of_round(&queued)).unwrap();
+    }
+
+    let result = queue.enqueue_stage(stage_job_of_round(&refused));
+
+    assert!(matches!(result, Err(StageNotQueued::Full)));
+    assert_eq!(queue.stage_ledger().rounds(), vec![queued]);
+}
+
+#[tokio::test]
+async fn a_stage_job_of_a_round_is_counted_until_the_service_answers_it() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let checks = vec![StageCheckJob {
+        name: "pass".parse().unwrap(),
+        run: sh("true"),
+        timeout: LONG,
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue
+        .enqueue_stage(StageJob {
+            round: Some(round.clone()),
+            ..job
+        })
+        .unwrap();
+    // No service takes the job yet, so the count is certain.
+    assert_eq!(queue.stage_ledger().rounds(), vec![round.clone()]);
+
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(queue.stage_ledger().rounds(), Vec::<RoundId>::new());
+    service.abort();
+}
