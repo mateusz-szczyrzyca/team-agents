@@ -16,6 +16,7 @@ use super::renewal::{self, RoundCut};
 use super::run::{Run, RunEnd, RunError, RunState};
 use super::values::{CommitId, SessionId, Timestamp};
 use crate::config::AbsolutePath;
+use crate::decide::control::DecidedBy;
 use crate::decide::ladder;
 use crate::ids::{AgentName, InvestigatorName, ItemId, RoundId, RunId, TaskId};
 use crate::kinds::Tier;
@@ -428,8 +429,9 @@ impl CheckedMut<'_, Member> {
         number: NonZeroU32,
         at: Timestamp,
         via: AnsweredVia,
+        by: Option<DecidedBy>,
     ) -> Result<(), QuestionError> {
-        self.value.answer_question(number, at, via)
+        self.value.answer_question(number, at, via, by)
     }
 
     /// See [`Member::send_back`].
@@ -1429,6 +1431,7 @@ impl Member {
         number: NonZeroU32,
         at: Timestamp,
         via: AnsweredVia,
+        by: Option<DecidedBy>,
     ) -> Result<(), QuestionError> {
         let question = self
             .questions
@@ -1438,7 +1441,7 @@ impl Member {
         if !question.is_open() {
             return Err(QuestionError::AlreadyAnswered { number });
         }
-        question.answer(at, via)?;
+        question.answer(at, via, by)?;
         Ok(())
     }
 }
@@ -1873,7 +1876,9 @@ mod tests {
 
         member.ask_question(asked(1, 5)).unwrap();
         assert_eq!(member.open_question().map(Question::number), Some(nz(1)));
-        member.answer_question(nz(1), at(9), AnsweredVia::Command).unwrap();
+        member
+            .answer_question(nz(1), at(9), AnsweredVia::Command, None)
+            .unwrap();
         assert!(member.open_question().is_none());
         member.ask_question(asked(2, 20)).unwrap();
 
@@ -1903,7 +1908,9 @@ mod tests {
             })
         );
         member.ask_question(asked(1, 5)).unwrap();
-        member.answer_question(nz(1), at(6), AnsweredVia::Dashboard).unwrap();
+        member
+            .answer_question(nz(1), at(6), AnsweredVia::Dashboard, None)
+            .unwrap();
 
         for wrong in [1, 3] {
             assert_eq!(
@@ -1921,12 +1928,14 @@ mod tests {
     fn answering_needs_an_open_round_and_a_time_not_before_the_question() {
         let mut member = codex();
         assert_eq!(
-            member.answer_question(nz(1), at(6), AnsweredVia::Command),
+            member.answer_question(nz(1), at(6), AnsweredVia::Command, None),
             Err(QuestionError::NoSuchQuestions { number: nz(1) })
         );
         member.ask_question(asked(1, 5)).unwrap();
 
-        let early = member.answer_question(nz(1), at(4), AnsweredVia::Command).unwrap_err();
+        let early = member
+            .answer_question(nz(1), at(4), AnsweredVia::Command, None)
+            .unwrap_err();
 
         assert_eq!(
             early,
@@ -1937,13 +1946,15 @@ mod tests {
             })
         );
         assert!(member.open_question().is_some());
-        member.answer_question(nz(1), at(6), AnsweredVia::Command).unwrap();
+        member
+            .answer_question(nz(1), at(6), AnsweredVia::Command, None)
+            .unwrap();
         assert_eq!(
-            member.answer_question(nz(1), at(7), AnsweredVia::SavedFile),
+            member.answer_question(nz(1), at(7), AnsweredVia::SavedFile, None),
             Err(QuestionError::AlreadyAnswered { number: nz(1) })
         );
         assert_eq!(
-            member.answer_question(nz(2), at(7), AnsweredVia::SavedFile),
+            member.answer_question(nz(2), at(7), AnsweredVia::SavedFile, None),
             Err(QuestionError::NoSuchQuestions { number: nz(2) })
         );
         let kept = member.questions().first().map(|q| q.state().clone());
@@ -1951,7 +1962,8 @@ mod tests {
             kept,
             Some(QuestionState::Answered {
                 at: at(6),
-                via: AnsweredVia::Command
+                via: AnsweredVia::Command,
+                by: None
             })
         );
     }
@@ -1971,7 +1983,9 @@ mod tests {
             )
             .unwrap();
         member.ask_question(asked(1, 9)).unwrap();
-        member.answer_question(nz(1), at(30), AnsweredVia::SavedFile).unwrap();
+        member
+            .answer_question(nz(1), at(30), AnsweredVia::SavedFile, None)
+            .unwrap();
         member.ask_question(asked(2, 40)).unwrap();
         member.begin_run(run(2), at(31), None).unwrap();
         member.transition(TaskStatus::Running).unwrap();
@@ -2161,7 +2175,9 @@ mod tests {
         assert_eq!(keeping.granted(), 1);
         assert_eq!(keeping.stage(), PlanStage::Open);
 
-        member.answer_question(nz(1), at(20), AnsweredVia::Command).unwrap();
+        member
+            .answer_question(nz(1), at(20), AnsweredVia::Command, None)
+            .unwrap();
         member.release_plan();
         let keeping = member.plan().expect("the member keeps its plan");
         assert_eq!(keeping.stage(), PlanStage::Released);
@@ -2287,7 +2303,7 @@ mod tests {
     #[test]
     fn after_the_last_possible_round_has_been_answered_no_further_round_is_accepted() {
         let mut last = asked(u32::MAX, 10);
-        last.answer(at(20), AnsweredVia::Command).unwrap();
+        last.answer(at(20), AnsweredVia::Command, None).unwrap();
 
         let err = check_next_question(Some(&last), &asked(u32::MAX, 30)).unwrap_err();
 
@@ -2297,7 +2313,7 @@ mod tests {
     #[test]
     fn the_round_before_the_last_possible_one_is_still_followed_by_it() {
         let mut before = asked(u32::MAX - 1, 10);
-        before.answer(at(20), AnsweredVia::Command).unwrap();
+        before.answer(at(20), AnsweredVia::Command, None).unwrap();
 
         assert_eq!(check_next_question(Some(&before), &asked(u32::MAX, 30)), Ok(()));
         assert_eq!(

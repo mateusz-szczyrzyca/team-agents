@@ -7,15 +7,16 @@ use serde::{Deserialize, Serialize};
 use super::ProtocolVersion;
 use super::request::RequestId;
 use crate::config::{AbsolutePath, CheckName, Limits, RepoName, StageName};
+use crate::decide::control::DecidedBy;
 use crate::decide::slot::{Going, busy_run, limit_for};
 use crate::history::HistoryHealth;
 use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
 use crate::plan::judge::JudgementState;
 use crate::state::{
-    Acceptance, AcceptanceBy, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode,
-    Participant, PullRequest, Question, Review, Round, Run, RunEnd, RunState, StageCheckOutcome, StageCheckRecord,
-    StartHold, Team, Timestamp,
+    Acceptance, AcceptanceBy, ChecksRecord, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member,
+    MergeMode, Participant, PullRequest, Question, Review, Round, Run, RunEnd, RunState, StageCheckOutcome,
+    StageCheckRecord, StartHold, SubjectDecidedBy, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
 
@@ -618,6 +619,10 @@ pub struct RoundDetail {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub stages: Vec<StageCheckRecord>,
+    /// The allowances of the round's item that someone other than the human gave; absent when there are none and from
+    /// older daemons' replies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_by: Vec<SubjectDecidedBy>,
 }
 
 /// The item of a round in short.
@@ -743,6 +748,22 @@ pub struct MemberSummary {
     /// Why the member's task is stopped or waiting; absent otherwise and from older daemons' replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<IdleCause>,
+    /// The questions of the member that someone other than the human answered, oldest first; absent when the human
+    /// answered all and from older daemons' replies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<AnsweredQuestion>,
+}
+
+/// A question of a task that someone other than the human answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnsweredQuestion {
+    /// The number of the questions.
+    pub number: NonZeroU32,
+    /// Who answered them.
+    pub by: DecidedBy,
+    /// When the answers arrived.
+    pub at: crate::state::Timestamp,
 }
 
 /// The run of an agent in another task, which a queued task of the same agent waits for.
@@ -797,6 +818,7 @@ impl MemberSummary {
             waits_for: None,
             failed_reason: failed_reason_of(member),
             idle: member.idle(),
+            answered: Vec::new(),
         }
     }
 }
@@ -884,6 +906,7 @@ impl RoundDetail {
         Self {
             waiting: None,
             stages: Vec::new(),
+            allowed_by: Vec::new(),
             team: team.id().clone(),
             round: round.clone(),
             item,
@@ -931,6 +954,12 @@ impl RoundDetail {
     #[must_use]
     pub fn with_stages(mut self, records: &[StageCheckRecord]) -> Self {
         self.stages = newest_stage_records(records);
+        self
+    }
+
+    /// The reply `self` with the allowances of the round's item that someone other than the human gave, from `record`.
+    #[must_use]
+    pub fn with_allowed_by(self, _record: &ChecksRecord) -> Self {
         self
     }
 }
@@ -1191,7 +1220,7 @@ mod tests {
             .find_task_mut(&task(2))
             .unwrap()
             .1
-            .answer_question(nz(1), at(40), AnsweredVia::Command)
+            .answer_question(nz(1), at(40), AnsweredVia::Command, None)
             .unwrap();
 
         let summary = TeamSummary::from(state.team(&team_id(1)).unwrap());

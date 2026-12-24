@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::strict::{checked, strict_enum};
 use super::values::Timestamp;
 use crate::config::AbsolutePath;
+use crate::decide::control::DecidedBy;
 
 /// One questions file of a task: `questions-<number>.md`, asked at a time, still open or answered.
 ///
@@ -61,6 +62,9 @@ pub enum QuestionState {
         at: Timestamp,
         /// Through which channel they arrived.
         via: AnsweredVia,
+        /// Who answered; `None` is the human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<DecidedBy>,
     },
 }
 
@@ -81,10 +85,16 @@ enum QuestionStateWire {
         at: Timestamp,
         /// See [`QuestionState::Answered`].
         via: AnsweredVia,
+        /// See [`QuestionState::Answered`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<DecidedBy>,
     },
 }
 
-strict_enum!(QuestionState, QuestionStateWire);
+strict_enum!(QuestionState, QuestionStateWire, |state: &QuestionState| match state {
+    QuestionState::Answered { by: None, .. } => &["by"],
+    QuestionState::Open | QuestionState::Answered { by: Some(_), .. } => &[],
+});
 
 /// The channel an answer came through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -142,9 +152,14 @@ impl Question {
     ///
     /// # Errors
     /// [`AnswerBeforeQuestion`] when `at` is earlier than the time the questions were asked.
-    pub fn answer(&mut self, at: Timestamp, via: AnsweredVia) -> Result<(), AnswerBeforeQuestion> {
+    pub fn answer(
+        &mut self,
+        at: Timestamp,
+        via: AnsweredVia,
+        _by: Option<DecidedBy>,
+    ) -> Result<(), AnswerBeforeQuestion> {
         check_answer(self.number, self.asked_at, at)?;
-        self.state = QuestionState::Answered { at, via };
+        self.state = QuestionState::Answered { at, via, by: None };
         Ok(())
     }
 }
@@ -203,13 +218,14 @@ mod tests {
     fn answering_records_when_and_how() {
         let mut question = asked();
 
-        question.answer(at(60), AnsweredVia::SavedFile).unwrap();
+        question.answer(at(60), AnsweredVia::SavedFile, None).unwrap();
 
         assert_eq!(
             question.state(),
             &QuestionState::Answered {
                 at: at(60),
-                via: AnsweredVia::SavedFile
+                via: AnsweredVia::SavedFile,
+                by: None
             }
         );
         assert!(!question.is_open());
@@ -219,7 +235,7 @@ mod tests {
     fn an_answer_at_the_moment_of_the_question_is_allowed() {
         let mut question = asked();
 
-        question.answer(at(5), AnsweredVia::Command).unwrap();
+        question.answer(at(5), AnsweredVia::Command, None).unwrap();
 
         assert!(!question.is_open());
     }
@@ -228,7 +244,7 @@ mod tests {
     fn an_answer_before_the_question_is_refused_and_the_question_stays_open() {
         let mut question = asked();
 
-        let err = question.answer(at(4), AnsweredVia::Dashboard).unwrap_err();
+        let err = question.answer(at(4), AnsweredVia::Dashboard, None).unwrap_err();
 
         assert_eq!(
             err,
@@ -258,7 +274,7 @@ mod tests {
     fn open_and_answered_questions_round_trip_through_json() {
         let open = asked();
         let mut answered = asked();
-        answered.answer(at(60), AnsweredVia::Command).unwrap();
+        answered.answer(at(60), AnsweredVia::Command, None).unwrap();
 
         assert_eq!(
             serde_json::to_value(&open).unwrap(),

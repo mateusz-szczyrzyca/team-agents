@@ -155,7 +155,8 @@ mod state_file {
             member.questions()[0].state(),
             &QuestionState::Answered {
                 at: "2026-11-11T19:37:30Z".parse().unwrap(),
-                via: AnsweredVia::SavedFile
+                via: AnsweredVia::SavedFile,
+                by: None
             }
         );
         let asking = state.find_task(&task(11)).unwrap().member;

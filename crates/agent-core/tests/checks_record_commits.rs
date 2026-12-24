@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod checks_record_commits {
     use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
     use agent_core::ids::ItemId;
     use agent_core::state::{ChecksRecord, CommitId};
 
@@ -49,7 +50,12 @@ mod checks_record_commits {
         let mut record = ChecksRecord::default();
         let items = [item(), other_item()];
 
-        record.answered(&items, &[commit('a', "tests/a.rs")], &[commit('b', "tests/a.rs")]);
+        record.answered(
+            &items,
+            &[commit('a', "tests/a.rs")],
+            &[commit('b', "tests/a.rs")],
+            DecidedBy::Human,
+        );
 
         for each in items {
             assert_eq!(record.allowed_of(&[each]), [commit('a', "tests/a.rs")]);
@@ -60,9 +66,19 @@ mod checks_record_commits {
     #[test]
     fn a_later_answer_adds_to_what_was_kept_and_does_not_replace_it() {
         let mut record = ChecksRecord::default();
-        record.answered(&[item()], &[commit('a', "tests/a.rs")], &[commit('b', "tests/a.rs")]);
+        record.answered(
+            &[item()],
+            &[commit('a', "tests/a.rs")],
+            &[commit('b', "tests/a.rs")],
+            DecidedBy::Human,
+        );
 
-        record.answered(&[item()], &[commit('c', "tests/a.rs")], &[commit('d', "tests/b.rs")]);
+        record.answered(
+            &[item()],
+            &[commit('c', "tests/a.rs")],
+            &[commit('d', "tests/b.rs")],
+            DecidedBy::Human,
+        );
 
         assert_eq!(
             record.allowed_of(&[item()]),
@@ -77,10 +93,10 @@ mod checks_record_commits {
     #[test]
     fn what_the_human_allows_after_refusing_it_is_no_longer_refused() {
         let mut record = ChecksRecord::default();
-        record.answered(&[item()], &[], &[commit('a', "tests/a.rs")]);
+        record.answered(&[item()], &[], &[commit('a', "tests/a.rs")], DecidedBy::Human);
         assert_eq!(record.refused_of(&[item()]), [commit('a', "tests/a.rs")]);
 
-        record.answered(&[item()], &[commit('a', "tests/a.rs")], &[]);
+        record.answered(&[item()], &[commit('a', "tests/a.rs")], &[], DecidedBy::Human);
 
         assert_eq!(record.allowed_of(&[item()]), [commit('a', "tests/a.rs")]);
         assert_eq!(record.refused_of(&[item()]), []);
@@ -89,7 +105,12 @@ mod checks_record_commits {
     #[test]
     fn refusals_and_allowed_commits_survive_a_write_and_a_read_of_the_record() {
         let mut record: ChecksRecord = serde_json::from_str(BEFORE).unwrap();
-        record.answered(&[item()], &[commit('a', "tests/a.rs")], &[commit('b', "tests/a.rs")]);
+        record.answered(
+            &[item()],
+            &[commit('a', "tests/a.rs")],
+            &[commit('b', "tests/a.rs")],
+            DecidedBy::Human,
+        );
 
         let text = serde_json::to_string(&record).unwrap();
         let read: ChecksRecord = serde_json::from_str(&text).unwrap();
@@ -102,7 +123,12 @@ mod checks_record_commits {
     #[test]
     fn taking_back_an_allowance_takes_back_no_commit_and_no_refusal() {
         let mut record = ChecksRecord::default();
-        record.answered(&[item()], &[commit('a', "tests/a.rs")], &[commit('b', "tests/a.rs")]);
+        record.answered(
+            &[item()],
+            &[commit('a', "tests/a.rs")],
+            &[commit('b', "tests/a.rs")],
+            DecidedBy::Human,
+        );
 
         record.revoke(&[item()], &[commit('a', "tests/a.rs"), commit('b', "tests/a.rs")]);
 
@@ -164,7 +190,7 @@ mod checks_record_commits {
         };
         let refused = Subject::Path(some_path("tests/a.rs"));
 
-        record.answered(&[item()], &[], std::slice::from_ref(&refused));
+        record.answered(&[item()], &[], std::slice::from_ref(&refused), DecidedBy::Human);
 
         assert_eq!(record.refused_of(&[item()]), [refused]);
         assert_eq!(
@@ -204,6 +230,7 @@ mod checks_record_commits {
 #[cfg(test)]
 mod lifting_a_refusal {
     use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
     use agent_core::ids::ItemId;
     use agent_core::state::{Basis, ChecksRecord, CommitId, Covers};
 
@@ -227,7 +254,7 @@ mod lifting_a_refusal {
             }),
             ..ChecksRecord::default()
         };
-        record.answered(&[item()], &[], subjects);
+        record.answered(&[item()], &[], subjects, DecidedBy::Human);
         record
     }
 

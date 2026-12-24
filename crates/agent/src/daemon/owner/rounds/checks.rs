@@ -22,6 +22,7 @@ use agent_core::decide::checks::{
     allowance_holds, allowance_kept, assess_pushed, markers,
 };
 use agent_core::decide::checks::{removed_test_issues, versions};
+use agent_core::decide::control::DecidedBy;
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::release_commits::pending_release;
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
@@ -313,7 +314,7 @@ impl Owner {
         let Site { pulls, team, lead } = site;
         let loaded = questions::read(file).await?;
         let decided = grouped_decisions(&asked.subjects, &loaded.file)?;
-        record.answered(&asked.items, &decided.allowed, &decided.refused);
+        record.answered(&asked.items, &decided.allowed, &decided.refused, DecidedBy::Human);
         self.parts.store.save_checks_record(&lead.task, record).await?;
         tracing::info!(
             event = agent_core::log::LogEvent::ChecksDecided.as_str(),
@@ -1118,7 +1119,7 @@ fn migrate(record: &mut ChecksRecord, items: &[ItemId], assessed: &Assessed) -> 
     if allowed.is_empty() && refused.is_empty() {
         return false;
     }
-    record.allow(items, allowed);
+    record.allow(items, allowed, DecidedBy::Human);
     record.keep_refused(items, refused);
     true
 }

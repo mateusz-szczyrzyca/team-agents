@@ -3698,7 +3698,7 @@ fn daemon_with_plan_answers(in_item: bool, plan: &str) -> Daemon {
             ))
             .unwrap();
         member
-            .answer_question(n(1), at(6), agent_core::state::AnsweredVia::Command)
+            .answer_question(n(1), at(6), agent_core::state::AnsweredVia::Command, None)
             .unwrap();
         member.plan_answered(n(1));
     }

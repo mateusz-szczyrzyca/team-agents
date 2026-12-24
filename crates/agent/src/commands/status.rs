@@ -2005,3 +2005,7 @@ mod shift_status_tests;
 #[cfg(test)]
 #[path = "status/tests/rules_shifts.rs"]
 mod rules_shifts_tests;
+
+#[cfg(test)]
+#[path = "status/tests/deciders.rs"]
+mod deciders_tests;

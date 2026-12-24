@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod grants {
     use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
     use agent_core::ids::ItemId;
     use agent_core::state::{Basis, ChecksRecord, CommitId, Covers};
 
@@ -67,7 +68,7 @@ mod grants {
             covers: Covers::HumanPart,
         });
 
-        record.answer(&[item()], &[path("ci/gate.sh")]);
+        record.answer(&[item()], &[path("ci/gate.sh")], DecidedBy::Human);
 
         assert_eq!(record.passes_of(&[item()]), 1);
         assert_eq!(record.allowed_of(&[item()]), [path("ci/gate.sh")]);
@@ -84,7 +85,7 @@ mod grants {
             covers: Covers::Everything,
         });
 
-        record.answer(&[item()], &[path("src/a.txt")]);
+        record.answer(&[item()], &[path("src/a.txt")], DecidedBy::Human);
 
         assert_eq!(record.passes_of(&[item()]), 0);
         assert_eq!(record.human_only_of(&[item()]), []);
@@ -95,7 +96,7 @@ mod grants {
     fn the_answer_to_a_question_an_earlier_daemon_wrote_starts_the_passes_again_and_binds_no_head() {
         let mut record = used(2);
 
-        record.answer(&[item()], &[path("tests/old.txt")]);
+        record.answer(&[item()], &[path("tests/old.txt")], DecidedBy::Human);
 
         assert_eq!(record.passes_of(&[item()]), 0);
         assert_eq!(record.allowed_of(&[item()]), [path("tests/old.txt")]);
@@ -113,9 +114,9 @@ mod grants {
             head: head('b'),
             covers: Covers::HumanPart,
         };
-        record.allow_on(&[item()], &[path("ci/gate.sh")], &first);
+        record.allow_on(&[item()], &[path("ci/gate.sh")], &first, DecidedBy::Human);
 
-        record.allow_on(&[item()], &[path("ci/gate.sh")], &later);
+        record.allow_on(&[item()], &[path("ci/gate.sh")], &later, DecidedBy::Human);
 
         assert_eq!(record.human_only_of(&[item()]), []);
     }
@@ -127,7 +128,12 @@ mod grants {
             head: head('a'),
             covers: Covers::HumanPart,
         };
-        record.allow_on(&[item()], &[path("ci/gate.sh"), path("tests/x.txt")], &basis);
+        record.allow_on(
+            &[item()],
+            &[path("ci/gate.sh"), path("tests/x.txt")],
+            &basis,
+            DecidedBy::Human,
+        );
 
         record.revoke(&[item()], &[path("ci/gate.sh")]);
 
@@ -150,7 +156,7 @@ mod grants {
             head: head('c'),
             covers: Covers::HumanPart,
         });
-        record.answer(&[item()], &[path("ci/gate.sh")]);
+        record.answer(&[item()], &[path("ci/gate.sh")], DecidedBy::Human);
 
         let again: ChecksRecord = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
 

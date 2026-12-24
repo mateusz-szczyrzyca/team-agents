@@ -686,7 +686,7 @@ async fn answer_first_acceptance_question_a(owner: &mut Owner, team: &TeamId, le
         .member_mut(&lead.task)
         .unwrap()
         .1
-        .answer_question(NonZeroU32::MIN, now, AnsweredVia::Command)
+        .answer_question(NonZeroU32::MIN, now, AnsweredVia::Command, None)
         .unwrap();
     let mut events = Vec::new();
     owner
