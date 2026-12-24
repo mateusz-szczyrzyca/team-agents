@@ -95,7 +95,7 @@ fn a_configuration_with_an_unknown_key_is_a_parse_error() -> Result<(), Box<dyn 
     let mut out = Vec::new();
     let result = execute(status_verb(&config), &mut out);
     assert!(matches!(result, Err(HostctlError::Parse { .. })));
-    assert!(out.is_empty());
+    assert_eq!(out, Vec::<u8>::new());
     Ok(())
 }
 

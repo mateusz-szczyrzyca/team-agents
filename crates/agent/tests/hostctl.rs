@@ -99,9 +99,9 @@ enum Fake {
     /// request is: replies that a client does not expect.
     Replies {
         /// The reply to the status request.
-        status: Reply,
+        status: Box<Reply>,
         /// The reply to the restart check.
-        restart: Reply,
+        restart: Box<Reply>,
     },
 }
 
@@ -154,7 +154,7 @@ async fn status_with(fake: Fake) -> Result<(Option<i32>, String), TestError> {
         }
         Fake::Replies { status, restart } => {
             let listener = UnixListener::bind(home.join("agent.sock"))?;
-            Some(tokio::spawn(serve_replies(listener, status, restart)))
+            Some(tokio::spawn(serve_replies(listener, *status, *restart)))
         }
     };
     let mut command = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"));
@@ -250,8 +250,8 @@ async fn status_refuses_a_missing_configuration() -> Result<(), TestError> {
 #[tokio::test]
 async fn status_refuses_a_daemon_that_answers_the_status_with_another_reply() -> Result<(), TestError> {
     let fake = Fake::Replies {
-        status: Reply::RestartCheck { blockers: vec![] },
-        restart: Reply::RestartCheck { blockers: vec![] },
+        status: Box::new(Reply::RestartCheck { blockers: vec![] }),
+        restart: Box::new(Reply::RestartCheck { blockers: vec![] }),
     };
     let (code, stdout) = status_with(fake).await?;
     assert_eq!(code, Some(1));
@@ -266,8 +266,8 @@ async fn status_refuses_a_daemon_that_answers_the_status_with_another_reply() ->
 #[tokio::test]
 async fn status_refuses_a_daemon_that_answers_the_restart_check_with_another_reply() -> Result<(), TestError> {
     let fake = Fake::Replies {
-        status: Reply::Teams { teams: vec![] },
-        restart: Reply::Teams { teams: vec![] },
+        status: Box::new(Reply::Teams { teams: vec![] }),
+        restart: Box::new(Reply::Teams { teams: vec![] }),
     };
     let (code, stdout) = status_with(fake).await?;
     assert_eq!(code, Some(1));
