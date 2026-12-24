@@ -1527,4 +1527,29 @@ mod tests {
 
         assert_eq!(run.generated_at(), Some(now));
     }
+
+    // Rule: a supervisor name is 1 to MAX_SUPERVISOR_NAME_LEN bytes of a-z, 0-9 and '-', starting with a letter;
+    // unlike an agent or investigator name, a trailing '-' is allowed.
+    #[test]
+    fn supervisor_names_allow_a_trailing_hyphen() {
+        for text in ["alpha", "a", "a-", "alpha-1", "a--", "z-9-"] {
+            assert_round_trip::<SupervisorName>(text);
+        }
+        let longest = "a".repeat(MAX_SUPERVISOR_NAME_LEN);
+        assert_round_trip::<SupervisorName>(&longest);
+        assert_eq!(
+            "-".parse::<SupervisorName>().unwrap_err().rule,
+            NameRule::FirstNotLetter
+        );
+        assert_eq!(
+            "A".parse::<SupervisorName>().unwrap_err().rule,
+            NameRule::FirstNotLetter
+        );
+        assert_eq!(
+            "a_b".parse::<SupervisorName>().unwrap_err().rule,
+            NameRule::ForbiddenChar('_')
+        );
+        let too_long = "a".repeat(MAX_SUPERVISOR_NAME_LEN + 1);
+        assert_eq!(too_long.parse::<SupervisorName>().unwrap_err().rule, NameRule::TooLong);
+    }
 }
