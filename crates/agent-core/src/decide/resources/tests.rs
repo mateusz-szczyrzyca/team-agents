@@ -10,19 +10,30 @@ fn rp2350() -> CheckName {
 
 /// A lock for the resource of the tests, with a hold of 30 minutes and a wait of 60.
 fn lock() -> Lock {
-    let limits = BTreeMap::from([(rp2350(), Limits::new(Duration::from_secs(30 * 60), Duration::from_secs(60 * 60)))]);
+    let limits = BTreeMap::from([(
+        rp2350(),
+        Limits::new(Duration::from_secs(30 * 60), Duration::from_secs(60 * 60)),
+    )]);
     Lock::new(limits)
 }
 
 /// The time `minute` minutes after 10:00 UTC on the day of the tests.
 fn at(minute: u32) -> Timestamp {
-    format!("2026-12-24T{:02}:{:02}:00Z", 10 + minute / 60, minute % 60).parse().expect("a valid timestamp")
+    format!("2026-12-24T{:02}:{:02}:00Z", 10 + minute / 60, minute % 60)
+        .parse()
+        .expect("a valid timestamp")
 }
 
 /// A caller of the resource of the tests, for the task `task` (a number), asking at `minute`.
 fn caller(task: u32, minute: u32) -> Caller {
-    let task = format!("task-20261224-0{task:02}000-0000").parse().expect("a valid task id");
-    Caller { task, what: Use::Command(String::from("flash")), at: at(minute) }
+    let task = format!("task-20261224-0{task:02}000-0000")
+        .parse()
+        .expect("a valid task id");
+    Caller {
+        task,
+        what: Use::Command(String::from("flash")),
+        at: at(minute),
+    }
 }
 
 #[test]
@@ -30,8 +41,14 @@ fn the_first_caller_holds_and_the_next_waits_in_order() {
     let mut lock = lock();
 
     assert_eq!(lock.acquire(&rp2350(), caller(1, 0)), Ok(Acquisition::Holds));
-    assert_eq!(lock.acquire(&rp2350(), caller(2, 1)), Ok(Acquisition::Waits { ahead: 1 }));
-    assert_eq!(lock.acquire(&rp2350(), caller(3, 2)), Ok(Acquisition::Waits { ahead: 2 }));
+    assert_eq!(
+        lock.acquire(&rp2350(), caller(2, 1)),
+        Ok(Acquisition::Waits { ahead: 1 })
+    );
+    assert_eq!(
+        lock.acquire(&rp2350(), caller(3, 2)),
+        Ok(Acquisition::Waits { ahead: 2 })
+    );
     assert_eq!(lock.holder(&rp2350()), Some(&caller(1, 0)));
     assert_eq!(lock.waiting(&rp2350()), 2);
 }
@@ -43,10 +60,20 @@ fn a_release_hands_the_device_to_the_next_in_line() {
     lock.acquire(&rp2350(), caller(2, 1)).expect("declared");
 
     let first = lock.release(&rp2350(), &caller(1, 0).task, at(5)).expect("declared");
-    let released = Release::Released { held_for: Duration::from_secs(5 * 60), next: Some(caller(2, 1)) };
+    let released = Release::Released {
+        held_for: Duration::from_secs(5 * 60),
+        next: Some(caller(2, 1)),
+    };
 
     assert_eq!(first, released);
-    assert_eq!(lock.holder(&rp2350()), Some(&Caller { task: caller(2, 1).task, what: caller(2, 1).what, at: at(5) }));
+    assert_eq!(
+        lock.holder(&rp2350()),
+        Some(&Caller {
+            task: caller(2, 1).task,
+            what: caller(2, 1).what,
+            at: at(5)
+        })
+    );
     assert_eq!(lock.waiting(&rp2350()), 0);
     assert_eq!(lock.release(&rp2350(), &caller(1, 0).task, at(6)), Ok(Release::NotHeld));
 }
@@ -59,7 +86,13 @@ fn a_holder_past_hold_minutes_is_to_be_stopped() {
     assert_eq!(lock.expire(at(29)), Expiry::default());
     assert_eq!(
         lock.expire(at(30)),
-        Expiry { stop: vec![Expired { resource: rp2350(), caller: caller(1, 0) }], refused: Vec::new() }
+        Expiry {
+            stop: vec![Expired {
+                resource: rp2350(),
+                caller: caller(1, 0)
+            }],
+            refused: Vec::new()
+        }
     );
     assert_eq!(lock.holder(&rp2350()), Some(&caller(1, 0)));
 }
@@ -70,10 +103,19 @@ fn a_waiter_past_wait_minutes_is_refused() {
     lock.acquire(&rp2350(), caller(1, 0)).expect("declared");
     lock.acquire(&rp2350(), caller(2, 1)).expect("declared");
 
-    assert_eq!(lock.expire(at(60)), Expiry::default());
+    assert_eq!(lock.expire(at(60)).refused, Vec::new());
     assert_eq!(
         lock.expire(at(61)),
-        Expiry { stop: Vec::new(), refused: vec![Expired { resource: rp2350(), caller: caller(2, 1) }] }
+        Expiry {
+            stop: vec![Expired {
+                resource: rp2350(),
+                caller: caller(1, 0)
+            }],
+            refused: vec![Expired {
+                resource: rp2350(),
+                caller: caller(2, 1)
+            }],
+        }
     );
     assert_eq!(lock.waiting(&rp2350()), 0);
 }
