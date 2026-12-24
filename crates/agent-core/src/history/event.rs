@@ -572,6 +572,7 @@ pub enum HistoryEvent {
         /// The channel the answer came through.
         via: AnsweredVia,
         /// Who answered; absent means the human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<DecidedBy>,
     },
     /// The human controlled a task or a team.
@@ -585,6 +586,7 @@ pub enum HistoryEvent {
         /// The tasks it reached.
         tasks: Vec<TaskId>,
         /// Who decided the control; absent means the human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         decided_by: Option<DecidedBy>,
     },
     /// A run with Serena was told, once in its session, to find code with Serena.
