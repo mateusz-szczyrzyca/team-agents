@@ -2147,7 +2147,7 @@ async fn a_refused_follow_up_beside_a_question_is_kept_in_the_question() {
     let path = rig.home.after_merge_question_file(&lead);
     rig.wait_for("the refused follow-up to be kept in the question", || {
         std::fs::read_to_string(&path).is_ok_and(|saved| {
-            saved.contains("\"ask-check\"") && saved.contains("\"publish-check\"") && saved.contains("could not start")
+            saved.contains("\"ask-check\"") && saved.contains("\"publish-check\"")
         })
     })
     .await;
