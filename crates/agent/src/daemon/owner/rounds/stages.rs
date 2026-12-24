@@ -1124,17 +1124,20 @@ impl Owner {
         };
         self.finish_after_merge_rerun(&lead.task, pr, commit).await?;
         let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
-        let (asked, told): (Vec<StageCheckRecord>, Vec<StageCheckRecord>) = records
+        let told: Vec<StageCheckRecord> = records
             .iter()
             .filter(|record| record.outcome != StageCheckOutcome::Passed)
-            .cloned()
-            .partition(|record| {
-                checks
+            .filter(|record| {
+                !checks
                     .iter()
                     .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
-            });
+            })
+            .cloned()
+            .collect();
         self.notify_stage_failures(team, task, pr, &told)?;
-        if asked.is_empty() {
+        // A failure of an `ask_human` check may come from an earlier job, before a restart: the stored records are
+        // read whenever such a check is configured, not only when this job's own failures include one.
+        if !checks.iter().any(|check| check.on_fail() == OnFail::AskHuman) {
             return Ok(());
         }
         // The question takes every failed check of the commit on record, not only this job's: a failure recorded

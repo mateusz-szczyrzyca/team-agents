@@ -38,7 +38,8 @@ impl Owner {
 
     /// Keeps the failed `ask_human` checks `checks` of merged pull request `pr` at `commit` as a question of `task`,
     /// then asks it when the lead can take it. A failure of a check already kept for the same pull request and commit
-    /// joins that question; a dismissed question takes no more checks.
+    /// joins that question. A failure that arrives after the question was asked, or after it was dismissed, is appended
+    /// to its `checks` and told to the human once as a notice; the names kept there are not told again.
     ///
     /// # Errors
     /// [`OwnerError`] when the sidecar cannot be written or the question cannot be asked.
