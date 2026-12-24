@@ -31,16 +31,19 @@ fn an_acceptance_section_after_the_items_gives_its_checks_in_order() {
     let checks = list.acceptance();
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[0].name().as_str(), "build");
-    assert_eq!(checks[0].run().program().as_path().to_str(), Some("sh"));
     assert_eq!(
-        checks[0].run().args().as_slice(),
+        checks[0].run().expect("a command check").program().as_path().to_str(),
+        Some("sh")
+    );
+    assert_eq!(
+        checks[0].run().expect("a command check").args().as_slice(),
         ["-c".to_owned(), "make build".to_owned()]
     );
     assert_eq!(checks[0].timeout().whole_minutes(), 10);
     assert_eq!(checks[0].on_fail(), OnFail::AskHuman);
     assert_eq!(checks[1].name().as_str(), "site");
     assert_eq!(
-        checks[1].run().args().as_slice(),
+        checks[1].run().expect("a command check").args().as_slice(),
         ["-c".to_owned(), "sh tools/site.sh".to_owned()]
     );
     assert_eq!(

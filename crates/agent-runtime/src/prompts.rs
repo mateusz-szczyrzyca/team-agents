@@ -151,6 +151,8 @@ struct RepoRuleTexts {
     reviewer: Option<NamedRuleText>,
     /// The follow-up task files named by the repository's stage checks.
     follow_ups: Vec<NamedRuleText>,
+    /// The checklist files named by the repository's agent stage checks.
+    checklists: Vec<NamedRuleText>,
 }
 
 /// A named rules file: its name under `rules/<repo>/` and its text, kept verbatim.
@@ -172,6 +174,7 @@ impl ProjectRuleFiles {
                 .into_iter()
                 .flatten()
                 .chain(texts.follow_ups.iter())
+                .chain(texts.checklists.iter())
             {
                 files.push((repo, &entry.name, entry.text.as_str()));
             }
@@ -233,8 +236,8 @@ pub enum ProjectRuleFilesError {
     },
 }
 
-/// Reads the rules texts named by `[repo.prompts]` and the follow-up files named by `[repo.stages]` checks under
-/// `rules_dir`.
+/// Reads the rules texts named by `[repo.prompts]` and the follow-up and checklist files named by `[repo.stages]`
+/// checks under `rules_dir`.
 ///
 /// # Errors
 /// [`ProjectRuleFilesError`] when a named file is missing, cannot be read, is too large or is not UTF-8 text.
@@ -249,14 +252,22 @@ pub async fn read_project_rule_files(
         };
         let prompts = &repo_config.prompts;
         let mut follow_up_names = BTreeSet::new();
+        let mut checklist_names = BTreeSet::new();
         for (_, checks) in repo_config.stages().iter() {
             for check in checks {
                 if let Some(name) = check.follow_up() {
                     follow_up_names.insert(name);
                 }
+                if let Some(name) = check.checklist() {
+                    checklist_names.insert(name);
+                }
             }
         }
-        if prompts.developer_rules.is_none() && prompts.reviewer_rules.is_none() && follow_up_names.is_empty() {
+        if prompts.developer_rules.is_none()
+            && prompts.reviewer_rules.is_none()
+            && follow_up_names.is_empty()
+            && checklist_names.is_empty()
+        {
             continue;
         }
         let developer = match &prompts.developer_rules {
@@ -273,24 +284,37 @@ pub async fn read_project_rule_files(
             }),
             None => None,
         };
-        let mut follow_ups = Vec::with_capacity(follow_up_names.len());
-        for name in follow_up_names {
-            let text = read_named_rule_file(rules_dir, repo, "follow_up", name).await?;
-            follow_ups.push(NamedRuleText {
-                name: name.clone(),
-                text,
-            });
-        }
+        let follow_ups = read_named_rule_files(rules_dir, repo, "follow_up", follow_up_names).await?;
+        let checklists = read_named_rule_files(rules_dir, repo, "checklist", checklist_names).await?;
         rules.insert(
             repo.clone(),
             RepoRuleTexts {
                 developer,
                 reviewer,
                 follow_ups,
+                checklists,
             },
         );
     }
     Ok(ProjectRuleFiles { rules })
+}
+
+/// Reads every file of `names` from `rules/<repo>/`, each under the same `key`, in the set's deterministic order.
+async fn read_named_rule_files(
+    rules_dir: &Path,
+    repo: &RepoName,
+    key: &'static str,
+    names: BTreeSet<&RulesFileName>,
+) -> Result<Vec<NamedRuleText>, ProjectRuleFilesError> {
+    let mut files = Vec::with_capacity(names.len());
+    for name in names {
+        let text = read_named_rule_file(rules_dir, repo, key, name).await?;
+        files.push(NamedRuleText {
+            name: name.clone(),
+            text,
+        });
+    }
+    Ok(files)
 }
 
 /// Reads one named rules text from `rules/<repo>/<name>`.

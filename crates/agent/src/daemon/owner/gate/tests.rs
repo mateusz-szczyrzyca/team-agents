@@ -95,7 +95,10 @@ async fn the_checks_before_publishing_are_queued_with_the_gate_from_the_rules_fi
     assert_eq!(job.checks.len(), 1);
     let check = job.checks.first().expect("the check before publishing");
     assert_eq!(check.name().as_str(), "spell");
-    assert_eq!(check.run().program().as_path().to_str(), Some("sh"));
+    assert_eq!(
+        check.run().expect("a command check").program().as_path().to_str(),
+        Some("sh")
+    );
     assert_eq!(check.timeout().as_duration(), Duration::from_mins(5));
 }
 
@@ -120,7 +123,10 @@ async fn the_harness_own_gate_carries_the_checks_before_publishing_from_the_rule
     assert_eq!(job.checks.len(), 1);
     let check = job.checks.first().expect("the check before publishing");
     assert_eq!(check.name().as_str(), "spell");
-    assert_eq!(check.run().program().as_path().to_str(), Some("sh"));
+    assert_eq!(
+        check.run().expect("a command check").program().as_path().to_str(),
+        Some("sh")
+    );
     assert_eq!(check.timeout().as_duration(), Duration::from_mins(5));
     assert!(matches!(
         waiting.try_recv(),

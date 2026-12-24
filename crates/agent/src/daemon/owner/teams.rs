@@ -448,14 +448,7 @@ impl Owner {
             );
             return Ok(());
         };
-        let checks = checks
-            .iter()
-            .map(|check| StageCheckJob {
-                name: check.name().clone(),
-                run: check.run().clone(),
-                timeout: check.timeout().as_duration(),
-            })
-            .collect();
+        let checks = checks.iter().filter_map(StageCheckJob::from_check).collect();
         let (service_reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead_task.clone(),
@@ -733,14 +726,7 @@ impl Owner {
         let Some(commit) = self.held_base_tip(team, &lead, &source).await else {
             return self.delay_hold(team, hold, now).await;
         };
-        let checks = checks
-            .iter()
-            .map(|check| StageCheckJob {
-                name: check.name().clone(),
-                run: check.run().clone(),
-                timeout: check.timeout().as_duration(),
-            })
-            .collect();
+        let checks = checks.iter().filter_map(StageCheckJob::from_check).collect();
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
