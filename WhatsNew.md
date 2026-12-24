@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.431.0 · agent-core 0.360.0 — 24.12.2026 — PR #1111
+
+### Enhancements
+- [agent] [agent-core] The history records who answered a question or controlled a task: the human, a supervisor or a run.
+
 ## agent 0.430.0 · agent-core 0.359.0 — 24.12.2026 — PR #1116
 
 ### Bug fixes
