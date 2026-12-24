@@ -1,0 +1,10 @@
+# Not to be installed before part 2.1d of the split of item 2.1: the `agent hostctl serve` command it starts comes with that part.
+[Unit]
+Description=team-agents hostctl daemon
+
+[Service]
+ExecStart=%h/.local/bin/agent hostctl serve --config %h/.config/team-agents/hostctl.toml
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -64,6 +64,7 @@ pub mod files;
 pub mod follow_up;
 pub mod fragment;
 pub mod history;
+pub mod hostctl;
 pub mod ids;
 pub mod kinds;
 pub mod limit_reading;

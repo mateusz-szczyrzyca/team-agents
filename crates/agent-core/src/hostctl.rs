@@ -1,0 +1,389 @@
+//! The configuration, the requests and the replies of `agent hostctl`: the host service that carries out a fixed set
+//! of verbs for a sandboxed supervisor. Pure: no I/O here; the service and its client are in the `agent` crate.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// The configuration of `agent hostctl`, read from `hostctl.toml`, which the human writes. The client never sends a
+/// value: every value here is fixed by the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostConfig {
+    /// The socket the service listens on; its directory is made 0700 and the socket 0600.
+    socket: PathBuf,
+    /// The `AGENTS_HOME` whose `agent.sock` and `control.token` the service uses.
+    agents_home: PathBuf,
+    /// The units that `restart` restarts, in this order.
+    units: Vec<String>,
+    /// The clone that `rebuild` updates; it must be clean.
+    clone: PathBuf,
+    /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
+    image: String,
+    /// The build command, run in `clone` with the new image name in `IMAGE`; never empty.
+    build: Vec<String>,
+    /// The notify command, given the path of a file with the title and the text; never empty.
+    notify: Vec<String>,
+    /// How many minutes `restart` waits for the blockers to clear; at least one.
+    wait_minutes: u32,
+    /// How many restarts an hour are admitted; more are refused.
+    restarts_per_hour: u32,
+    /// Whether `restart --force` is accepted.
+    allow_force: bool,
+}
+
+/// Why a `hostctl.toml` could not be read.
+#[derive(Debug, Error)]
+pub enum HostConfigError {
+    /// The file is not valid TOML, has a key the configuration does not know, or lacks a key.
+    #[error("invalid hostctl configuration")]
+    Parse {
+        /// The parser's reason, with the line and the column.
+        #[source]
+        source: toml::de::Error,
+    },
+    /// The socket path starts with `%t`, and the runtime directory is not known.
+    #[error("the socket path {socket:?} starts with %t, and the runtime directory is not set")]
+    NoRuntimeDir {
+        /// The socket path as the file has it.
+        socket: String,
+    },
+    /// A command that must run has no word in it.
+    #[error("{key} names no command: give the program and its arguments")]
+    EmptyCommand {
+        /// The key of the empty list.
+        key: &'static str,
+    },
+    /// `wait_minutes` is zero, so `restart` would never wait for the blockers to clear.
+    #[error("wait_minutes must be at least 1")]
+    NoWaitTime,
+    /// `restarts_per_hour` is zero, so every restart would be refused.
+    #[error("restarts_per_hour must be at least 1")]
+    NoRestartRate,
+}
+
+impl HostConfig {
+    /// The socket the service listens on.
+    #[must_use]
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// The `AGENTS_HOME` whose `agent.sock` and `control.token` the service uses.
+    #[must_use]
+    pub fn agents_home(&self) -> &Path {
+        &self.agents_home
+    }
+
+    /// The units that `restart` restarts, in this order.
+    #[must_use]
+    pub fn units(&self) -> &[String] {
+        &self.units
+    }
+
+    /// The clone that `rebuild` updates; it must be clean.
+    #[must_use]
+    pub fn clone_path(&self) -> &Path {
+        &self.clone
+    }
+
+    /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
+    #[must_use]
+    pub fn image(&self) -> &str {
+        &self.image
+    }
+
+    /// The build command, never empty.
+    #[must_use]
+    pub fn build(&self) -> &[String] {
+        &self.build
+    }
+
+    /// The notify command, never empty.
+    #[must_use]
+    pub fn notify(&self) -> &[String] {
+        &self.notify
+    }
+
+    /// The minutes `restart` waits for the blockers to clear; at least one.
+    #[must_use]
+    pub fn wait_minutes(&self) -> u32 {
+        self.wait_minutes
+    }
+
+    /// The restarts admitted an hour; at least one.
+    #[must_use]
+    pub fn restarts_per_hour(&self) -> u32 {
+        self.restarts_per_hour
+    }
+
+    /// Whether `restart --force` is accepted.
+    #[must_use]
+    pub fn allow_force(&self) -> bool {
+        self.allow_force
+    }
+
+    /// Reads a configuration from the text of `hostctl.toml`. A socket path that starts with `%t` is taken from
+    /// `runtime_dir`, the runtime directory of the session.
+    ///
+    /// # Errors
+    /// [`HostConfigError::Parse`] when the text is not a valid configuration, [`HostConfigError::NoRuntimeDir`] when
+    /// the socket path needs the runtime directory and there is none, [`HostConfigError::EmptyCommand`] and
+    /// [`HostConfigError::NoWaitTime`] for the values that could not work.
+    pub fn from_toml_str(text: &str, runtime_dir: Option<&Path>) -> Result<Self, HostConfigError> {
+        let raw: RawHostConfig = toml::from_str(text).map_err(|source| HostConfigError::Parse { source })?;
+        let socket = expand_runtime_dir(&raw.socket, runtime_dir)?;
+        if raw.build.is_empty() {
+            return Err(HostConfigError::EmptyCommand { key: "build" });
+        }
+        if raw.notify.is_empty() {
+            return Err(HostConfigError::EmptyCommand { key: "notify" });
+        }
+        if raw.wait_minutes == 0 {
+            return Err(HostConfigError::NoWaitTime);
+        }
+        if raw.restarts_per_hour == 0 {
+            return Err(HostConfigError::NoRestartRate);
+        }
+        Ok(Self {
+            socket,
+            agents_home: raw.agents_home,
+            units: raw.units,
+            clone: raw.clone,
+            image: raw.image,
+            build: raw.build,
+            notify: raw.notify,
+            wait_minutes: raw.wait_minutes,
+            restarts_per_hour: raw.restarts_per_hour,
+            allow_force: raw.allow_force,
+        })
+    }
+}
+
+/// Replaces a leading `%t` in a socket path with the runtime directory; any other path is taken as it is.
+fn expand_runtime_dir(socket: &str, runtime_dir: Option<&Path>) -> Result<PathBuf, HostConfigError> {
+    let Some(rest) = socket.strip_prefix("%t") else {
+        return Ok(PathBuf::from(socket));
+    };
+    let dir = runtime_dir.ok_or_else(|| HostConfigError::NoRuntimeDir {
+        socket: socket.to_owned(),
+    })?;
+    Ok(dir.join(rest.trim_start_matches('/')))
+}
+
+/// The keys of `hostctl.toml` as the file has them; [`HostConfig::from_toml_str`] checks them into a [`HostConfig`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHostConfig {
+    /// The socket path, with `%t` for the runtime directory at its start.
+    socket: String,
+    /// The `AGENTS_HOME` whose `agent.sock` and `control.token` the service uses.
+    agents_home: PathBuf,
+    /// The units that `restart` restarts, in this order.
+    units: Vec<String>,
+    /// The clone that `rebuild` updates; it must be clean.
+    clone: PathBuf,
+    /// The image name.
+    image: String,
+    /// The build command.
+    build: Vec<String>,
+    /// The notify command.
+    notify: Vec<String>,
+    /// The minutes `restart` waits for the blockers to clear.
+    wait_minutes: u32,
+    /// The restarts admitted an hour.
+    restarts_per_hour: u32,
+    /// Whether `restart --force` is accepted.
+    allow_force: bool,
+}
+
+/// The most characters a notification title may have.
+pub const TITLE_MAX_CHARS: usize = 120;
+
+/// The most bytes a notification text may have.
+pub const TEXT_MAX_BYTES: usize = 8 * 1024;
+
+/// Why a notification is refused: its title or its text is outside the bounds, or the title is not one line.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum NotificationError {
+    /// The title has more characters than [`TITLE_MAX_CHARS`].
+    #[error("the title has {len} characters; the most is {max}")]
+    TitleTooLong {
+        /// The number of characters the title has.
+        len: usize,
+        /// The most characters a title may have.
+        max: usize,
+    },
+    /// The text has more bytes than [`TEXT_MAX_BYTES`].
+    #[error("the text has {len} bytes; the most is {max}")]
+    TextTooLong {
+        /// The number of bytes the text has.
+        len: usize,
+        /// The most bytes a text may have.
+        max: usize,
+    },
+    /// The title has a line break or another control character.
+    #[error("the title has a control character; a title is one line of plain text")]
+    TitleControl,
+    /// The text has a control character other than a line break or a tab, such as NUL or an escape sequence.
+    #[error("the text has a control character; a text is plain text with line breaks and tabs only")]
+    TextControl,
+}
+
+/// Checks a notification's title and text against their bounds.
+///
+/// # Errors
+/// [`NotificationError::TitleTooLong`], [`NotificationError::TitleControl`], [`NotificationError::TextTooLong`] and
+/// [`NotificationError::TextControl`], in that order of checks.
+pub fn check_notification(title: &str, text: &str) -> Result<(), NotificationError> {
+    let title_len = title.chars().count();
+    if title_len > TITLE_MAX_CHARS {
+        return Err(NotificationError::TitleTooLong {
+            len: title_len,
+            max: TITLE_MAX_CHARS,
+        });
+    }
+    if title.chars().any(char::is_control) {
+        return Err(NotificationError::TitleControl);
+    }
+    if text.len() > TEXT_MAX_BYTES {
+        return Err(NotificationError::TextTooLong {
+            len: text.len(),
+            max: TEXT_MAX_BYTES,
+        });
+    }
+    // Line breaks (LF, and CR of CRLF) and tabs are plain text; any other control character is not.
+    if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return Err(NotificationError::TextControl);
+    }
+    Ok(())
+}
+
+/// How many requests may be admitted in a period, for the requests that the service limits (the notifications).
+#[derive(Debug)]
+pub struct RateLimit {
+    /// How many requests the period admits.
+    limit: usize,
+    /// The length of the period.
+    period: Duration,
+    /// The instants at which the admitted requests came, the oldest first.
+    admitted: VecDeque<Instant>,
+}
+
+impl RateLimit {
+    /// A limit that admits `limit` requests in every `period`.
+    #[must_use]
+    pub fn new(limit: usize, period: Duration) -> Self {
+        Self {
+            limit,
+            period,
+            admitted: VecDeque::new(),
+        }
+    }
+
+    /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
+    /// records it; a refused request is not recorded.
+    pub fn admit(&mut self, now: Instant) -> bool {
+        // A request that came a whole period or more before `now` is out of the window; `duration_since` gives zero for
+        // an instant that is later than `now`, which keeps it in.
+        while let Some(&oldest) = self.admitted.front() {
+            if now.duration_since(oldest) < self.period {
+                break;
+            }
+            self.admitted.pop_front();
+        }
+        if self.admitted.len() >= self.limit {
+            return false;
+        }
+        self.admitted.push_back(now);
+        true
+    }
+}
+
+/// The verbs of `agent hostctl` that the service carries out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostVerb {
+    /// Asks the daemon what it is and what a restart would cut now.
+    Status,
+    /// Notifies the human: a file with the title and the text is given to the notify command.
+    Notify,
+}
+
+impl HostVerb {
+    /// The verb as it is written in a request, in the log and in a refusal.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Notify => "notify",
+        }
+    }
+}
+
+/// A request on the service's socket: one JSON line that names the verb and gives its values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostRequest {
+    /// Asks what the daemon is and what a restart would cut now; it changes nothing.
+    Status {
+        /// Who asks, as free text: the service logs it and does nothing else with it.
+        #[serde(default)]
+        from: String,
+    },
+    /// Notifies the human; the title and the text are checked against their bounds first.
+    Notify {
+        /// The title, one line of at most [`TITLE_MAX_CHARS`] characters.
+        title: String,
+        /// The text, of at most [`TEXT_MAX_BYTES`] bytes.
+        text: String,
+        /// Who asks, as free text: the service logs it and does nothing else with it.
+        #[serde(default)]
+        from: String,
+    },
+}
+
+impl HostRequest {
+    /// The verb of this request.
+    #[must_use]
+    pub fn verb(&self) -> HostVerb {
+        match self {
+            Self::Status { .. } => HostVerb::Status,
+            Self::Notify { .. } => HostVerb::Notify,
+        }
+    }
+
+    /// Who asks, as the request says it.
+    #[must_use]
+    pub fn from(&self) -> &str {
+        match self {
+            Self::Status { from } | Self::Notify { from, .. } => from,
+        }
+    }
+}
+
+/// What came of a request: carried out, refused for now, or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOutcome {
+    /// The request was carried out.
+    Done,
+    /// The request is not carried out now (another one runs, or a limit is reached); it may be asked again later.
+    Refused,
+    /// The request was not valid, or it could not be carried out.
+    Failed,
+}
+
+/// The service's answer to a request: one JSON line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostReply {
+    /// What came of the request.
+    pub outcome: HostOutcome,
+    /// What the client prints: the result, or the reason for a refusal or a failure.
+    pub text: String,
+}
+
+#[cfg(test)]
+mod tests;
