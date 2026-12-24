@@ -5,7 +5,9 @@ use time::UtcOffset;
 
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::PlanStepSummary;
-use agent_core::protocol::{Failure, FailureKind, Frame, MemberSummary, Response, ResourceHolder, ResourceStatus, TeamSummary};
+use agent_core::protocol::{
+    Failure, FailureKind, Frame, MemberSummary, ResourceHolder, ResourceStatus, Response, TeamSummary,
+};
 
 use super::*;
 use crate::fixtures::{task, team_id, team_state};
@@ -2822,7 +2824,12 @@ async fn serve_devices(
                     return;
                 }
                 let (request, format) = Request::from_line_negotiated(&line).unwrap();
-                let mut response = Response::ok(request.id, Reply::Teams { teams: vec![team.clone()] });
+                let mut response = Response::ok(
+                    request.id,
+                    Reply::Teams {
+                        teams: vec![team.clone()],
+                    },
+                );
                 response.resources = resources.clone();
                 let answer = Frame::Response(response).to_line_for(format).unwrap();
                 write.write_all(answer.as_bytes()).await.unwrap();
@@ -2842,15 +2849,9 @@ async fn status_lists_the_shared_devices_of_a_daemon_of_protocol_fourteen() {
     let mut connection = Connection::connect(&path).await.unwrap();
     let mut out = Vec::new();
 
-    status_shown(
-        &mut connection,
-        None,
-        &no_activity(dir.path()),
-        Detail::Short,
-        &mut out,
-    )
-    .await
-    .unwrap();
+    status_shown(&mut connection, None, &no_activity(dir.path()), Detail::Short, &mut out)
+        .await
+        .unwrap();
     server.abort();
 
     let text = String::from_utf8(out).unwrap();
@@ -2860,7 +2861,10 @@ async fn status_lists_the_shared_devices_of_a_daemon_of_protocol_fourteen() {
         "{text}"
     );
     assert!(text.contains(", 2 waiting\n"), "{text}");
-    assert!(text.contains("resource bench: unusable, /dev/ttyACM1 is missing\n"), "{text}");
+    assert!(
+        text.contains("resource bench: unusable, /dev/ttyACM1 is missing\n"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -2873,15 +2877,9 @@ async fn status_of_a_daemon_that_refuses_protocol_fourteen_shows_no_devices() {
     let mut connection = Connection::connect(&path).await.unwrap();
     let mut out = Vec::new();
 
-    status_shown(
-        &mut connection,
-        None,
-        &no_activity(dir.path()),
-        Detail::Short,
-        &mut out,
-    )
-    .await
-    .unwrap();
+    status_shown(&mut connection, None, &no_activity(dir.path()), Detail::Short, &mut out)
+        .await
+        .unwrap();
     server.abort();
 
     let text = String::from_utf8(out).unwrap();
