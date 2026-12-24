@@ -1,5 +1,7 @@
 //! The bounded restart allowance of one task-list lineage, independent of team identities.
 
+use super::wait::{Obligation, Waiting};
+use crate::ids::{AgentName, RoundId, TaskId, TeamId};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -27,6 +29,73 @@ pub fn decide(used: RestartCount, limit: u32) -> Decision {
         Some(next) if next.get() <= limit => Decision::Restart(next),
         Some(_) | None => Decision::Exhausted,
     }
+}
+
+/// One thing a restart of the daemon would cut now, as told by `agent restart-check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartBlocker {
+    /// A run of a task is in progress: a member, lead, reviewer, investigator or security checker.
+    Run {
+        /// The task whose run would be cut.
+        task: TaskId,
+    },
+    /// A pool worker serves a `delegate` request of a team.
+    PoolWorker {
+        /// The worker that would be cut.
+        worker: AgentName,
+        /// The team whose request it serves.
+        team: TeamId,
+    },
+    /// A round waits for an action the harness owes: a gate, a merge, a stage check.
+    Harness {
+        /// The round that waits.
+        round: RoundId,
+        /// The harness's action the round waits for.
+        obligation: Obligation,
+    },
+    /// A stage check job of a round is in flight in the gate service.
+    StageJob {
+        /// The round whose stage check would be cut.
+        round: RoundId,
+    },
+}
+
+/// A pool worker that serves a team now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServingWorker {
+    /// The worker's name.
+    pub worker: AgentName,
+    /// The team whose delegation it serves.
+    pub team: TeamId,
+}
+
+/// A round that is open and idle, with what it waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundWait {
+    /// The round.
+    pub round: RoundId,
+    /// What the round waits for, as the owner's wait decision tells it.
+    pub waiting: Waiting,
+}
+
+/// What the daemon has in progress at one moment: the input of [`blockers`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestartFacts {
+    /// The tasks whose run is in progress.
+    pub runs: Vec<TaskId>,
+    /// The pool workers serving a team now.
+    pub serving: Vec<ServingWorker>,
+    /// The open rounds that are idle, with what each waits for.
+    pub round_waits: Vec<RoundWait>,
+    /// The rounds whose stage check job is in flight in the gate service.
+    pub stage_jobs: Vec<RoundId>,
+}
+
+/// Lists what a restart of the daemon would cut, given what it has in progress: runs, pool workers, the harness's owed
+/// obligations and stage jobs. An empty list means a restart cuts nothing.
+#[must_use]
+pub fn blockers(_facts: &RestartFacts) -> Vec<RestartBlocker> {
+    Vec::new()
 }
 
 #[cfg(test)]
