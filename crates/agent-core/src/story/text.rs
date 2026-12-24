@@ -936,15 +936,7 @@ fn event_block(page: &mut Page, stored: &SequencedRecord, record: &EventRecord) 
             text,
             via,
             by,
-        } => {
-            let via = channel(*via);
-            let answered = match by {
-                None => format!("task {task}: the human answered questions {number} ({via})"),
-                Some(decider) => format!("task {task}: questions {number} answered by {decider} ({via})"),
-            };
-            entry(page, at, &answered);
-            page.raw(2, "answered questions", text);
-        }
+        } => answered(page, at, task, *number, text, *via, by.as_ref()),
         HistoryEvent::Notified { task, title, body } => {
             let about = match task {
                 Some(task) if !title.contains(task.as_str()) => format!(" (task {task})"),
@@ -992,6 +984,25 @@ fn checked(page: &mut Page, at: Timestamp, head: &CommitId, issues: &[String], o
         page.line(2, &format!("- {issue}"));
     }
     page.line(2, &outcome_text(outcome));
+}
+
+/// The human, a supervisor or a run answered a task's questions.
+fn answered(
+    page: &mut Page,
+    at: Timestamp,
+    task: &TaskId,
+    number: std::num::NonZeroU32,
+    text: &str,
+    via: AnsweredVia,
+    by: Option<&DecidedBy>,
+) {
+    let via = channel(via);
+    let said = match by {
+        None => format!("task {task}: the human answered questions {number} ({via})"),
+        Some(decider) => format!("task {task}: questions {number} answered by {decider} ({via})"),
+    };
+    entry(page, at, &said);
+    page.raw(2, "answered questions", text);
 }
 
 /// The human, a supervisor or a run used a control.
