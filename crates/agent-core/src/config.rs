@@ -38,6 +38,8 @@ pub use session::{ContextKey, DEFAULT_MAX_CONTEXT, Session, context_bound};
 use session::{check_context, check_output};
 mod split;
 pub use split::Split;
+mod supervisor;
+pub use supervisor::{ChecksPermission, Permission, SupervisorConfig, SupervisorName};
 mod control;
 mod prompts;
 mod review_count;
@@ -74,7 +76,7 @@ use crate::ids::{AgentName, BranchName, InvestigatorName};
 use crate::kinds::{CliKind, Keyword, Role, Tier, UnknownKeyword};
 use crate::log::LogLevel;
 use crate::repo_path::{PathPatterns, RepoPath};
-use crate::review_response::opinion::Permission;
+use crate::review_response::opinion::Permission as OpinionPermission;
 use crate::serena::RemindAfter;
 
 pub use secrets::{InvalidSecret, MAX_SECRETS_BYTES, Position, Secret, Secrets, SecretsError};
@@ -305,6 +307,29 @@ pub enum ConfigError {
         /// The configured agent without investigator membership.
         name: AgentName,
     },
+    /// `[supervisors]` is not empty while `[control] require_token` is not `true`.
+    #[error("[supervisors] requires `[control] require_token = true`")]
+    SupervisorsRequireToken,
+    /// `[supervisors]` is not empty while `[sandbox] mode` or a run's `sandbox` is weaker than `full`.
+    #[error("[supervisors] requires `[sandbox] mode = \"full\"`, but {key} is \"{mode}\"")]
+    SupervisorsRequireFullSandbox {
+        /// The key that sets the weaker sandbox mode.
+        key: String,
+        /// The weaker mode the key sets.
+        mode: SandboxMode,
+    },
+    /// A supervisor has the same name as an agent of `[agents.NAME]`.
+    #[error("supervisor {name} is also an agent: a supervisor name must not be an agent name")]
+    SupervisorNameIsAgent {
+        /// The shared name.
+        name: SupervisorName,
+    },
+    /// A supervisor has the same name as an investigator of `[investigators.NAME]`.
+    #[error("supervisor {name} is also an investigator: a supervisor name must not be an investigator name")]
+    SupervisorNameIsInvestigator {
+        /// The shared name.
+        name: SupervisorName,
+    },
     /// The threat document path is empty.
     #[error("[security] document must not be empty")]
     SecurityDocumentEmpty,
@@ -394,6 +419,10 @@ impl ConfigError {
             | Self::SecurityAgentUnknown { .. }
             | Self::SecurityAgentTwice { .. }
             | Self::SecurityAgentNotInvestigator { .. }
+            | Self::SupervisorsRequireToken
+            | Self::SupervisorsRequireFullSandbox { .. }
+            | Self::SupervisorNameIsAgent { .. }
+            | Self::SupervisorNameIsInvestigator { .. }
             | Self::SecurityDocumentEmpty
             | Self::ReplacementAgentUnknown { .. }
             | Self::ReplacementAgentTwice { .. } => None,
@@ -1100,11 +1129,11 @@ impl Review {
 
     /// Whether a blocker may receive one independent second opinion.
     #[must_use]
-    pub fn second_opinion(&self) -> Permission {
+    pub fn second_opinion(&self) -> OpinionPermission {
         if self.allow_second_opinion_on_blocker {
-            Permission::Enabled
+            OpinionPermission::Enabled
         } else {
-            Permission::Disabled
+            OpinionPermission::Disabled
         }
     }
 
@@ -1600,6 +1629,8 @@ pub struct Config {
     workers: Vec<AgentName>,
     /// The investigators, by name.
     investigators: BTreeMap<InvestigatorName, InvestigatorConfig>,
+    /// The supervisors, by name; empty in a file without `[supervisors]`.
+    supervisors: BTreeMap<SupervisorName, SupervisorConfig>,
     /// The accounts, by name.
     accounts: BTreeMap<AccountName, Account>,
     /// The programs.
@@ -1921,6 +1952,7 @@ impl RawConfig {
             normal,
             workers: worker_names,
             investigators,
+            supervisors: BTreeMap::new(),
             accounts,
             binaries,
             build,
@@ -2252,6 +2284,12 @@ impl Config {
     #[must_use]
     pub fn investigators(&self) -> &BTreeMap<InvestigatorName, InvestigatorConfig> {
         &self.investigators
+    }
+
+    /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.
+    #[must_use]
+    pub fn supervisors(&self) -> &BTreeMap<SupervisorName, SupervisorConfig> {
+        &self.supervisors
     }
 
     /// The accounts of `[accounts.NAME]`, by name; empty in a file that defines none.

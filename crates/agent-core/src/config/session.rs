@@ -34,13 +34,15 @@ pub fn context_bound(agent: Option<u64>, section: u64) -> Option<u64> {
     (bound != 0).then_some(bound)
 }
 
-/// The section of `agents.toml` whose `context` an agent sets: `[agents]` or `[investigators]`.
+/// The section of `agents.toml` whose `context` an agent sets: `[agents]`, `[investigators]` or `[supervisors]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextKey {
     /// The key `[agents.NAME] context`: a normal agent's or a worker's window.
     Agent,
     /// The key `[investigators.NAME] context`: an investigator's window.
     Investigator,
+    /// The key `[supervisors.NAME] context`: a supervisor's window.
+    Supervisor,
 }
 
 impl ContextKey {
@@ -50,6 +52,7 @@ impl ContextKey {
         match self {
             Self::Agent => "agents",
             Self::Investigator => "investigators",
+            Self::Supervisor => "supervisors",
         }
     }
 }
