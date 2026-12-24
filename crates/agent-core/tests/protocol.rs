@@ -67,6 +67,7 @@ mod protocol_lines {
                 Command::Swap(_) => "swap",
                 Command::Add(_) => "add",
                 Command::Accept(_) => "accept",
+                Command::RestartCheck => "restart_check",
             })
             .collect();
 

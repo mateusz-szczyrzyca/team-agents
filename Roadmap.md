@@ -62,7 +62,7 @@ the bug fixes, report to the human — without becoming a hole:
 | Task | What | State |
 |---|---|---|
 | 1 | who decided, supervisor tokens, `supervisor.sock`, the permission table | team 0mvy, started 24.12; items 1.1 (who decided, PR #1111) and 2.1 (`[supervisors.NAME]`, PR #1109) merged |
-| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12 |
+| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110 |
 | 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 1 and 2 |
 
 # Planned
