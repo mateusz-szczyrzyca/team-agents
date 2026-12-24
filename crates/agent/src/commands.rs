@@ -15,6 +15,7 @@ pub(crate) mod log;
 pub(crate) mod pause;
 pub(crate) mod remove;
 pub(crate) mod renew;
+pub(crate) mod restart_check;
 pub(crate) mod resume;
 pub(crate) mod run;
 pub(crate) mod sandbox_exec;

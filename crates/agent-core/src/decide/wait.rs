@@ -1,6 +1,7 @@
 //! The obligation that can advance an idle round, independent of I/O and scheduling.
 
 use crate::ids::{AgentName, TaskId, TeamId};
+use serde::{Deserialize, Serialize};
 
 /// Whether a round still needs work and whether an agent can currently do it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +15,7 @@ pub enum Activity {
 }
 
 /// An outstanding action with an owner that can advance a round.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, Serialize, Deserialize)]
 pub enum Obligation {
     /// The PR delivering this item must merge before its round can finish.
     Merge,

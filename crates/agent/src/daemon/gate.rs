@@ -19,7 +19,7 @@ use std::io;
 use std::num::{NonZeroI32, NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_core::config::{
@@ -27,7 +27,7 @@ use agent_core::config::{
     Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
-use agent_core::ids::{TaskId, TeamId};
+use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
@@ -223,6 +223,69 @@ fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageChe
     }
 }
 
+/// The stage jobs queued or running, counted per round: the owner reads the rounds for `restart-check`, and a job takes its
+/// count off when it is answered or dropped (see [`StageTicket`]).
+#[derive(Debug, Default)]
+pub(in crate::daemon) struct StageLedger {
+    /// Jobs counted per round; a round with no job has no entry, so the keys are the rounds with jobs in flight.
+    counts: Mutex<BTreeMap<RoundId, usize>>,
+}
+
+impl StageLedger {
+    /// Counts one more stage job of `round`.
+    fn add(&self, round: &RoundId) {
+        let mut counts = self.lock();
+        *counts.entry(round.clone()).or_insert(0) += 1;
+    }
+
+    /// Takes one stage job of `round` off the count; a round whose count reaches zero leaves the ledger.
+    fn done(&self, round: &RoundId) {
+        let mut counts = self.lock();
+        if let Some(count) = counts.get_mut(round) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(round);
+            }
+        }
+    }
+
+    /// The rounds that have a stage job queued or running, in ascending order.
+    pub(in crate::daemon) fn rounds(&self) -> Vec<RoundId> {
+        self.lock().keys().cloned().collect()
+    }
+
+    /// The counts, locked. A poisoned lock still holds consistent counts, because each change is one step, so its data
+    /// is read as it is.
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<RoundId, usize>> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One count of a stage job on a [`StageLedger`], taken off when the ticket is dropped: a job that is answered, refused,
+/// cancelled or lost to a panic stops counting by the same path, and nothing else can take a count off.
+#[derive(Debug)]
+pub(super) struct StageTicket {
+    /// The ledger the job is counted in.
+    ledger: Arc<StageLedger>,
+    /// The round the job is counted under.
+    round: RoundId,
+}
+
+impl StageTicket {
+    /// Counts one job of `round` in `ledger` until the returned ticket is dropped.
+    fn count(ledger: Arc<StageLedger>, round: RoundId) -> Self {
+        ledger.add(&round);
+        Self { ledger, round }
+    }
+}
+
+impl Drop for StageTicket {
+    /// Takes the job's count off the ledger it was counted in.
+    fn drop(&mut self) {
+        self.ledger.done(&self.round);
+    }
+}
+
 /// One stage of a pull request to run through the gate service: its checks, in order, in one verification checkout.
 #[derive(Debug)]
 pub(super) struct StageJob {
@@ -246,6 +309,11 @@ pub(super) struct StageJob {
     pub(super) cancel: CancellationToken,
     /// Where the results of the checks that finished go.
     pub(super) reply: oneshot::Sender<Result<Vec<StageCheckRecord>, Failure>>,
+    /// The round the stage belongs to; `None` for a stage before the task of its round starts, which no ledger counts.
+    pub(super) round: Option<RoundId>,
+    /// The count of this job in the queue's ledger, taken by [`GateQueue::enqueue_stage`]; `None` until the job is
+    /// queued, and for a job of no round. Dropping the job drops the count.
+    pub(super) ticket: Option<StageTicket>,
 }
 
 /// Why a stage job could not be queued.
@@ -277,6 +345,8 @@ pub(super) struct GateQueue {
     lanes: Option<Box<ExtraLanes>>,
     /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
     census: Option<CensusQueue>,
+    /// The stage jobs queued or running, shared with every stage job of this queue.
+    stages: Arc<StageLedger>,
 }
 
 /// A job that could not be queued, given back so that its client can be answered.
@@ -297,6 +367,7 @@ impl GateQueue {
                 jobs,
                 lanes: None,
                 census: None,
+                stages: Arc::new(StageLedger::default()),
             },
             waiting,
         )
@@ -306,6 +377,11 @@ impl GateQueue {
     pub(super) fn with_census(mut self, census: CensusQueue) -> Self {
         self.census = Some(census);
         self
+    }
+
+    /// The ledger of the stage jobs queued or running through this queue.
+    pub(super) fn stage_ledger(&self) -> Arc<StageLedger> {
+        Arc::clone(&self.stages)
     }
 
     /// The census listings queue, `None` when this queue has none.
@@ -346,14 +422,18 @@ impl GateQueue {
         (self, lane)
     }
 
-    /// Puts the stage `job` on the stage lane.
+    /// Puts the stage `job` on the stage lane, counted in this queue's ledger under its round until the service answers it.
     ///
     /// # Errors
-    /// [`StageNotQueued`], with the job.
-    pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
+    /// [`StageNotQueued`]. The job is dropped with it, which takes its count off the ledger again.
+    pub(super) fn enqueue_stage(&self, mut job: StageJob) -> Result<(), StageNotQueued> {
         let Some(stage) = self.lanes.as_ref().and_then(|lanes| lanes.stage.as_ref()) else {
             return Err(StageNotQueued::Unavailable);
         };
+        // Counted before the send: the service may answer the job before this function returns.
+        if let Some(round) = job.round.clone() {
+            job.ticket = Some(StageTicket::count(Arc::clone(&self.stages), round));
+        }
         stage.try_send(job).map_err(|refused| match refused {
             mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
             mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
@@ -1158,7 +1238,15 @@ impl Service {
     async fn serve_stage(&mut self, job: StageJob) {
         let span = tracing::error_span!("stage", team = %job.team, task = %job.task, stage = job.stage.as_str());
         let outcome = self.execute_stage(&job).instrument(span.clone()).await;
-        let StageJob { task, team, reply, .. } = job;
+        let StageJob {
+            task,
+            team,
+            reply,
+            ticket,
+            ..
+        } = job;
+        // The count goes off before the answer, so a reader that gets the answer finds the job no longer counted.
+        drop(ticket);
         let answer = match outcome {
             Ok(records) => Ok(records),
             Err(error) => {

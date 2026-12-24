@@ -460,6 +460,8 @@ impl Owner {
             again: RunAgain::Failed,
             cancel: self.shutdown.child_token(),
             reply: service_reply,
+            round: None,
+            ticket: None,
         };
         if let Err(refused) = queue.enqueue_stage(job) {
             let failure = match refused {
@@ -738,6 +740,8 @@ impl Owner {
             again: RunAgain::Failed,
             cancel: self.shutdown.child_token(),
             reply,
+            round: None,
+            ticket: None,
         };
         if let Err(refused) = queue.enqueue_stage(job) {
             let reason = match refused {

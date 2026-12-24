@@ -267,7 +267,8 @@ mod protocol_findings_maps {
                 | Reply::Subscribed { .. }
                 | Reply::Removed { .. }
                 | Reply::Added { .. }
-                | Reply::Accepted { .. } => {}
+                | Reply::Accepted { .. }
+                | Reply::RestartCheck { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);
