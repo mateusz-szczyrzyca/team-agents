@@ -136,7 +136,7 @@ impl Owner {
             };
             let check_names: Vec<String> = configured
                 .stages()
-                .checks(StageName::AfterPrMerged)
+                .command_checks(StageName::AfterPrMerged)
                 .iter()
                 .map(|check| check.name().as_str().to_owned())
                 .collect();
@@ -316,7 +316,7 @@ impl Owner {
         let mut checks = self
             .config_for_team(team)
             .repo(repo)
-            .map_or_else(Vec::new, |configured| configured.stages().checks(stage).to_vec());
+            .map_or_else(Vec::new, |configured| configured.stages().command_checks(stage));
         if stage == StageName::BeforeTaskCloses
             && let Some(found) = self.parts.state.team(team)
         {
@@ -656,14 +656,7 @@ impl Owner {
         let Some(source) = self.stage_source(team, lead, stage).await else {
             return false;
         };
-        let checks = checks
-            .iter()
-            .map(|check| StageCheckJob {
-                name: check.name().clone(),
-                run: check.run().clone(),
-                timeout: check.timeout().as_duration(),
-            })
-            .collect();
+        let checks = checks.iter().filter_map(StageCheckJob::from_check).collect();
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
@@ -745,7 +738,11 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(true);
         };
-        if configured.stages().checks(StageName::AfterPrPublished).is_empty() {
+        if configured
+            .stages()
+            .command_checks(StageName::AfterPrPublished)
+            .is_empty()
+        {
             return Ok(true);
         }
         let Some(tip) = self.approved_tip(team, lead, pr).await else {
@@ -773,7 +770,7 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(IntegrationReady::Unchecked);
         };
-        if configured.stages().checks(StageName::BeforePrMerged).is_empty() {
+        if configured.stages().command_checks(StageName::BeforePrMerged).is_empty() {
             return Ok(IntegrationReady::Unchecked);
         }
         let Some(tip) = self.approved_tip(team, lead, pr).await else {
@@ -829,7 +826,7 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(true);
         };
-        let checks = configured.stages().checks(stage);
+        let checks = configured.stages().command_checks(stage);
         if checks.is_empty() {
             return Ok(true);
         }

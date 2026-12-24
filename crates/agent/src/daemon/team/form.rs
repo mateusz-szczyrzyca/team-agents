@@ -283,7 +283,7 @@ pub(in crate::daemon) fn form_avoiding(
         crew,
     );
     team.record_publication(repo.publication);
-    if !repo.stages().checks(StageName::BeforeTaskCloses).is_empty() || list.has_acceptance_section() {
+    if !repo.stages().command_checks(StageName::BeforeTaskCloses).is_empty() || list.has_acceptance_section() {
         team.record_acceptance(Acceptance::Pending);
     }
     let given = assignable(&team)?;

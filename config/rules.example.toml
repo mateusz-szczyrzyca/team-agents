@@ -184,7 +184,10 @@ session = "new"
 # before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 # after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
 # before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
-# after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"], on_fail = "notify" }]
+# after_pr_merged = [
+#   { name = "publish-check", run = ["sh", "tools/after-merge.sh"], on_fail = "notify" },
+#   { name = "changelog-reads", kind = "agent", checklist = "changelog-checklist.md" },
+# ]
 # before_task_closes = [
 #   { name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20, on_fail = "ask_human" },
 #   { name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" },
