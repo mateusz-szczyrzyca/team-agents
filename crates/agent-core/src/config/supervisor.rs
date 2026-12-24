@@ -6,55 +6,9 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-use super::values::{InvalidValue, ValueRule, keep, refuse, text_value};
 use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Sandbox, SandboxMode};
+pub use crate::ids::SupervisorName;
 use crate::ids::{AgentName, InvestigatorName};
-
-/// Longest supervisor name, in bytes.
-const MAX_SUPERVISOR_NAME_LEN: usize = 40;
-
-/// Name of a supervisor in `[supervisors.NAME]`, such as `alpha`.
-///
-/// 1 to 40 bytes of lowercase ASCII letters, digits and `-`, starting with a letter.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
-#[serde(try_from = "String")]
-pub struct SupervisorName(String);
-
-/// Checks `text` against the rule of a supervisor name.
-fn check_supervisor_name(text: &str) -> Result<(), InvalidValue> {
-    const WHAT: &str = "supervisor name";
-    let Some(first) = text.chars().next() else {
-        return Err(refuse(WHAT, text, ValueRule::Empty));
-    };
-    if text.len() > MAX_SUPERVISOR_NAME_LEN {
-        return Err(refuse(
-            WHAT,
-            text,
-            ValueRule::TooLong {
-                max: MAX_SUPERVISOR_NAME_LEN,
-            },
-        ));
-    }
-    if !first.is_ascii_lowercase() {
-        let rule = if first.is_ascii_digit() {
-            ValueRule::StartsWithDigit
-        } else if first == '-' {
-            ValueRule::StartsWithHyphen
-        } else {
-            ValueRule::ForbiddenChar(first)
-        };
-        return Err(refuse(WHAT, text, rule));
-    }
-    if let Some(bad) = text
-        .chars()
-        .find(|&c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
-    {
-        return Err(refuse(WHAT, text, ValueRule::ForbiddenChar(bad)));
-    }
-    Ok(())
-}
-
-text_value!(SupervisorName, check_supervisor_name, keep);
 
 /// One command permission of a supervisor, named in `[supervisors.NAME] permissions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
