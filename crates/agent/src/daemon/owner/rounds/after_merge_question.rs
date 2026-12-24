@@ -1,6 +1,7 @@
 //! The human's answer to a failed `after_pr_merged` check with `on_fail = "ask_human"`: `a` runs the failed checks
-//! again, `b` does nothing, `c <text>` starts a follow-up team with the text as its task list. The questions are kept in `after-merge-questions.json` beside the task's other question
-//! files. A failure waits as `deferred` while its lead runs or has another question open, so none is lost.
+//! again, `b` does nothing, `c <text>` starts a follow-up team with the text as its task list. The questions are kept
+//! in `after-merge-questions.json` beside the task's other question files. A failure waits as `deferred` while its
+//! lead runs or has another question open, so none is lost.
 
 use std::num::NonZeroU32;
 

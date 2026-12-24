@@ -177,7 +177,8 @@ pub enum TeamPrompt {
     NoticeFollowUpStarted,
     /// The question to the lead's human about failed `before_task_closes` checks: run them again or accept the team.
     NoticeAcceptanceQuestion,
-    /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again or do nothing.
+    /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again,
+    /// do nothing, or start a follow-up team with the text written after `c)`.
     NoticeAfterMergeQuestion,
     /// The notification that a failed `after_pr_merged` check with `on_fail = "follow_up_task"` started a follow-up team
     /// for a merged pull request; the source team is not changed.
