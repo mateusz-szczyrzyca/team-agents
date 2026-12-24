@@ -15,7 +15,9 @@ use crate::ids::{AgentName, ItemId};
 use crate::kinds::Role;
 use crate::plan::{Plan, PlanError, Step, StepState};
 use crate::state::split::PartKey;
-use crate::state::{ItemPhase, LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunEnd, StepMismatch};
+use crate::state::{
+    ItemPhase, LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunEnd, SeededStep, StepMismatch,
+};
 use crate::status::RunOutcome;
 use crate::task_list::requirements::RequirementId;
 
@@ -224,6 +226,7 @@ pub fn decide_plan_for_item(
     let tie = known.map(|known| Tie {
         known,
         tied: keeping.requirements_tied(),
+        seeded: keeping.seeded_steps(),
     });
     let structural = worker_step_dropped(facts.read, keeping).or_else(|| fault(facts.read, facts.earlier, tie));
     let reason = match (structural, mismatch) {
@@ -327,17 +330,29 @@ struct Tie<'a> {
     /// Whether the task was created under numbered requirements; if not, its plan is held to them only once a step
     /// has a `For:` line.
     tied: bool,
+    /// The task-file worker steps the harness seeded into the plan: they are the task author's, not the agent's, and
+    /// need no `For:` line (#1115). A step is one of them only with the same number and title.
+    seeded: &'a [SeededStep],
 }
 
 /// The steps of `plan` that are not given up and name no requirement of the item, or name one it does not have;
-/// `None` when every such step names only requirements of the item, or the plan is a legacy one that names none.
+/// `None` when every such step names only requirements of the item, or the plan is a legacy one that names none. A
+/// step the harness seeded is not asked for one (#1115).
 fn untied(plan: &Plan, tie: Tie<'_>) -> Option<PlanReason> {
     if !tie.tied && !plan.ties_requirements() {
         return None;
     }
     let mut without = Vec::new();
     let mut unknown = Vec::new();
-    for step in plan.steps().filter(|step| step.state() != StepState::GivenUp) {
+    let seeded = |step: &Step| {
+        tie.seeded
+            .iter()
+            .any(|seed| seed.id == step.id() && seed.title == step.title())
+    };
+    for step in plan
+        .steps()
+        .filter(|step| step.state() != StepState::GivenUp && !seeded(step))
+    {
         match step.requirements() {
             Ok(named) if named.is_empty() => without.push(step.id()),
             Ok(named) if named.iter().all(|id| tie.known.contains(id)) => {}

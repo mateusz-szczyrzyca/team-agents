@@ -307,7 +307,7 @@ State
     └── reviewers[] Member       investigators outside the crew, one task each
         Member                   task, agent (tier + name), status, runs[], questions[]
         ├── runs[]      Run          id, started_at, session, rounds[], state (running | ended: at, end)
-        └── questions[] Question     number, file, asked_at, state (open | answered: at, via)
+        └── questions[] Question     number, file, asked_at, state (open | answered: at, via, by?)
 ```
 
 **Refusals (optional, absent in a state written before the refusal rule).** `limit_refusals` maps a task to the number of
@@ -543,7 +543,9 @@ with every run read as having called no tool step, and the pre-change fixture is
 A `Question` is `{number, file, asked_at, state}`: the questions file `questions-<number>.md` of the task's records
 (`records/<task>/`, which no run can write; the run's own file `tasks/<task>/questions-<number>.md` is never an answer), and
 `open` or `answered` with the time and the channel (`command` = `agent answer`, `saved_file` = the file was saved with
-the `**ANSWERED**` marker, `dashboard`). **The questions and the answers are in the file, not in the state.**
+the `**ANSWERED**` marker, `dashboard`), and optionally `by`, who answered (a `DecidedBy` value as in
+[`history.md`](history.md#who-decided-the-decidedby-type); absent for the human and from earlier states, which load as
+the human's answer). **The questions and the answers are in the file, not in the state.**
 
 #### Items
 
@@ -711,6 +713,12 @@ Removing a task removes its protected records too.
 
 - **The configuration** — read from `agents.toml`; the state refers to it by name (`repo`, the names of agents). A
   name that the configuration no longer has is the daemon's problem to report, not a reason to refuse the state.
+- **Supervisor tokens** — each supervisor's token in `AGENTS_HOME/supervisors/<name>/token`: the `supervisors`
+  directory and each supervisor's directory in it have mode `0700`, and the token file mode `0600`. The token files
+  are written and replaced atomically; the directory is what a supervisor container mounts, not the file. Writing
+  tokens with the current configuration removes the directory of a supervisor that is no longer configured, and with
+  no configured supervisor there is no `supervisors` directory at all. The storage API supports these files; the
+  daemon does not create supervisor tokens at startup.
 - **The text of questions and answers** — in `records/<task>/questions-<number>.md` (the copy the human answers). A run's own
   file in `tasks/<task>/` is not read for answers. Questions files from before this layout are moved to the records when the
   daemon starts.
@@ -788,13 +796,16 @@ Removing a task removes its protected records too.
   and TEST-FIX disclosure. Missing or empty text does not block a round. It is not part of `state.json`.
 - **The checks before a review** — `records/<lead>/checks.json`, the **checks record** of a team's lead, written by the daemon only:
   `{"items": {"<item id>": {"passes": N, "allowed": [<subject>, ...]}}, "asked": {...}, "sent": {...}}`. For each item the passes the
-  checks sent its round back and what the human allowed (a subject is `{"path": "tests/a.rs"}`, `"no_tests"`, `"code_before_red"` (since 0.249.0: the round committed production code before its `RED:` commit; an older state has none and loads unchanged) or, since 0.54.0, a commit — see `refused`). Five optional
+  checks sent its round back and what was allowed (a subject is `{"path": "tests/a.rs"}`, `"no_tests"`, `"code_before_red"` (since 0.249.0: the round committed production code before its `RED:` commit; an older state has none and loads unchanged) or, since 0.54.0, a commit — see `refused`). Six optional
   keys, left out when empty and absent from a record an earlier daemon wrote (it loads, and its allowances hold as before):
   `refused`, the subjects the human refused for the item, kept until it is closed (a subject can be `{"commit": {"commit": "<id>", "path": "tests/a.rs"}}`, a commit that took lines out of a frozen test, kept by the commit and the path; one in `allowed` is never revoked, because a commit never changes; a record without `refused` loads as it did);
   `human_only`, the subjects of `allowed` that the human allowed in answer to a question about the issues they alone may allow,
   which does not cover an issue of the team's about the same file; `covered_at`, a map from a file the human allowed or refused before commits had subjects to the head up to which that answer covers its commits (a commit added after it is asked on its own);
   `allowed_at`, a map from a file the human allowed to the head
-  the checks looked at then — the allowance ends when the round changes that file again, and the file is asked about again; and,
+  the checks looked at then — the allowance ends when the round changes that file again, and the file is asked about again;
+  `allowed_by`, a list of `{"subject": <subject>, "by": <DecidedBy>}` holding only the allowances of `allowed` that someone
+  other than the human gave, with who gave each (a human's allowance is not in it; revoking an allowance removes its entry;
+  absent from a record written before this key existed, which reads as the human's); and,
   beside `asked`, `basis` (`{"head": ..., "covers": "everything" | "human_part"}`), what the question waited on was put about: a
   question about the human's part alone, put while the team still has passes, leaves the count of passes as it is when answered.
   `asked` is the
@@ -941,10 +952,10 @@ read) and the connection goes on; a request over the limit is answered with `inv
 | `reply.kind` | Fields |
 |---|---|
 | `started` | `team`, `tasks` |
-| `teams` | `teams`: summaries — `id`, `repo`, `created_at`, `merge`, `items` (counts by status), `rounds` (the team's rounds, as in the state; absent = none), `members` (task, agent, role, status, `open_question?`: the number of the questions that wait, `new_sessions?`: how many new sessions the ladder started the task in, `held_by?`, `returned?`, `waits_for?`: `{team, task}`, the run that holds the agent of a queued task at its limit of runs; absent when none) |
+| `teams` | `teams`: summaries — `id`, `repo`, `created_at`, `merge`, `items` (counts by status), `rounds` (the team's rounds, as in the state; absent = none), `members` (task, agent, role, status, `open_question?`: the number of the questions that wait, `new_sessions?`: how many new sessions the ladder started the task in, `held_by?`, `returned?`, `waits_for?`: `{team, task}`, the run that holds the agent of a queued task at its limit of runs, `answered?`: the questions someone other than the human answered, `{number, by, at}`; absent when none and from older daemons) |
 | `overview` | what `status` answers instead of `teams` when the history ([`history.md`](history.md)) lost records or cannot be written: `teams`, as above, and `history` — `state` (`{"kind":"writing"}`, `{"kind":"disabled"}` or `{"kind":"unavailable","reason":"…"}`) and `lost`, the number of records handed to the history that are not in it. A history that is written and whole, or off, is not mentioned: the answer is `teams` |
 | `team` | `team`: the whole team record, as in the state |
-| `round` | `round`: `team`, `round` (as in the state), `item?` (`id`, `title`, `status`), `tasks` (`task`, `role`, `agent`, `worktree`, `branch`, `runs`: the runs that name the round), `pr?` and `waiting?` (the idle round's next action) and `review_passes` (each fix pass, then the pass that is going: `reviews`; the reviews of the pass that was approved are not kept once the item is done) |
+| `round` | `round`: `team`, `round` (as in the state), `item?` (`id`, `title`, `status`), `tasks` (`task`, `role`, `agent`, `worktree`, `branch`, `runs`: the runs that name the round), `pr?` and `waiting?` (the idle round's next action), `allowed_by?` (the allowances of the round's item that someone other than the human gave, `{subject, by}`; absent when none and from older daemons) and `review_passes` (each fix pass, then the pass that is going: `reviews`; the reviews of the pass that was approved are not kept once the item is done) |
 | `task` | `team`, `role`, `member` |
 | `applied` | `tasks`: the tasks the command reached |
 | `gate_recorded` | `record`: a gate record — `tree` (`clean` \| `not_clean`) and `result`, a gate result |

@@ -2389,6 +2389,7 @@ async fn a_failure_after_an_answer_counts_from_one_again() {
             std::num::NonZeroU32::new(1).unwrap(),
             answer_time,
             agent_core::state::AnsweredVia::Command,
+            None,
         )
         .unwrap();
     rig.store.save(&state).await.unwrap();

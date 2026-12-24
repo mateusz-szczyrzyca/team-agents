@@ -411,6 +411,19 @@ each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
 it as `history_record_incomplete` and the run still ends.
 
+### Supervisor tokens
+
+Supervisor tokens are stored in `AGENTS_HOME/supervisors/<name>/token`. The `supervisors` directory and each
+supervisor's directory in it have mode `0700`, and the token file has mode `0600`: only the user of the daemon can
+read a supervisor's token.
+
+Writing tokens replaces each token file atomically, so a supervisor reads either the old token or the new one, never a
+half-written file. The directory `AGENTS_HOME/supervisors/<name>/` is what a supervisor container mounts — the token
+file is replaced inside it, the directory stays. Writing the current configuration also removes the directory of a
+supervisor that is no longer configured, so the token of a removed supervisor does not stay on disk, and with no
+configured supervisor it creates no `supervisors` directory at all. The storage API supports these files; the daemon
+does not create supervisor tokens at startup.
+
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
@@ -1211,6 +1224,8 @@ agent debug --team T | --round R | --task K   a diagnostic bundle with a summary
 agent restart-check                   what a restart of the daemon would cut now: runs, pool workers,
                                       gates and merges the harness owes; exit 75 when something, 0 when nothing,
                                       1 when the daemon does not answer
+agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
+                                      what a restart would cut now; 0 when it answers, 1 when it does not
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -1982,6 +1997,26 @@ With `[limits] run_memory_max_mib` set, a run that goes over it is killed whole 
 say `the run reached its limit of <n> processes` (also when the run did not end by it, because a fork failed inside the
 run). Raise the key or give the task less to build at once (fewer `cargo` jobs).
 
+### `agent hostctl status`
+
+`agent hostctl status --config FILE` runs on the host, as the human, outside any sandbox. `FILE` is a `hostctl.toml` (the
+template is `config/hostctl.example.toml`): it names the `AGENTS_HOME` of the daemon, and it is read strictly. An unknown
+key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. The
+command asks the daemon of that `AGENTS_HOME` through its `agent.sock`, the same way `agent restart-check` does, and
+prints:
+
+```text
+daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · agent-web 0.153.0
+nothing would be cut
+```
+
+or, one line for each thing a restart would cut (the lines of `agent restart-check`). A daemon that does not answer (not
+running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
+Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
+configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
+reports, it does not wait. The command changes nothing. It needs no service: `agent hostctl serve`, `restart`,
+`rebuild` and `notify` come in later versions.
+
 ### Snapshots, restarts and disk
 
 Snapshots keep a worktree's work when its run was cut. When the daemon starts, it takes a snapshot of every task whose run did not end, if the round that run worked for is still open: everything in the worktree (uncommitted, staged, deleted, untracked and binary files; ignored files are left out) becomes a commit under `refs/agents/snapshots/<round>/<task>/<n>` in the repository, and the worktree, its index and its files do not change. `agent status <round>` shows the last snapshot of each task with its number, time and size, and a snapshot a prune removed says so with the reason; `agent status <task>` says how many snapshots the task has, kept and pruned. A snapshot above `[snapshot] warn_mb` (default `200`) is still taken and logged as `snapshot_large`; a snapshot that fails is logged as `snapshot_failed` and the daemon goes on. Snapshots are never pushed. Snapshots are pruned by the daemon, so a repository does not grow without bound. After each new snapshot of a task, only the newest `[snapshot] keep` (default `3`) of that task in the round stay; the older references are removed. When a round is merged, every snapshot of it is removed. A round closed in another way (abandoned, stopped, its team failed) keeps all of its snapshots, since they may be the only copy of uncommitted work. A snapshot that a briefing was built from stays until the next snapshot of its task exists. A removal that fails is logged as `snapshot_failed` and the run or the merge goes on; the removal is tried again at the next snapshot of the task and at the next start of the daemon. When the daemon starts, the snapshots of rounds merged before this version are removed once, and the log says how many. The history marks every removed row of the `snapshots` table with when and why (`pruned_at`, `prune_reason`: `beyond_keep`, `round_merged` or `merged_earlier`), so `agent status <round>` shows a pruned last snapshot as pruned. Git frees the objects of a removed snapshot in its own time. The snapshots that a bringing over of a worker's result or a worker's recovery takes are pruned the same way, after they are taken. A bringing over whose merge fails after its snapshot was taken keeps that snapshot, and it is pruned the same way. At every start of the daemon the open rounds are trimmed to `keep` as well, so a removal that failed is tried again without a new snapshot. To prune a merged round the daemon needs a checkout of its repository: it keeps one per repository under `AGENTS_HOME` in `snapshot-checkouts/<repo>`, the file of the last checkout it saw while a worktree of the repository was there. A repository that had no worktree left before this version and has no such file keeps the snapshots of its merged rounds; the start logs `snapshot_failed` for it. Snapshots are never pushed. Two events and one history table (`snapshots`) describe them, see [`docs/history.md`](docs/history.md).
@@ -2574,6 +2609,13 @@ In the full team list, and in the running view for teams with open rounds, every
 status: a reviewer is listed after its review as it is while it works,
 with when its review finished, or how it stopped or failed. `--task` lists every task, and under each its plan
 (`[x] 1.1 …`), and the parts of a split.
+
+`agent status <task>` adds to the task line, for each question someone other than the human answered, `, question 1
+answered by supervisor alpha at 19:20`; a human's answer adds nothing. `agent status <round>` lists each allowance of
+the round's item that someone other than the human gave as `allowed by supervisor alpha:` followed by the subject
+(`tests/a.rs`); a human's allowance adds nothing. The status reply carries the optional `answered` and `allowed_by`
+lists for this, absent when there is none and from older daemons; states and checks records without a decider read as
+the human's.
 
 After a split part merges, the next part uses an available, qualified previous holder, then the configured
 `[replacement]` policy: an eligible replacement in configured order, or the lead. Stopped and failed tasks are

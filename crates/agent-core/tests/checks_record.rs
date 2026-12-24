@@ -5,6 +5,7 @@ mod checks_record {
     use std::num::NonZeroU32;
 
     use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
     use agent_core::ids::ItemId;
     use agent_core::repo_path::RepoPath;
     use agent_core::state::{Asked, ChecksRecord, ItemChecks, Sent, Timestamp};
@@ -49,8 +50,16 @@ mod checks_record {
     #[test]
     fn what_the_human_allowed_is_recorded_for_every_item_without_repeats() {
         let mut record = ChecksRecord::default();
-        record.allow(&[item("1.1"), item("1.2")], &[file("tests/b.rs"), file("tests/a.rs")]);
-        record.allow(&[item("1.1")], &[file("tests/a.rs"), Subject::NoTests]);
+        record.allow(
+            &[item("1.1"), item("1.2")],
+            &[file("tests/b.rs"), file("tests/a.rs")],
+            DecidedBy::Human,
+        );
+        record.allow(
+            &[item("1.1")],
+            &[file("tests/a.rs"), Subject::NoTests],
+            DecidedBy::Human,
+        );
 
         assert_eq!(
             record.allowed_of(&[item("1.1")]),
@@ -72,7 +81,7 @@ mod checks_record {
     fn restarting_the_passes_keeps_what_was_allowed() {
         let mut record = ChecksRecord::default();
         record.set_passes(&[item("1.1"), item("1.2")], 2);
-        record.allow(&[item("1.1")], &[file("tests/a.rs")]);
+        record.allow(&[item("1.1")], &[file("tests/a.rs")], DecidedBy::Human);
 
         record.restart_passes(&[item("1.1")]);
 
@@ -97,7 +106,11 @@ mod checks_record {
     fn a_record_with_everything_in_it_reads_back_as_it_was_written() {
         let mut record = ChecksRecord::default();
         record.set_passes(&[item("1.1")], 1);
-        record.allow(&[item("1.1")], &[file("tests/a.rs"), Subject::NoTests]);
+        record.allow(
+            &[item("1.1")],
+            &[file("tests/a.rs"), Subject::NoTests],
+            DecidedBy::Human,
+        );
         record.asked = Some(Asked {
             number: NonZeroU32::new(2).unwrap(),
             at: at("2026-11-13T10:00:00Z"),
@@ -120,7 +133,11 @@ mod checks_record {
     #[test]
     fn the_record_is_written_with_its_fields_in_this_shape() {
         let mut record = ChecksRecord::default();
-        record.allow(&[item("1.1")], &[file("tests/a.rs"), Subject::NoTests]);
+        record.allow(
+            &[item("1.1")],
+            &[file("tests/a.rs"), Subject::NoTests],
+            DecidedBy::Human,
+        );
         record.sent = Some(Sent {
             at: at("2026-11-13T09:00:00Z"),
             pass: 1,

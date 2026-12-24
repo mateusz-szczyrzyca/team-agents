@@ -151,6 +151,7 @@ fn member() -> MemberSummary {
         waits_for: None,
         failed_reason: Some("two runs ended without calling a tool".to_owned()),
         idle: None,
+        answered: Vec::new(),
     }
 }
 

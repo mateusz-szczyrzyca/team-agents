@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.291.0 — 24.12.2026 — PR #1130
+
+### New features
+- [agent-runtime] The runtime can store supervisor tokens on disk in one private directory per supervisor under `AGENTS_HOME/supervisors/`, with each token file replaced atomically and the directory of a supervisor no longer configured removed.
+
+## agent 0.436.0 — 24.12.2026 — PR #1131
+
+### New features
+- [agent] `agent hostctl status --config hostctl.toml` asks the daemon of the home the file names for its versions and for what a restart would cut now; it exits `1` when the daemon does not answer. It changes nothing and needs no service.
+
+## agent-core 0.368.0 — 24.12.2026 — PR #1127
+
+### Enhancements
+- [agent-core] Groundwork for `agent hostctl` (not a command yet): its configuration `hostctl.toml` is read strictly, and its requests, notification bounds and hourly limit are defined. Nothing you run changes.
+
+## agent-core 0.367.0 — 24.12.2026 — PR #1129
+
+### Bug fixes
+- [agent-core] A run is no longer sent back for its plan because the worker steps the harness wrote into it from the task file have no `For:` line; only the agent's own steps need one.
+
+## agent 0.435.0 · agent-core 0.366.0 — 24.12.2026 — PR #1119
+
+### Enhancements
+- [agent] [agent-core] `agent status <task>` says who answered each question and who allowed each change the checks found, when it was not you.
+
 ## agent-core 0.365.0 — 24.12.2026 — PR #1122
 
 ### Enhancements

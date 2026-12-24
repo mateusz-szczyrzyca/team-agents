@@ -11,6 +11,7 @@ pub(crate) mod debug;
 pub(crate) mod delegation_check;
 pub(crate) mod gate;
 pub(crate) mod guard;
+pub(crate) mod hostctl;
 pub(crate) mod log;
 pub(crate) mod pause;
 pub(crate) mod remove;
