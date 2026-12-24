@@ -112,17 +112,21 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     });
     let mut connections = JoinSet::new();
     loop {
-        // A panic in a finished connection stops the service; an error of the connection is the service's own.
-        while let Some(finished) = connections.try_join_next() {
-            finished.map_err(ServeError::Connection)??;
+        // A connection that ends with an error or a panic stops the service as soon as it ends, not at the next client.
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted.map_err(at("accept a connection on", socket))?;
+                if connections.len() >= MAX_CONNECTIONS {
+                    // Closed at once: the client sees the end of the stream and may ask again later.
+                    drop(stream);
+                } else {
+                    connections.spawn(serve_connection(stream, Arc::clone(&service)));
+                }
+            }
+            Some(finished) = connections.join_next(), if !connections.is_empty() => {
+                finished.map_err(ServeError::Connection)??;
+            }
         }
-        let (stream, _) = listener.accept().await.map_err(at("accept a connection on", socket))?;
-        if connections.len() >= MAX_CONNECTIONS {
-            // Closed at once: the client sees the end of the stream and may ask again later.
-            drop(stream);
-            continue;
-        }
-        connections.spawn(serve_connection(stream, Arc::clone(&service)));
     }
 }
 
