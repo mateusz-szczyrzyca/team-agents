@@ -11,6 +11,7 @@ use agent_core::protocol::{Command, Frame, Reply, Request, Response, Versions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::process::Command as ProcessCommand;
+use tokio::task::JoinHandle;
 
 /// Errors from the isolated process and socket fixture.
 type TestError = Box<dyn Error + Send + Sync>;
@@ -88,20 +89,73 @@ async fn serve(listener: UnixListener, blockers: Vec<RestartBlocker>) -> Result<
     }
 }
 
-/// Runs `agent hostctl status --config` against a fake daemon that answers `blockers` (or none is started when
-/// `answering` is false), and returns the exit code and the standard output.
-async fn status_against(answering: bool, blockers: Vec<RestartBlocker>) -> Result<(Option<i32>, String), TestError> {
+/// What the fake daemon of a fixture answers.
+enum Fake {
+    /// No daemon: the socket is not bound.
+    Silent,
+    /// A daemon that answers the versions and the `blockers` of a restart.
+    Answers(Vec<RestartBlocker>),
+    /// A daemon that answers the status request with `status` and the restart check with `restart`, whatever the
+    /// request is: replies that a client does not expect.
+    Replies {
+        /// The reply to the status request.
+        status: Reply,
+        /// The reply to the restart check.
+        restart: Reply,
+    },
+}
+
+/// Serves the control protocol on `listener` with `status` as the reply to a status request and `restart` as the
+/// reply to a restart check, until the task is aborted.
+async fn serve_replies(listener: UnixListener, status: Reply, restart: Reply) -> Result<(), TestError> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        while let Some(line) = lines.next_line().await? {
+            let (request, format) = Request::from_line_negotiated(&line)
+                .map_err(|error| format!("the fake daemon cannot read a request: {error}"))?;
+            let reply = match &request.command {
+                Command::Status(_) => status.clone(),
+                Command::RestartCheck => restart.clone(),
+                other => return Err(format!("the fake daemon was not asked for this command: {other:?}").into()),
+            };
+            let text = Frame::Response(Response::ok(request.id, reply)).to_line_for(format)?;
+            writer.write_all(text.as_bytes()).await?;
+        }
+    }
+}
+
+/// Stops the fake daemon and waits for it. Only the cancellation that this stop causes is accepted: a fake daemon that
+/// ended on its own with an error, or panicked, fails the test even when the client has already answered.
+async fn stop(server: JoinHandle<Result<(), TestError>>) -> Result<(), TestError> {
+    server.abort();
+    match server.await {
+        Ok(result) => result,
+        Err(error) if error.is_cancelled() => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Runs `agent hostctl status --config` against the fake daemon `fake` in a fresh fixture, and returns the exit code and
+/// the standard output.
+async fn status_with(fake: Fake) -> Result<(Option<i32>, String), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
     let config = root.join("hostctl.toml");
     std::fs::write(&config, configuration(&root, &home))?;
-    let server = if answering {
-        let listener = UnixListener::bind(home.join("agent.sock"))?;
-        Some(tokio::spawn(serve(listener, blockers)))
-    } else {
-        None
+    let server = match fake {
+        Fake::Silent => None,
+        Fake::Answers(blockers) => {
+            let listener = UnixListener::bind(home.join("agent.sock"))?;
+            Some(tokio::spawn(serve(listener, blockers)))
+        }
+        Fake::Replies { status, restart } => {
+            let listener = UnixListener::bind(home.join("agent.sock"))?;
+            Some(tokio::spawn(serve_replies(listener, status, restart)))
+        }
     };
     let mut command = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"));
     command
@@ -111,11 +165,23 @@ async fn status_against(answering: bool, blockers: Vec<RestartBlocker>) -> Resul
         .arg(&config)
         .current_dir(&root)
         .kill_on_drop(true);
-    let output = tokio::time::timeout(IO_TIMEOUT, command.output()).await??;
+    let output = tokio::time::timeout(IO_TIMEOUT, command.output()).await;
     if let Some(server) = server {
-        server.abort();
+        stop(server).await?;
     }
+    let output = output??;
     Ok((output.status.code(), String::from_utf8(output.stdout)?))
+}
+
+/// Runs `agent hostctl status --config` against a fake daemon that answers `blockers` (or none is started when
+/// `answering` is false), and returns the exit code and the standard output.
+async fn status_against(answering: bool, blockers: Vec<RestartBlocker>) -> Result<(Option<i32>, String), TestError> {
+    status_with(if answering {
+        Fake::Answers(blockers)
+    } else {
+        Fake::Silent
+    })
+    .await
 }
 
 #[tokio::test]
@@ -178,5 +244,31 @@ async fn status_refuses_a_missing_configuration() -> Result<(), TestError> {
     .await??;
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::<u8>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_refuses_a_daemon_that_answers_the_status_with_another_reply() -> Result<(), TestError> {
+    let fake = Fake::Replies {
+        status: Reply::RestartCheck { blockers: vec![] },
+        restart: Reply::RestartCheck { blockers: vec![] },
+    };
+    let (code, stdout) = status_with(fake).await?;
+    assert_eq!(code, Some(1));
+    assert!(stdout.starts_with("daemon does not answer"), "stdout was {stdout:?}");
+    assert!(stdout.contains("the daemon answered with restart_check"), "stdout was {stdout:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_refuses_a_daemon_that_answers_the_restart_check_with_another_reply() -> Result<(), TestError> {
+    let fake = Fake::Replies {
+        status: Reply::Teams { teams: vec![] },
+        restart: Reply::Teams { teams: vec![] },
+    };
+    let (code, stdout) = status_with(fake).await?;
+    assert_eq!(code, Some(1));
+    assert!(stdout.starts_with("daemon does not answer"), "stdout was {stdout:?}");
+    assert!(stdout.contains("the daemon answered with teams"), "stdout was {stdout:?}");
     Ok(())
 }
