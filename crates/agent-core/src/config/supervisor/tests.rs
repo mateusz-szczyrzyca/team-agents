@@ -350,3 +350,141 @@ fn an_unused_account_keeps_its_old_message_without_supervisors() {
         "account comp-claude is used by no agent or investigator: name it with `account = \"comp-claude\"` or remove it"
     );
 }
+
+#[test]
+fn a_supervisor_context_of_zero_is_refused() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+context = 0
+"#
+    );
+
+    let error = Config::from_toml_str(&text).expect_err("context of zero must be refused");
+    let ConfigError::AgentContextZero { key, name, .. } = &error else {
+        panic!("expected AgentContextZero, got {error:?}");
+    };
+    assert_eq!(*key, ContextKey::Supervisor);
+    assert_eq!(name, "alpha");
+}
+
+#[test]
+fn a_supervisor_output_of_zero_is_refused() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+context = 1000
+output = 0
+"#
+    );
+
+    let error = Config::from_toml_str(&text).expect_err("output of zero must be refused");
+    let ConfigError::AgentOutputZero { key, name, .. } = &error else {
+        panic!("expected AgentOutputZero, got {error:?}");
+    };
+    assert_eq!(*key, ContextKey::Supervisor);
+    assert_eq!(name, "alpha");
+}
+
+#[test]
+fn a_supervisor_output_above_context_is_refused() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+context = 1000
+output = 1001
+"#
+    );
+
+    let error = Config::from_toml_str(&text).expect_err("output above context must be refused");
+    let ConfigError::AgentOutputAboveContext {
+        key,
+        name,
+        output,
+        context,
+        ..
+    } = &error
+    else {
+        panic!("expected AgentOutputAboveContext, got {error:?}");
+    };
+    assert_eq!(*key, ContextKey::Supervisor);
+    assert_eq!(name, "alpha");
+    assert_eq!(*output, 1001);
+    assert_eq!(*context, 1000);
+}
+
+#[test]
+fn a_supervisor_invalid_capability_is_refused() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+capabilities = ["gpu:rtx4090"]
+"#
+    );
+
+    let error = Config::from_toml_str(&text).expect_err("an invalid capability must be refused");
+    let ConfigError::InvalidCapability {
+        key, name, capability, ..
+    } = &error
+    else {
+        panic!("expected InvalidCapability, got {error:?}");
+    };
+    assert_eq!(*key, ContextKey::Supervisor);
+    assert_eq!(name, "alpha");
+    assert_eq!(capability, "gpu:rtx4090");
+}
+
+#[test]
+fn permissions_round_trip_through_their_names() {
+    let cases = [
+        (Permission::Answer, "answer"),
+        (Permission::Stop, "stop"),
+        (Permission::Pause, "pause"),
+        (Permission::Unpause, "unpause"),
+        (Permission::Resume, "resume"),
+        (Permission::Renew, "renew"),
+        (Permission::Say, "say"),
+        (Permission::Remove, "remove"),
+        (Permission::Swap, "swap"),
+        (Permission::Add, "add"),
+        (Permission::Accept, "accept"),
+        (Permission::Run, "run"),
+    ];
+
+    for (permission, name) in cases {
+        assert_eq!(permission.as_str(), name);
+        let parsed: Permission = name.parse().expect("valid permission name");
+        assert_eq!(parsed, permission);
+    }
+}
+
+#[test]
+fn checks_permissions_round_trip_through_their_names() {
+    let cases = [
+        (ChecksPermission::None, "none"),
+        (ChecksPermission::TestChanges, "test_changes"),
+    ];
+
+    for (permission, name) in cases {
+        assert_eq!(permission.to_string(), name);
+        let parsed: ChecksPermission = name.parse().expect("valid checks permission name");
+        assert_eq!(parsed, permission);
+    }
+}
+
+#[test]
+fn unknown_permission_message_lists_every_permission_name() {
+    let result: Result<Permission, InvalidPermission> = "launch".parse();
+    assert!(result.is_err());
+
+    let error = result.unwrap_err();
+    assert_eq!(error.value, "launch");
+    assert_eq!(
+        error.to_string(),
+        "unknown permission \"launch\" in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, run"
+    );
+}
