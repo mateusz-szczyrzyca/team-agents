@@ -1978,6 +1978,40 @@ async fn a_refused_follow_up_question_is_asked_again_with_its_refusal_after_a_re
 }
 
 #[tokio::test]
+async fn a_follow_up_answer_without_its_text_is_refused_and_starts_no_team() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A `c` answer whose text is missing from the question file: the entry says `follow_up` and has no text.
+    let sidecar = rig.home.after_merge_question_file(&lead);
+    let mut entries: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+    entries[0]["state"] = json!("follow_up");
+    entries[0].as_object_mut().unwrap().remove("refusal");
+    std::fs::write(&sidecar, serde_json::to_string(&entries).unwrap()).unwrap();
+
+    write_fix_pr(&rig);
+    rig.start().await;
+    rig.wait_for("the refusal of the answer without its text is kept", || {
+        std::fs::read_to_string(&sidecar).is_ok_and(|text| text.contains("the text of the answer is missing"))
+    })
+    .await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a follow-up answer without its text starts no team"
+    );
+}
+
+#[tokio::test]
 async fn a_restart_with_an_unanswered_refused_follow_up_question_starts_no_team() {
     let mut rig = autopilot_rig().await;
     rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
