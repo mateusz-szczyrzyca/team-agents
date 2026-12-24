@@ -35,19 +35,21 @@ Currently supported vendors: OpenAI, Anthropic, Google, OpenRouter, DeepInfra. M
 
 Orchestrator part is being written in Rust, which is a kind of "harness" language itself for LLM models. This repo is self maintained by this project and this is v2 of this project. First version  based on bash. Agentbus is written in Go. Models also open issues. Even such "simple" orchestrator has many issues despite multi models work.
 
-To run this you need a Linux machine, separate limited account for agents (check [Security](https://github.com/mateusz-szczyrzyca/team-agents/blob/main/README.long.md#security) note). No sudo. 
-Additionally install git, github, claude, opencode, codex cli. 
-Rust and Go techstack.
+To run this you need a Linux machine with rootless Podman (5 or newer), git, make and systemd user services, and a separate limited account for agents (check [Security](https://github.com/mateusz-szczyrzyca/team-agents/blob/main/README.long.md#security) note). No sudo for that account.
+The container image brings the rest: the agent CLIs (claude, codex, agy, opencode), GitHub CLI, Rust and Go techstack. You only log in to the CLIs you use. See [Install in Podman](#install-in-podman-step-by-step) below.
 Dashboard does not support any authorization yet. Now it's supposed to work within a tailscale network or another secure network where you trust.
 
 The orchestrator is under heavy development now and expect some bugs (check [issues page for that](https://github.com/mateusz-szczyrzyca/team-agents/issues?q=sort%3Aupdated-desc+is%3Aissue+state%3Aopen+))
 
 
 What's in the [roadmap](Roadmap.md):
-- docker/podman support and much simpler installation
+- lifecycle stages: your project's rules file runs its own checks before a task starts, around its PR and before it closes (in progress)
+- supervisor: strong models outside the daemon do the owner's daily duty, sandboxed, with no host shell
+- `agent test`: the daemon runs chosen tests for an agent, one test run at a time on the machine
+- terminal console (`agent console`): teams, accounts, models and the log in a terminal
+- autonomy level: you decide who answers the agents' questions, you or an investigator
+- much simpler installation (an installer)
 - web dashboard authorization (currently for tailscale)
-- live terminal interfaces like ncurses, etc
-- better security hardening (landlock, dockerize/podmanize some stuff)
 - multi instances support (spreading agents across many machines) within tailscale network
 - macOS support
 - local models support via LM studio
@@ -55,6 +57,64 @@ What's in the [roadmap](Roadmap.md):
 ![team-agent's web interface](img/ta3.png)
 
 \<\/NotAI\>
+
+## Install in Podman, step by step
+
+The short way. The full guide, with every option, is in
+[README.long.md, "Installation with Podman"](README.long.md#installation-with-podman).
+
+1. Have a Linux machine with rootless Podman 5 or newer, `git`, `make` and `systemd --user`.
+2. Make a separate user for the agents and log in as that user.
+3. Let that user's services run after you log out:
+   `loginctl enable-linger "$USER"`
+4. Get the code:
+   `git clone https://github.com/mateusz-szczyrzyca/team-agents ~/projects/team-agents && cd ~/projects/team-agents`
+5. Build the image (it takes a while):
+   `make container-build`
+6. Make the home of the installation:
+   `mkdir -p -m 700 ~/agents-rs`
+7. Copy the example configuration:
+   `cp config/agents.example.toml ~/agents-rs/agents.toml`
+8. Edit `~/agents-rs/agents.toml`: your agents, your repositories, and the container paths that the
+   comments under `[binaries]` give.
+9. Write `~/agents-rs/secrets.toml` with your GitHub token and API keys, then
+   `chmod 600 ~/agents-rs/secrets.toml` ([what goes in it](docs/configuration.md#secretstoml)).
+10. Save the GitHub token as a Podman secret, then delete the file:
+    `podman secret create team-agents-gh-token <file with the token>`
+11. Install the container units:
+
+    ```sh
+    mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
+    cp config/quadlet/*.container config/quadlet/*.volume ~/.config/containers/systemd/
+    cp config/systemd/team-agents.target ~/.config/systemd/user/
+    ```
+
+12. Add one `Volume=` line for each of your repositories to
+    `~/.config/containers/systemd/team-agents-daemon.container` (`~/projects/team-agents` is there already).
+13. Make the login folders of the agent CLIs:
+    `mkdir -p ~/.claude ~/.codex ~/.gemini ~/.config/opencode ~/.local/share/opencode`
+14. Log in to each CLI you use, through the image. For example Claude Code (the other CLIs are in the full guide):
+
+    ```sh
+    podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+      -v "team-agents-home:$HOME:U" -v "$HOME/.claude:$HOME/.claude:rw" \
+      --entrypoint claude localhost/team-agents:latest auth login
+    ```
+
+15. Start it:
+    `systemctl --user daemon-reload && systemctl --user enable --now team-agents.target`
+16. Give the gates in the container a git name:
+
+    ```sh
+    podman exec team-agents-daemon git config --global user.name "Gate"
+    podman exec team-agents-daemon git config --global user.email "gate@example.com"
+    ```
+
+17. Check that it runs:
+    `podman exec team-agents-daemon agent status`
+18. Open the dashboard: http://127.0.0.1:8787/
+19. Later, to update:
+    `git pull --ff-only && make container-build && systemctl --user restart team-agents.target`
 
 ## This repository in numbers
 
