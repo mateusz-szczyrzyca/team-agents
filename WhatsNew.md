@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.432.0 · agent-core 0.361.0 — 24.12.2026 — PR #1110
+
+### New features
+- [agent] [agent-core] `agent restart-check` lists what a restart of the daemon would cut now — runs, pool workers, gates and merges the harness owes — and exits 0 when nothing.
+
 ## agent 0.431.0 · agent-core 0.360.0 — 24.12.2026 — PR #1111
 
 ### Enhancements
