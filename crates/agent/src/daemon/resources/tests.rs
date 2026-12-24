@@ -17,8 +17,14 @@ fn name(text: &str) -> CheckName {
 #[test]
 fn the_board_lists_each_resource_free_or_with_its_missing_device() {
     let limits = BTreeMap::from([
-        (name("rp2350"), Limits::new(Duration::from_mins(30), Duration::from_mins(60))),
-        (name("scope"), Limits::new(Duration::from_mins(5), Duration::from_mins(5))),
+        (
+            name("rp2350"),
+            Limits::new(Duration::from_mins(30), Duration::from_mins(60)),
+        ),
+        (
+            name("scope"),
+            Limits::new(Duration::from_mins(5), Duration::from_mins(5)),
+        ),
     ]);
     let missing = BTreeMap::from([(name("scope"), String::from("/dev/ttyACM1"))]);
     let board = Board::new(limits, missing);
