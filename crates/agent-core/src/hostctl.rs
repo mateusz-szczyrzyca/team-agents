@@ -175,8 +175,8 @@ pub enum NotificationError {
 /// Checks a notification's title and text against their bounds.
 ///
 /// # Errors
-/// [`NotificationError::TitleTooLong`], [`NotificationError::TitleControl`] and [`NotificationError::TextTooLong`], in
-/// that order of checks.
+/// [`NotificationError::TitleTooLong`], [`NotificationError::TitleControl`], [`NotificationError::TextTooLong`] and
+/// [`NotificationError::TextControl`], in that order of checks.
 pub fn check_notification(title: &str, text: &str) -> Result<(), NotificationError> {
     let title_len = title.chars().count();
     if title_len > TITLE_MAX_CHARS {
@@ -193,6 +193,10 @@ pub fn check_notification(title: &str, text: &str) -> Result<(), NotificationErr
             len: text.len(),
             max: TEXT_MAX_BYTES,
         });
+    }
+    // Line breaks (LF, and CR of CRLF) and tabs are plain text; any other control character is not.
+    if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return Err(NotificationError::TextControl);
     }
     Ok(())
 }
