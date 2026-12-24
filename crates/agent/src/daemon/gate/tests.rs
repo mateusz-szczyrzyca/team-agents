@@ -6029,3 +6029,34 @@ fn a_stage_job_is_counted_under_its_round_until_it_is_answered() {
     ledger.done(&lead_task, Some(&round));
     assert_eq!(ledger.rounds(), Vec::<agent_core::ids::RoundId>::new());
 }
+
+/// A stage job of `round` that no service takes, counted in the ledger of `queue` as the owner counts it.
+fn stage_job_of_round(queue: &GateQueue, round: &RoundId) -> StageJob {
+    let (reply, _answer) = oneshot::channel();
+    StageJob {
+        task: task(1),
+        team: team_id(1),
+        source: abs(Path::new("/nonexistent/checkout")),
+        stage: agent_core::config::StageName::BeforeTaskCloses,
+        commit: CommitId::from_str("0123456789abcdef0123456789abcdef01234567").unwrap(),
+        checks: Vec::new(),
+        again: RunAgain::Never,
+        cancel: CancellationToken::new(),
+        reply,
+        ledger: queue.stage_ledger(),
+        round: Some(round.clone()),
+    }
+}
+
+#[test]
+fn a_stage_job_of_a_round_stops_counting_when_it_is_dropped_unserved() {
+    let (queue, _lanes, mut stages) = stage_lanes();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    queue.enqueue_stage(stage_job_of_round(&queue, &round)).unwrap();
+    assert_eq!(queue.stage_ledger().rounds(), vec![round.clone()]);
+
+    // The job leaves the queue without being answered, as when a service stops before it takes the job.
+    drop(stages.try_recv().expect("the job is queued"));
+
+    assert_eq!(queue.stage_ledger().rounds(), Vec::<RoundId>::new());
+}
