@@ -102,7 +102,7 @@ fn a_supervisor_defaults_to_read_only_and_no_checks() {
     let name: SupervisorName = "alpha".parse().expect("supervisor name");
     let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
     assert_eq!(supervisor.investigator.cli, CliKind::Claude);
-    assert!(supervisor.permissions.is_empty());
+    assert_eq!(supervisor.permissions, Vec::new());
     assert_eq!(supervisor.checks, ChecksPermission::None);
 }
 
