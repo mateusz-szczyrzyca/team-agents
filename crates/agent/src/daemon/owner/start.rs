@@ -577,6 +577,7 @@ fn with_plan(
             member.task(),
             reason,
             keeping.map_or(&[][..], PlanKeeping::seeded_steps),
+            keeping.map_or(&[][..], PlanKeeping::lost_titles),
         )?);
     }
     for (step, command) in member.plan_refused_gate().iter().filter(|_| carried) {
