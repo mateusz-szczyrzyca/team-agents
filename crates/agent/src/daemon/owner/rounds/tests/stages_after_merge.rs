@@ -2191,6 +2191,38 @@ async fn a_refused_follow_up_beside_a_question_is_kept_in_the_question() {
 }
 
 #[tokio::test]
+async fn a_refused_follow_up_beside_a_question_keeps_its_refusal_across_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let check = serde_json::to_string(&format!("test -e {}", flag.display())).unwrap();
+    rig.write_rules(&format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = \"ask-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" }}, {{ name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }}]\nbefore_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n"
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let path = rig.home.after_merge_question_file(&lead);
+    rig.wait_for("the refusal to be kept in the question", || {
+        std::fs::read_to_string(&path).is_ok_and(|saved| saved.contains("\"refusal\""))
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // The question is still waiting for the human, so the restart keeps it and its refusal in the file.
+    rig.start().await;
+    rig.stop().await.unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.contains("\"refusal\"") && saved.contains("\"publish-check\""),
+        "the refusal survives a restart beside the waiting question: {saved}"
+    );
+}
+
+#[tokio::test]
 async fn a_restart_after_the_follow_up_team_is_removed_starts_no_second_one() {
     let mut rig = autopilot_rig().await;
     rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
