@@ -1064,7 +1064,10 @@ async fn a_run_answer_records_the_decider() {
         .answer_request(&Client::Cli, request, decider.clone())
         .await
         .unwrap();
-    assert!(reply.is_ok(), "{reply:?}");
+    let Ok((reply, _)) = reply else {
+        panic!("the answer must be applied: {reply:?}");
+    };
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
     started.writer.close().unwrap();
 
     let payloads = question_answered_payloads(&daemon);
