@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
+use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb};
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -92,4 +93,107 @@ fn the_example_configuration_of_the_repository_is_read() {
     let config = HostConfig::from_toml_str(text, Some(Path::new("/run/user/1000"))).expect("the shipped example");
 
     assert_eq!(config.restarts_per_hour, 4);
+}
+
+#[test]
+fn a_socket_path_without_the_runtime_placeholder_is_taken_as_it_is() {
+    let text = DESIGN.replace("%t/team-agents-hostctl/hostctl.sock", "/run/hostctl.sock");
+
+    let config = HostConfig::from_toml_str(&text, None).expect("an absolute socket path needs no runtime directory");
+
+    assert_eq!(config.socket, Path::new("/run/hostctl.sock"));
+}
+
+#[test]
+fn a_socket_path_with_the_placeholder_needs_the_runtime_directory() {
+    let result = HostConfig::from_toml_str(DESIGN, None);
+
+    assert!(matches!(
+        result,
+        Err(HostConfigError::NoRuntimeDir { ref socket }) if socket == "%t/team-agents-hostctl/hostctl.sock"
+    ));
+}
+
+#[test]
+fn an_empty_build_command_is_refused() {
+    let text = DESIGN.replace("build = [\"make\", \"container-build\"]", "build = []");
+
+    let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
+
+    assert!(matches!(result, Err(HostConfigError::EmptyCommand { key: "build" })));
+}
+
+#[test]
+fn an_empty_notify_command_is_refused() {
+    let text = DESIGN.replace("notify = [\"/home/you/bin/notify-owner\"]", "notify = []");
+
+    let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
+
+    assert!(matches!(result, Err(HostConfigError::EmptyCommand { key: "notify" })));
+}
+
+#[test]
+fn zero_wait_minutes_is_refused() {
+    let text = DESIGN.replace("wait_minutes = 240", "wait_minutes = 0");
+
+    let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
+
+    assert!(matches!(result, Err(HostConfigError::NoWaitTime)));
+}
+
+#[test]
+fn a_notify_request_round_trips_through_json() {
+    let request = HostRequest::Notify {
+        title: "Merged".to_owned(),
+        text: "Round 2 is merged.".to_owned(),
+        from: "supervisor".to_owned(),
+    };
+
+    let json = serde_json::to_string(&request).expect("a request serialises");
+    let back: HostRequest = serde_json::from_str(&json).expect("the request reads back");
+
+    assert_eq!(json, r#"{"verb":"notify","title":"Merged","text":"Round 2 is merged.","from":"supervisor"}"#);
+    assert_eq!(back, request);
+}
+
+#[test]
+fn a_request_with_an_unknown_field_is_refused() {
+    let result = serde_json::from_str::<HostRequest>(r#"{"verb":"status","from":"x","extra":1}"#);
+
+    assert!(result.expect_err("an unknown field").is_data());
+}
+
+#[test]
+fn a_status_request_without_from_has_an_empty_from() {
+    let request: HostRequest = serde_json::from_str(r#"{"verb":"status"}"#).expect("a status request");
+
+    assert_eq!(request.verb(), HostVerb::Status);
+    assert_eq!(request.from(), "");
+}
+
+#[test]
+fn a_reply_is_one_json_object_with_the_outcome_in_snake_case() {
+    let reply = HostReply {
+        outcome: HostOutcome::Refused,
+        text: "a restart runs".to_owned(),
+    };
+
+    let json = serde_json::to_string(&reply).expect("a reply serialises");
+    let back: HostReply = serde_json::from_str(&json).expect("the reply reads back");
+
+    assert_eq!(json, r#"{"outcome":"refused","text":"a restart runs"}"#);
+    assert_eq!(back, reply);
+}
+
+#[test]
+fn every_verb_has_its_name_as_it_is_written_in_a_request() {
+    assert_eq!(HostVerb::Status.name(), "status");
+    assert_eq!(HostVerb::Notify.name(), "notify");
+}
+
+#[test]
+fn a_notification_with_a_line_break_in_the_title_is_refused() {
+    let err = check_notification("two\nlines", "a text").expect_err("a title is one line");
+
+    assert_eq!(err, NotificationError::TitleControl);
 }
