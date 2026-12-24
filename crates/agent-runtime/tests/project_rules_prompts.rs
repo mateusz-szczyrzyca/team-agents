@@ -260,8 +260,7 @@ gate = ["true"]
         assert_ne!(missing, not_utf8);
     }
 
-    const AGENT_CHECK: &str =
-        "[repo.stages]\nafter_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" }]\n";
+    const AGENT_CHECK: &str = "[repo.stages]\nafter_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" }]\n";
 
     #[tokio::test]
     async fn an_agent_checklist_is_read_and_yielded_by_named_files() {

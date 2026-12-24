@@ -2999,7 +2999,10 @@ async fn an_agent_stage_check_is_warned_once_at_start() {
     for row in &warned {
         assert_eq!(row.level(), LogLevel::Warn);
         assert!(row.message().contains("agent checks are not run yet"), "{row:?}");
-        assert_eq!(row.fields().get("repo").and_then(|value| value.as_str()), Some("example"));
+        assert_eq!(
+            row.fields().get("repo").and_then(|value| value.as_str()),
+            Some("example")
+        );
     }
     assert!(
         warned
