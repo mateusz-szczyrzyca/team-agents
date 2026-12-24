@@ -3,12 +3,17 @@
 use std::num::NonZeroU64;
 
 use agent_core::decide::restart::RestartBlocker;
+use agent_core::decide::wait::{Obligation, Waiting};
+use agent_core::ids::RoundId;
 use agent_core::protocol::Reply;
+use agent_core::state::{ItemPhase, NewRun, RunEnd, State};
+use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::RequestId;
 
 use super::fixture::{Daemon, pair_state};
 use super::teams::Served;
 use crate::fixtures::{at, task, team_id};
+use crate::fixtures::{run, team_state};
 
 #[tokio::test]
 async fn a_pool_worker_serving_a_request_blocks_a_restart() {
@@ -39,4 +44,113 @@ async fn a_pool_worker_serving_a_request_blocks_a_restart() {
             team: team_id(5),
         }]
     );
+}
+
+/// The restart check of the owner of `state`, read as the daemon answers it.
+async fn blockers_of(state: &agent_core::state::State) -> Vec<RestartBlocker> {
+    let daemon = Daemon::new(state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let Reply::RestartCheck { blockers } = owner.restart_check() else {
+        panic!("the restart check answers with its blockers");
+    };
+    blockers
+}
+
+#[tokio::test]
+async fn a_running_member_is_a_run_blocker() {
+    let mut state = team_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+
+    assert_eq!(blockers_of(&state).await, vec![RestartBlocker::Run { task: task(2) }]);
+}
+
+#[tokio::test]
+async fn a_running_crew_worker_is_a_pool_worker_blocker_of_its_team() {
+    let mut state = team_state();
+    {
+        let (_, mut worker) = state.find_task_mut(&task(3)).unwrap();
+        worker.transition(TaskStatus::Running).unwrap();
+    }
+
+    assert_eq!(
+        blockers_of(&state).await,
+        vec![RestartBlocker::PoolWorker {
+            worker: "glm-1".parse().unwrap(),
+            team: team_id(0),
+        }]
+    );
+}
+
+/// A state whose team has one round, open and idle: its lead (task 1) ended a run in it. The item of the round is in
+/// progress with `claude-1` (task 2, queued) when `assigned`, and pending otherwise. Returns the state and the round's ID.
+fn idle_round(assigned: bool) -> (State, RoundId) {
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-w1ai".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        let item = "1.1".parse().unwrap();
+        team.open_round(round.clone(), Some(item), at(10)).unwrap();
+        if assigned {
+            team.advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/inv-opus/task-1-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        }
+        team.begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(20),
+                session: None,
+                rounds: vec![round.clone()],
+            },
+        )
+        .unwrap();
+        let (_, mut lead) = team.find_mut(&task(1)).unwrap();
+        lead.transition(TaskStatus::Running).unwrap();
+        lead.end_run(
+            at(30),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+        lead.transition(TaskStatus::Done).unwrap();
+    }
+    (state, round)
+}
+
+#[tokio::test]
+async fn an_idle_round_with_a_queued_task_is_a_harness_blocker() {
+    let (state, round) = idle_round(true);
+
+    assert_eq!(
+        blockers_of(&state).await,
+        vec![RestartBlocker::Harness {
+            round,
+            obligation: Obligation::QueuedRun,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn an_idle_round_waiting_for_the_human_is_not_a_blocker() {
+    let (state, round) = idle_round(false);
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let loaded = owner.parts.state.clone();
+    let team = loaded.team(&team_id(0)).unwrap();
+    assert_eq!(
+        owner.waiting_for(team, team.round(&round).unwrap()),
+        Some(Waiting::For(Obligation::Human))
+    );
+
+    assert_eq!(blockers_of(&state).await, Vec::new());
 }
