@@ -446,7 +446,8 @@ pub struct AfterMergeQuestion {
     pub commit: CommitId,
     /// The names of the failed checks, in the order of the stage.
     pub checks: Vec<CheckName>,
-    /// Where the question stands: waiting to be asked, asked, answered `a` and not yet rerun, or answered `b`.
+    /// Where the question stands: deferred (waiting to be asked), waiting (asked, unanswered), run again (answered `a`,
+    /// the rerun's records not yet arrived), or dismissed (answered `b`).
     pub state: AfterMergeQuestionState,
 }
 
