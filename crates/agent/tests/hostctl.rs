@@ -458,7 +458,9 @@ async fn hostctl_log_records_each_request() -> Result<(), TestError> {
     let started = start_service(&root, &home).await;
     let replies = match &started {
         Ok((_, socket)) => match ask(socket, STATUS).await {
-            Ok(_) => ask(socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await.map(|_| ()),
+            Ok(_) => ask(socket, r#"{"verb":"notify","title":"t","text":"x"}"#)
+                .await
+                .map(|_| ()),
             Err(error) => Err(error),
         },
         Err(error) => Err(error.to_string().into()),
@@ -468,8 +470,16 @@ async fn hostctl_log_records_each_request() -> Result<(), TestError> {
     let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2, "{log}");
-    assert!(lines[0].contains("verb=status") && lines[0].contains("from=\"tester\""), "{}", lines[0]);
+    assert!(
+        lines[0].contains("verb=status") && lines[0].contains("from=\"tester\""),
+        "{}",
+        lines[0]
+    );
     assert!(lines[0].contains("outcome=done"), "{}", lines[0]);
-    assert!(lines[1].contains("verb=notify") && lines[1].contains("outcome=failed"), "{}", lines[1]);
+    assert!(
+        lines[1].contains("verb=notify") && lines[1].contains("outcome=failed"),
+        "{}",
+        lines[1]
+    );
     Ok(())
 }

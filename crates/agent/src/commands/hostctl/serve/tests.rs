@@ -7,7 +7,9 @@ use super::Slot;
 #[test]
 fn a_second_request_is_refused_with_the_verb_that_runs() {
     let slot = Slot::new();
-    let _guard = slot.try_take(HostVerb::Status).expect("a free slot takes the first request");
+    let _guard = slot
+        .try_take(HostVerb::Status)
+        .expect("a free slot takes the first request");
     assert_eq!(slot.try_take(HostVerb::Notify).err(), Some(HostVerb::Status));
 }
 
