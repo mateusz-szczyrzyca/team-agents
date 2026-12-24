@@ -331,10 +331,6 @@ fn strip_outside_round_reply(value: &mut serde_json::Value) -> bool {
 }
 
 /// Checks the wire boundary before decoding a supported format into the shared domain types.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per protocol version, each a few lines: the arms of the versions are read together"
-)]
 fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, ReplyFormat), ProtocolError> {
     if line.len() > max {
         return Err(ProtocolError::TooLong { len: line.len(), max });
@@ -344,108 +340,31 @@ fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, 
         version if version == u64::from(PROTOCOL_VERSION) => {
             decode(line, max).map(|message| (message, ReplyFormat::Legacy))
         }
-        version if version == u64::from(SPLIT_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Split))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(PLAN_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Plan))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(EXECUTOR_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Executor))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(VERSIONS_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Versions))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(FAILED_REASON_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::FailedReason))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(SWAP_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Swap))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(SHARES_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Shares))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(RESUME_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Resume))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(IDLE_CAUSE_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::IdleCause))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
-        version if version == u64::from(RESOURCES_PROTOCOL_VERSION) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
-            if let Some(protocol) = value.get_mut("protocol") {
-                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
-            }
-            serde_json::from_value(value)
-                .map(|message| (message, ReplyFormat::Resources))
-                .map_err(|source| ProtocolError::Malformed { source })
-        }
+        version if version == u64::from(SPLIT_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Split),
+        version if version == u64::from(PLAN_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Plan),
+        version if version == u64::from(EXECUTOR_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Executor),
+        version if version == u64::from(VERSIONS_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Versions),
+        version if version == u64::from(FAILED_REASON_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::FailedReason),
+        version if version == u64::from(SWAP_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Swap),
+        version if version == u64::from(SHARES_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Shares),
+        version if version == u64::from(RESUME_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Resume),
+        version if version == u64::from(IDLE_CAUSE_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::IdleCause),
+        version if version == u64::from(RESOURCES_PROTOCOL_VERSION) => decode_as(line, ReplyFormat::Resources),
         found => Err(UnsupportedVersion { found }.into()),
     }
+}
+
+/// Decodes a line of a newer version after its `protocol` field is set to the current version, the one the shared
+/// types read, and names the `format` the line was written in.
+fn decode_as<T: DeserializeOwned>(line: &str, format: ReplyFormat) -> Result<(T, ReplyFormat), ProtocolError> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
+    if let Some(protocol) = value.get_mut("protocol") {
+        *protocol = serde_json::Value::from(PROTOCOL_VERSION);
+    }
+    serde_json::from_value(value)
+        .map(|message| (message, format))
+        .map_err(|source| ProtocolError::Malformed { source })
 }
 
 /// Removes fields unknown to protocol-three clients, retaining their ordinary frame encoding.
