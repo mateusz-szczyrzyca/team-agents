@@ -167,6 +167,9 @@ pub enum NotificationError {
     /// The title has a line break or another control character.
     #[error("the title has a control character; a title is one line of plain text")]
     TitleControl,
+    /// The text has a control character other than a line break or a tab, such as NUL or an escape sequence.
+    #[error("the text has a control character; a text is plain text with line breaks and tabs only")]
+    TextControl,
 }
 
 /// Checks a notification's title and text against their bounds.

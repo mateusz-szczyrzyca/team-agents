@@ -209,3 +209,19 @@ fn zero_restarts_per_hour_is_refused() {
 
     assert!(matches!(result, Err(HostConfigError::NoRestartRate)));
 }
+
+#[test]
+fn a_notification_text_with_a_control_character_is_refused() {
+    for text in ["a\u{0}b", "a\u{1b}[31m red"] {
+        let err = check_notification("a title", text).expect_err("a control character in the text");
+
+        assert_eq!(err, NotificationError::TextControl);
+    }
+}
+
+#[test]
+fn a_notification_text_may_have_line_breaks_and_tabs() {
+    let result = check_notification("a title", "first line\n\tindented line\r\nlast line");
+
+    assert_eq!(result, Ok(()));
+}
