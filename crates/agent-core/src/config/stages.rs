@@ -376,6 +376,38 @@ impl StageCheck {
     }
 }
 
+/// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
+/// nor `agent` is kept so that the load can refuse it naming the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RawCheckKind {
+    /// `kind = "command"`, or no `kind` key: judged by the exit code of its `run` command.
+    Command,
+    /// `kind = "agent"`: judged by an agent's answer to a `checklist`.
+    Agent,
+    /// Any other value, kept to be refused with the value in the message.
+    Other(String),
+}
+
+impl Default for RawCheckKind {
+    fn default() -> Self {
+        Self::Command
+    }
+}
+
+impl<'de> Deserialize<'de> for RawCheckKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "command" => Self::Command,
+            "agent" => Self::Agent,
+            _ => Self::Other(value),
+        })
+    }
+}
+
 /// One check as the rules file spells it, before the stage and bounds are checked.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -384,7 +416,7 @@ struct RawStageCheck {
     name: CheckName,
     /// The `kind` key: `"command"` (the default, judged by its exit code) or `"agent"`.
     #[serde(default)]
-    kind: Option<String>,
+    kind: RawCheckKind,
     /// The `run` command line of a command check; required with `kind = "command"`.
     #[serde(default)]
     run: Option<CommandLine>,
@@ -433,8 +465,8 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         follow_up,
     } = raw;
     let stage_key = stage.as_str();
-    let kind = match kind.as_deref() {
-        None | Some("command") => {
+    let kind = match kind {
+        RawCheckKind::Command => {
             if checklist.is_some() {
                 return Err(InvalidStages::ChecklistWithoutAgentKind { stage: stage_key, name });
             }
@@ -443,7 +475,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             };
             CheckKind::Command { run }
         }
-        Some("agent") => {
+        RawCheckKind::Agent => {
             if run.is_some() {
                 return Err(InvalidStages::AgentKindWithCommandKey {
                     stage: stage_key,
@@ -466,11 +498,11 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             };
             CheckKind::Agent { checklist }
         }
-        Some(other) => {
+        RawCheckKind::Other(value) => {
             return Err(InvalidStages::UnknownKind {
                 stage: stage_key,
                 name,
-                value: other.to_owned(),
+                value,
             });
         }
     };
