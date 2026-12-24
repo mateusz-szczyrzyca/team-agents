@@ -502,6 +502,10 @@ case $action in
   opencode-done)
     printf '{"type":"text","sessionID":"ses_fixture_%s","part":{"type":"text","text":"STATUS: DONE"}}\n' "$n"
     ;;
+  opencode-done:*)
+    # As an OpenCode pool worker: its report is the text the action names, then STATUS: DONE.
+    printf '{"type":"text","sessionID":"ses_fixture_%s","part":{"type":"text","text":"%s\\nSTATUS: DONE"}}\n' "$n" "${action#opencode-done:}"
+    ;;
   deepinfra-overload)
     # The provider of the DeepInfra model refuses the request: the error record of the stream, then the run fails.
     printf '%s\n' '{"type":"error","timestamp":1793851468252,"sessionID":"ses_fixture_'"$n"'","error":{"type":"provider.rate-limit","message":"Model busy, retry later","status":429,"response":{"body":"{\"error\":{\"message\":\"Model busy, retry later\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"engine_overloaded\"}}"}}}'
@@ -846,6 +850,11 @@ case $action in
     result 'Delivery still has local changes.\nSTATUS: DONE'
     ;;
   done:*) result "${action#done:}"'\nSTATUS: DONE' ;;
+  record-head-done:*)
+    # Records the checked-out commit, then answers like `done:TEXT`; for the stage commit a worker checks out.
+    git rev-parse HEAD > "$home/worker-head-$name.txt"
+    result "${action#record-head-done:}"'\nSTATUS: DONE'
+    ;;
   target-done:*)
     # Leaves the build directory a build would leave in the worktree, then finishes with the text after the colon.
     mkdir -p target && printf 'build output\n' > target/output.bin
