@@ -28,17 +28,40 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 ## Lifecycle stages of a task
 
-- plan: `plan-external-rules.md`, "Stage 5"; three tasks, the first (the four PR stages) in `WhatsNew.md`;
+- plan: `plan-external-rules.md`, "Stage 5"; three tasks, the first two (all six stages, the *accepting* state, follow-up tasks, `## Acceptance`) in `WhatsNew.md`;
 - the rules file of a project lists checks for six stages: `before_task_starts`, `before_pr_published`,
   `after_pr_published`, `before_pr_merged`, `after_pr_merged`, `before_task_closes`;
 - a `before_*` stage can stop its event; an `after_*` stage only reacts (a follow-up task, a question, a notification);
 - a check is a command judged by its exit code, or (task 3) an agent with a checklist; no JUnit XML parser (21.12);
-- a stage left out works as today; proven on a project that is not Rust, then on a live pilot repository.
+- a stage left out works as today; proven on a project that is not Rust, then on a live pilot repository;
+- team-agents' own rules file runs a check in each of the six stages: every team of this repository proves the pass paths.
 
 | Task | What | State |
 |---|---|---|
-| 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `agent accept`, follow-up tasks, `## Acceptance` | team jrj3, started 22.12 |
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | after task 2 |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12 |
+
+## Supervisor outside the daemon
+
+One or more strong models do the owner's duty — watch the teams, unblock them, answer questions, keep the roadmap and
+the bug fixes, report to the human — without becoming a hole:
+- the model runs sandboxed in a container of its own, with no host shell and no owner token;
+- it talks to the daemon only through `supervisor.sock` with a token of its own; the daemon allows only the commands
+  its permission keys name and records who decided every answer, allowance and control;
+- some decisions stay the human's (security questions, protected paths, removed tests, markers);
+- what must touch the host (restart, rebuild, revive) is `agent hostctl`, a small host service with fixed verbs and
+  no model;
+- several supervisors agree before they act (`lead`, `consensus_or_human`, `majority`);
+- the chat with a supervisor lives in the terminal console, over the socket, not on the dashboard.
+
+- task files: `task-supervisor-plan.md` and `task-supervisor-1-identity.md` … `task-supervisor-5-chat.md`; the skills a
+  supervisor reads are in `skills/`;
+- comes before "Autonomy level".
+
+| Task | What | State |
+|---|---|---|
+| 1 | who decided, supervisor tokens, `supervisor.sock`, the permission table | team 0mvy, started 24.12 |
+| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12 |
+| 3–5 | the supervisor runner, agreement of several supervisors, the console chat | after 1 and 2 |
 
 # Planned
 
@@ -66,23 +89,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
-
-## Supervisor outside the daemon
-
-One or more strong models do the owner's duty — watch the teams, unblock them, answer questions, keep the roadmap and
-the bug fixes, report to the human — without becoming a hole:
-- the model runs sandboxed in a container of its own, with no host shell and no owner token;
-- it talks to the daemon only through `supervisor.sock` with a token of its own; the daemon allows only the commands
-  its permission keys name and records who decided every answer, allowance and control;
-- some decisions stay the human's (security questions, protected paths, removed tests, markers);
-- what must touch the host (restart, rebuild, revive) is `agent hostctl`, a small host service with fixed verbs and
-  no model;
-- several supervisors agree before they act (`lead`, `consensus_or_human`, `majority`);
-- the chat with a supervisor lives in the terminal console, over the socket, not on the dashboard.
-
-- task files: `task-supervisor-plan.md` and `task-supervisor-1-identity.md` … `task-supervisor-5-chat.md`
-  (1 and 2 first, in parallel); the skills a supervisor reads are in `skills/`;
-- comes before "Autonomy level".
 
 ## Terminal console
 
