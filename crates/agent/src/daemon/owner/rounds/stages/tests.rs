@@ -1470,3 +1470,62 @@ async fn a_restart_skips_follow_up_recovery_while_a_sidecar_still_handles_the_fa
         );
     }
 }
+
+/// [`closing_owner`] whose lead ran in an open round, which the state records; returns the round too.
+async fn closing_owner_in_round(rules: &str) -> (Daemon, Owner, Sinks, agent_core::ids::RoundId) {
+    let round: agent_core::ids::RoundId = "round-20261111-153001-c1os".parse().unwrap();
+    let mut state = team_state();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.record_acceptance(Acceptance::Pending);
+        team.open_round(round.clone(), Some("1.1".parse().unwrap()), crate::fixtures::at(10))
+            .unwrap();
+        team.begin_run(
+            &task(1),
+            agent_core::state::NewRun {
+                id: crate::fixtures::run(1),
+                at: crate::fixtures::at(20),
+                session: None,
+                rounds: vec![round.clone()],
+            },
+        )
+        .unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    daemon.rules(rules);
+    let checkout = daemon.home.worktree_dir(&repo(), &task(1));
+    crate::recorded_worktree::create_on_branch(&daemon.home, &checkout, "main", None, "fixture\n");
+    daemon.attach_origin(&checkout);
+    let (owner, sinks) = daemon.bare_owner().await;
+    (daemon, owner, sinks, round)
+}
+
+#[tokio::test]
+async fn a_stage_job_of_a_lead_in_a_round_is_a_stage_blocker_of_that_round() {
+    let (daemon, owner, _sinks, round) = closing_owner_in_round(CLOSING_RULES).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+
+    assert!(owner.start_acceptance_stage(&team, &lead, &commit).await.unwrap());
+
+    // The job waits in the lane, still counted: the owner reads it as a stage blocker of its round. The round also waits
+    // for its queued task, which the harness owes too.
+    let job = lane.try_recv().expect("the acceptance job is queued");
+    assert_eq!(job.round, Some(round.clone()));
+    assert_eq!(
+        owner.restart_check(),
+        agent_core::protocol::Reply::RestartCheck {
+            blockers: vec![
+                agent_core::decide::restart::RestartBlocker::Harness {
+                    round: round.clone(),
+                    obligation: agent_core::decide::wait::Obligation::QueuedRun,
+                },
+                agent_core::decide::restart::RestartBlocker::StageJob { round },
+            ],
+        }
+    );
+}

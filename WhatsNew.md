@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.365.0 — 24.12.2026 — PR #1122
+
+### Enhancements
+- [agent-core] The harness can read a worker's PASS or FAIL verdict on a stage checklist (used by agent checks).
+
+## agent 0.434.0 · agent-core 0.364.0 — 24.12.2026 — PR #1110
+
+### New features
+- [agent] [agent-core] `agent restart-check` lists what a restart of the daemon would cut now — runs, pool workers, gates and merges the harness owes — and exits 0 when nothing.
+
+## agent 0.433.0 · agent-core 0.363.0 · agent-runtime 0.290.0 — 24.12.2026 — PR #1114
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[resources.NAME]` in a rules file — devices (paths), hold_minutes (default 30, 1–240), wait_minutes (default 60, 1–1440): a device only the harness reaches; used by agent resource run with a later version.
+
+## agent-core 0.362.0 — 24.12.2026 — PR #1109
+
+### Configuration
+- [agent-core] new: `[supervisors.NAME]` (default none) — a supervisor: the keys of an investigator plus `permissions` (default `[]`, read only) and `checks` (`"none"` or `"test_changes"`, default `"none"`); requires `[control] require_token = true` and `[sandbox] mode = "full"`.
+
+## agent 0.432.0 · agent-core 0.361.0 · agent-runtime 0.289.0 — 24.12.2026 — PR #1112
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check keys `kind` (`"command"`, default, or `"agent"`) and `checklist` (a file of `rules/<repo>/`) — an agent check is read and validated; it runs with a later version.
+
 ## agent 0.431.0 · agent-core 0.360.0 — 24.12.2026 — PR #1111
 
 ### Enhancements

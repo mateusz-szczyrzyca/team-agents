@@ -8,6 +8,7 @@ use super::ProtocolVersion;
 use super::request::RequestId;
 use crate::config::{AbsolutePath, CheckName, Limits, RepoName, StageName};
 use crate::decide::control::DecidedBy;
+use crate::decide::restart::RestartBlocker;
 use crate::decide::slot::{Going, busy_run, limit_for};
 use crate::history::HistoryHealth;
 use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
@@ -170,6 +171,12 @@ pub enum Reply {
     Subscribed {
         /// One summary for each team subscribed to.
         teams: Vec<TeamSummary>,
+    },
+    /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
+    /// restart cuts nothing.
+    RestartCheck {
+        /// One blocker for each run, pool worker, harness-owed round or stage job in progress.
+        blockers: Vec<RestartBlocker>,
     },
 }
 

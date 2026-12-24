@@ -5265,6 +5265,8 @@ fn stage_job(
         again: RunAgain::Never,
         cancel: rig.shutdown.child_token(),
         reply,
+        round: None,
+        ticket: None,
     };
     (job, answer)
 }
@@ -5978,6 +5980,8 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
             again: RunAgain::Never,
             cancel: rig.shutdown.child_token(),
             reply,
+            round: None,
+            ticket: None,
         })
         .unwrap();
     let first = tokio::time::timeout(PATIENCE, first_answer)
@@ -6011,4 +6015,116 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
     assert_eq!(saved[0].commit, first_commit);
     assert_eq!(saved[1].commit, second_commit);
     service.abort();
+}
+
+#[test]
+fn a_stage_job_is_counted_under_its_round_until_it_is_answered() {
+    let ledger = StageLedger::default();
+    let round: agent_core::ids::RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    ledger.add(&round);
+
+    assert_eq!(ledger.rounds(), vec![round.clone()]);
+
+    ledger.done(&round);
+    assert_eq!(ledger.rounds(), Vec::<agent_core::ids::RoundId>::new());
+}
+
+/// A stage job of `round` that no service takes; the queue counts it when it is queued.
+fn stage_job_of_round(round: &RoundId) -> StageJob {
+    let (reply, _answer) = oneshot::channel();
+    StageJob {
+        task: task(1),
+        team: team_id(1),
+        source: abs(Path::new("/nonexistent/checkout")),
+        stage: agent_core::config::StageName::BeforeTaskCloses,
+        commit: CommitId::from_str("0123456789abcdef0123456789abcdef01234567").unwrap(),
+        checks: Vec::new(),
+        again: RunAgain::Never,
+        cancel: CancellationToken::new(),
+        reply,
+        ticket: None,
+        round: Some(round.clone()),
+    }
+}
+
+#[test]
+fn a_stage_job_of_a_round_stops_counting_when_it_is_dropped_unserved() {
+    let (queue, _lanes, mut stages) = stage_lanes();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    queue.enqueue_stage(stage_job_of_round(&round)).unwrap();
+    assert_eq!(queue.stage_ledger().rounds(), vec![round.clone()]);
+
+    // The job leaves the queue without being answered, as when a service stops before it takes the job.
+    drop(stages.try_recv().expect("the job is queued"));
+
+    assert_eq!(queue.stage_ledger().rounds(), Vec::<RoundId>::new());
+}
+
+#[test]
+fn a_stage_job_the_queue_refuses_is_not_counted() {
+    let (queue, _lanes, _stages) = stage_lanes();
+    let queued: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let refused: RoundId = "round-20261111-153002-q1w2".parse().unwrap();
+    for _ in 0..QUEUE {
+        queue.enqueue_stage(stage_job_of_round(&queued)).unwrap();
+    }
+
+    let result = queue.enqueue_stage(stage_job_of_round(&refused));
+
+    assert!(matches!(result, Err(StageNotQueued::Full)));
+    assert_eq!(queue.stage_ledger().rounds(), vec![queued]);
+}
+
+#[tokio::test]
+async fn a_stage_job_of_a_round_is_counted_until_the_service_answers_it() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let checks = vec![StageCheckJob {
+        name: "pass".parse().unwrap(),
+        run: sh("true"),
+        timeout: LONG,
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue
+        .enqueue_stage(StageJob {
+            round: Some(round.clone()),
+            ..job
+        })
+        .unwrap();
+    // No service takes the job yet, so the count is certain.
+    assert_eq!(queue.stage_ledger().rounds(), vec![round.clone()]);
+
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(queue.stage_ledger().rounds(), Vec::<RoundId>::new());
+    service.abort();
+}
+
+/// A stage job takes the command checks and leaves the agent checks out: an agent check is read and validated, but it
+/// records nothing, so it must not hold a stage.
+#[test]
+fn a_stage_job_takes_command_checks_and_leaves_agent_checks_out() {
+    let command = stage_check("site", "true");
+    let agent: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "judge",
+        "kind": "agent",
+        "checklist": "cl.md",
+    }))
+    .expect("an agent check");
+
+    let command_job = StageCheckJob::from_check(&command).expect("a command check has a job");
+    assert_eq!(command_job.name.as_str(), "site");
+    assert!(
+        StageCheckJob::from_check(&agent).is_none(),
+        "an agent check has no stage job"
+    );
+
+    let jobs: Vec<StageCheckJob> = [command, agent].iter().filter_map(StageCheckJob::from_check).collect();
+    assert_eq!(jobs.len(), 1, "only the command check is queued");
+    assert_eq!(jobs[0].name.as_str(), "site");
 }

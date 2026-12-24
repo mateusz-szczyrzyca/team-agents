@@ -718,6 +718,18 @@ repository.
    `/sys/fs/cgroup` is read-only and runs start without cgroup limits (logged and notified once per start). The daemon in
    the container logs to journald, not to `AGENTS_HOME/daemon.log`: read it with `journalctl --user -u team-agents-daemon`.
 
+#### Passing a device into the container
+
+A host device (for example `/dev/ttyACM0`) is passed into the daemon container; only `agent resource run` and stage checks
+with `needs` reach it. In `~/.config/containers/systemd/team-agents-daemon.container`, add to `[Container]`:
+
+```
+AddDevice=/dev/ttyACM0
+```
+
+If your host user reaches the device through a group (for example `dialout`), add `GroupAdd=keep-groups` as well. Then
+run `systemctl --user daemon-reload` and `systemctl --user restart team-agents.target`.
+
 #### Updating after a merge
 
 Rebuild the image and restart the target:
@@ -823,8 +835,8 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 
 ## Configuration
 
-`agents.toml` (the agents and investigators, their CLIs and models, tiers, limits, identity, notifications, the
-repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
+`agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
+notifications, the repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
@@ -853,25 +865,36 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
 
+**`[resources.NAME]`.** Optional table per shared device, only in the rules file. `devices` (1 to 8 absolute paths, no
+`..`), `hold_minutes` (1 to 240, default 30) and `wait_minutes` (1 to 1440, default 60) are described in
+[`docs/configuration.md`](docs/configuration.md#project-rules). Rules files that declare a name with other `devices`
+stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
+starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
+
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
-list of at most 10 checks, each a command judged by its exit code (0 passes). A `stages` table under
+list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
+names a checklist file an agent will read instead of a command: it is read and validated at the daemon's start and
+does not run yet. A `stages` table under
 `[repos.<repo>]` in `agents.toml` is refused. Each check has:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit; unique within its stage |
-| `run` | array of strings | the command and its arguments, one array element each |
+| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run` and does not run yet |
+| `run` | array of strings | the command and its arguments, one array element each; required in a command check, refused with `kind = "agent"` |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 | `wait` | boolean | only in `before_task_starts`; `false` when absent: `true` holds the team until the check passes instead of refusing `agent run` |
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
+| `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
 
 The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
-checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
+checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, `checklist` without
+`kind = "agent"` or missing from an agent check, `run` in an agent check, a `kind` other than `command` and `agent`, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
+these keys and checks the `follow_up` and `checklist` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
 `before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
 (the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`; for `after_pr_merged` it acts on all three as well
 (`notify` is the default there). The `after_pr_merged` checks act when their items merge, the `before_task_closes` checks when the team finishes. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
@@ -1176,6 +1199,9 @@ agent log --models [--days N]         per agent and role: delivery, time per ite
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
 agent log --stats                     the size and the tables of the history
 agent debug --team T | --round R | --task K   a diagnostic bundle with a summary that names what is wrong
+agent restart-check                   what a restart of the daemon would cut now: runs, pool workers,
+                                      gates and merges the harness owes; exit 75 when something, 0 when nothing,
+                                      1 when the daemon does not answer
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2265,6 +2291,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round with its tasks and the newest stage check results (`stages: <stage> <check> <outcome> at <short commit>, …`); with `--json` a round keeps the teams array and adds the round's stage results to its round entry |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
 | `agent status --accounts` | only the lines of the paused accounts and of the limit readings: each configured account with its `5h` and `7d` windows (`—` for a window without a live reading), then each agent without an account that has a reading; `no account or limit reading` when there is none. Reads `agents.toml` and `state.json`, not the daemon; conflicts with a target, `--running`, `--task`, `--investigators` and `--json` |
+| `agent restart-check` | lists what a restart of the daemon would cut now — runs, pool workers, gates and merges the harness owes — and exits `75` when it lists something, `0` when nothing would be cut, `1` when the daemon does not answer |
 
 A control that changes nothing to a task is refused with the reason: a done task says `task <task> is done: it has
 nothing left to do`, and a team or round lists one such line per task.

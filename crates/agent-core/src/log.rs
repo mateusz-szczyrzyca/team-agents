@@ -434,11 +434,15 @@ pub enum LogEvent {
     /// Creating, tearing down, or updating status/marker files for a run's cgroup failed; logged without changing
     /// the run's result on teardown. Fields: `error`, and where applicable `task`, `run`, `path`.
     RunCgroupFailed,
-    /// A rules directory entry that is not a `.toml` file was ignored. Fields: `path`.
+    /// A rules directory entry that is not a `.toml` file was ignored, or an agent stage check read at start is not run
+    /// yet. Fields: `path` for an ignored entry, `repo`, `stage`, `check` for an agent stage check.
     RulesEntryIgnored,
     /// A stage check finished and its result was recorded. Fields: `team`, `task`, `stage`, `check`, `commit`,
     /// `outcome`, `exit_code` (when failed), `log`. Emitted at info for `passed` and warn otherwise.
     StageCheckFinished,
+    /// A device of a `[resources.NAME]` rules entry is missing at the daemon's start; the resource is unusable until
+    /// the path exists. Fields: `resource`, `path`.
+    ResourceDeviceMissing,
 }
 
 impl Keyword for LogEvent {
@@ -530,7 +534,8 @@ impl LogEvent {
             | Self::RunLimitsNotApplied
             | Self::RunCgroupFailed
             | Self::RulesEntryIgnored
-            | Self::StageCheckFinished => LogLevel::Warn,
+            | Self::StageCheckFinished
+            | Self::ResourceDeviceMissing => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

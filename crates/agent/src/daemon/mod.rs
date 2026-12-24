@@ -19,7 +19,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, OpenQuestions, RepoName};
+use agent_core::config::{AbsolutePath, Config, OpenQuestions, RepoName};
 use agent_core::decide::control::TokenRequirement;
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -70,6 +70,7 @@ mod owner;
 mod pr;
 mod questions;
 mod recovery;
+mod resources;
 mod review;
 #[cfg(test)]
 #[path = "tests/round_fixture.rs"]
@@ -615,7 +616,7 @@ async fn run_with_rng_and_log_layer(
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
-    let (loaded, config_text, rules) = Settings::load_with_config_and_rules_text(&setup.home).await?;
+    let (loaded, config_text, rules, resources) = Settings::load_with_config_and_rules_text(&setup.home).await?;
     let project_rules = read_project_rule_files(&setup.home.rules_dir(), &loaded.config).await?;
     write_run_config_copy(&setup.home, &config_text).await?;
     write_run_config_rules(&setup.home, &rules).await?;
@@ -631,6 +632,7 @@ async fn run_with_rng_and_log_layer(
         .with_subscriber(dispatch.clone())
         .await;
     log_layer.attach_history(opened.history.clone());
+    warn_agent_stage_checks(&settings.config, &dispatch);
     let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
     let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
@@ -661,6 +663,8 @@ async fn run_with_rng_and_log_layer(
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
+    // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
+    let _unusable_resources = resources::check_devices(&resources, &dispatch).await;
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
@@ -1060,6 +1064,32 @@ fn log_start(home: &Home, dispatch: &tracing::Dispatch) {
             home = %home.root().display(),
             "the daemon starts"
         );
+    });
+}
+
+/// Logs under `dispatch`, once per agent stage check of `config`'s repositories, that the check is read and validated
+/// at start but not run yet: the stage lanes leave it out of every stage job.
+fn warn_agent_stage_checks(config: &Config, dispatch: &tracing::Dispatch) {
+    tracing::dispatcher::with_default(dispatch, || {
+        for repo in config.repo_names() {
+            let Some(repo_config) = config.repo(repo) else {
+                continue;
+            };
+            for (stage, checks) in repo_config.stages().iter() {
+                for check in checks {
+                    if !check.is_agent() {
+                        continue;
+                    }
+                    tracing::warn!(
+                        event = LogEvent::RulesEntryIgnored.as_str(),
+                        repo = %repo,
+                        stage = stage.as_str(),
+                        check = check.name().as_str(),
+                        "ignoring an agent stage check: agent checks are not run yet"
+                    );
+                }
+            }
+        }
     });
 }
 

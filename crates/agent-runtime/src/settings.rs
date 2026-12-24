@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use agent_core::config::{
     AbsolutePath, AccountSecretsError, Config, ConfigError, InvalidValue, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES,
-    RepoConfigs, RepoName, SandboxPathError, Secrets, SecretsError,
+    RepoConfigs, RepoName, Resources, SandboxPathError, Secrets, SecretsError,
 };
 
 use crate::store::Home;
@@ -200,18 +200,19 @@ impl Settings {
     /// # Errors
     /// The same [`SettingsError`] variants as [`Settings::load`].
     pub async fn load_with_config_text(home: &Home) -> Result<(Self, String), SettingsError> {
-        let (settings, config_text, _) = Self::load_with_config_and_rules_text(home).await?;
+        let (settings, config_text, _, _) = Self::load_with_config_and_rules_text(home).await?;
         Ok((settings, config_text))
     }
 
     /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`, and returns the settings with the exact
-    /// texts of `agents.toml` and the rules files that were parsed, so the daemon can copy them for its runs.
+    /// texts of `agents.toml` and the rules files that were parsed, so the daemon can copy them for its runs, and the
+    /// `[resources.NAME]` of the rules files, which are not part of [`Settings`].
     ///
     /// # Errors
     /// The same [`SettingsError`] variants as [`Settings::load`].
     pub async fn load_with_config_and_rules_text(
         home: &Home,
-    ) -> Result<(Self, String, BTreeMap<RepoName, String>), SettingsError> {
+    ) -> Result<(Self, String, BTreeMap<RepoName, String>, Resources), SettingsError> {
         let config_path = home.config_file();
         let config_file =
             read_text(&config_path, MAX_CONFIG_BYTES)
@@ -246,7 +247,16 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
-        Ok((Self { config, secrets }, config_file.text, rules))
+        // Read again here, after the last await: a value held across the awaits above enlarges the future of every
+        // caller, and the rules are already parsed once, so this cannot fail where the first parse succeeded.
+        let resources = Config::for_repos(&config_file.text, &rules)
+            .map_err(|source| SettingsError::Config {
+                path: config_error_path(&config_path, &rules_dir, &source),
+                source,
+            })?
+            .resources()
+            .clone();
+        Ok((Self { config, secrets }, config_file.text, rules, resources))
     }
 }
 

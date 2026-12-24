@@ -76,6 +76,9 @@ mod replacement_rules_tests;
 #[cfg(test)]
 mod repo_rules_tests;
 mod request_end;
+mod restart_check;
+#[cfg(test)]
+mod restart_check_tests;
 mod returned;
 mod round_limit;
 mod round_state;
@@ -4903,6 +4906,7 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "an acceptance is carried out by the owner, not answered from the state".to_owned(),
             }),
+            Command::RestartCheck => Ok(self.restart_check()),
         }
     }
 

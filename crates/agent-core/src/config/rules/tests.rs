@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::*;
-use crate::config::{CommandLine, StageName};
+use crate::config::{CheckName, CommandLine, StageName};
 use crate::repo_path::RepoPath;
 
 const BASE: &str = r#"
@@ -745,25 +745,37 @@ fn the_four_stages_are_read_with_their_checks_in_order() {
     let before_published = stages.checks(StageName::BeforePrPublished);
     assert_eq!(before_published.len(), 1);
     assert_eq!(before_published[0].name().as_str(), "spell");
-    assert_eq!(before_published[0].run(), &command(&["sh", "tools/spell.sh"]));
+    assert_eq!(
+        before_published[0].run().expect("a command check"),
+        &command(&["sh", "tools/spell.sh"])
+    );
     assert_eq!(before_published[0].timeout().as_duration(), minutes(5));
 
     let after_published = stages.checks(StageName::AfterPrPublished);
     assert_eq!(after_published.len(), 1);
     assert_eq!(after_published[0].name().as_str(), "links");
-    assert_eq!(after_published[0].run(), &command(&["sh", "tools/links.sh"]));
+    assert_eq!(
+        after_published[0].run().expect("a command check"),
+        &command(&["sh", "tools/links.sh"])
+    );
     assert_eq!(after_published[0].timeout().as_duration(), minutes(10));
 
     let before_merged = stages.checks(StageName::BeforePrMerged);
     assert_eq!(before_merged.len(), 1);
     assert_eq!(before_merged[0].name().as_str(), "build-pdf");
-    assert_eq!(before_merged[0].run(), &command(&["make", "pdf"]));
+    assert_eq!(
+        before_merged[0].run().expect("a command check"),
+        &command(&["make", "pdf"])
+    );
     assert_eq!(before_merged[0].timeout().as_duration(), minutes(20));
 
     let after_merged = stages.checks(StageName::AfterPrMerged);
     assert_eq!(after_merged.len(), 1);
     assert_eq!(after_merged[0].name().as_str(), "publish-check");
-    assert_eq!(after_merged[0].run(), &command(&["sh", "tools/after-merge.sh"]));
+    assert_eq!(
+        after_merged[0].run().expect("a command check"),
+        &command(&["sh", "tools/after-merge.sh"])
+    );
     assert_eq!(after_merged[0].timeout().as_duration(), minutes(10));
 
     assert_eq!(
@@ -1111,7 +1123,10 @@ fn the_six_stages_are_read_with_their_checks_in_order() {
     let starts = stages.checks(StageName::BeforeTaskStarts);
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].name().as_str(), "board");
-    assert_eq!(starts[0].run(), &command(&["sh", "tools/board-free.sh"]));
+    assert_eq!(
+        starts[0].run().expect("a command check"),
+        &command(&["sh", "tools/board-free.sh"])
+    );
     assert_eq!(starts[0].timeout().as_duration(), minutes(10));
     assert!(starts[0].wait());
     assert_eq!(starts[0].on_fail(), OnFail::Notify);
@@ -1326,4 +1341,315 @@ before_task_closes = [{ name = "pdf", run = ["true"], on_fail = "ask_human" }]
     let closes = stages.checks(StageName::BeforeTaskCloses);
     assert_eq!(closes.len(), 1);
     assert_eq!(closes[0].on_fail(), OnFail::AskHuman);
+}
+
+const RESOURCE_EXAMPLE: &str = r#"
+[resources.rp2350]
+devices = ["/dev/ttyACM0"]
+"#;
+
+fn resource_name(name: &str) -> CheckName {
+    name.parse().expect("valid resource name")
+}
+
+#[test]
+fn a_resource_is_read_with_its_defaults() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", RESOURCE_EXAMPLE)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices().len(), 1);
+    assert_eq!(resource.devices()[0].as_path(), std::path::Path::new("/dev/ttyACM0"));
+    assert_eq!(resource.hold(), minutes(30));
+    assert_eq!(resource.wait(), minutes(60));
+}
+
+#[test]
+fn a_resource_keeps_its_hold_and_wait_minutes() {
+    let text =
+        "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\", \"/dev/ttyACM1\"]\nhold_minutes = 5\nwait_minutes = 7\n";
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices().len(), 2);
+    assert_eq!(resource.hold(), minutes(5));
+    assert_eq!(resource.wait(), minutes(7));
+}
+
+#[test]
+fn a_resource_with_a_relative_or_dotted_path_is_refused() {
+    for devices in [r#"["dev/ttyACM0"]"#, r#"["/dev/../etc/passwd"]"#] {
+        let text = format!("[resources.rp2350]\ndevices = {devices}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`devices`")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resource_with_no_devices_or_more_than_eight_is_refused() {
+    let nine = (0..9)
+        .map(|n| format!("\"/dev/ttyUSB{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for devices in ["[]".to_owned(), format!("[{nine}]")] {
+        let text = format!("[resources.rp2350]\ndevices = {devices}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`devices`")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resource_hold_or_wait_outside_its_bounds_is_refused() {
+    for key in [
+        "hold_minutes = 0",
+        "hold_minutes = 241",
+        "wait_minutes = 0",
+        "wait_minutes = 1441",
+    ] {
+        let text = format!("[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\n{key}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`[resources.rp2350]`")),
+            "{key}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resource_with_an_unknown_key_is_refused_naming_it() {
+    let text = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\ncolour = \"red\"\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("colour")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn resources_in_agents_toml_are_refused() {
+    let text = format!("{BASE}{RESOURCE_EXAMPLE}");
+    let error = Config::for_repos(&text, &rules(&[("a", "[review]\nfix_passes = 1\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::Parse(source) if source.message().contains("only in rules")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_same_resource_with_other_devices_in_two_rules_files_stops_the_start() {
+    let other = "[resources.rp2350]\ndevices = [\"/dev/ttyACM1\"]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", RESOURCE_EXAMPLE), ("b", other)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::ResourcesDiffer { name, first, second } if name.as_str() == "rp2350" && *first == repo_name("a") && *second == repo_name("b")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_same_resource_with_the_same_devices_in_two_rules_files_is_merged() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", RESOURCE_EXAMPLE), ("b", RESOURCE_EXAMPLE)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices()[0].as_path(), std::path::Path::new("/dev/ttyACM0"));
+}
+
+#[test]
+fn the_same_devices_with_other_limits_in_two_rules_files_are_merged_with_the_longest_limits() {
+    let short = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 5\nwait_minutes = 7\n";
+    let long = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 20\n";
+    let configs = Config::for_repos(BASE, &rules(&[("a", short), ("b", long)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices()[0].as_path(), std::path::Path::new("/dev/ttyACM0"));
+    assert_eq!(resource.hold(), minutes(20));
+    assert_eq!(resource.wait(), minutes(60));
+}
+
+#[test]
+fn a_resource_hold_and_wait_at_their_bounds_are_accepted() {
+    for text in [
+        "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 1\nwait_minutes = 1\n",
+        "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 240\nwait_minutes = 1440\n",
+    ] {
+        let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+        assert!(configs.resources().get(&resource_name("rp2350")).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn a_resource_with_eight_devices_is_accepted() {
+    let eight = (0..8)
+        .map(|n| format!("\"/dev/ttyUSB{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = format!("[resources.rp2350]\ndevices = [{eight}]\n");
+    let configs = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices().len(), 8);
+}
+
+#[test]
+fn a_rules_file_without_resources_reads_as_before() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
+
+    assert!(configs.resources().is_empty());
+}
+
+#[test]
+fn an_agent_check_with_a_checklist_is_read() {
+    use crate::config::OnFail;
+
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" }]\n";
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let checks = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages()
+        .checks(StageName::AfterPrMerged);
+
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].name().as_str(), "changelog-reads");
+    assert_eq!(
+        checks[0].checklist().map(crate::config::RulesFileName::as_str),
+        Some("changelog-checklist.md")
+    );
+    assert_eq!(checks[0].timeout().as_duration(), minutes(10));
+    assert_eq!(checks[0].on_fail(), OnFail::Notify);
+    assert_eq!(checks[0].follow_up(), None);
+}
+
+#[test]
+fn an_agent_check_without_a_checklist_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "changelog-reads", "after_pr_merged", &["checklist"]);
+}
+
+#[test]
+fn a_checklist_without_kind_agent_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"docs\", checklist = \"docs.md\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "docs", "after_pr_merged", &["checklist", "agent"]);
+}
+
+#[test]
+fn an_agent_check_with_run_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"c.md\", run = [\"true\"] }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "changelog-reads", "after_pr_merged", &["run"]);
+}
+
+#[test]
+fn an_agent_check_with_wait_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"c.md\", wait = true }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "changelog-reads", "after_pr_merged", &["wait"]);
+}
+
+#[test]
+fn an_agent_check_before_task_starts_or_before_pr_published_is_refused() {
+    for (stage, text) in [
+        (
+            "before_task_starts",
+            "[repo.stages]\nbefore_task_starts = [{ name = \"early\", kind = \"agent\", checklist = \"c.md\" }]\n",
+        ),
+        (
+            "before_pr_published",
+            "[repo.stages]\nbefore_pr_published = [{ name = \"early\", kind = \"agent\", checklist = \"c.md\" }]\n",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert_refused_check(&error, "early", stage, &["agent"]);
+    }
+}
+
+#[test]
+fn an_unknown_check_kind_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"odd\", kind = \"sunshine\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "odd", "after_pr_merged", &["sunshine"]);
+}
+
+#[test]
+fn a_command_check_without_run_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"spell\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "spell", "after_pr_merged", &["run"]);
+}
+
+#[test]
+fn a_rules_file_without_kind_reads_as_before() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    for (stage, checks) in stages.iter() {
+        for check in checks {
+            assert!(check.checklist().is_none(), "{stage:?} {}", check.name().as_str());
+        }
+    }
+    assert_eq!(
+        stages.checks(StageName::AfterPrMerged)[0].name().as_str(),
+        "publish-check"
+    );
+}
+
+/// Requires a rules refusal to name the rules file, the stage, the check and every `part` of the mistake.
+fn assert_refused_check(error: &ConfigError, check: &str, stage: &str, parts: &[&str]) {
+    let ConfigError::RulesParse { repo, source } = error else {
+        panic!("{stage}/{check}: expected RulesParse, got {error:?}");
+    };
+    assert_eq!(*repo, repo_name("a"), "{stage}/{check}");
+    let message = source.to_string();
+    assert!(message.contains(stage), "{stage}/{check}: {message}");
+    assert!(message.contains(check), "{stage}/{check}: {message}");
+    for part in parts {
+        assert!(message.contains(part), "{stage}/{check}/{part}: {message}");
+    }
+    assert!(error.to_string().contains("rules/a.toml"), "{stage}/{check}: {error}");
 }

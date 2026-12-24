@@ -100,7 +100,7 @@ impl StageName {
 /// with a letter or digit.
 ///
 /// Refused, with the [`ValueRule`] it breaks: the empty text, a longer one, a `-` first and any other character.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct CheckName(String);
 
@@ -186,15 +186,89 @@ enum InvalidStages {
         /// The key of the stage that sets `on_fail`.
         stage: &'static str,
     },
+    /// `checklist` is set without `kind = "agent"`.
+    #[error("check `{name}` of [repo.stages] `{stage}` sets `checklist` without `kind = \"agent\"`")]
+    ChecklistWithoutAgentKind {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+    },
+    /// `kind = "agent"` is set without `checklist`.
+    #[error("check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"` without `checklist`")]
+    AgentKindWithoutChecklist {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+    },
+    /// `kind = "agent"` is combined with a command-only key.
+    #[error(
+        "check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"` with `{key}`; an agent check runs no command"
+    )]
+    AgentKindWithCommandKey {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+        /// The command-only key that is set.
+        key: &'static str,
+    },
+    /// `kind = "agent"` is set in a stage that runs before the task starts or the pull request is published.
+    #[error(
+        "check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"`, allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`"
+    )]
+    AgentKindNotAllowed {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+    },
+    /// The `kind` of a check is neither `"command"` nor `"agent"`.
+    #[error(
+        "check `{name}` of [repo.stages] `{stage}` has the unknown `kind` \"{value}\"; expected \"command\" or \"agent\""
+    )]
+    UnknownKind {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+        /// The refused value of `kind`.
+        value: String,
+    },
+    /// A command check sets no `run`.
+    #[error("check `{name}` of [repo.stages] `{stage}` sets no `run`; a command check needs one")]
+    CommandWithoutRun {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+    },
 }
 
-/// One check of a stage: a command judged by its exit code.
+/// How a stage check is judged: by the exit code of its command, or by an agent's answer to a checklist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckKind {
+    /// A command line run in the verification checkout; exit code 0 passes.
+    Command {
+        /// The command line run in the verification checkout.
+        run: CommandLine,
+    },
+    /// A checklist handed to an agent, which answers pass or fail; not run yet, the checks are read for a later
+    /// version.
+    Agent {
+        /// The file under `rules/<repo>/` whose text is the checklist.
+        checklist: RulesFileName,
+    },
+}
+
+/// One check of a stage: a command judged by its exit code, or an agent judged by its answer to a checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageCheck {
     /// The name of the check, unique within its stage.
     name: CheckName,
-    /// The command line run in the verification checkout; exit code 0 passes.
-    run: CommandLine,
+    /// Whether the check is a command or an agent check, and what it needs.
+    kind: CheckKind,
     /// How long the check may run before it is stopped and counts as failed.
     timeout: Minutes,
     /// Whether a failed start check holds the team instead of refusing `agent run`.
@@ -231,7 +305,9 @@ impl StageCheck {
         }
         Ok(Self {
             name,
-            run: CommandLine::shell_script(command)?,
+            kind: CheckKind::Command {
+                run: CommandLine::shell_script(command)?,
+            },
             timeout: Minutes::literal(DEFAULT_STAGE_CHECK_TIMEOUT),
             wait: false,
             on_fail: OnFail::AskHuman,
@@ -245,10 +321,34 @@ impl StageCheck {
         &self.name
     }
 
-    /// The command line run in the verification checkout; exit code 0 passes.
+    /// The check's kind: the command it runs, or the checklist an agent answers.
     #[must_use]
-    pub fn run(&self) -> &CommandLine {
-        &self.run
+    pub fn kind(&self) -> &CheckKind {
+        &self.kind
+    }
+
+    /// The command line of a command check, or `None` for an agent check.
+    #[must_use]
+    pub fn run(&self) -> Option<&CommandLine> {
+        match &self.kind {
+            CheckKind::Command { run } => Some(run),
+            CheckKind::Agent { .. } => None,
+        }
+    }
+
+    /// The file under `rules/<repo>/` whose text is the checklist of an agent check, or `None` for a command check.
+    #[must_use]
+    pub fn checklist(&self) -> Option<&RulesFileName> {
+        match &self.kind {
+            CheckKind::Agent { checklist } => Some(checklist),
+            CheckKind::Command { .. } => None,
+        }
+    }
+
+    /// Whether this is an agent check, judged by an agent against a checklist, rather than a command.
+    #[must_use]
+    pub fn is_agent(&self) -> bool {
+        matches!(&self.kind, CheckKind::Agent { .. })
     }
 
     /// How long the check may run before it is stopped and counts as failed.
@@ -276,14 +376,48 @@ impl StageCheck {
     }
 }
 
+/// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
+/// nor `agent` is kept so that the load can refuse it naming the value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum RawCheckKind {
+    /// `kind = "command"`, or no `kind` key: judged by the exit code of its `run` command.
+    #[default]
+    Command,
+    /// `kind = "agent"`: judged by an agent's answer to a `checklist`.
+    Agent,
+    /// Any other value, kept to be refused with the value in the message.
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for RawCheckKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "command" => Self::Command,
+            "agent" => Self::Agent,
+            _ => Self::Other(value),
+        })
+    }
+}
+
 /// One check as the rules file spells it, before the stage and bounds are checked.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStageCheck {
     /// The `name` key.
     name: CheckName,
-    /// The `run` command line.
-    run: CommandLine,
+    /// The `kind` key: `"command"` (the default, judged by its exit code) or `"agent"`.
+    #[serde(default)]
+    kind: RawCheckKind,
+    /// The `run` command line of a command check; required with `kind = "command"`.
+    #[serde(default)]
+    run: Option<CommandLine>,
+    /// The `checklist` file of an agent check under `rules/<repo>/`; required with `kind = "agent"`.
+    #[serde(default)]
+    checklist: Option<RulesFileName>,
     /// The `timeout_minutes` key; ten minutes when absent.
     #[serde(default = "default_stage_check_timeout")]
     timeout_minutes: i64,
@@ -313,28 +447,72 @@ const fn default_task_checks() -> bool {
     true
 }
 
-/// Builds the check of `stage` from its raw fields.
+/// Builds the check of `stage` from its raw fields, refusing an agent check where it cannot run yet.
 fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck, InvalidStages> {
     let RawStageCheck {
         name,
+        kind,
         run,
+        checklist,
         timeout_minutes,
         wait,
         on_fail,
         follow_up,
     } = raw;
+    let stage_key = stage.as_str();
+    let kind = match kind {
+        RawCheckKind::Command => {
+            if checklist.is_some() {
+                return Err(InvalidStages::ChecklistWithoutAgentKind { stage: stage_key, name });
+            }
+            let Some(run) = run else {
+                return Err(InvalidStages::CommandWithoutRun { stage: stage_key, name });
+            };
+            CheckKind::Command { run }
+        }
+        RawCheckKind::Agent => {
+            if run.is_some() {
+                return Err(InvalidStages::AgentKindWithCommandKey {
+                    stage: stage_key,
+                    name,
+                    key: "run",
+                });
+            }
+            if wait.is_some() {
+                return Err(InvalidStages::AgentKindWithCommandKey {
+                    stage: stage_key,
+                    name,
+                    key: "wait",
+                });
+            }
+            if matches!(stage, StageName::BeforeTaskStarts | StageName::BeforePrPublished) {
+                return Err(InvalidStages::AgentKindNotAllowed { stage: stage_key, name });
+            }
+            let Some(checklist) = checklist else {
+                return Err(InvalidStages::AgentKindWithoutChecklist { stage: stage_key, name });
+            };
+            CheckKind::Agent { checklist }
+        }
+        RawCheckKind::Other(value) => {
+            return Err(InvalidStages::UnknownKind {
+                stage: stage_key,
+                name,
+                value,
+            });
+        }
+    };
     if wait.is_some() && stage != StageName::BeforeTaskStarts {
-        return Err(InvalidStages::WaitNotAllowed { stage: stage.as_str() });
+        return Err(InvalidStages::WaitNotAllowed { stage: stage_key });
     }
     if on_fail.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
-        return Err(InvalidStages::OnFailNotAllowed { stage: stage.as_str() });
+        return Err(InvalidStages::OnFailNotAllowed { stage: stage_key });
     }
     let on_fail = on_fail.unwrap_or(stage.default_on_fail());
     if follow_up.is_some() && on_fail != OnFail::FollowUpTask {
-        return Err(InvalidStages::FollowUpWithoutOnFail { stage: stage.as_str() });
+        return Err(InvalidStages::FollowUpWithoutOnFail { stage: stage_key });
     }
     if on_fail == OnFail::FollowUpTask && follow_up.is_none() {
-        return Err(InvalidStages::MissingFollowUp { stage: stage.as_str() });
+        return Err(InvalidStages::MissingFollowUp { stage: stage_key });
     }
     if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&timeout_minutes) {
         return Err(InvalidStages::Timeout { value: timeout_minutes });
@@ -345,7 +523,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
     let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout { value: timeout_minutes })?;
     Ok(StageCheck {
         name,
-        run,
+        kind,
         timeout: Minutes::literal(timeout),
         wait: wait.unwrap_or(false),
         on_fail,
@@ -490,6 +668,17 @@ impl Stages {
     /// All six stages with their checks, in the order of a task's life.
     pub fn iter(&self) -> impl Iterator<Item = (StageName, &[StageCheck])> + '_ {
         StageName::ALL.into_iter().map(|stage| (stage, self.checks(stage)))
+    }
+
+    /// The checks of `stage` a stage job can run: an agent check is read and validated at start, but it is not run yet,
+    /// so it is left out and the stage settles as if it had not been configured.
+    #[must_use]
+    pub fn command_checks(&self, stage: StageName) -> Vec<StageCheck> {
+        self.checks(stage)
+            .iter()
+            .filter(|check| !check.is_agent())
+            .cloned()
+            .collect()
     }
 
     /// How often a waiting start and a failed acceptance are tried again.
