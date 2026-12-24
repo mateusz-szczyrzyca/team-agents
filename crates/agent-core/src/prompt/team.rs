@@ -222,6 +222,9 @@ pub enum TeamPrompt {
     /// The message to the lead with the worker's checklist report, before its round goes to the review
     /// (`title`, `report`).
     ReviewChecklistReport,
+    /// The request a worker gets to judge a stage check against its checklist: it answers `PASS` or
+    /// `FAIL: <one-line reason>` on its first line (`check`, `stage`, `commit`, `checklist`).
+    StageCheckRequest,
 }
 
 impl TeamPrompt {
@@ -324,6 +327,7 @@ impl TeamPrompt {
         Self::GateEndedTriage,
         Self::ReviewChecklistRequest,
         Self::ReviewChecklistReport,
+        Self::StageCheckRequest,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -658,6 +662,11 @@ impl TeamPrompt {
                 "harness/team/review-checklist-report.md",
                 Audience::Model,
                 &["title", "report"],
+            ),
+            Self::StageCheckRequest => PromptSpec::new(
+                "harness/team/stage-check-request.md",
+                Audience::Model,
+                &["check", "stage", "commit", "checklist"],
             ),
         }
     }

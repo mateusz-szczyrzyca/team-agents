@@ -87,6 +87,7 @@ pub mod sandbox;
 pub mod security_verdict;
 pub mod serena;
 pub mod snapshot_prune;
+pub mod stage_check_verdict;
 pub mod state;
 pub mod status;
 pub mod story;
