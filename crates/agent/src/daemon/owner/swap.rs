@@ -129,7 +129,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: SwapRequest,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let team_id = match self.check_swap_refusal(&request) {
             Ok(team_id) => team_id,
@@ -169,7 +169,7 @@ impl Owner {
                     target: Target::Task(request.task.clone()),
                     by: client.clone(),
                     tasks: vec![request.task.clone()],
-                    decided_by: None,
+                    decided_by: super::history::recorded_decider(&decided_by),
                 },
             );
             self.stop_causes.insert(request.task.clone(), StopCause::Swap);

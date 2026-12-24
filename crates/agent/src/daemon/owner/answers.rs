@@ -388,7 +388,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: AnswerRequest,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
         let AnswerRequest { task, number, answers } = request;
         let open = match self.waiting_questions(&task) {
@@ -431,7 +431,7 @@ impl Owner {
             Client::Cli | Client::Run { .. } => AnsweredVia::Command,
             Client::Dashboard { .. } => AnsweredVia::Dashboard,
         };
-        let split = self.record_answer(&task, &open, via, &answered).await?;
+        let split = self.record_answer(&task, &open, via, &answered, &decided_by).await?;
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
     }
 
@@ -569,9 +569,15 @@ impl Owner {
                         SaveJudged::Unreadable => return Ok(Judged::Unreadable),
                     }
                 }
-                self.record_answer(&saved.task, &open, AnsweredVia::SavedFile, &loaded.file)
-                    .await
-                    .map(|_| Judged::Settled)
+                self.record_answer(
+                    &saved.task,
+                    &open,
+                    AnsweredVia::SavedFile,
+                    &loaded.file,
+                    &DecidedBy::Human,
+                )
+                .await
+                .map(|_| Judged::Settled)
             }
             Judgement::Incomplete { problems } => {
                 let text = questions::describe(&loaded.file, &problems);
@@ -855,6 +861,7 @@ impl Owner {
         open: &WaitingQuestions,
         via: AnsweredVia,
         file: &agent_core::questions::QuestionsFile,
+        decided_by: &DecidedBy,
     ) -> Result<Option<String>, OwnerError> {
         let decision = {
             let team = self
@@ -935,7 +942,7 @@ impl Owner {
                     number: open.number,
                     text,
                     via,
-                    by: None,
+                    by: super::history::recorded_decider(decided_by),
                 },
             );
         }

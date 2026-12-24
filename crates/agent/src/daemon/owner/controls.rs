@@ -58,7 +58,7 @@ impl Owner {
         client: &Client,
         steer: Steer,
         target: &Target,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if steer == Steer::Stop
             && let Target::Task(task) = target
@@ -111,7 +111,7 @@ impl Owner {
         self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
         self.save().await?;
         // The control is recorded before what it causes: a team stopped ends its rounds after it.
-        self.record_controlled(now, client, steer.into(), target, &aimed, &reached);
+        self.record_controlled(now, client, steer.into(), target, &aimed, &reached, &decided_by);
         for event in events {
             self.publish(now, event);
         }
@@ -140,7 +140,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: ControlRequest,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
         if let Target::Task(task) = &request.target
             && let Some(answer) = self.stop_worker_task(task)
@@ -148,7 +148,7 @@ impl Owner {
             return Ok(answer.map(|(reply, ack)| (reply, Some(ack))));
         }
         Ok(self
-            .control_request(client, Steer::Stop, &request.target, _decided_by)
+            .control_request(client, Steer::Stop, &request.target, decided_by)
             .await?
             .map(|reply| (reply, None)))
     }
@@ -412,6 +412,7 @@ impl Owner {
         target: &Target,
         aimed: &[Aimed],
         reached: &[TaskId],
+        decided_by: &DecidedBy,
     ) {
         let Some(first) = aimed.first() else {
             return;
@@ -425,7 +426,7 @@ impl Owner {
                 target: target.clone(),
                 by: client.clone(),
                 tasks: reached.to_vec(),
-                decided_by: None,
+                decided_by: super::history::recorded_decider(decided_by),
             },
         );
     }
@@ -492,7 +493,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: ControlRequest,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let ControlRequest { target } = request;
         let task = match &target {
@@ -525,6 +526,7 @@ impl Owner {
             &target,
             &aimed,
             std::slice::from_ref(&task),
+            &decided_by,
         );
         self.record_control(
             client,
@@ -534,7 +536,7 @@ impl Owner {
             std::slice::from_ref(&task),
         )
         .await?;
-        self.resume_request(client, &target, _decided_by).await
+        self.resume_request(client, &target, decided_by).await
     }
 
     /// Why `task` cannot be renewed now, if it cannot: a run going, the task done, a worker or a reviewer, no run yet, or
@@ -585,14 +587,14 @@ impl Owner {
         &mut self,
         client: &Client,
         target: &Target,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if self.resume_waits(target) > 0 {
             // The resume is for the steps that waited: they are tried at the next look, and no task of the team is
             // started again for it.
             return Ok(Ok(Reply::Applied { tasks: Vec::new() }));
         }
-        let reply = self.control_request(client, Steer::Resume, target, _decided_by).await?;
+        let reply = self.control_request(client, Steer::Resume, target, decided_by).await?;
         let Ok(Reply::Applied { tasks }) = &reply else {
             return Ok(reply);
         };
@@ -651,7 +653,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: SayRequest,
-        _decided_by: DecidedBy,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let SayRequest { target, text } = request;
         let aimed = match self.aim(&target, Reach::Crew) {
@@ -697,7 +699,7 @@ impl Owner {
                     target: target.clone(),
                     by: client.clone(),
                     tasks: hearing.clone(),
-                    decided_by: None,
+                    decided_by: super::history::recorded_decider(&decided_by),
                 },
             );
         }
