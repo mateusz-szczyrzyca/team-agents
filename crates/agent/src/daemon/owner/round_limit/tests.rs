@@ -469,7 +469,7 @@ async fn overlapping_human_and_done_waits_are_subtracted_once() {
             ))
             .unwrap();
         found
-            .answer_question(number, at(60 * 60), AnsweredVia::Command)
+            .answer_question(number, at(60 * 60), AnsweredVia::Command, None)
             .unwrap();
     }
     resume_member_round(&mut state, 4, 90 * 60);
@@ -995,7 +995,7 @@ async fn an_open_question_of_the_lead_is_not_counted_toward_the_round_limit_of_i
             at(90 * 60),
         ))
         .unwrap();
-        lead.answer_question(number, at(130 * 60), AnsweredVia::Command)
+        lead.answer_question(number, at(130 * 60), AnsweredVia::Command, None)
             .unwrap();
     }
     let daemon = Daemon::new(&state, None);
@@ -1030,7 +1030,7 @@ async fn a_lead_question_answered_before_the_round_opened_is_not_counted() {
             at(1),
         ))
         .unwrap();
-        lead.answer_question(number, at(4), AnsweredVia::Command).unwrap();
+        lead.answer_question(number, at(4), AnsweredVia::Command, None).unwrap();
     }
     let daemon = Daemon::new(&state, None);
     daemon.configure(LIMIT);
@@ -1958,7 +1958,7 @@ async fn a_third_overdue_after_an_answer_a_asks_again_and_is_not_failed() {
         .find_task_mut(&task(2))
         .unwrap()
         .1
-        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile)
+        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile, None)
         .unwrap();
     let (status, _) = owner
         .after_answer_with_cause(&task(2), &located, number, &file)
@@ -2034,7 +2034,7 @@ async fn an_ok_answer_to_the_round_overdue_question_starts_one_more_session() {
         .find_task_mut(&task(2))
         .unwrap()
         .1
-        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile)
+        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile, None)
         .unwrap();
 
     let located = owner.locate(&task(2)).unwrap();
@@ -2060,7 +2060,7 @@ async fn after_an_answer_a_the_next_briefing_says_the_round_is_overdue() {
         .find_task_mut(&task(2))
         .unwrap()
         .1
-        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile)
+        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile, None)
         .unwrap();
 
     let located = owner.locate(&task(2)).unwrap();
@@ -2166,7 +2166,9 @@ async fn an_answer_a_to_a_stopped_member_without_a_run_is_refused_as_unrecorded(
         member
             .ask_question(Question::new(number, path.to_str().unwrap().parse().unwrap(), at(1)))
             .unwrap();
-        member.answer_question(number, at(4), AnsweredVia::SavedFile).unwrap();
+        member
+            .answer_question(number, at(4), AnsweredVia::SavedFile, None)
+            .unwrap();
     }
     let daemon = Daemon::new(&state, None);
     daemon.configure(LIMIT);
@@ -2209,7 +2211,9 @@ async fn an_answer_a_with_an_overdue_marker_but_no_run_is_refused_as_unrecorded(
         member
             .ask_question(Question::new(number, path.to_str().unwrap().parse().unwrap(), at(1)))
             .unwrap();
-        member.answer_question(number, at(4), AnsweredVia::SavedFile).unwrap();
+        member
+            .answer_question(number, at(4), AnsweredVia::SavedFile, None)
+            .unwrap();
     }
     assert!(
         state.begin_holder_session(&task(2), Trouble::Busy, at(2)).unwrap(),

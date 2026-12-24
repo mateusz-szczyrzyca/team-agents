@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::values::{CommitId, Timestamp};
 use crate::decide::checks::Subject;
+use crate::decide::control::DecidedBy;
 use crate::ids::ItemId;
 use crate::repo_path::RepoPath;
 
@@ -40,6 +41,47 @@ pub struct ItemChecks {
     /// commits and no later one. A file written before this key existed has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub covered_at: BTreeMap<RepoPath, CommitId>,
+    /// The allowances in `allowed` that someone other than the human gave, with who gave each; absent when the human
+    /// gave them all and from files written before this key existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_by: Vec<SubjectDecidedBy>,
+}
+
+/// A subject the checks allowed and who allowed it, for an allowance the human did not give.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectDecidedBy {
+    /// What was allowed.
+    pub subject: Subject,
+    /// Who allowed it.
+    pub by: DecidedBy,
+}
+
+impl ItemChecks {
+    /// Records `subjects` as allowed by `by` in the allowance bookkeeping: a human allowance removes the name of an
+    /// earlier non-human decider, and a non-human allowance replaces any earlier decider of the same subject.
+    fn record_allowed_by(&mut self, subjects: &[Subject], by: DecidedBy) {
+        let decider = match by {
+            DecidedBy::Human => {
+                for subject in subjects {
+                    self.allowed_by.retain(|entry| entry.subject != *subject);
+                }
+                return;
+            }
+            DecidedBy::Supervisor { name } => DecidedBy::Supervisor { name },
+            DecidedBy::Run { task } => DecidedBy::Run { task },
+        };
+        for subject in subjects {
+            if let Some(entry) = self.allowed_by.iter_mut().find(|entry| entry.subject == *subject) {
+                entry.by = decider.clone();
+            } else {
+                self.allowed_by.push(SubjectDecidedBy {
+                    subject: subject.clone(),
+                    by: decider.clone(),
+                });
+            }
+        }
+    }
 }
 
 /// What a question of the checks covers of the issues the checks found.
@@ -161,10 +203,10 @@ impl ChecksRecord {
 
     /// Takes the human's answer to the question that is waited on, as [`Self::answer`] does for what they `allowed`,
     /// and keeps what they `refused` for `items`.
-    pub fn answered(&mut self, items: &[ItemId], allowed: &[Subject], refused: &[Subject]) {
+    pub fn answered(&mut self, items: &[ItemId], allowed: &[Subject], refused: &[Subject], by: DecidedBy) {
         // The question's head is taken with the question: a refused file covers the commits up to it and no later one.
         let head = self.basis.as_ref().map(|basis| basis.head.clone());
-        self.answer(items, allowed);
+        self.answer(items, allowed, by);
         for item in items {
             let kept = self.items.entry(*item).or_default();
             for subject in allowed {
@@ -279,46 +321,62 @@ impl ChecksRecord {
         }
     }
 
-    /// Records that the human allowed `subjects` for every one of `items`.
-    pub fn allow(&mut self, items: &[ItemId], subjects: &[Subject]) {
-        for item in items {
-            self.items
-                .entry(*item)
-                .or_default()
-                .allowed
-                .extend(subjects.iter().cloned());
+    /// Records that `by` allowed `subjects` for every one of `items`.
+    pub fn allow(&mut self, items: &[ItemId], subjects: &[Subject], by: DecidedBy) {
+        let Some((last, rest)) = items.split_last() else {
+            return;
+        };
+        for item in rest {
+            self.allow_one(*item, subjects, by.clone());
         }
+        self.allow_one(*last, subjects, by);
     }
 
-    /// Records that the human allowed `subjects` for every one of `items` in answer to a question of `basis`.
-    pub fn allow_on(&mut self, items: &[ItemId], subjects: &[Subject], basis: &Basis) {
-        for item in items {
-            let held = self.items.entry(*item).or_default();
-            match basis.covers {
-                Covers::Everything => {
-                    for subject in subjects {
-                        held.human_only.remove(subject);
-                    }
-                }
-                Covers::HumanPart => {
-                    let fresh: Vec<Subject> = subjects
-                        .iter()
-                        .filter(|subject| !held.allowed.contains(subject))
-                        .cloned()
-                        .collect();
-                    held.human_only.extend(fresh);
+    /// Records that `by` allowed `subjects` for `item`.
+    fn allow_one(&mut self, item: ItemId, subjects: &[Subject], by: DecidedBy) {
+        let held = self.items.entry(item).or_default();
+        held.allowed.extend(subjects.iter().cloned());
+        held.record_allowed_by(subjects, by);
+    }
+
+    /// Records that `by` allowed `subjects` for every one of `items` in answer to a question of `basis`.
+    pub fn allow_on(&mut self, items: &[ItemId], subjects: &[Subject], basis: &Basis, by: DecidedBy) {
+        let Some((last, rest)) = items.split_last() else {
+            return;
+        };
+        for item in rest {
+            self.allow_on_one(*item, subjects, basis, by.clone());
+        }
+        self.allow_on_one(*last, subjects, basis, by);
+    }
+
+    /// Records that `by` allowed `subjects` for `item` in answer to a question of `basis`.
+    fn allow_on_one(&mut self, item: ItemId, subjects: &[Subject], basis: &Basis, by: DecidedBy) {
+        let held = self.items.entry(item).or_default();
+        match basis.covers {
+            Covers::Everything => {
+                for subject in subjects {
+                    held.human_only.remove(subject);
                 }
             }
-            held.allowed.extend(subjects.iter().cloned());
-            held.allowed_at
-                .extend(subjects.iter().filter_map(|subject| match subject {
-                    Subject::Path(path) => Some((path.clone(), basis.head.clone())),
-                    Subject::NoTests
-                    | Subject::CodeBeforeRed
-                    | Subject::Commit { .. }
-                    | Subject::RemovedTest { .. } => None,
-                }));
+            Covers::HumanPart => {
+                let fresh: Vec<Subject> = subjects
+                    .iter()
+                    .filter(|subject| !held.allowed.contains(subject))
+                    .cloned()
+                    .collect();
+                held.human_only.extend(fresh);
+            }
         }
+        held.allowed.extend(subjects.iter().cloned());
+        held.record_allowed_by(subjects, by);
+        held.allowed_at
+            .extend(subjects.iter().filter_map(|subject| match subject {
+                Subject::Path(path) => Some((path.clone(), basis.head.clone())),
+                Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } | Subject::RemovedTest { .. } => {
+                    None
+                }
+            }));
     }
 
     /// Records that the checks sent back the round of `items` for the `passes`-th time: no question is waited on.
@@ -332,14 +390,14 @@ impl ChecksRecord {
     /// them, and the count of passes starts again unless the question was about the human's part while the team still
     /// had passes — what the team used of them stays used. A question an earlier daemon wrote has no basis: it covered
     /// everything and holds for any head.
-    pub fn answer(&mut self, items: &[ItemId], allowed: &[Subject]) {
+    pub fn answer(&mut self, items: &[ItemId], allowed: &[Subject], by: DecidedBy) {
         if let Some(basis) = self.basis.take() {
-            self.allow_on(items, allowed, &basis);
+            self.allow_on(items, allowed, &basis, by);
             if basis.covers == Covers::Everything {
                 self.restart_passes(items);
             }
         } else {
-            self.allow(items, allowed);
+            self.allow(items, allowed, by);
             self.restart_passes(items);
         }
         self.asked = None;
@@ -358,6 +416,7 @@ impl ChecksRecord {
                 }
                 held.allowed.remove(subject);
                 held.human_only.remove(subject);
+                held.allowed_by.retain(|entry| entry.subject != *subject);
                 if let Subject::Path(path) = subject {
                     held.allowed_at.remove(path);
                 }

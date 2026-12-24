@@ -3319,6 +3319,80 @@ async fn the_show_of_a_round_fails_when_its_stage_records_are_corrupt() {
 }
 
 #[tokio::test]
+async fn the_show_of_a_round_fails_when_its_checks_record_is_corrupt() {
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::{FailureKind, Target};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
+    std::fs::write(daemon.home.checks_file(&lead.task), "not json").unwrap();
+
+    let error = owner.show(&Target::Round(round)).await.unwrap_err();
+
+    assert_eq!(error.kind, FailureKind::Internal);
+    assert!(error.message.contains("checks record"), "{error:?}");
+}
+
+#[tokio::test]
+async fn the_show_of_a_round_gives_the_non_human_allowances_of_its_checks_record() {
+    use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::ids::RoundId;
+    use agent_core::protocol::{Reply, Target};
+    use agent_core::state::{ChecksRecord, SubjectDecidedBy};
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, team_id, team_state};
+
+    let mut state = team_state();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), Some("1.1".parse().unwrap()), at(10))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let mut record = ChecksRecord::default();
+    record.allow(&["1.1".parse().unwrap()], &[Subject::NoTests], decider.clone());
+    std::fs::create_dir_all(daemon.home.records_dir(&lead.task)).unwrap();
+    std::fs::write(
+        daemon.home.checks_file(&lead.task),
+        serde_json::to_string_pretty(&record).unwrap(),
+    )
+    .unwrap();
+
+    let reply = owner.show(&Target::Round(round)).await.unwrap();
+
+    let Reply::Round { round: detail } = reply else {
+        panic!("not a round: {reply:?}");
+    };
+    assert_eq!(
+        detail.allowed_by,
+        vec![SubjectDecidedBy {
+            subject: Subject::NoTests,
+            by: decider,
+        }]
+    );
+}
+
+#[tokio::test]
 async fn the_show_of_a_round_keeps_each_check_and_the_newest_when_records_arrive_newest_first() {
     use agent_core::config::{AbsolutePath, StageName};
     use agent_core::ids::RoundId;

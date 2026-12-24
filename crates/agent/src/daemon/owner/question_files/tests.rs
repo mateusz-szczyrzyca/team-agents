@@ -525,7 +525,9 @@ async fn an_answered_question_of_an_earlier_version_moves_into_the_records_at_st
                 at(1),
             ))
             .unwrap();
-        member.answer_question(nz(1), at(3), AnsweredVia::SavedFile).unwrap();
+        member
+            .answer_question(nz(1), at(3), AnsweredVia::SavedFile, None)
+            .unwrap();
     }
 
     owner.migrate_baseline_questions().await.unwrap();
@@ -739,7 +741,9 @@ async fn a_moved_answered_baseline_question_is_read_from_the_records_at_start() 
                 at(1),
             ))
             .unwrap();
-        member.answer_question(nz(1), at(3), AnsweredVia::SavedFile).unwrap();
+        member
+            .answer_question(nz(1), at(3), AnsweredVia::SavedFile, None)
+            .unwrap();
     }
 
     owner.migrate_baseline_questions().await.unwrap();
@@ -1166,7 +1170,9 @@ async fn a_queued_answered_baseline_question_is_migrated_before_the_next_run_sta
     std::fs::write(&legacy, file.render()).unwrap();
     let mut state = daemon.state();
     let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
-    member.answer_question(nz(1), at(1), AnsweredVia::SavedFile).unwrap();
+    member
+        .answer_question(nz(1), at(1), AnsweredVia::SavedFile, None)
+        .unwrap();
     member.transition(TaskStatus::Queued).unwrap();
     std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
 

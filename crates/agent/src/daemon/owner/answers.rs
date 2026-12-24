@@ -890,7 +890,7 @@ impl Owner {
         {
             let (_, mut member) = self.member_mut(task)?;
             member
-                .answer_question(open.number, now, via)
+                .answer_question(open.number, now, via, super::history::recorded_decider(decided_by))
                 .map_err(|source| OwnerError::Question {
                     task: task.clone(),
                     source,

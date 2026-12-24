@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use agent_core::account_view::labelled;
 use agent_core::config::AccountName;
+use agent_core::decide::control::DecidedBy;
 use agent_core::ids::{AgentName, TaskId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
@@ -76,8 +77,9 @@ fn status_with_idle(member: &MemberSummary) -> String {
 
 /// The line of the task of `member` under its `team`: its ID, its role, its agent and what it does — for a reviewer
 /// what the record of the team says of its review —, then that it runs in a new session, why it failed when the reason
-/// is named, whom it was taken over from, what `activity` says of it while it runs, and the questions that wait for
-/// answers. The agent is followed by its account in brackets when `accounts` has one for it.
+/// is named, whom it was taken over from, what `activity` says of it while it runs, the questions that wait for
+/// answers, and the questions someone other than the human answered. The agent is followed by its account in brackets
+/// when `accounts` has one for it.
 pub(super) fn line(
     member: &MemberSummary,
     team: &TeamSummary,
@@ -89,6 +91,20 @@ pub(super) fn line(
     let waiting = member.open_question.map_or_else(String::new, |number| {
         format!(", questions number {number} wait for answers")
     });
+    let answered: String = member
+        .answered
+        .iter()
+        .filter(|answer| !matches!(answer.by, DecidedBy::Human))
+        .map(|answer| {
+            format!(
+                ", question {} answered by {} at {}",
+                answer.number,
+                answer.by,
+                zone.clock_minute(answer.at)
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
     let renewed = member
         .new_sessions
         .map_or_else(String::new, |_| ", in a new session".to_owned());
@@ -132,7 +148,7 @@ pub(super) fn line(
     });
     let (role_width, agent_width) = (columns.role, columns.agent);
     format!(
-        "  {}  {:<role_width$}  {:<agent_width$}  {status}{account_wait}{failed}{blocked}{renewed}{taken_over}{returned}{shift}{active}{waiting}",
+        "  {}  {:<role_width$}  {:<agent_width$}  {status}{account_wait}{failed}{blocked}{renewed}{taken_over}{returned}{shift}{active}{waiting}{answered}",
         member.task,
         member.role.to_string(),
         label(member, notes.extras.accounts),

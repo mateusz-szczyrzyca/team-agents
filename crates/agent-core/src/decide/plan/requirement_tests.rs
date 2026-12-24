@@ -234,3 +234,82 @@ fn a_task_created_now_whose_plan_has_no_for_line_at_all_is_sent_back_for_every_s
         })
     );
 }
+
+/// A plan as the harness seeds it with one task-file worker step (1.1), done, then a stage of the agent's own whose step
+/// 2.1 has `own_for` as its `For:` line, or none when it is empty.
+fn seeded_plan(own_for: &str) -> String {
+    let mut text = String::from(
+        "Item 2.2: Lock. Add your own stages after stage 1.\n\n1. Worker steps\n[x] 1.1 Add the line\n    \
+         Files: changes/next.md\n    Check: grep -qF 'lock' changes/next.md\n    By: worker\n\n2. Work\n[x] 2.1 Lock\n",
+    );
+    if !own_for.is_empty() {
+        text.push_str("    For: ");
+        text.push_str(own_for);
+        text.push('\n');
+    }
+    text
+}
+
+/// The verdict for a run that reported done with the plan `text`, for a task created under numbered requirements whose
+/// harness seeded the steps `seeded` (number, title).
+fn seeded_verdict(text: &str, seeded: &[(&str, &str)]) -> PlanVerdict {
+    let read = PlanRead::Parsed(parse_plan(text).unwrap());
+    let end = RunEnd::Reported {
+        outcome: RunOutcome::Done,
+    };
+    let mut kept = keeping(true);
+    kept.record_seeded_steps(
+        seeded
+            .iter()
+            .map(|(id, title)| crate::state::SeededStep {
+                id: item(id),
+                title: (*title).to_owned(),
+            })
+            .collect(),
+    );
+    let known = known();
+    decide_plan_for_item(
+        PlanFacts {
+            role: Role::Member,
+            end: &end,
+            read: &read,
+            earlier: &[],
+            keeping: Some(&kept),
+            policy: &Policy::default(),
+        },
+        None,
+        Some(&known),
+    )
+}
+
+#[test]
+fn a_seeded_worker_step_needs_no_for_line_when_the_agents_own_steps_name_requirements() {
+    assert_eq!(
+        seeded_verdict(&seeded_plan("R1"), &[("1.1", "Add the line")]),
+        PlanVerdict::Accept
+    );
+}
+
+#[test]
+fn an_own_step_with_no_for_line_is_still_sent_back_beside_a_seeded_step() {
+    assert_eq!(
+        seeded_verdict(&seeded_plan(""), &[("1.1", "Add the line")]),
+        PlanVerdict::SendBack(PlanReason::NoRequirement {
+            without: vec![item("2.1")],
+            unknown: Vec::new(),
+            known: known(),
+        })
+    );
+}
+
+#[test]
+fn a_step_the_harness_did_not_seed_needs_a_for_line_even_in_stage_one() {
+    assert_eq!(
+        seeded_verdict(&seeded_plan("R1"), &[]),
+        PlanVerdict::SendBack(PlanReason::NoRequirement {
+            without: vec![item("1.1")],
+            unknown: Vec::new(),
+            known: known(),
+        })
+    );
+}
