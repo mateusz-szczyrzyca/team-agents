@@ -1,5 +1,6 @@
 //! `agent hostctl`: the host side of the supervisor. `status` asks the daemon of the configured `AGENTS_HOME` what it is
-//! and what a restart would cut now; it reads the configuration `hostctl.toml` that the human writes.
+//! and what a restart would cut now; `serve` runs the service that answers the verbs on a private socket. Both read the
+//! configuration `hostctl.toml` that the human writes.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
