@@ -375,8 +375,8 @@ token is valid only while its run goes, and a run is served only the gate of its
 `[control] require_token` and the log event of a refusal are in
 [What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon) and
 [Supervisor tokens](#supervisor-tokens). Registered runtime credentials are redacted from history and logs,
-including late output after a run ends; `agent debug` also cuts the contents of an existing `control.token`, of
-every live run token and of every supervisor token from collected data.
+including late output after a run ends; `agent debug` also cuts the contents of an existing `control.token` and of
+every live run token from collected data.
 
 ### What an agent's run may ask the daemon
 
