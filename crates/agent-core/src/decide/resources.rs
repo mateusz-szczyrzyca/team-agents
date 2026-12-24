@@ -180,8 +180,8 @@ impl Lock {
             Some(holder) if holder.task == *task => holder.at,
             _ => return Ok(Release::NotHeld),
         };
-        let next = line.queue.pop_front();
-        line.holder = next.clone().map(|waiting| Caller { at, ..waiting });
+        let next = line.queue.pop_front().map(|waiting| Caller { at, ..waiting });
+        line.holder.clone_from(&next);
         Ok(Release::Released {
             held_for: elapsed(since, at),
             next,
