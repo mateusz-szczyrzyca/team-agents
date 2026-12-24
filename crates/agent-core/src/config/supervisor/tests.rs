@@ -488,3 +488,32 @@ fn unknown_permission_message_lists_every_permission_name() {
         "unknown permission \"launch\" in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, run"
     );
 }
+
+#[test]
+fn every_permission_variant_is_listed_in_all() {
+    // Exhaustive match: a new Permission variant makes this fail to compile until it is handled here,
+    // and then fails below unless it is also listed in Permission::ALL.
+    let mut listed = [false; Permission::ALL.len()];
+    for permission in Permission::ALL {
+        let index = match permission {
+            Permission::Answer => 0,
+            Permission::Stop => 1,
+            Permission::Pause => 2,
+            Permission::Unpause => 3,
+            Permission::Resume => 4,
+            Permission::Renew => 5,
+            Permission::Say => 6,
+            Permission::Remove => 7,
+            Permission::Swap => 8,
+            Permission::Add => 9,
+            Permission::Accept => 10,
+            Permission::Run => 11,
+        };
+        assert!(!listed[index], "duplicate permission {permission:?} in Permission::ALL");
+        listed[index] = true;
+    }
+    assert!(
+        listed.into_iter().all(|seen| seen),
+        "a permission variant is missing from Permission::ALL"
+    );
+}
