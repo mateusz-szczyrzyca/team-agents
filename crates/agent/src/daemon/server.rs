@@ -27,6 +27,7 @@ use tracing::Instrument;
 
 use super::access::{AccessGate, refused};
 use super::owner::Message;
+use super::resources::Board;
 use crate::lines::{LineError, read_line_into, write_line};
 
 /// How many connections are served at once; a client over the limit waits in the kernel's backlog.
@@ -213,6 +214,7 @@ pub(super) async fn serve(listener: UnixListener, inbox: mpsc::Sender<Message>, 
         inbox,
         Arc::new(AccessGate::unguarded()),
         Listener::Control,
+        Arc::new(Board::default()),
         shutdown,
     )
     .await;
@@ -225,6 +227,7 @@ pub(super) async fn serve_gated(
     inbox: mpsc::Sender<Message>,
     access: Arc<AccessGate>,
     listener_kind: Listener,
+    board: Arc<Board>,
     shutdown: CancellationToken,
 ) {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -259,6 +262,7 @@ pub(super) async fn serve_gated(
                         inbox.clone(),
                         Arc::clone(&access),
                         listener_kind,
+                        Arc::clone(&board),
                         shutdown.clone(),
                         permit,
                     ),
@@ -345,18 +349,25 @@ async fn connection(
     inbox: mpsc::Sender<Message>,
     access: Arc<AccessGate>,
     listener_kind: Listener,
+    board: Arc<Board>,
     shutdown: CancellationToken,
     _permit: OwnedSemaphorePermit,
 ) {
     tokio::select! {
         () = shutdown.cancelled() => {}
-        () = exchange(stream, &inbox, &access, listener_kind) => {}
+        () = exchange(stream, &inbox, &access, listener_kind, &board) => {}
     }
 }
 
 /// Reads requests and answers them, and forwards the events of a subscription, until the connection ends or the owner
 /// is gone.
-async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &AccessGate, listener_kind: Listener) {
+async fn exchange(
+    stream: UnixStream,
+    inbox: &mpsc::Sender<Message>,
+    access: &AccessGate,
+    listener_kind: Listener,
+    board: &Board,
+) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut subscription: Option<Subscription> = None;
@@ -369,7 +380,16 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &Ac
         };
         let sent = match step {
             Step::Line(Ok(Some(line))) => {
-                answer_gated(&line, inbox, access, listener_kind, &mut subscription, &mut write).await
+                answer_gated(
+                    &line,
+                    inbox,
+                    access,
+                    listener_kind,
+                    board,
+                    &mut subscription,
+                    &mut write,
+                )
+                .await
             }
             Step::Line(Ok(None)) => return,
             Step::Line(Err(LineError::TooLong { max })) => {
@@ -488,6 +508,7 @@ async fn answer(
         inbox,
         &AccessGate::unguarded(),
         Listener::Control,
+        &Board::default(),
         subscription,
         write,
     )
@@ -500,6 +521,7 @@ async fn answer_gated(
     inbox: &mpsc::Sender<Message>,
     access: &AccessGate,
     listener_kind: Listener,
+    board: &Board,
     subscription: &mut Option<Subscription>,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Result<(), LineError> {
@@ -582,6 +604,10 @@ async fn answer_gated(
                 response.split = split;
                 if tells_versions && carries_versions(format) {
                     response.daemon_versions = Some(crate::versions::of_this_build());
+                }
+                // Only a client of protocol 14 reads the devices: the answers of older clients leave them out.
+                if tells_versions && format == ReplyFormat::Resources {
+                    response.resources = board.statuses();
                 }
                 response
             }
@@ -696,7 +722,8 @@ fn carries_versions(format: ReplyFormat) -> bool {
         | ReplyFormat::Swap
         | ReplyFormat::Shares
         | ReplyFormat::Resume
-        | ReplyFormat::IdleCause => true,
+        | ReplyFormat::IdleCause
+        | ReplyFormat::Resources => true,
         ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
     }
 }

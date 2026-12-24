@@ -54,6 +54,7 @@ pub mod release_commits;
 pub mod release_merge;
 pub mod reminders;
 pub mod replacement;
+pub mod resources;
 pub mod restart;
 pub mod retry;
 pub mod reviewer;

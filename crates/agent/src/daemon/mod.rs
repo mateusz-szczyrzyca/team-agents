@@ -688,7 +688,8 @@ async fn run_with_rng_and_log_layer(
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
-    let _unusable_resources = resources::check_devices(&resources, &dispatch).await;
+    let unusable = resources::check_devices(&resources, &dispatch).await;
+    let board = Arc::new(resources::Board::new(resources::limits_of(&resources), unusable));
     let listener = server::bind(&setup.home).await?;
     let supervisor_listener = if settings.config.supervisors().is_empty() {
         server::remove_supervisor(&setup.home)
@@ -716,13 +717,14 @@ async fn run_with_rng_and_log_layer(
                 inbox.clone(),
                 Arc::clone(&access),
                 Listener::Supervisor,
+                Arc::clone(&board),
                 serving.clone(),
             ),
             dispatch.clone(),
         ));
     }
     sides.spawn(Scoped::new(
-        server::serve_gated(listener, inbox, Arc::clone(&access), Listener::Control, serving),
+        server::serve_gated(listener, inbox, Arc::clone(&access), Listener::Control, board, serving),
         dispatch.clone(),
     ));
     let emergency_notifier = notifier.clone();

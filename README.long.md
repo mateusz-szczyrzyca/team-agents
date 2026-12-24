@@ -896,6 +896,14 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
 starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
 
+**Status of the shared devices.** `agent status` (the list, not a targeted view) adds one line per declared resource, after the
+teams: `resource rp2350: free`, `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
+`resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read at the start. The command asks
+the daemon with a second status request of socket protocol 14, sent after its own; a daemon that refuses protocol 14 (an
+older one) gets no such line and the output is the same as before. The lock lives in the daemon's memory: a restart frees
+it, and the holder shows only once `agent resource run` takes the lock. `agent status --json` stays the bare array of
+teams and does not carry the devices. `agent status --devices` prints only those device lines, with no team and no version line; with `--json` it prints one object, `{"resources": [...]}`, with the devices as they are in the daemon's answer (an empty list when no device is declared). Its target and the other views conflict with it.
+
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
 list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
@@ -1210,6 +1218,7 @@ agent status <team|task|round>        one team, task or round; a task ends with 
 agent status --accounts               the paused accounts and the rate-limit readings
 agent status --investigators          what every investigator does now
 agent status --json                   the teams as one JSON array, a round with its stage results in its entry
+agent status --devices [--json]         only the shared devices: one line each, or with --json the object {"resources": [...]}
 agent answer <task> [-f <file>]       answers the questions of a task; it goes on with the answers
 agent say <task|team> <words...>      a message to a task or a team, through the bus
 agent stop | pause | unpause | resume <task|team>
@@ -2338,6 +2347,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round with its tasks and the newest stage check results (`stages: <stage> <check> <outcome> at <short commit>, …`); with `--json` a round keeps the teams array and adds the round's stage results to its round entry |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
 | `agent status --accounts` | only the lines of the paused accounts and of the limit readings: each configured account with its `5h` and `7d` windows (`—` for a window without a live reading), then each agent without an account that has a reading; `no account or limit reading` when there is none. Reads `agents.toml` and `state.json`, not the daemon; conflicts with a target, `--running`, `--task`, `--investigators` and `--json` |
+| `agent status --devices` | only the lines of the shared devices, one per declared `[resources.NAME]` (`resource NAME: free`, `held by …`, or `unusable, PATH is missing`); with `--json` the object `{"resources": [...]}`, and `--json` alone stays the array of teams. Asks the daemon with protocol 14; conflicts with a target, `--running`, `--task`, `--investigators` and `--accounts` |
 | `agent restart-check` | lists what a restart of the daemon would cut now — runs, pool workers, gates and merges the harness owes — and exits `75` when it lists something, `0` when nothing would be cut, `1` when the daemon does not answer |
 
 A control that changes nothing to a task is refused with the reason: a done task says `task <task> is done: it has
