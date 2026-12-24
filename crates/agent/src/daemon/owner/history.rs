@@ -32,7 +32,7 @@ enum FixPassCaptureError {
 pub(super) fn recorded_decider(decided_by: &DecidedBy) -> Option<DecidedBy> {
     match decided_by {
         DecidedBy::Human => None,
-        other => Some(other.clone()),
+        DecidedBy::Supervisor { .. } | DecidedBy::Run { .. } => Some(decided_by.clone()),
     }
 }
 
