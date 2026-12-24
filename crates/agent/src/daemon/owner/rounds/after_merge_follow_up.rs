@@ -1,6 +1,5 @@
-//! The follow-up team of a failed `after_pr_merged` check: an automatic one for `on_fail = "follow_up_task"`, and the one
-//! the human starts with `c <text>` on the after-merge question. The source team and its merged round are not changed.
-//! A start that is refused becomes a question for the lead, which carries the refusal.
+//! The follow-up team of a failed `after_pr_merged` check: automatic for `on_fail = "follow_up_task"`, or started by the
+//! human's `c <text>` answer. The source team and its merged round are not changed; a refused start becomes a question.
 
 use agent_core::config::{CheckName, OnFail, StageName};
 use agent_core::ids::{TaskId, TeamId};
