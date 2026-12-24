@@ -1353,7 +1353,8 @@ fn a_resource_is_read_with_its_defaults() {
 
 #[test]
 fn a_resource_keeps_its_hold_and_wait_minutes() {
-    let text = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\", \"/dev/ttyACM1\"]\nhold_minutes = 5\nwait_minutes = 7\n";
+    let text =
+        "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\", \"/dev/ttyACM1\"]\nhold_minutes = 5\nwait_minutes = 7\n";
     let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
 
     let resource = configs
@@ -1380,7 +1381,10 @@ fn a_resource_with_a_relative_or_dotted_path_is_refused() {
 
 #[test]
 fn a_resource_with_no_devices_or_more_than_eight_is_refused() {
-    let nine = (0..9).map(|n| format!("\"/dev/ttyUSB{n}\"")).collect::<Vec<_>>().join(", ");
+    let nine = (0..9)
+        .map(|n| format!("\"/dev/ttyUSB{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     for devices in ["[]".to_owned(), format!("[{nine}]")] {
         let text = format!("[resources.rp2350]\ndevices = {devices}\n");
         let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
@@ -1394,7 +1398,12 @@ fn a_resource_with_no_devices_or_more_than_eight_is_refused() {
 
 #[test]
 fn a_resource_hold_or_wait_outside_its_bounds_is_refused() {
-    for key in ["hold_minutes = 0", "hold_minutes = 241", "wait_minutes = 0", "wait_minutes = 1441"] {
+    for key in [
+        "hold_minutes = 0",
+        "hold_minutes = 241",
+        "wait_minutes = 0",
+        "wait_minutes = 1441",
+    ] {
         let text = format!("[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\n{key}\n");
         let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
 
