@@ -1226,6 +1226,8 @@ agent restart-check                   what a restart of the daemon would cut now
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
+agent hostctl serve --config FILE    the host service on its private socket, in the foreground: one request at a time,
+                                      each logged to hostctl.log and to stderr; 1 when it cannot serve its socket
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2030,7 +2032,8 @@ socket `0600`; a stale socket is replaced, a live one is not, and a file that is
 - One request is carried out at a time: a request that finds another one running is `refused`, and its text names the
   verb that runs. At most 16 connections are open at once.
 - Every request that is read is appended to `hostctl.log`, beside the socket, before its answer:
-  `1798200000 verb=status from="supervisor" outcome=done` (seconds since the Unix epoch).
+  `1798200000 verb=status from="supervisor" outcome=done` (seconds since the Unix epoch). The same request is also
+  written as one line of the service's stderr, which the service's journal keeps.
 
 The service exits `1` with the reason when it cannot serve its socket. The command-line client `agent hostctl <verb>`,
 with exit `75` for `refused`, comes later.
