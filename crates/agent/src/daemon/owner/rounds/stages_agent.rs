@@ -14,6 +14,7 @@ use std::path::Path;
 use agent_core::config::{AbsolutePath, CheckName, Program, StageCheck, StageName};
 use agent_core::decide::worker_result::WorkerEnding;
 use agent_core::ids::{TaskId, TeamId};
+use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::stage_check_verdict::{self, StageCheckVerdict};
@@ -23,6 +24,7 @@ use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::RequestWorkspace;
 use agent_runtime::worker_request::{Checked, Pending, Settlement, Stage, Try};
 
+use super::super::worker_result::Again;
 use super::super::worker_steps::path_text;
 use super::super::{Owner, OwnerError};
 use super::Lead;
@@ -63,6 +65,8 @@ pub(in crate::daemon::owner) struct StageAgentRequest {
     pub(in crate::daemon::owner) source: AbsolutePath,
     /// How the current worker's run ended, consumed during settlement.
     pub(in crate::daemon::owner) last_ending: Option<StageRunEnding>,
+    /// The reports of earlier ends that did not come from a worker run, such as a request nobody took in time.
+    pub(in crate::daemon::owner) earlier: Vec<String>,
 }
 
 /// What a pending result is before it is settled, as far as its bus request shows.
@@ -100,6 +104,11 @@ impl State {
     /// The request of the check `key`, when this daemon asked it and it is still out.
     pub(in crate::daemon::owner) fn request_of(&self, key: &StageAgentKey) -> Option<RequestId> {
         self.by_key.get(key).copied()
+    }
+
+    /// The commit the worker of `request` must check out: the stage's commit, when this daemon asked `request`.
+    pub(in crate::daemon::owner) fn commit_of(&self, request: RequestId) -> Option<&CommitId> {
+        self.by_request.get(&request).map(|meta| &meta.commit)
     }
 
     /// Forgets the request `request`, if this daemon made it.
@@ -141,12 +150,12 @@ fn attempt_report(worker: &agent_core::ids::AgentName, report: &str) -> String {
 }
 
 /// The report of a second wrong try: the reasons of every try, oldest first.
-fn second_failure_report(tried: &Try, report: &str) -> String {
-    if tried.earlier.is_empty() {
+fn second_failure_report(earlier: &[String], report: &str) -> String {
+    if earlier.is_empty() {
         return format!("{report}\n(no pool worker of another provider is available)\n");
     }
     let mut text = String::new();
-    for earlier in &tried.earlier {
+    for earlier in earlier {
         text.push_str(earlier);
         text.push_str("\n--- second attempt ---\n");
     }
@@ -349,6 +358,7 @@ impl Owner {
             check: check.name().clone(),
             source: self.parts.store.home().absolute_root().clone(),
             last_ending: None,
+            earlier: Vec::new(),
         }
     }
 
@@ -601,13 +611,19 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let tried = self.try_of(pending);
         let failed_provider = self.provider_of_agent(&pending.worker);
-        if tried.number == 1 && self.pool_has_other_provider(&failed_provider) {
+        if tried.number == 1 && meta.earlier.is_empty() && self.pool_has_other_provider(&failed_provider) {
             self.give_again(pending, &[report]).await?;
             self.keep_stage_agent_ending(pending.request, StageRunEnding::Failed(String::new()));
             self.drop_settled(task_dir, pending, workspace).await?;
             return Ok(());
         }
-        let report = second_failure_report(&tried, &report);
+        let earlier: Vec<String> = meta
+            .earlier
+            .iter()
+            .cloned()
+            .chain(tried.earlier.iter().cloned())
+            .collect();
+        let report = second_failure_report(&earlier, &report);
         self.record_stage_agent_result(
             meta,
             StageCheckResult::Failed {
@@ -622,6 +638,75 @@ impl Owner {
         Self::drop_try(task_dir, pending.request);
         self.drop_settled(task_dir, pending, workspace).await?;
         self.finish_stage_agent_look(meta).await
+    }
+
+    /// A stage-check request nobody took within `[workers] wait_seconds` was returned by the pool: it goes once more to
+    /// a worker of another provider, or a second such end records `failed` with exit code 2.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the record, the log or the bus cannot be written.
+    pub(in crate::daemon::owner) async fn stage_agent_wait_expired(
+        &mut self,
+        request: RequestId,
+    ) -> Result<(), OwnerError> {
+        let Some(meta) = self.stage_agents.by_request.get(&request).cloned() else {
+            return Ok(());
+        };
+        let report = "no pool worker took the request within [workers] wait_seconds".to_owned();
+        let retried = self.again.get(&request).cloned();
+        let already_retried = retried.is_some() || !meta.earlier.is_empty();
+        if !already_retried {
+            let workers = self.parts.settings.config.worker_agents().to_vec();
+            if let Some(failed) = workers.first() {
+                let failed_provider = self.provider_of_agent(failed);
+                if self.pool_has_other_provider(&failed_provider) {
+                    let update = DelegationUpdate {
+                        status: Some(DelegationStatus::Queued),
+                        task: None,
+                        summary: None,
+                    };
+                    self.parts.bus.helper_set(request, &update).await?;
+                    let failed_cli = self.cli_of(failed).unwrap_or(CliKind::Claude);
+                    self.pool_dispatch.turns.failed(failed);
+                    if let Some(stored) = self.stage_agents.by_request.get_mut(&request) {
+                        stored.earlier.push(report.clone());
+                    }
+                    self.again.insert(
+                        request,
+                        Again {
+                            team: meta.team.clone(),
+                            worker: failed.clone(),
+                            failed_cli,
+                            failed_provider,
+                            tried: Try {
+                                number: 2,
+                                earlier: Vec::new(),
+                            },
+                            reason: report,
+                        },
+                    );
+                    self.look_at(&meta.team);
+                    return Ok(());
+                }
+            }
+        }
+        let mut earlier = meta.earlier.clone();
+        if let Some(again) = &retried {
+            earlier.extend(again.tried.earlier.iter().cloned());
+        }
+        let report = second_failure_report(&earlier, &report);
+        self.again.remove(&request);
+        self.record_stage_agent_result(
+            &meta,
+            StageCheckResult::Failed {
+                exit_code: NO_VERDICT_EXIT,
+            },
+            &report,
+        )
+        .await?;
+        self.answer_stage_agent(&request, false, &report).await?;
+        self.stage_agents.forget(request);
+        self.finish_stage_agent_look(&meta).await
     }
 
     /// Lets the stage go on after an agent check was recorded: the team is looked at again, and a stage that does not

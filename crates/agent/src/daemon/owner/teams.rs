@@ -2342,6 +2342,11 @@ impl Owner {
         }
 
         let returned = self.return_requests_nobody_took(&open_requests).await;
+        for request in &returned {
+            if self.is_agent_stage_request(*request) {
+                Box::pin(self.stage_agent_wait_expired(*request)).await?;
+            }
+        }
         for req in open_requests {
             if req.status != DelegationStatus::Queued || returned.contains(&req.id) {
                 continue;
@@ -2591,7 +2596,11 @@ impl Owner {
 
         let base_commit = match &retained {
             Some(workspace) => workspace.record().base.clone(),
-            None => requester_git.rev_parse(&Revision::Head).await?,
+            // An agent stage check judges one commit of the stage, not the requester's working head.
+            None => match self.stage_agents.commit_of(request.id) {
+                Some(commit) => commit.clone(),
+                None => requester_git.rev_parse(&Revision::Head).await?,
+            },
         };
 
         let requester_round = match self.requester_round(team.id(), &requester_task) {
