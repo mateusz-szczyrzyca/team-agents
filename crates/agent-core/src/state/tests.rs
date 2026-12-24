@@ -289,7 +289,10 @@ fn a_state_before_follow_up_started_loads_with_none_and_saves_without_the_key() 
     let state = State::from_json(before).unwrap();
     assert!(state.teams().iter().all(|team| team.follow_up_started().is_empty()));
     let saved = state.to_json().unwrap();
-    assert!(!saved.contains("follow_up_started"), "a team that started none is saved without the key: {saved}");
+    assert!(
+        !saved.contains("follow_up_started"),
+        "a team that started none is saved without the key: {saved}"
+    );
     assert_eq!(saved, before);
 }
 
