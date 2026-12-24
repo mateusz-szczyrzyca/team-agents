@@ -672,6 +672,7 @@ impl Owner {
             again,
             cancel: self.gate_cancel(&lead.task),
             reply,
+            ledger: queue.stage_ledger(),
         };
         if let Err(refused) = queue.enqueue_stage(job) {
             let reason = match refused {

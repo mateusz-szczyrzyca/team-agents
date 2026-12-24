@@ -19,7 +19,7 @@ use std::io;
 use std::num::{NonZeroI32, NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_core::config::{
@@ -207,6 +207,44 @@ fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageChe
     }
 }
 
+/// The tasks with a stage job queued or running, with how many each has: the owner reads it for `restart-check`, and the
+/// service takes a count off when it answers the job.
+#[derive(Debug, Default)]
+pub(in crate::daemon) struct StageLedger {
+    /// Jobs counted per task; a task with no job has no entry, so the keys are the tasks in flight.
+    counts: Mutex<BTreeMap<TaskId, usize>>,
+}
+
+impl StageLedger {
+    /// Counts one more stage job of `task`.
+    pub(super) fn add(&self, task: &TaskId) {
+        let mut counts = self.lock();
+        *counts.entry(task.clone()).or_insert(0) += 1;
+    }
+
+    /// Takes one stage job of `task` off the count; a task whose count reaches zero leaves the ledger.
+    pub(super) fn done(&self, task: &TaskId) {
+        let mut counts = self.lock();
+        if let Some(count) = counts.get_mut(task) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(task);
+            }
+        }
+    }
+
+    /// The tasks that have a stage job queued or running, in order.
+    pub(in crate::daemon) fn tasks(&self) -> Vec<TaskId> {
+        self.lock().keys().cloned().collect()
+    }
+
+    /// The counts, locked. A poisoned lock still holds consistent counts, because each change is one step, so its data
+    /// is read as it is.
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, usize>> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// One stage of a pull request to run through the gate service: its checks, in order, in one verification checkout.
 #[derive(Debug)]
 pub(super) struct StageJob {
@@ -230,6 +268,8 @@ pub(super) struct StageJob {
     pub(super) cancel: CancellationToken,
     /// Where the results of the checks that finished go.
     pub(super) reply: oneshot::Sender<Result<Vec<StageCheckRecord>, Failure>>,
+    /// The ledger that counts this job from its queueing until it is answered.
+    pub(super) ledger: Arc<StageLedger>,
 }
 
 /// Why a stage job could not be queued.
@@ -261,6 +301,8 @@ pub(super) struct GateQueue {
     lanes: Option<Box<ExtraLanes>>,
     /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
     census: Option<CensusQueue>,
+    /// The stage jobs queued or running, shared with every stage job of this queue.
+    stages: Arc<StageLedger>,
 }
 
 /// A job that could not be queued, given back so that its client can be answered.
@@ -281,6 +323,7 @@ impl GateQueue {
                 jobs,
                 lanes: None,
                 census: None,
+                stages: Arc::new(StageLedger::default()),
             },
             waiting,
         )
@@ -290,6 +333,11 @@ impl GateQueue {
     pub(super) fn with_census(mut self, census: CensusQueue) -> Self {
         self.census = Some(census);
         self
+    }
+
+    /// The ledger of the stage jobs queued or running through this queue.
+    pub(super) fn stage_ledger(&self) -> Arc<StageLedger> {
+        Arc::clone(&self.stages)
     }
 
     /// The census listings queue, `None` when this queue has none.
@@ -338,9 +386,15 @@ impl GateQueue {
         let Some(stage) = self.lanes.as_ref().and_then(|lanes| lanes.stage.as_ref()) else {
             return Err(StageNotQueued::Unavailable);
         };
-        stage.try_send(job).map_err(|refused| match refused {
-            mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
-            mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
+        // Counted before the send: the service may answer the job before this function returns.
+        job.ledger.add(&job.task);
+        let (ledger, task) = (Arc::clone(&job.ledger), job.task.clone());
+        stage.try_send(job).map_err(|refused| {
+            ledger.done(&task);
+            match refused {
+                mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
+                mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
+            }
         })
     }
 }
@@ -1133,7 +1187,14 @@ impl Service {
     async fn serve_stage(&mut self, job: StageJob) {
         let span = tracing::error_span!("stage", team = %job.team, task = %job.task, stage = job.stage.as_str());
         let outcome = self.execute_stage(&job).instrument(span.clone()).await;
-        let StageJob { task, team, reply, .. } = job;
+        let StageJob {
+            task,
+            team,
+            reply,
+            ledger,
+            ..
+        } = job;
+        ledger.done(&task);
         let answer = match outcome {
             Ok(records) => Ok(records),
             Err(error) => {

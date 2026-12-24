@@ -5264,6 +5264,7 @@ fn stage_job(
         again: RunAgain::Never,
         cancel: rig.shutdown.child_token(),
         reply,
+        ledger: Arc::new(StageLedger::default()),
     };
     (job, answer)
 }
@@ -5977,6 +5978,7 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
             again: RunAgain::Never,
             cancel: rig.shutdown.child_token(),
             reply,
+            ledger: Arc::new(StageLedger::default()),
         })
         .unwrap();
     let first = tokio::time::timeout(PATIENCE, first_answer)

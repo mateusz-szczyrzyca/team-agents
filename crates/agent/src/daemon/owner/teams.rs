@@ -467,6 +467,7 @@ impl Owner {
             again: RunAgain::Failed,
             cancel: self.shutdown.child_token(),
             reply: service_reply,
+            ledger: queue.stage_ledger(),
         };
         if let Err(refused) = queue.enqueue_stage(job) {
             let failure = match refused {
@@ -752,6 +753,7 @@ impl Owner {
             again: RunAgain::Failed,
             cancel: self.shutdown.child_token(),
             reply,
+            ledger: queue.stage_ledger(),
         };
         if let Err(refused) = queue.enqueue_stage(job) {
             let reason = match refused {
