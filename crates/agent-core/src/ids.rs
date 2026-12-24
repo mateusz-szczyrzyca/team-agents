@@ -173,7 +173,7 @@ impl From<&InvestigatorName> for AgentName {
 }
 
 /// Name of a supervisor from the configuration, such as `alpha`: 1 to [`MAX_SUPERVISOR_NAME_LEN`] bytes of lowercase
-/// ASCII letters, digits and `-`, starting with a letter and not ending with `-`.
+/// ASCII letters, digits and `-`, starting with a letter; a trailing `-` is allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SupervisorName(String);
@@ -269,7 +269,7 @@ fn check_name(kind: NameKind, text: &str) -> Result<(), InvalidName> {
     if let Some(bad) = chars.find(|&c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')) {
         return refuse(NameRule::ForbiddenChar(bad));
     }
-    if text.ends_with('-') {
+    if kind != NameKind::Supervisor && text.ends_with('-') {
         return refuse(NameRule::LastHyphen);
     }
     Ok(())
