@@ -65,6 +65,66 @@ pub enum HostConfigError {
 }
 
 impl HostConfig {
+    /// The socket the service listens on.
+    #[must_use]
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// The `AGENTS_HOME` whose `agent.sock` and `control.token` the service uses.
+    #[must_use]
+    pub fn agents_home(&self) -> &Path {
+        &self.agents_home
+    }
+
+    /// The units that `restart` restarts, in this order.
+    #[must_use]
+    pub fn units(&self) -> &[String] {
+        &self.units
+    }
+
+    /// The clone that `rebuild` updates; it must be clean.
+    #[must_use]
+    pub fn clone_path(&self) -> &Path {
+        &self.clone
+    }
+
+    /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
+    #[must_use]
+    pub fn image(&self) -> &str {
+        &self.image
+    }
+
+    /// The build command, never empty.
+    #[must_use]
+    pub fn build(&self) -> &[String] {
+        &self.build
+    }
+
+    /// The notify command, never empty.
+    #[must_use]
+    pub fn notify(&self) -> &[String] {
+        &self.notify
+    }
+
+    /// The minutes `restart` waits for the blockers to clear; at least one.
+    #[must_use]
+    pub fn wait_minutes(&self) -> u32 {
+        self.wait_minutes
+    }
+
+    /// The restarts admitted an hour; at least one.
+    #[must_use]
+    pub fn restarts_per_hour(&self) -> u32 {
+        self.restarts_per_hour
+    }
+
+    /// Whether `restart --force` is accepted.
+    #[must_use]
+    pub fn allow_force(&self) -> bool {
+        self.allow_force
+    }
+
     /// Reads a configuration from the text of `hostctl.toml`. A socket path that starts with `%t` is taken from
     /// `runtime_dir`, the runtime directory of the session.
     ///
