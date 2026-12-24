@@ -57,7 +57,8 @@ fn check_supervisor_name(text: &str) -> Result<(), InvalidValue> {
 text_value!(SupervisorName, check_supervisor_name, keep);
 
 /// One command permission of a supervisor, named in `[supervisors.NAME] permissions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub enum Permission {
     /// Answer questions of the human.
     Answer,
@@ -86,6 +87,22 @@ pub enum Permission {
 }
 
 impl Permission {
+    /// Every permission, in the order the error message lists them.
+    const ALL: [Self; 12] = [
+        Self::Answer,
+        Self::Stop,
+        Self::Pause,
+        Self::Unpause,
+        Self::Resume,
+        Self::Renew,
+        Self::Say,
+        Self::Remove,
+        Self::Swap,
+        Self::Add,
+        Self::Accept,
+        Self::Run,
+    ];
+
     /// The name of the permission as written in `[supervisors.NAME] permissions`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -104,12 +121,22 @@ impl Permission {
             Self::Run => "run",
         }
     }
+
+    /// The names of every permission, separated by `, `.
+    fn expected_names() -> String {
+        Self::ALL
+            .iter()
+            .map(|permission| permission.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// A text in `[supervisors.NAME] permissions` that names no command permission.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "unknown permission {value:?} in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, run"
+    "unknown permission {value:?} in `permissions`: expected one of {}",
+    Permission::expected_names()
 )]
 pub struct InvalidPermission {
     /// The refused permission name.
@@ -120,24 +147,11 @@ impl FromStr for Permission {
     type Err = InvalidPermission;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let permission = match text {
-            "answer" => Self::Answer,
-            "stop" => Self::Stop,
-            "pause" => Self::Pause,
-            "unpause" => Self::Unpause,
-            "resume" => Self::Resume,
-            "renew" => Self::Renew,
-            "say" => Self::Say,
-            "remove" => Self::Remove,
-            "swap" => Self::Swap,
-            "add" => Self::Add,
-            "accept" => Self::Accept,
-            "run" => Self::Run,
-            _ => {
-                return Err(InvalidPermission { value: text.to_owned() });
-            }
-        };
-        Ok(permission)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|permission| permission.as_str() == text)
+            .ok_or_else(|| InvalidPermission { value: text.to_owned() })
     }
 }
 
@@ -149,15 +163,9 @@ impl TryFrom<String> for Permission {
     }
 }
 
-impl<'de> Deserialize<'de> for Permission {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
-    }
-}
-
 /// How much a supervisor may answer a checks question.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub enum ChecksPermission {
     /// The supervisor may not answer checks questions.
     #[default]
@@ -200,13 +208,6 @@ impl TryFrom<String> for ChecksPermission {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         text.parse()
-    }
-}
-
-impl<'de> Deserialize<'de> for ChecksPermission {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
     }
 }
 
