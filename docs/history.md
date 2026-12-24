@@ -560,6 +560,21 @@ Free texts (`issues`, `title`, `body`, `report`, `findings`, `text`, `detail`) a
 the history ([What is never in it](#what-is-never-in-it)); `cut` names the fields cut. The review `pass` of the payload
 counts from `0`; the human text of a story counts review passes from `1`.
 
+## Who decided: the `DecidedBy` type
+
+Certain history records track who made a decision using the `DecidedBy` type. This type represents the authority that
+initiated an action and is used in two event types:
+
+- `QuestionAnswered.by`: who answered the questions (the human, a supervisor, or a run)
+- `Controlled.decided_by`: who decided to send a control command (the human, a supervisor, or a run)
+
+The `DecidedBy` type has three variants:
+- `Human`: the human, from the command line or the dashboard
+- `Supervisor { name }`: a configured supervisor
+- `Run { task }`: a live run, on behalf of its own task
+
+When the decision was made by the human, the field is often omitted (set to `None`) for brevity, as this is the most common case.
+
 ## What happens when the history cannot be written
 
 Ordinary history records do not wait in the work path. The daemon is its one writer, on a thread of its own behind a queue of 4,096
