@@ -935,4 +935,66 @@ mod control_daemon_process {
             "no new refusal line in the log: {log}"
         );
     }
+
+    #[test]
+    fn the_supervisor_socket_directory_is_private() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let directory = home.root().join("supervisor-socket");
+        assert!(directory.is_dir());
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_looser_supervisor_socket_directory_is_tightened() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let directory = home.root().join("supervisor-socket");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_socket_path_that_is_not_a_directory_stops_the_start() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let path = home.root().join("supervisor-socket");
+        std::fs::write(&path, "not a directory").unwrap();
+        let mut daemon = start_daemon(&home);
+        let child = daemon.0.as_mut().unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon did not stop on a non-directory supervisor-socket path"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        daemon.0 = None;
+
+        assert!(
+            !status.success(),
+            "the daemon started despite a non-directory supervisor-socket path"
+        );
+        assert!(path.is_file(), "the path was replaced instead of refused");
+    }
 }
