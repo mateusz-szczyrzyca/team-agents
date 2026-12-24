@@ -12,7 +12,8 @@ use super::teams::Served;
 
 impl Owner {
     /// The blockers of a restart now: the runs in progress, the pool workers serving a team, the idle rounds that wait
-    /// for the harness, and the rounds whose stage job is queued or running.
+    /// for the harness, and the rounds whose stage job is queued or running. A stage job of no round, before its task
+    /// starts, is not listed (see `RestartBlocker::StageJob`).
     pub(super) fn restart_check(&self) -> Reply {
         let mut facts = RestartFacts::default();
         if let Some(gate) = self.gate.as_ref() {

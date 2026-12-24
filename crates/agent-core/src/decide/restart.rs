@@ -1,4 +1,5 @@
-//! The bounded restart allowance of one task-list lineage, independent of team identities.
+//! The bounded restart allowance of one task-list lineage, independent of team identities, and the decision of
+//! `agent restart-check`: what a restart of the daemon would cut now.
 
 use super::wait::{Obligation, WaitOwner, Waiting};
 use crate::ids::{AgentName, RoundId, TaskId, TeamId};
@@ -54,7 +55,8 @@ pub enum RestartBlocker {
         /// The harness's action the round waits for.
         obligation: Obligation,
     },
-    /// A stage check job of a round is in flight in the gate service.
+    /// A stage check job of a round is queued or running in the gate service. A stage check of a stage before its task
+    /// starts belongs to no round and is not listed: the daemon cannot name it by round.
     StageJob {
         /// The round whose stage check would be cut.
         round: RoundId,
@@ -88,7 +90,7 @@ pub struct RestartFacts {
     pub serving: Vec<ServingWorker>,
     /// The open rounds that are idle, with what each waits for.
     pub round_waits: Vec<RoundWait>,
-    /// The rounds whose stage check job is in flight in the gate service.
+    /// The rounds that have a stage check job queued or running in the gate service, each once.
     pub stage_jobs: Vec<RoundId>,
 }
 
