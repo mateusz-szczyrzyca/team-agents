@@ -1,2 +1,2 @@
 ### New features
-- [agent-runtime] A configured supervisor's token is stored in its own private directory under `AGENTS_HOME/supervisors/`, with a fresh token file written atomically and the directory of a supervisor no longer configured removed.
+- [agent-runtime] Supervisor tokens can be stored on disk in one private directory per supervisor under `AGENTS_HOME/supervisors/`, with each token file replaced atomically and the directory of a supervisor no longer configured removed.

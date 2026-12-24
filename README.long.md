@@ -423,8 +423,6 @@ file is replaced inside it, the directory stays. Writing the current configurati
 supervisor that is no longer configured, so the token of a removed supervisor does not stay on disk, and with no
 configured supervisor it creates no `supervisors` directory at all.
 
-The daemon does not write these tokens at start yet; it will do so when it gains the supervisor socket.
-
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same

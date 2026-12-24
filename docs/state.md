@@ -717,8 +717,7 @@ Removing a task removes its protected records too.
   `supervisors` directory and each supervisor's directory in it have mode `0700`, and the token file mode `0600`. The
   token files are written and replaced atomically; the directory is what a supervisor container mounts, not the file.
   Writing tokens with the current configuration removes the directory of a supervisor that is no longer configured,
-  and with no configured supervisor there is no `supervisors` directory at all. The daemon does not write these tokens
-  at start yet; it will do so when it gains the supervisor socket.
+  and with no configured supervisor there is no `supervisors` directory at all.
 - **The text of questions and answers** — in `records/<task>/questions-<number>.md` (the copy the human answers). A run's own
   file in `tasks/<task>/` is not read for answers. Questions files from before this layout are moved to the records when the
   daemon starts.
