@@ -195,3 +195,20 @@ fn supervisor_token_remove_error_keeps_the_stale_path() {
             if path == stale_dir && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
+
+#[test]
+fn supervisor_token_list_error_keeps_the_supervisors_path() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("supervisors");
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = write_supervisor_tokens(home.path(), &BTreeMap::new()).unwrap_err();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(matches!(
+        error,
+        TokenError::SupervisorList { path, source }
+            if path == root && source.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
