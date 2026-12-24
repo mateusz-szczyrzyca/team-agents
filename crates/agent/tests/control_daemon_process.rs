@@ -873,6 +873,49 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn supervisor_refusals_are_logged_as_request_refused_with_the_reason() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("both sockets", || home.socket_file().exists() && socket.exists());
+        let supervisor = supervisor_token(&home, "alpha");
+
+        let not_a_supervisor = refusal_message(&send_request(&socket, &status_request(1, Client::Cli, None)));
+        let on_control = refusal_message(&send_request(
+            &home.socket_file(),
+            &status_request(2, Client::Cli, Some(&supervisor)),
+        ));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let log = String::from_utf8_lossy(&ended.stderr);
+        let refused: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("event=request_refused"))
+            .collect();
+        assert_eq!(refused.len(), 2, "both supervisor refusals are logged: {log}");
+        for line in &refused {
+            assert!(line.contains("\"command\":\"status\""), "{line}");
+            assert!(line.contains("\"reason\":"), "{line}");
+        }
+        let supervisor_side = format!("\"reason\":{not_a_supervisor:?}");
+        let control_side = format!("\"reason\":{on_control:?}");
+        assert!(
+            refused
+                .iter()
+                .any(|line| line.contains("\"listener\":\"supervisor\"") && line.contains(&supervisor_side)),
+            "the supervisor socket refusal names its listener and reason: {refused:?}"
+        );
+        assert!(
+            refused.iter().any(|line| line.contains("\"listener\":\"control\"")
+                && line.contains("\"name\":\"alpha\"")
+                && line.contains(&control_side)),
+            "the control refusal names the supervisor and reason: {refused:?}"
+        );
+        assert!(!log.contains(&supervisor), "the supervisor's token is never logged");
+    }
+
+    #[test]
     fn without_supervisors_no_second_socket_is_bound() {
         let (_dir, home) = home();
         let daemon = start_daemon(&home);
