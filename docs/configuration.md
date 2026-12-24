@@ -202,17 +202,19 @@ Configure that many outside each team.
 
 A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
 questions and allows what the agents may not decide themselves. It takes no task-list items and leads no team. The
-name follows the rules of an agent name (see [`[agents.NAME]` and `[investigators.NAME]`](#agentsname-and-investigatorsname)).
-The table has all keys of an investigator and two of its own:
+name is 1 to 40 bytes of `a-z`, `0-9` and `-`, starting with a letter; a supervisor name may not also be an agent or
+investigator name. The table has all keys of an investigator and two of its own:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `permissions` | array of permission keys (no whitespace) | `[]` | the daemon commands this supervisor may ask for; an empty list makes it read only |
+| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for; an empty list makes it read only |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | whether the supervisor is asked the `[checks:v1]` questions of the precheck — a change of an existing test that needs an allowance; `"none"` is never asked |
 
-A `[supervisors.NAME]` table requires `[control] require_token = true` and `[sandbox] mode = "full"`: the supervisor
-talks to the daemon only through a socket with a token of its own, in a full sandbox, with no host shell and no owner
-token. See the Roadmap, "Supervisor outside the daemon".
+A `[supervisors.NAME]` table requires `[control] require_token = true` and `[sandbox] mode = "full"`, with no agent,
+investigator or supervisor setting `sandbox` to a weaker mode: the supervisor talks to the daemon only through a
+socket with a token of its own, in a full sandbox, with no host shell and no owner token. Its `account` must be an
+`[accounts.NAME]` table; unlike an agent's name, a supervisor's name need not start with the account's owner. See the
+Roadmap, "Supervisor outside the daemon".
 
 ### `[accounts.NAME]`
 

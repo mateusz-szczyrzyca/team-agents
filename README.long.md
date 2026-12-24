@@ -823,8 +823,8 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 
 ## Configuration
 
-`agents.toml` (the agents and investigators, their CLIs and models, tiers, limits, identity, notifications, the
-repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
+`agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
+notifications, the repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
