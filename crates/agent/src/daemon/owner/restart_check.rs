@@ -9,17 +9,17 @@ use agent_core::status::TaskStatus;
 
 use super::Owner;
 use super::teams::Served;
-use crate::daemon::gate::{GateQueue, StageLedger};
 
 impl Owner {
     /// The blockers of a restart now: the runs in progress, the pool workers serving a team, the idle rounds that wait
     /// for the harness, and the rounds whose stage job is queued or running.
     pub(super) fn restart_check(&self) -> Reply {
-        let ledger = self.gate.as_ref().map(GateQueue::stage_ledger);
-        let stage_tasks = ledger.as_deref().map(StageLedger::tasks).unwrap_or_default();
         let mut facts = RestartFacts::default();
+        if let Some(gate) = self.gate.as_ref() {
+            facts.stage_jobs = gate.stage_ledger().rounds();
+        }
         for team in self.parts.state.teams() {
-            self.collect_team(team, &stage_tasks, &mut facts);
+            self.collect_team(team, &mut facts);
         }
         self.collect_serving(&mut facts);
         Reply::RestartCheck {
@@ -37,17 +37,12 @@ impl Owner {
             if self.parts.state.find_task(task).is_some() {
                 continue;
             }
-            let team = self
-                .pool_dispatch
-                .run_teams
-                .get(task)
-                .cloned()
-                .or_else(|| {
-                    self.parts
-                        .state
-                        .find_task(&served.requester_task)
-                        .map(|found| found.team.id().clone())
-                });
+            let team = self.pool_dispatch.run_teams.get(task).cloned().or_else(|| {
+                self.parts
+                    .state
+                    .find_task(&served.requester_task)
+                    .map(|found| found.team.id().clone())
+            });
             if let Some(team) = team {
                 facts.serving.push(ServingWorker {
                     worker: served.worker.clone(),
@@ -57,8 +52,8 @@ impl Owner {
         }
     }
 
-    /// Adds what `team` has in progress to `facts`: its running members, its idle rounds and its rounds with a stage job.
-    fn collect_team(&self, team: &Team, stage_tasks: &[TaskId], facts: &mut RestartFacts) {
+    /// Adds what `team` has in progress to `facts`: its running members and its idle rounds.
+    fn collect_team(&self, team: &Team, facts: &mut RestartFacts) {
         let members = team
             .crew()
             .roster()
@@ -85,13 +80,6 @@ impl Owner {
                     round: round.id().clone(),
                     waiting,
                 });
-            }
-            let in_stage = team
-                .members_in(round.id())
-                .iter()
-                .any(|(_, member)| stage_tasks.contains(member.task()));
-            if in_stage {
-                facts.stage_jobs.push(round.id().clone());
             }
         }
     }

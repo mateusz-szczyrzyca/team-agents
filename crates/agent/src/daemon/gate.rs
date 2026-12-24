@@ -207,45 +207,44 @@ fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageChe
     }
 }
 
-/// The tasks with a stage job queued or running, with how many each has: the owner reads it for `restart-check`, and the
+/// The stage jobs queued or running, counted per task and round: the owner reads the rounds for `restart-check`, and the
 /// service takes a count off when it answers the job.
 #[derive(Debug, Default)]
 pub(in crate::daemon) struct StageLedger {
-    /// Jobs counted per task; a task with no job has no entry, so the keys are the tasks in flight.
-    counts: Mutex<BTreeMap<TaskId, usize>>,
+    /// Jobs counted per task and round; a key with no job has no entry, so the keys are the jobs in flight.
+    counts: Mutex<BTreeMap<(TaskId, Option<RoundId>), usize>>,
 }
 
 impl StageLedger {
-    /// Counts one more stage job of `task`.
-    pub(super) fn add(&self, task: &TaskId, _round: Option<&RoundId>) {
+    /// Counts one more stage job of `task` for `round`.
+    pub(super) fn add(&self, task: &TaskId, round: Option<&RoundId>) {
         let mut counts = self.lock();
-        *counts.entry(task.clone()).or_insert(0) += 1;
+        *counts.entry((task.clone(), round.cloned())).or_insert(0) += 1;
     }
 
-    /// Takes one stage job of `task` off the count; a task whose count reaches zero leaves the ledger.
-    pub(super) fn done(&self, task: &TaskId, _round: Option<&RoundId>) {
+    /// Takes one stage job of `task` for `round` off the count; a key whose count reaches zero leaves the ledger.
+    pub(super) fn done(&self, task: &TaskId, round: Option<&RoundId>) {
         let mut counts = self.lock();
-        if let Some(count) = counts.get_mut(task) {
+        let key = (task.clone(), round.cloned());
+        if let Some(count) = counts.get_mut(&key) {
             *count -= 1;
             if *count == 0 {
-                counts.remove(task);
+                counts.remove(&key);
             }
         }
     }
 
-    /// The tasks that have a stage job queued or running, in order.
-    pub(in crate::daemon) fn tasks(&self) -> Vec<TaskId> {
-        self.lock().keys().cloned().collect()
-    }
-
-    /// The rounds that have a stage job queued or running, in order.
+    /// The rounds that have a stage job queued or running, each once, in ascending order. A job of no round is not listed.
     pub(in crate::daemon) fn rounds(&self) -> Vec<RoundId> {
-        Vec::new()
+        let mut rounds: Vec<RoundId> = self.lock().keys().filter_map(|(_, round)| round.clone()).collect();
+        rounds.sort();
+        rounds.dedup();
+        rounds
     }
 
     /// The counts, locked. A poisoned lock still holds consistent counts, because each change is one step, so its data
     /// is read as it is.
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, usize>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(TaskId, Option<RoundId>), usize>> {
         self.counts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
