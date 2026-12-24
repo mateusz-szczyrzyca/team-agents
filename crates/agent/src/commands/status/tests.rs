@@ -5,7 +5,7 @@ use time::UtcOffset;
 
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::PlanStepSummary;
-use agent_core::protocol::{Failure, FailureKind, Frame, MemberSummary, Response, TeamSummary};
+use agent_core::protocol::{Failure, FailureKind, Frame, MemberSummary, Response, ResourceHolder, ResourceStatus, TeamSummary};
 
 use super::*;
 use crate::fixtures::{task, team_id, team_state};
@@ -2706,4 +2706,54 @@ async fn running_visibility_omits_a_held_team_with_only_stopped_tasks() {
     }
 
     assert_eq!(visibility_text(team, None).await, "no team has an open round\n");
+}
+
+/// The name of a shared device, as a rules file writes it.
+fn device(text: &str) -> agent_core::config::CheckName {
+    agent_core::config::CheckName::try_from(String::from(text)).unwrap()
+}
+
+#[test]
+fn status_shows_free_held_and_unusable_resources() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let resources = vec![
+        ResourceStatus {
+            name: device("rp2350"),
+            holder: None,
+            waiting: 0,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("scope"),
+            holder: Some(ResourceHolder {
+                task: "task-20261224-120000-0000".parse().unwrap(),
+                what: String::from("flash the board"),
+                since,
+            }),
+            waiting: 2,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("bench"),
+            holder: None,
+            waiting: 0,
+            missing: Some(String::from("/dev/ttyACM1")),
+        },
+    ];
+
+    let text = super::devices::lines(&resources, zone);
+
+    let expected = format!(
+        "resource rp2350: free\nresource scope: held by task-20261224-120000-0000 (flash the board) since {}, 2 waiting\nresource bench: unusable, /dev/ttyACM1 is missing\n",
+        clock_of(since, zone)
+    );
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn status_without_resources_is_unchanged() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+
+    assert_eq!(super::devices::lines(&[], zone), "");
 }

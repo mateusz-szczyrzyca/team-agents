@@ -34,6 +34,8 @@ use time::UtcOffset;
 use crate::client::{ClientError, Connection};
 use crate::versions::of_this_build;
 
+mod devices;
+
 /// Why `agent status` failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StatusError {
