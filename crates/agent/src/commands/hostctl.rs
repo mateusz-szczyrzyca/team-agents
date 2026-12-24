@@ -7,17 +7,29 @@ use std::process::ExitCode;
 
 use agent_core::hostctl::{HostConfig, HostConfigError};
 
+pub(crate) mod serve;
 pub(crate) mod status;
 
 #[cfg(test)]
 mod tests;
 
-/// The verbs of `agent hostctl`. The service that answers them is a later part; the verbs here run on this host alone.
+/// The verbs of `agent hostctl`.
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum HostctlVerb {
     /// Asks the daemon of the configuration's `AGENTS_HOME` for its versions and for what a restart would cut now; exits
     /// 0 when the daemon answers, 1 when it does not.
     Status(StatusArgs),
+    /// Runs the service that answers the verbs on the configuration's socket, one request at a time, until it is
+    /// stopped.
+    Serve(ServeArgs),
+}
+
+/// The arguments of `agent hostctl serve`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ServeArgs {
+    /// The configuration file, `hostctl.toml`: the socket to serve and the `AGENTS_HOME` of the daemon.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
 }
 
 /// The arguments of `agent hostctl status`.
@@ -55,6 +67,9 @@ pub(crate) enum HostctlError {
     /// The report cannot be written.
     #[error("cannot write the report")]
     Output(#[source] io::Error),
+    /// The service stopped because it could not serve its socket.
+    #[error("the hostctl service stopped")]
+    Serve(#[source] serve::ServeError),
 }
 
 /// Carries out `verb`, writing its report to `out`, and gives the exit status it earns.
@@ -67,13 +82,27 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
         HostctlVerb::Status(args) => {
             let config = read_config(&args.config)?;
             let socket = config.agents_home().join(status::SOCKET_FILE);
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(HostctlError::Runtime)?;
-            runtime.block_on(status::report(&socket, out))
+            runtime()?.block_on(status::report(&socket, out))
+        }
+        HostctlVerb::Serve(args) => {
+            let config = read_config(&args.config)?;
+            runtime()?
+                .block_on(serve::run(&config))
+                .map_err(HostctlError::Serve)?;
+            Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// The runtime that asks the daemon and serves the socket: one thread; the requests share only the single-flight slot.
+///
+/// # Errors
+/// [`HostctlError::Runtime`] when the runtime cannot be built.
+fn runtime() -> Result<tokio::runtime::Runtime, HostctlError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(HostctlError::Runtime)
 }
 
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a
