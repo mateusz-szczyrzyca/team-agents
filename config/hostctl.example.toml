@@ -5,9 +5,6 @@
 # The socket of the service. `%t` at the start is $XDG_RUNTIME_DIR. Its directory is made 0700 and the socket 0600.
 socket = "%t/team-agents-hostctl/hostctl.sock"
 
-# The log file of the service.
-log = "%t/team-agents-hostctl/hostctl.log"
-
 # The AGENTS_HOME whose agent.sock the status asks, and where the daemon keeps control.token.
 agents_home = "/home/you/agents"
 
