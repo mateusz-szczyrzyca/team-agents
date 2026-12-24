@@ -251,6 +251,12 @@ impl StageCheck {
         &self.run
     }
 
+    /// The file under `rules/<repo>/` whose text is the checklist of an agent check, or `None` for a command check.
+    #[must_use]
+    pub fn checklist(&self) -> Option<&RulesFileName> {
+        None
+    }
+
     /// How long the check may run before it is stopped and counts as failed.
     #[must_use]
     pub fn timeout(&self) -> Minutes {

@@ -1327,3 +1327,114 @@ before_task_closes = [{ name = "pdf", run = ["true"], on_fail = "ask_human" }]
     assert_eq!(closes.len(), 1);
     assert_eq!(closes[0].on_fail(), OnFail::AskHuman);
 }
+
+#[test]
+fn an_agent_check_with_a_checklist_is_read() {
+    use crate::config::OnFail;
+
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" }]\n";
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let checks = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages()
+        .checks(StageName::AfterPrMerged);
+
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].name().as_str(), "changelog-reads");
+    assert_eq!(
+        checks[0].checklist().map(crate::config::RulesFileName::as_str),
+        Some("changelog-checklist.md")
+    );
+    assert_eq!(checks[0].timeout().as_duration(), minutes(10));
+    assert_eq!(checks[0].on_fail(), OnFail::Notify);
+    assert_eq!(checks[0].follow_up(), None);
+}
+
+#[test]
+fn an_agent_check_without_a_checklist_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "changelog-reads", "after_pr_merged", &["checklist"]);
+}
+
+#[test]
+fn a_checklist_without_kind_agent_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"docs\", checklist = \"docs.md\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "docs", "after_pr_merged", &["checklist", "agent"]);
+}
+
+#[test]
+fn an_agent_check_with_run_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"c.md\", run = [\"true\"] }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "changelog-reads", "after_pr_merged", &["run"]);
+}
+
+#[test]
+fn an_agent_check_before_task_starts_or_before_pr_published_is_refused() {
+    for (stage, text) in [
+        (
+            "before_task_starts",
+            "[repo.stages]\nbefore_task_starts = [{ name = \"early\", kind = \"agent\", checklist = \"c.md\" }]\n",
+        ),
+        (
+            "before_pr_published",
+            "[repo.stages]\nbefore_pr_published = [{ name = \"early\", kind = \"agent\", checklist = \"c.md\" }]\n",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert_refused_check(&error, "early", stage, &["agent"]);
+    }
+}
+
+#[test]
+fn an_unknown_check_kind_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"odd\", kind = \"sunshine\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "odd", "after_pr_merged", &["sunshine"]);
+}
+
+#[test]
+fn a_rules_file_without_kind_reads_as_before() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    for (stage, checks) in stages.iter() {
+        for check in checks {
+            assert!(check.checklist().is_none(), "{stage:?} {}", check.name().as_str());
+        }
+    }
+    assert_eq!(stages.checks(StageName::AfterPrMerged)[0].name().as_str(), "publish-check");
+}
+
+/// Requires a rules refusal to name the rules file, the stage, the check and every `part` of the mistake.
+fn assert_refused_check(error: &ConfigError, check: &str, stage: &str, parts: &[&str]) {
+    let ConfigError::RulesParse { repo, source } = error else {
+        panic!("{stage}/{check}: expected RulesParse, got {error:?}");
+    };
+    assert_eq!(*repo, repo_name("a"), "{stage}/{check}");
+    let message = source.to_string();
+    assert!(message.contains(stage), "{stage}/{check}: {message}");
+    assert!(message.contains(check), "{stage}/{check}: {message}");
+    for part in parts {
+        assert!(message.contains(part), "{stage}/{check}/{part}: {message}");
+    }
+    assert!(error.to_string().contains("rules/a.toml"), "{stage}/{check}: {error}");
+}
