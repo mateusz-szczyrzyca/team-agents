@@ -1,0 +1,9 @@
+[Unit]
+Description=team-agents hostctl daemon
+
+[Service]
+ExecStart=%h/.local/bin/agent hostctl serve --config %h/.config/team-agents/hostctl.toml
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

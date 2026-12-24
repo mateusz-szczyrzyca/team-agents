@@ -1,0 +1,18 @@
+# hostctl configuration
+
+# Path to the directory where hostctl stores its persistent state (e.g., the bus)
+# This defaults to ~/.local/share/team-agents/hostctl
+state_dir = "~/.local/share/team-agents/hostctl"
+
+# The socket file used for communication with the agent CLI
+# This defaults to ~/.local/run/team-agents/hostctl.sock
+socket_path = "~/.local/run/team-agents/hostctl.sock"
+
+# Maximum number of concurrent operations the hostctl daemon will handle
+max_concurrent_ops = 10
+
+# Log level for the hostctl daemon (e.g., info, debug, warn, error)
+log_level = "info"
+
+# Whether to enable automatic cleanup of old state/logs
+auto_cleanup = true
