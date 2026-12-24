@@ -168,7 +168,23 @@ pub enum NotificationError {
 /// # Errors
 /// [`NotificationError::TitleTooLong`], [`NotificationError::TitleControl`] and [`NotificationError::TextTooLong`], in
 /// that order of checks.
-pub fn check_notification(_title: &str, _text: &str) -> Result<(), NotificationError> {
+pub fn check_notification(title: &str, text: &str) -> Result<(), NotificationError> {
+    let title_len = title.chars().count();
+    if title_len > TITLE_MAX_CHARS {
+        return Err(NotificationError::TitleTooLong {
+            len: title_len,
+            max: TITLE_MAX_CHARS,
+        });
+    }
+    if title.chars().any(char::is_control) {
+        return Err(NotificationError::TitleControl);
+    }
+    if text.len() > TEXT_MAX_BYTES {
+        return Err(NotificationError::TextTooLong {
+            len: text.len(),
+            max: TEXT_MAX_BYTES,
+        });
+    }
     Ok(())
 }
 
@@ -197,7 +213,18 @@ impl RateLimit {
     /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
     /// records it; a refused request is not recorded.
     pub fn admit(&mut self, now: Instant) -> bool {
-        let _ = (self.limit, self.period, self.admitted.len(), now);
+        // A request that came a whole period or more before `now` is out of the window; `duration_since` gives zero for
+        // an instant that is later than `now`, which keeps it in.
+        while let Some(&oldest) = self.admitted.front() {
+            if now.duration_since(oldest) < self.period {
+                break;
+            }
+            self.admitted.pop_front();
+        }
+        if self.admitted.len() >= self.limit {
+            return false;
+        }
+        self.admitted.push_back(now);
         true
     }
 }
