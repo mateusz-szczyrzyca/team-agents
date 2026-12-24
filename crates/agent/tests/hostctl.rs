@@ -108,3 +108,91 @@ async fn notify_passes_a_file_to_the_notify_command() -> Result<(), TestError> {
     assert_eq!(std::fs::read_to_string(&service.received)?, "A title\n\nThe text\n");
     Ok(())
 }
+
+/// A running service whose notify command waits until the test lets it go.
+struct HeldService {
+    /// The service; it is killed when the fixture is dropped.
+    service: Service,
+    /// A file the notify command creates when it starts.
+    started: PathBuf,
+    /// A file the test creates to let the notify command finish.
+    release: PathBuf,
+}
+
+impl HeldService {
+    /// Starts a service whose notify command creates `started`, waits for `release`, and then copies the file it is
+    /// given to `received`.
+    async fn start() -> Result<Self, TestError> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let socket = root.join("hostctl").join("hostctl.sock");
+        let received = root.join("received.txt");
+        let started = root.join("started");
+        let release = root.join("release");
+        let notify = root.join("notify.sh");
+        std::fs::write(
+            &notify,
+            format!(
+                "#!/bin/sh\ntouch \"{}\"\nwhile [ ! -e \"{}\" ]; do sleep 0.02; done\ncp \"$1\" \"{}\"\n",
+                started.display(),
+                release.display(),
+                received.display(),
+            ),
+        )?;
+        std::fs::set_permissions(&notify, std::fs::Permissions::from_mode(0o755))?;
+        let config = root.join("hostctl.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "socket = \"{}\"\nagents_home = \"{}\"\nunits = []\nclone = \"{}\"\nimage = \"localhost/team-agents\"\n\
+                 build = [\"true\"]\nnotify = [\"{}\"]\nwait_minutes = 1\nrestarts_per_hour = 4\nallow_force = false\n",
+                socket.display(),
+                root.display(),
+                root.display(),
+                notify.display(),
+            ),
+        )?;
+        let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+            .args(["hostctl", "serve", "--config"])
+            .arg(&config)
+            .kill_on_drop(true)
+            .spawn()?;
+        wait_until(|| socket.exists()).await?;
+        Ok(Self {
+            service: Service {
+                _dir: dir,
+                socket,
+                received,
+                _child: child,
+            },
+            started,
+            release,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_second_request_while_one_runs_is_refused_with_75() -> Result<(), TestError> {
+    let held = HeldService::start().await?;
+    let first = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .args(["hostctl", "notify", "--title", "First", "--text", "one", "--socket"])
+        .arg(&held.service.socket)
+        .kill_on_drop(true)
+        .spawn()?;
+    wait_until(|| held.started.exists()).await?;
+
+    let second = held
+        .service
+        .client(&["notify", "--title", "Second", "--text", "two"])
+        .await?;
+
+    assert_eq!(code(&second), Some(75));
+    assert!(
+        std::str::from_utf8(&second.stdout)?.contains("notify is running"),
+        "the refusal names the request that runs"
+    );
+    std::fs::write(&held.release, "")?;
+    let first = tokio::time::timeout(IO_TIMEOUT, first.wait_with_output()).await??;
+    assert_eq!(code(&first), Some(0));
+    Ok(())
+}
