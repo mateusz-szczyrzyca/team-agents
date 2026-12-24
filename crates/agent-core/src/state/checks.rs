@@ -372,10 +372,9 @@ impl ChecksRecord {
         held.allowed_at
             .extend(subjects.iter().filter_map(|subject| match subject {
                 Subject::Path(path) => Some((path.clone(), basis.head.clone())),
-                Subject::NoTests
-                | Subject::CodeBeforeRed
-                | Subject::Commit { .. }
-                | Subject::RemovedTest { .. } => None,
+                Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } | Subject::RemovedTest { .. } => {
+                    None
+                }
             }));
     }
 
