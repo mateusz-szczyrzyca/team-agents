@@ -1976,3 +1976,96 @@ async fn a_refused_follow_up_question_is_asked_again_with_its_refusal_after_a_re
     rig.stop().await.unwrap();
     assert!(text.contains("could not start"), "{text}");
 }
+
+#[tokio::test]
+async fn a_restart_with_an_unanswered_refused_follow_up_question_starts_no_team() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // The refusal is cleared before the restart, but the human has not answered the question.
+    write_fix_pr(&rig);
+    rig.start().await;
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a restart starts no follow-up the human has not answered"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_after_b_on_a_refused_follow_up_starts_no_team() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    rig.wait_for("the refused follow-up question to be dismissed", || {
+        std::fs::read_to_string(rig.home.after_merge_question_file(&lead))
+            .is_ok_and(|saved| saved.contains("\"dismissed\""))
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // The refusal is cleared before the restart: nothing to do was answered, so no follow-up starts.
+    write_fix_pr(&rig);
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a restart after b starts no follow-up"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_ignores_a_failed_record_of_another_stage_with_the_same_check_name() {
+    let mut rig = autopilot_rig().await;
+    // The question of `ask-check` keeps the lead open, so the restart still finds the merged item.
+    rig.write_rules(
+        "[repo.stages]\nafter_pr_merged = [\
+         { name = \"ask-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" },\
+         { name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 0\"], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }]\n",
+    );
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    stage_records(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    // A failed record of `before_task_closes` named like the passed after-merge check, at the same commit.
+    let path = rig.home.stages_file(&lead);
+    let mut records: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut failed = records
+        .iter()
+        .find(|record| record["check"] == "publish-check")
+        .unwrap()
+        .clone();
+    failed["stage"] = serde_json::json!("before_task_closes");
+    failed["outcome"] = serde_json::json!("failed");
+    failed["exit_code"] = serde_json::json!(3);
+    records.push(failed);
+    std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap();
+
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a failed record of another stage starts no after-merge follow-up"
+    );
+}
