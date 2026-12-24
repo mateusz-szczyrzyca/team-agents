@@ -2,6 +2,7 @@
 //! while a run is going. Each is handed to the history after the state holds it; the history never refuses or delays.
 
 use agent_core::cli::ActivityEvent;
+use agent_core::decide::control::DecidedBy;
 use agent_core::history::{
     AgentIdentity, EventKind, EventRecord, HistoryEvent, LostCause, LostKind, Record, RunEndRecord, RunStart, RunWhy,
 };
@@ -25,6 +26,14 @@ enum FixPassCaptureError {
     /// The state has no item in a fix pass for the run's agent.
     #[error("no item is in a fix pass for the run's agent")]
     NoFixingItem,
+}
+
+/// The decider to store in the history: the human is the default, so a human row is written as it always was.
+pub(super) fn recorded_decider(decided_by: &DecidedBy) -> Option<DecidedBy> {
+    match decided_by {
+        DecidedBy::Human => None,
+        DecidedBy::Supervisor { .. } | DecidedBy::Run { .. } => Some(decided_by.clone()),
+    }
 }
 
 impl Owner {

@@ -512,7 +512,10 @@ impl Owner {
         if stage == StageName::BeforeTaskCloses {
             return self.checkout_of_repo(&lead.repo).await;
         }
-        if let Ok(git) = self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
+        // The worktree of a finished team is removed on purpose: looking into it would be refused as a changed `.git`
+        // and fail the lead (#1105), so a missing one goes straight to the repository's checkout.
+        let worktree_exists = self.parts.store.home().worktree_dir(&lead.repo, &lead.task).exists();
+        if worktree_exists && let Ok(git) = self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
             match checkout_of(&git).await {
                 Ok(checkout) => return Some(checkout),
                 Err(error) => {

@@ -38,7 +38,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | task file being written |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12 |
 
 ## Supervisor outside the daemon
 
@@ -50,10 +50,12 @@ the bug fixes, report to the human — without becoming a hole:
 - some decisions stay the human's (security questions, protected paths, removed tests, markers);
 - what must touch the host (restart, rebuild, revive) is `agent hostctl`, a small host service with fixed verbs and
   no model;
-- several supervisors agree before they act (`lead`, `consensus_or_human`, `majority`);
-- the chat with a supervisor lives in the terminal console, over the socket, not on the dashboard.
+- several supervisors agree before they act (`lead`, `consensus_or_human`, `majority`), each voting blind;
+- the human and every supervisor share one room: a message is answered by the supervisors one after another, each
+  seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
+  write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-1-identity.md` … `task-supervisor-5-chat.md`; the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-1-identity.md` … `task-supervisor-5-room.md`; the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
@@ -61,7 +63,7 @@ the bug fixes, report to the human — without becoming a hole:
 |---|---|---|
 | 1 | who decided, supervisor tokens, `supervisor.sock`, the permission table | team 0mvy, started 24.12 |
 | 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12 |
-| 3–5 | the supervisor runner, agreement of several supervisors, the console chat | after 1 and 2 |
+| 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 1 and 2 |
 
 # Planned
 

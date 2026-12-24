@@ -263,6 +263,7 @@ async fn a_stop_whose_notice_cannot_be_removed_still_answers() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
 
@@ -289,6 +290,7 @@ async fn a_stop_whose_notice_stays_readable_is_not_resumed_by_the_next_look() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -345,6 +347,7 @@ async fn a_stop_whose_notice_stays_is_not_resumed_after_the_daemon_forgot_it() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -373,6 +376,7 @@ async fn a_refused_control_does_not_end_a_stop_whose_notice_stays() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     let paused = owner
@@ -380,6 +384,7 @@ async fn a_refused_control_does_not_end_a_stop_whose_notice_stays() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Pause,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -410,6 +415,7 @@ async fn a_refused_team_unpause_does_not_end_a_stop_whose_notice_stays() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     let unpaused = owner
@@ -417,6 +423,7 @@ async fn a_refused_team_unpause_does_not_end_a_stop_whose_notice_stays() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Unpause,
             &agent_core::protocol::Target::Team(team_id(0)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();

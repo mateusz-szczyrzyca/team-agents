@@ -196,6 +196,7 @@ async fn agent_stop_after_outside_round_stop_clears_notice_and_prevents_resume()
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &request.target,
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();

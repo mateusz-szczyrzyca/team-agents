@@ -30,6 +30,7 @@ fn run_client_tasks_are_history_identities_and_subscription_payloads() {
         target: Target::Task(TARGET.parse().unwrap()),
         by: client.clone(),
         tasks: vec![TARGET.parse().unwrap()],
+        decided_by: None,
     };
     assert_eq!(event.identities(), vec![TARGET, CALLER, TARGET]);
     let serialized = serde_json::to_value(&event).unwrap();
@@ -67,6 +68,7 @@ fn stories_keep_run_identity_in_both_control_events_and_activity_steps() {
                     target: Target::Task(TARGET.parse().unwrap()),
                     by: client.clone(),
                     tasks: vec![TARGET.parse().unwrap()],
+                    decided_by: None,
                 },
             })),
         },

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent_core::decide::control::Authority;
 use agent_core::ids::TeamId;
 use agent_core::protocol::{
     Client, Command, Event, EventKind, Failure, FailureKind, Frame, MAX_REQUEST_BYTES, ProtocolError, Reply,
@@ -426,14 +427,17 @@ async fn answer_gated(
         };
         let id = request.id;
         tracing::Span::current().record("request_id", id.0);
-        if let Err(refusal) = access.check(&request) {
-            return send_for(
-                write,
-                &Frame::Response(Response::error(id, refused(&request, &refusal))),
-                format,
-            )
-            .await;
-        }
+        let authority = match access.check(&request) {
+            Ok(authority) => authority,
+            Err(refusal) => {
+                return send_for(
+                    write,
+                    &Frame::Response(Response::error(id, refused(&request, &refusal))),
+                    format,
+                )
+                .await;
+            }
+        };
         let client = request.client;
         // The answer to a status request tells the daemon's versions: the command shows them before the teams.
         let tells_versions = matches!(request.command, Command::Status(_));
@@ -443,19 +447,35 @@ async fn answer_gated(
                 .map(|reply| (reply, None)),
             Command::Answer(request) => {
                 let (reply, answer) = oneshot::channel();
-                match inbox.send(Message::Answer { client, request, reply }).await {
+                match inbox
+                    .send(Message::Answer {
+                        client,
+                        request,
+                        authority,
+                        reply,
+                    })
+                    .await
+                {
                     Ok(()) => answer.await.map_err(|_dropped| gone()).and_then(std::convert::identity),
                     Err(_closed) => Err(gone()),
                 }
             }
             Command::Stop(request) => {
                 let (reply, answer) = oneshot::channel();
-                match inbox.send(Message::Stop { client, request, reply }).await {
+                match inbox
+                    .send(Message::Stop {
+                        client,
+                        request,
+                        authority,
+                        reply,
+                    })
+                    .await
+                {
                     Ok(()) => answer.await.map_err(|_dropped| gone()).and_then(std::convert::identity),
                     Err(_closed) => Err(gone()),
                 }
             }
-            command => match ask(inbox, client, command).await {
+            command => match ask(inbox, client, command, authority).await {
                 Ok(Asked::Answered(answer)) => answer.map(|reply| (reply, None)),
                 Ok(Asked::Dropped) => return Ok(()),
                 Err(failure) => Err(failure),
@@ -499,10 +519,20 @@ enum Asked {
 
 /// Puts `command` to the owner and waits for its answer. A channel that is closed means the owner is gone, which
 /// [`gone`] tells the client; an answer dropped unsent means the owner ended, see [`Asked::Dropped`].
-async fn ask(inbox: &mpsc::Sender<Message>, client: Client, command: Command) -> Result<Asked, Failure> {
+async fn ask(
+    inbox: &mpsc::Sender<Message>,
+    client: Client,
+    command: Command,
+    authority: Authority,
+) -> Result<Asked, Failure> {
     let (reply, answer) = oneshot::channel();
     inbox
-        .send(Message::Request { client, command, reply })
+        .send(Message::Request {
+            client,
+            command,
+            authority,
+            reply,
+        })
         .await
         .map_err(|_closed| gone())?;
     match answer.await {

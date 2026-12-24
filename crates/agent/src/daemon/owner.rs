@@ -120,6 +120,7 @@ use std::time::Duration;
 use agent_core::cli::SessionId as CliSessionId;
 use agent_core::config::{AbsolutePath, AccountName, Config, InvalidValue, Replacement, WorkerSettings};
 use agent_core::decide::account_slot::{AccountFull, AccountSlot, slot_of};
+use agent_core::decide::control::{Authority, DecidedBy};
 use agent_core::decide::ladder::{LadderStep, Renewals, Trouble, next_step};
 use agent_core::decide::limit::{Decision, Limit, Refusal, decide, next_refusals};
 use agent_core::decide::no_tool_call::{AfterFailedWithoutTool, after_failed_without_tool};
@@ -218,6 +219,8 @@ pub(super) enum Message {
         client: Client,
         /// What it asks.
         command: Command,
+        /// The authority granted by the connection's gate.
+        authority: Authority,
         /// Where the answer goes.
         reply: oneshot::Sender<Result<Reply, Failure>>,
     },
@@ -227,6 +230,8 @@ pub(super) enum Message {
         client: Client,
         /// The answers to record.
         request: agent_core::protocol::AnswerRequest,
+        /// The authority granted by the connection's gate.
+        authority: Authority,
         /// Where the ordinary reply and optional split interpretation go.
         reply: oneshot::Sender<Result<(Reply, Option<String>), Failure>>,
     },
@@ -236,6 +241,8 @@ pub(super) enum Message {
         client: Client,
         /// What it asks.
         request: ControlRequest,
+        /// The authority granted by the connection's gate.
+        authority: Authority,
         /// Where the ordinary reply and optional acknowledgement go.
         reply: oneshot::Sender<Result<(Reply, Option<String>), Failure>>,
     },
@@ -4732,7 +4739,12 @@ impl Owner {
         let span = owner_request_span();
         async move {
             match message {
-                Message::Request { client, command, reply } => {
+                Message::Request {
+                    client,
+                    command,
+                    authority,
+                    reply,
+                } => {
                     // A gate is answered when it has run, by the service: the reply goes with the job.
                     let command = match command {
                         Command::Gate(request) => {
@@ -4745,29 +4757,44 @@ impl Owner {
                         }
                         other => other,
                     };
+                    let decided_by = DecidedBy::from(&authority);
                     let answer = match command {
                         Command::Answer(request) => self
-                            .answer_request(&client, request)
+                            .answer_request(&client, request, decided_by)
                             .await?
                             .map(|(reply, _split)| reply),
-                        Command::Stop(request) => self.control_request(&client, Steer::Stop, &request.target).await?,
-                        Command::Pause(request) => self.control_request(&client, Steer::Pause, &request.target).await?,
-                        Command::Unpause(request) => {
-                            self.control_request(&client, Steer::Unpause, &request.target).await?
+                        Command::Stop(request) => {
+                            self.control_request(&client, Steer::Stop, &request.target, decided_by)
+                                .await?
                         }
-                        Command::Resume(request) => self.resume_request(&client, &request.target).await?,
-                        Command::Renew(request) => self.renew_request(&client, request).await?,
-                        Command::Say(request) => self.say_request(&client, request).await?,
-                        Command::Remove(request) => self.remove_reply(&client, request).await?,
-                        Command::Swap(request) => self.swap_request(&client, request).await?,
-                        Command::Add(request) => self.add_request(request).await?,
-                        Command::Accept(request) => self.accept_reply(request).await?,
+                        Command::Pause(request) => {
+                            self.control_request(&client, Steer::Pause, &request.target, decided_by)
+                                .await?
+                        }
+                        Command::Unpause(request) => {
+                            self.control_request(&client, Steer::Unpause, &request.target, decided_by)
+                                .await?
+                        }
+                        Command::Resume(request) => self.resume_request(&client, &request.target, decided_by).await?,
+                        Command::Renew(request) => self.renew_request(&client, request, decided_by).await?,
+                        Command::Say(request) => self.say_request(&client, request, decided_by).await?,
+                        Command::Remove(request) => self.remove_reply(&client, request, decided_by).await?,
+                        Command::Swap(request) => self.swap_request(&client, request, decided_by).await?,
+                        Command::Add(request) => self.add_request(request, decided_by).await?,
+                        Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
                 }
-                Message::Answer { client, request, reply } => {
-                    let answer = self.answer_request(&client, request).await?;
+                Message::Answer {
+                    client,
+                    request,
+                    authority,
+                    reply,
+                } => {
+                    let answer = self
+                        .answer_request(&client, request, DecidedBy::from(&authority))
+                        .await?;
                     if let Err(ref failure) = answer {
                         tracing::warn!(event = LogEvent::RequestRefused.as_str(),
                             kind = ?failure.kind, reason = %failure.message, "an answer request was refused");
@@ -4777,8 +4804,13 @@ impl Owner {
                         tracing::debug!(event = LogEvent::PeerGone.as_str(), "the answer connection closed");
                     }
                 }
-                Message::Stop { client, request, reply } => {
-                    let answer = self.stop_request(&client, request).await?;
+                Message::Stop {
+                    client,
+                    request,
+                    authority,
+                    reply,
+                } => {
+                    let answer = self.stop_request(&client, request, DecidedBy::from(&authority)).await?;
                     if let Err(ref failure) = answer {
                         tracing::warn!(event = LogEvent::RequestRefused.as_str(),
                             kind = ?failure.kind, reason = %failure.message, "a stop request was refused");

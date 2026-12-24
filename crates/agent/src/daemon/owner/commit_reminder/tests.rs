@@ -644,7 +644,12 @@ async fn a_control_drops_the_order_of_a_cut_task(steer: crate::daemon::control::
     );
 
     owner
-        .control_request(&Client::Cli, steer, &Target::Task(task(1)))
+        .control_request(
+            &Client::Cli,
+            steer,
+            &Target::Task(task(1)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();

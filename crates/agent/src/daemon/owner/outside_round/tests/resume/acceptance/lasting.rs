@@ -63,6 +63,7 @@ async fn stopped_by_the_human_across_a_restart(how: Record) -> TaskStatus {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -123,6 +124,7 @@ async fn an_accepted_resume_ends_a_lasting_stop() {
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Resume,
             &agent_core::protocol::Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await;
 

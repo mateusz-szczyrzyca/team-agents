@@ -1283,6 +1283,7 @@ async fn a_rerun_refused_by_the_gate_is_queued_again_at_the_next_look() {
                 number: NonZeroU32::MIN,
                 answers,
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -1378,6 +1379,7 @@ async fn a_rerun_job_that_fails_is_queued_again_at_the_next_look() {
                 number: NonZeroU32::MIN,
                 answers,
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -1571,6 +1573,7 @@ async fn answering_a_reruns_only_the_checks_of_its_question_beside_a_notify_chec
                 number: NonZeroU32::MIN,
                 answers,
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -2448,4 +2451,38 @@ async fn an_answer_to_an_asked_question_tells_the_kept_refusal() {
         notes.iter().any(|note| note.contains(REFUSAL)),
         "the answer to the asked question tells the human the kept refusal: {notes:?}"
     );
+}
+
+/// #1105: the worktree of a finished team is removed on purpose. The after-merge check a restart runs for it falls back
+/// to the repository checkout; the missing worktree is no git boundary refusal and leaves the lead as it was.
+#[tokio::test]
+async fn a_restart_check_whose_lead_worktree_was_removed_does_not_fail_the_lead() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "removed-worktree-started").await;
+    let before = rig.state().find_task(&lead).expect("the lead").member.status();
+    assert_ne!(before, TaskStatus::Failed);
+    let repo = rig.state().find_task(&lead).expect("the lead").team.repo().clone();
+    let worktree = rig.home.worktree_dir(&repo, &lead);
+    if worktree.exists() {
+        std::fs::remove_dir_all(&worktree).unwrap();
+    }
+
+    rig.write_rules(&stage_rules(&[("slow", "exit 0")]));
+    rig.start().await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    let refusals: Vec<_> = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::GitBoundaryRefused)
+        .collect();
+    assert!(
+        refusals.is_empty(),
+        "a removed worktree is no boundary refusal: {refusals:?}"
+    );
+    assert_eq!(rig.state().find_task(&lead).expect("the lead").member.status(), before);
 }

@@ -25,6 +25,7 @@ async fn ask(owner: &mut Owner, n: u32) -> Answer {
     let (reply, answer) = oneshot::channel();
     owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command: Command::Gate(GateRequest { task: task(n) }),
             reply,
@@ -448,6 +449,7 @@ async fn control(owner: &mut Owner, command: Command) {
     let (reply, mut answer) = oneshot::channel();
     owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command,
             reply,
