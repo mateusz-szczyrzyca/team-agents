@@ -604,8 +604,12 @@ pub(super) enum AutopilotNotice {
     /// A failed `after_pr_merged` check started a follow-up team for a merged pull request; rendered from the team
     /// catalog.
     AfterMergeFollowUpStarted,
-    /// A failed `after_pr_merged` check could not start its follow-up team; rendered from the team catalog.
+    /// A failed `after_pr_merged` check could not start its follow-up team while its question is still open; rendered
+    /// from the team catalog.
     AfterMergeFollowUpRefused,
+    /// A failed `after_pr_merged` check could not start its follow-up team and its question was already answered;
+    /// rendered from the team catalog.
+    AfterMergeFollowUpRefusedSettled,
 }
 
 /// The catalog that holds the text of a notice. Typed, so that a notice never takes a text from the wrong catalog.
@@ -659,6 +663,9 @@ impl AutopilotNotice {
             Self::StartWaits => NoticeTemplate::Team(TeamPrompt::NoticeStartWaits),
             Self::AfterMergeFollowUpStarted => NoticeTemplate::Team(TeamPrompt::NoticeAfterMergeFollowUpStarted),
             Self::AfterMergeFollowUpRefused => NoticeTemplate::Team(TeamPrompt::NoticeAfterMergeFollowUpRefused),
+            Self::AfterMergeFollowUpRefusedSettled => {
+                NoticeTemplate::Team(TeamPrompt::NoticeAfterMergeFollowUpRefusedSettled)
+            }
         }
     }
 
@@ -683,7 +690,8 @@ impl AutopilotNotice {
             | Self::FollowUpStarted
             | Self::StartWaits
             | Self::AfterMergeFollowUpStarted
-            | Self::AfterMergeFollowUpRefused => NoticeKind::Failed,
+            | Self::AfterMergeFollowUpRefused
+            | Self::AfterMergeFollowUpRefusedSettled => NoticeKind::Failed,
         }
     }
 

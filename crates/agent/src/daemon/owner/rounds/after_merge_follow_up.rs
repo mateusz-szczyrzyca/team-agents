@@ -300,28 +300,19 @@ impl Owner {
                     add_missing_checks(question, checks);
                 }
             }
-            Some((index, _)) => {
+            Some((index, state)) => {
                 // The refusal joins the asked or settled question, with its checks and text, so a restart keeps them.
                 if let Some(question) = questions.get_mut(index) {
                     add_missing_checks(question, checks);
                     question.refusal = Some(refusal.to_owned());
                 }
+                let told = questions.get(index).cloned();
                 self.put_after_merge_questions(&lead.task, questions).await?;
-                let now = Timestamp::now(&self.parts.clock)?;
-                let check = checks.first().map_or("-", CheckName::as_str);
-                let values = Variables::new()
-                    .with("team", team.as_str())
-                    .and_then(|v| v.with("check", check))
-                    .and_then(|v| v.with("pr", pr.to_string()))
-                    .and_then(|v| v.with("commit", commit.as_str()))
-                    .and_then(|v| v.with("refusal", refusal));
-                self.tell_after_merge_notice(
-                    AutopilotNotice::AfterMergeFollowUpRefused,
-                    TeamPrompt::NoticeAfterMergeFollowUpRefused,
-                    values,
-                    &lead,
-                    now,
-                );
+                if let Some(question) = told {
+                    let now = Timestamp::now(&self.parts.clock)?;
+                    let settled = state != AfterMergeQuestionState::Waiting;
+                    self.tell_after_merge_refusal(&lead, &question, checks, settled, now);
+                }
                 return Ok(());
             }
         }
@@ -368,7 +359,7 @@ impl Owner {
 
     /// The lead of `team` for a notice or a question about its after-merge follow-up. A team that is gone (removed while
     /// its follow-up starts) has nobody to tell: that is logged, and the owner goes on, since an error would end the daemon.
-    fn lead_or_log(&self, team: &TeamId) -> Option<Lead> {
+    pub(super) fn lead_or_log(&self, team: &TeamId) -> Option<Lead> {
         match self.lead_of(team) {
             Ok(lead) => Some(lead),
             Err(error) => {
@@ -416,6 +407,40 @@ impl Owner {
             self.put_after_merge_questions(&lead.task, questions).await?;
         }
         Ok(())
+    }
+
+    /// Tells the human the refusal kept on `question` for `checks`. An asked question keeps it for its answer, so the
+    /// notice says it is told again with the answer; a settled question is not asked again, and the notice says so.
+    pub(super) fn tell_after_merge_refusal(
+        &self,
+        lead: &Lead,
+        question: &AfterMergeQuestion,
+        checks: &[CheckName],
+        settled: bool,
+        now: Timestamp,
+    ) {
+        let Some(refusal) = question.refusal.as_deref() else {
+            return;
+        };
+        let check = checks.first().map_or("-", CheckName::as_str);
+        let values = Variables::new()
+            .with("team", question.team.as_str())
+            .and_then(|v| v.with("check", check))
+            .and_then(|v| v.with("pr", question.pr.to_string()))
+            .and_then(|v| v.with("commit", question.commit.as_str()))
+            .and_then(|v| v.with("refusal", refusal));
+        let (notice, prompt) = if settled {
+            (
+                AutopilotNotice::AfterMergeFollowUpRefusedSettled,
+                TeamPrompt::NoticeAfterMergeFollowUpRefusedSettled,
+            )
+        } else {
+            (
+                AutopilotNotice::AfterMergeFollowUpRefused,
+                TeamPrompt::NoticeAfterMergeFollowUpRefused,
+            )
+        };
+        self.tell_after_merge_notice(notice, prompt, values, lead, now);
     }
 
     /// Notices the human `notice`, its text rendered from the team prompt `prompt` with `values`.

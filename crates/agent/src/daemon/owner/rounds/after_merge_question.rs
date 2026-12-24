@@ -343,6 +343,14 @@ impl Owner {
             Some(Verdict::Own(own)) => acceptance_answer(own.as_str()),
             Some(Verdict::Accept) | None => None,
         };
+        if answer.is_some()
+            && let Some(lead) = self.lead_or_log(&question.team)
+        {
+            // A refusal kept beside the question is told with its answer: the human answers the question, and the
+            // refusal is what the answer leaves open.
+            let now = Timestamp::now(&self.parts.clock)?;
+            self.tell_after_merge_refusal(&lead, &question, &question.checks, true, now);
+        }
         match answer {
             Some(AcceptanceAnswer::RunAgain) => {
                 let question = AfterMergeQuestion {
