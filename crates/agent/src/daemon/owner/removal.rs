@@ -380,7 +380,8 @@ impl Owner {
     ) -> Result<Result<Removal, Failure>, OwnerError> {
         let reason = match &decided_by {
             DecidedBy::Human => "requested by the human".to_owned(),
-            other => format!("requested by {other}"),
+            DecidedBy::Supervisor { name } => format!("requested by supervisor {name}"),
+            DecidedBy::Run { task } => format!("requested by the run of task {task}"),
         };
         let state = match self
             .removal_inline(client, &request, Measurement::Before, decided_by)
