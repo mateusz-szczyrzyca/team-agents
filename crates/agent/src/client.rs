@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use agent_core::protocol::{
     Client, Command, EncodeError, Failure, Frame, MAX_FRAME_BYTES, Outcome, ProtocolError, Reply, ReplyFormat, Request,
-    RequestId, Response, Versions,
+    RequestId, ResourceStatus, Response, Versions,
 };
 use tokio::io::BufReader;
 use tokio::net::UnixStream;
@@ -107,6 +107,8 @@ pub(crate) struct Connection {
     split: Option<String>,
     /// The versions of the daemon the latest response carried, when it was an answer to a status request that told them.
     daemon_versions: Option<Versions>,
+    /// The state of each shared device the latest response carried; empty when it carried none.
+    resources: Vec<ResourceStatus>,
     /// Socket used for a single reconnect after a rejected read-only negotiation.
     socket: PathBuf,
     /// Negotiation result, cached for subsequent split-aware requests.
@@ -172,6 +174,7 @@ impl Connection {
             next_id: FIRST_REQUEST,
             split: None,
             daemon_versions: None,
+            resources: Vec::new(),
             socket: socket.to_owned(),
             format: None,
             resume_format: None,
@@ -239,6 +242,42 @@ impl Connection {
             probe_reply = Some(reply);
         }
         self.finish_status_request(client, command, format, probe_reply).await
+    }
+
+    /// Asks for the state of the shared devices with a protocol-fourteen status request, sent after the answer of the
+    /// caller's own request. A daemon that refuses fourteen has no devices to tell: the answer is empty, the connection
+    /// is reopened, and the cached format is kept, since every request names its own format. Nothing is an error but a
+    /// failure that is not a refusal.
+    pub(crate) async fn request_resources(&mut self, client: Client) -> Result<Vec<ResourceStatus>, ClientError> {
+        let command = Command::Status(agent_core::protocol::StatusRequest { target: None });
+        match self
+            .converse_format(client, command, Some(REQUEST_TIMEOUT), ReplyFormat::Resources)
+            .await
+        {
+            Ok(_) => Ok(std::mem::take(&mut self.resources)),
+            Err(error)
+                if matches!(
+                    &error,
+                    ClientError::Closed
+                        | ClientError::WrongAnswer {
+                            found: RequestId(0),
+                            ..
+                        }
+                        | ClientError::Refused(Failure {
+                            kind: agent_core::protocol::FailureKind::Invalid,
+                            ..
+                        })
+                ) =>
+            {
+                tracing::debug!(error = %agent_runtime::process::error_chain(&error),
+                    "daemon refused protocol fourteen; it shows no shared devices");
+                let format = self.format;
+                *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
+                self.format = format;
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Requests status replies up to protocol 11; delegates to the shared production negotiation for legacy tests.
@@ -546,6 +585,7 @@ impl Connection {
         let (response, actual) = response;
         self.split = response.split;
         self.daemon_versions = response.daemon_versions;
+        self.resources = response.resources;
         match response.result {
             Outcome::Ok { reply } => Ok((reply, actual)),
             Outcome::Error { error } => Err(ClientError::Refused(error)),

@@ -14,8 +14,8 @@ use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::{
-    AcceptanceSummary, Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest,
-    Target, TeamSummary, Versions,
+    AcceptanceSummary, Client, Command, MemberSummary, PlanStepSummary, Reply, ResourceStatus, RoundDetail,
+    ShowRequest, StatusRequest, Target, TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
 use agent_core::state::{LimitReadings, Round, RoundLife, RunState, StageCheckRecord, Timestamp};
@@ -380,6 +380,8 @@ struct Shown {
     history: Option<HistoryHealth>,
     /// Whether the targeted task (if `Target::Task`) is currently [`TaskStatus::Running`].
     target_running: bool,
+    /// The state of each shared device; empty when the daemon declares none or told none.
+    resources: Vec<ResourceStatus>,
 }
 
 /// Whether a status request negotiates the full status protocol (daemon versions and idle causes).
@@ -602,6 +604,12 @@ async fn listing_text(
     } else {
         None
     };
+    // The devices belong to the whole installation: a targeted status does not show them.
+    let resources = if is_targeted {
+        Vec::new()
+    } else {
+        connection.request_resources(Client::Cli).await?
+    };
     Ok(Shown {
         text: format!("{text}{}", told.unread()),
         cli_runs: reads.cli_runs,
@@ -610,6 +618,7 @@ async fn listing_text(
         daemon: listing.daemon,
         history: listing.history,
         target_running,
+        resources,
     })
 }
 
@@ -699,6 +708,7 @@ async fn running_text(
         daemon: listing.daemon,
         history: listing.history,
         target_running: false,
+        resources: Vec::new(),
     })
 }
 
@@ -886,9 +896,10 @@ fn write_shown(out: &mut impl Write, prefix: &str, shown: &Shown, activity: &Act
     let cli_runs = shown.cli_runs.as_deref().unwrap_or_default();
     let refused = shown.refused.as_deref().unwrap_or_default();
     let pool = shown.pool.as_deref().unwrap_or_default();
+    let devices = devices::lines(&shown.resources, activity.zone);
     write(
         out,
-        &format!("{prefix}{}{cli_runs}{refused}{pool}", shown.text),
+        &format!("{prefix}{}{devices}{cli_runs}{refused}{pool}", shown.text),
         shown.history.as_ref(),
         activity.disk_line().as_deref(),
     )
