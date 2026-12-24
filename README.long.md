@@ -411,6 +411,21 @@ each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
 it as `history_record_incomplete` and the run still ends.
 
+### Supervisor tokens
+
+A configured supervisor has a token of its own, in `AGENTS_HOME/supervisors/<name>/token`. The `supervisors` directory
+and each supervisor's directory in it have mode `0700`, and the token file has mode `0600`: only the user of the
+daemon can read a supervisor's token.
+
+The daemon writes one token per configured supervisor at each start and replaces the file atomically, so a supervisor
+reads either the old token or the new one, never a half-written file. The directory
+`AGENTS_HOME/supervisors/<name>/` is what a supervisor container mounts — the token file is replaced inside it, the
+directory stays.
+
+At the next start the daemon removes the directory of a supervisor that is no longer configured, so the token of a
+removed supervisor does not stay on disk. With no configured supervisor the daemon creates no `supervisors` directory
+at all.
+
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
