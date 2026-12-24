@@ -312,6 +312,7 @@ gate = ["true"]
         write(&home.config_file(), CONFIG);
         write(&home.rules_dir().join("a.toml"), AGENT_CHECK);
         let path = home.rules_dir().join("a/changelog-checklist.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, [0xff, 0xfe]).unwrap();
         let settings = Settings::load(&home).await.unwrap();
         let error = read_project_rule_files(&home.rules_dir(), &settings.config)
