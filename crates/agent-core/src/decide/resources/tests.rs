@@ -59,7 +59,10 @@ fn a_release_hands_the_device_to_the_next_in_line() {
     let first = lock.release(&rp2350(), &caller(1, 0).task, at(5)).expect("declared");
     let released = Release::Released {
         held_for: Duration::from_mins(5),
-        next: Some(caller(2, 1)),
+        next: Some(Caller {
+            at: at(5),
+            ..caller(2, 1)
+        }),
     };
 
     assert_eq!(first, released);
