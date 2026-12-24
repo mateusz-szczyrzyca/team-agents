@@ -550,6 +550,7 @@ impl Request {
             super::ReplyFormat::Shares => super::encode_shares(self),
             super::ReplyFormat::Resume => super::encode_resume(self),
             super::ReplyFormat::IdleCause => super::encode_idle_cause(self),
+            super::ReplyFormat::Resources => super::encode_idle_cause(self),
         }
     }
 

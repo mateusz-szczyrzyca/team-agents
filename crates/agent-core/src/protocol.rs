@@ -74,6 +74,9 @@ pub const RESUME_PROTOCOL_VERSION: u32 = 12;
 /// The negotiated version carrying [`crate::state::IdleCause`] on member summaries.
 pub const IDLE_CAUSE_PROTOCOL_VERSION: u32 = 13;
 
+/// The negotiated version carrying the state of each `[resources.NAME]` on status answers.
+pub const RESOURCES_PROTOCOL_VERSION: u32 = 14;
+
 /// Wire format requested by a client, with metadata limited to the negotiated version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyFormat {
@@ -97,6 +100,8 @@ pub enum ReplyFormat {
     Resume,
     /// Version thirteen, including why a stopped or waiting member is idle.
     IdleCause,
+    /// Version fourteen, including the state of each shared device on status answers.
+    Resources,
 }
 
 /// Longest line a client may send, in bytes: a task list (1 MiB at most) with room for the rest of the request.
@@ -686,6 +691,7 @@ impl Frame {
             ReplyFormat::Shares => encode_shares(self),
             ReplyFormat::Resume => encode_resume(self),
             ReplyFormat::IdleCause => encode_idle_cause(self),
+            ReplyFormat::Resources => encode_idle_cause(self),
         }
     }
 
