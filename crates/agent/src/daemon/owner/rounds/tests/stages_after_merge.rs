@@ -2403,6 +2403,7 @@ async fn the_owner_logs_a_refused_start_of_a_removed_source_before_it_goes_on() 
 
 #[tokio::test]
 async fn an_answer_to_an_asked_question_tells_the_kept_refusal() {
+    const REFUSAL: &str = "The follow-up task could not start: the start was refused for the test.";
     let mut rig = autopilot_rig().await;
     rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
     rig.start().await;
@@ -2412,7 +2413,6 @@ async fn an_answer_to_an_asked_question_tells_the_kept_refusal() {
     rig.stop().await.unwrap();
 
     // A refused follow-up start is kept beside the asked question; the human answers `b` while the daemon is stopped.
-    const REFUSAL: &str = "The follow-up task could not start: the start was refused for the test.";
     let sidecar = rig.home.after_merge_question_file(&lead);
     let mut entries: Vec<serde_json::Value> =
         serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
