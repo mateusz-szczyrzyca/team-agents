@@ -63,9 +63,8 @@ impl Owner {
             Err(refusal) => {
                 self.watch.after_merge_follow_ups_pending.remove(&pending);
                 let checks = std::slice::from_ref(&record.check);
-                let refusal = refusal.to_string();
                 return self
-                    .refuse_after_merge_follow_up(team, publisher, pr, &record.commit, checks, &refusal)
+                    .refuse_after_merge_follow_up(team, publisher, pr, &record.commit, checks, &refusal.to_string())
                     .await;
             }
         };
@@ -155,14 +154,13 @@ impl Owner {
                 .await
             }
             None => {
-                let refusal = "the failed check records of the answer cannot be found";
                 self.refuse_after_merge_follow_up(
                     &question.team,
                     &question.publisher,
                     question.pr,
                     &question.commit,
                     &question.checks,
-                    refusal,
+                    "the failed check records of the answer cannot be found",
                 )
                 .await
             }
