@@ -227,6 +227,33 @@ async fn without_checks_before_merging_the_merge_is_as_before() {
     );
 }
 
+/// An agent check in `before_pr_merged` holds nothing: agent checks are read but not run yet, so the merge is as
+/// without checks.
+#[tokio::test]
+async fn an_agent_check_before_merging_does_not_hold_the_merge() {
+    let mut rig = approving_rig("work").await;
+    rig.write_rules(
+        "[repo.stages]\nbefore_pr_merged = [{ name = \"judge\", kind = \"agent\", checklist = \"cl.md\" }]\n",
+    );
+    let dir = rig.home.rules_dir().join("example");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cl.md"), "does the changelog read?\n").unwrap();
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let merged = merged_shas(&rig);
+    rig.stop().await.unwrap();
+
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert!(
+        !rig.home.stages_file(&lead).exists(),
+        "an agent check records no stage result"
+    );
+}
+
 /// A rules file whose `before_pr_merged` check `hold` marks `started`, then holds the merge until `release` exists.
 fn hold_before_merge_rules(started: &Path, release: &Path) -> String {
     let hold = serde_json::to_string(&format!(
