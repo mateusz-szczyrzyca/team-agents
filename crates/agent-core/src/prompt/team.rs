@@ -179,6 +179,12 @@ pub enum TeamPrompt {
     NoticeAcceptanceQuestion,
     /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again or do nothing.
     NoticeAfterMergeQuestion,
+    /// The notification that a failed `after_pr_merged` check with `on_fail = "follow_up_task"` started a follow-up team
+    /// for a merged pull request; the source team is not changed.
+    NoticeAfterMergeFollowUpStarted,
+    /// The notification that a failed `after_pr_merged` check could not start its follow-up team, and that the
+    /// question about it is kept for the lead.
+    NoticeAfterMergeFollowUpRefused,
     /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,
     /// The message to a member that it is given a share of an item's work to answer, in a file it writes.
@@ -297,6 +303,8 @@ impl TeamPrompt {
         Self::NoticeFollowUpStarted,
         Self::NoticeAcceptanceQuestion,
         Self::NoticeAfterMergeQuestion,
+        Self::NoticeAfterMergeFollowUpStarted,
+        Self::NoticeAfterMergeFollowUpRefused,
         Self::SoloBecameTeam,
         Self::ShareGiven,
         Self::ShareTaken,
@@ -572,6 +580,16 @@ impl TeamPrompt {
                 "harness/team/after-merge-question.md",
                 Audience::Human,
                 &["task", "team", "pr", "commit", "checks"],
+            ),
+            Self::NoticeAfterMergeFollowUpStarted => PromptSpec::new(
+                "harness/team/notice-after-merge-follow-up-started.md",
+                Audience::Human,
+                &["team", "check", "source", "pr", "commit", "list"],
+            ),
+            Self::NoticeAfterMergeFollowUpRefused => PromptSpec::new(
+                "harness/team/notice-after-merge-follow-up-refused.md",
+                Audience::Human,
+                &["team", "check", "pr", "commit", "refusal"],
             ),
             Self::SoloBecameTeam => PromptSpec::new(
                 "harness/team/bus-solo-became-team.md",
