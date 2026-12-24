@@ -202,7 +202,9 @@ async fn notify_refuses_an_oversized_text_and_names_the_bound() -> Result<(), Te
     let service = Service::start().await?;
     let text = "x".repeat(8 * 1024 + 1);
 
-    let output = service.client(&["notify", "--title", "A title", "--text", &text]).await?;
+    let output = service
+        .client(&["notify", "--title", "A title", "--text", &text])
+        .await?;
 
     assert_eq!(code(&output), Some(1));
     assert!(
