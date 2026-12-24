@@ -38,7 +38,7 @@ pub(crate) async fn restart_check(connection: &mut Connection, out: &mut impl Wr
 }
 
 /// The line that tells one blocker: what it is, and what it would cut.
-fn line(blocker: &RestartBlocker) -> String {
+pub(crate) fn line(blocker: &RestartBlocker) -> String {
     match blocker {
         RestartBlocker::Run { task } => format!("{task}  a run is in progress"),
         RestartBlocker::PoolWorker { worker, team } => format!("{worker}  a pool worker serves {team}"),
