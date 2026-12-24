@@ -1474,6 +1474,33 @@ fn the_same_devices_with_other_limits_in_two_rules_files_are_merged_with_the_lon
 }
 
 #[test]
+fn a_resource_hold_and_wait_at_their_bounds_are_accepted() {
+    for text in [
+        "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 1\nwait_minutes = 1\n",
+        "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 240\nwait_minutes = 1440\n",
+    ] {
+        let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+        assert!(configs.resources().get(&resource_name("rp2350")).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn a_resource_with_eight_devices_is_accepted() {
+    let eight = (0..8)
+        .map(|n| format!("\"/dev/ttyUSB{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = format!("[resources.rp2350]\ndevices = [{eight}]\n");
+    let configs = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices().len(), 8);
+}
+
+#[test]
 fn a_rules_file_without_resources_reads_as_before() {
     let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
 
