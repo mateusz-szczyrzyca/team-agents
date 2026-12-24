@@ -411,21 +411,19 @@ each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
 it as `history_record_incomplete` and the run still ends.
 
-### What a supervisor may ask the daemon
+### Supervisor tokens
 
-A configured supervisor talks to the daemon through a second socket, `AGENTS_HOME/supervisor-socket/supervisor.sock`,
-with a token of its own. At each start the daemon writes one token per configured supervisor in
-`AGENTS_HOME/supervisors/<name>/token` — the `supervisors` directory and each supervisor's directory have mode `0700`,
-the token file mode `0600`, like the run tokens of `run-tokens/` — and the supervisor sends it with every request. The
-daemon replaces the token file atomically inside its directory, which is what a supervisor container mounts, and
-removes the directory of a supervisor that is no longer configured at the next start. With no configured supervisor
-no `supervisors` directory is created and the second socket is not bound.
+A configured supervisor has a token of its own, in `AGENTS_HOME/supervisors/<name>/token`. The `supervisors` directory
+and each supervisor's directory in it have mode `0700`, and the token file has mode `0600`: only the user of the
+daemon can read a supervisor's token.
 
-The socket refuses every other credential: the owner's `control.token`, a run token, and no token at all are not
-accepted on it, whatever `[control] require_token` says. A supervisor's token is refused on `agent.sock`. The daemon
-allows only the commands the supervisor's `permissions` name and records who decided every answer, allowance and
-control, as in [What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon).
-The tokens are redacted from history and logs like the other secrets.
+Writing tokens replaces each token file atomically, so a supervisor reads either the old token or the new one, never a
+half-written file. The directory `AGENTS_HOME/supervisors/<name>/` is what a supervisor container mounts — the token
+file is replaced inside it, the directory stays. Writing the current configuration also removes the directory of a
+supervisor that is no longer configured, so the token of a removed supervisor does not stay on disk, and with no
+configured supervisor it creates no `supervisors` directory at all.
+
+The daemon does not write these tokens at start yet; it will do so when it gains the supervisor socket.
 
 ### GitHub tokens
 
