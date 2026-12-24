@@ -141,7 +141,16 @@ impl Lock {
     pub fn new(limits: BTreeMap<CheckName, Limits>) -> Self {
         let lines = limits
             .into_iter()
-            .map(|(name, limits)| (name, Line { limits, holder: None, queue: VecDeque::new() }))
+            .map(|(name, limits)| {
+                (
+                    name,
+                    Line {
+                        limits,
+                        holder: None,
+                        queue: VecDeque::new(),
+                    },
+                )
+            })
             .collect();
         Self { lines }
     }
@@ -150,33 +159,93 @@ impl Lock {
     ///
     /// # Errors
     /// [`UnknownResource`] when no rules file declares `name`.
-    pub fn acquire(&mut self, _name: &CheckName, _caller: Caller) -> Result<Acquisition, UnknownResource> {
-        Ok(Acquisition::Holds)
+    pub fn acquire(&mut self, name: &CheckName, caller: Caller) -> Result<Acquisition, UnknownResource> {
+        let line = self.line_mut(name)?;
+        if line.holder.is_none() {
+            line.holder = Some(caller);
+            return Ok(Acquisition::Holds);
+        }
+        let ahead = line.queue.len() + 1;
+        line.queue.push_back(caller);
+        Ok(Acquisition::Waits { ahead })
     }
 
     /// Frees the lock `task` holds on `name` at `at`, and gives it to the first caller in line.
     ///
     /// # Errors
     /// [`UnknownResource`] when no rules file declares `name`.
-    pub fn release(&mut self, _name: &CheckName, _task: &TaskId, _at: Timestamp) -> Result<Release, UnknownResource> {
-        Ok(Release::NotHeld)
+    pub fn release(&mut self, name: &CheckName, task: &TaskId, at: Timestamp) -> Result<Release, UnknownResource> {
+        let line = self.line_mut(name)?;
+        let since = match &line.holder {
+            Some(holder) if holder.task == *task => holder.at,
+            _ => return Ok(Release::NotHeld),
+        };
+        let next = line.queue.pop_front();
+        line.holder = next.clone().map(|waiting| Caller { at, ..waiting });
+        Ok(Release::Released {
+            held_for: elapsed(since, at),
+            next,
+        })
     }
 
     /// Reports the holders that kept their lock past its hold at `now`, and removes from their lines the waiters that
     /// waited past their wait.
-    pub fn expire(&mut self, _now: Timestamp) -> Expiry {
-        Expiry::default()
+    pub fn expire(&mut self, now: Timestamp) -> Expiry {
+        let mut expiry = Expiry::default();
+        for (name, line) in &mut self.lines {
+            if let Some(holder) = line
+                .holder
+                .as_ref()
+                .filter(|holder| elapsed(holder.at, now) >= line.limits.hold())
+            {
+                expiry.stop.push(Expired {
+                    resource: name.clone(),
+                    caller: holder.clone(),
+                });
+            }
+            let (refused, kept): (Vec<Caller>, Vec<Caller>) = line
+                .queue
+                .drain(..)
+                .partition(|waiting| elapsed(waiting.at, now) >= line.limits.wait());
+            line.queue = kept.into();
+            expiry.refused.extend(refused.into_iter().map(|caller| Expired {
+                resource: name.clone(),
+                caller,
+            }));
+        }
+        expiry
     }
 
     /// The task that holds the lock of `name`, or `None` when it is free or undeclared.
     #[must_use]
-    pub fn holder(&self, _name: &CheckName) -> Option<&Caller> {
-        None
+    pub fn holder(&self, name: &CheckName) -> Option<&Caller> {
+        self.lines.get(name).and_then(|line| line.holder.as_ref())
     }
 
     /// How many callers wait for the lock of `name`; `0` when it is free or undeclared.
     #[must_use]
-    pub fn waiting(&self, _name: &CheckName) -> usize {
-        0
+    pub fn waiting(&self, name: &CheckName) -> usize {
+        self.lines.get(name).map_or(0, |line| line.queue.len())
+    }
+
+    /// The line of `name`, for changing it.
+    ///
+    /// # Errors
+    /// [`UnknownResource`] when no rules file declares `name`.
+    fn line_mut(&mut self, name: &CheckName) -> Result<&mut Line, UnknownResource> {
+        self.lines
+            .get_mut(name)
+            .ok_or_else(|| UnknownResource { name: name.clone() })
+    }
+}
+
+/// The time from `from` to `to`; zero when `to` is before `from`, so that a clock that steps back never makes a
+/// holder look older than it is.
+fn elapsed(from: Timestamp, to: Timestamp) -> Duration {
+    let span = to.as_utc() - from.as_utc();
+    if span.is_negative() {
+        Duration::ZERO
+    } else {
+        span.unsigned_abs()
     }
 }
