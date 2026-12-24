@@ -5265,7 +5265,7 @@ fn stage_job(
         cancel: rig.shutdown.child_token(),
         reply,
         round: None,
-        ledger: Arc::new(StageLedger::default()),
+        ticket: None,
     };
     (job, answer)
 }
@@ -5980,7 +5980,7 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
             cancel: rig.shutdown.child_token(),
             reply,
             round: None,
-            ledger: Arc::new(StageLedger::default()),
+            ticket: None,
         })
         .unwrap();
     let first = tokio::time::timeout(PATIENCE, first_answer)
@@ -6020,18 +6020,16 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
 fn a_stage_job_is_counted_under_its_round_until_it_is_answered() {
     let ledger = StageLedger::default();
     let round: agent_core::ids::RoundId = "round-20261111-153001-q1w2".parse().unwrap();
-    let lead_task = task(1);
-    ledger.add(&lead_task, Some(&round));
-    ledger.add(&task(2), None);
+    ledger.add(&round);
 
     assert_eq!(ledger.rounds(), vec![round.clone()]);
 
-    ledger.done(&lead_task, Some(&round));
+    ledger.done(&round);
     assert_eq!(ledger.rounds(), Vec::<agent_core::ids::RoundId>::new());
 }
 
-/// A stage job of `round` that no service takes, counted in the ledger of `queue` as the owner counts it.
-fn stage_job_of_round(queue: &GateQueue, round: &RoundId) -> StageJob {
+/// A stage job of `round` that no service takes; the queue counts it when it is queued.
+fn stage_job_of_round(round: &RoundId) -> StageJob {
     let (reply, _answer) = oneshot::channel();
     StageJob {
         task: task(1),
@@ -6043,7 +6041,7 @@ fn stage_job_of_round(queue: &GateQueue, round: &RoundId) -> StageJob {
         again: RunAgain::Never,
         cancel: CancellationToken::new(),
         reply,
-        ledger: queue.stage_ledger(),
+        ticket: None,
         round: Some(round.clone()),
     }
 }
@@ -6052,7 +6050,7 @@ fn stage_job_of_round(queue: &GateQueue, round: &RoundId) -> StageJob {
 fn a_stage_job_of_a_round_stops_counting_when_it_is_dropped_unserved() {
     let (queue, _lanes, mut stages) = stage_lanes();
     let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
-    queue.enqueue_stage(stage_job_of_round(&queue, &round)).unwrap();
+    queue.enqueue_stage(stage_job_of_round(&round)).unwrap();
     assert_eq!(queue.stage_ledger().rounds(), vec![round.clone()]);
 
     // The job leaves the queue without being answered, as when a service stops before it takes the job.
