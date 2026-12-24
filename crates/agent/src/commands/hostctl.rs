@@ -20,17 +20,12 @@ pub(crate) enum HostctlVerb {
     /// Asks the daemon of the configuration's `AGENTS_HOME` for its versions and for what a restart would cut now; exits
     /// 0 when the daemon answers, 1 when it does not.
     Status(StatusArgs),
-    /// Runs the service that answers the verbs on the configuration's socket, one request at a time, until it is
-    /// stopped.
-    Serve(ServeArgs),
-}
-
-/// The arguments of `agent hostctl serve`.
-#[derive(Debug, clap::Args)]
-pub(crate) struct ServeArgs {
-    /// The configuration file, `hostctl.toml`: the socket to serve and the `AGENTS_HOME` of the daemon.
-    #[arg(long, value_name = "FILE")]
-    config: PathBuf,
+    /// Serves the configuration's socket, one request at a time, until the service is stopped.
+    Serve {
+        /// The configuration file, `hostctl.toml`: the socket to serve and the `AGENTS_HOME` of the daemon.
+        #[arg(long, value_name = "FILE")]
+        config: PathBuf,
+    },
 }
 
 /// The arguments of `agent hostctl status`.
@@ -85,15 +80,15 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
             let socket = config.agents_home().join(status::SOCKET_FILE);
             runtime()?.block_on(status::report(&socket, out))
         }
-        HostctlVerb::Serve(args) => {
-            let config = read_config(&args.config)?;
+        HostctlVerb::Serve { config } => {
+            let config = read_config(&config)?;
             runtime()?.block_on(serve::run(&config)).map_err(HostctlError::Serve)?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-/// The runtime that asks the daemon and serves the socket: one thread; the requests share only the single-flight slot.
+/// The runtime that asks the daemon and serves the socket: one thread.
 ///
 /// # Errors
 /// [`HostctlError::Runtime`] when the runtime cannot be built.

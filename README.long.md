@@ -2010,32 +2010,21 @@ below answers the same status over its socket.
 
 ### `agent hostctl serve`
 
-`agent hostctl serve --config FILE` runs the host service in the foreground until it is stopped. The systemd user unit
-`config/systemd/agent-hostctl.service` runs it for the human: it starts `agent hostctl serve --config
-~/.config/team-agents/hostctl.toml`, and restarts it when it fails. `FILE` is read strictly, as `status` reads it, and
-the service takes nothing from a client but the verb of a request. It serves its `socket`:
+`agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service`
+runs it for the human. `FILE` is read strictly, as `status` reads it. The service serves its `socket` (directory `0700`,
+socket `0600`; a stale socket is replaced, a live one is not, and a file that is not a socket is never removed):
 
-- The socket's directory is made `0700` and the socket `0600`. A socket that a stopped service left behind is replaced.
-  A socket that another service still serves is not taken: the service stops with an error. A file at the socket's path
-  that is not a socket is never removed.
-- One connection carries one request: a JSON line, such as `{"verb":"status","from":"supervisor"}`. The answer is one
-  JSON line, `{"outcome":"done","text":"…"}`. `outcome` is `done`, `refused` or `failed`; `text` is what to print. `from`
-  is free text: the service writes it to the log and does nothing else with it. A line that is not a request, and a
-  request that does not come within 10 seconds, is `failed`.
-- `status` answers the report of `agent hostctl status`: `done` when the daemon answers, `failed` with the same
-  `daemon does not answer at …` text when it does not.
-- `notify` is not served by this version: it is `failed`. The verb comes with its later part.
-- One request is carried out at a time. A request that comes while another one runs is `refused`, and its text names the
-  verb that runs; it may be asked again when that one is done. At most 16 connections are open at once; a connection
-  beyond that is closed at once.
+- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is free text, written to the log only.
+  The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line
+  that is not a request, or one that does not come within 10 seconds, is `failed`.
+- `status` answers the report of `agent hostctl status`. `notify` is `failed` in this version.
+- One request is carried out at a time: a request that finds another one running is `refused`, and its text names the
+  verb that runs. At most 16 connections are open at once.
 - Every request that is read is appended to `hostctl.log`, beside the socket, before its answer:
-  `1798200000 verb=status from="supervisor" outcome=done`. The seconds are since the Unix epoch. A request whose line
-  cannot be written to the log is answered `failed` with the reason; its action, a status request's read of the daemon,
-  has been carried out already.
+  `1798200000 verb=status from="supervisor" outcome=done` (seconds since the Unix epoch).
 
-The service exits `1` with the reason when it cannot serve its socket (the configuration is not valid, the directory or
-the socket cannot be made private, another service serves the socket). The client that sends these requests from the
-command line (`agent hostctl <verb>`, with its exit codes `75` for `refused`) comes with its later part.
+The service exits `1` with the reason when it cannot serve its socket. The command-line client `agent hostctl <verb>`,
+with exit `75` for `refused`, comes later.
 
 ### Snapshots, restarts and disk
 

@@ -39,32 +39,18 @@ struct DaemonReport {
 /// How long the daemon may take to answer before it counts as not answering.
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What the daemon's answer comes to, as the report prints it.
-#[derive(Debug)]
-pub(crate) struct Answer {
-    /// Whether the daemon answered its status request and its restart check.
-    pub(crate) answering: bool,
-    /// The lines of the report, each ended by a newline: what the daemon says, or why it does not say it.
-    pub(crate) text: String,
-}
-
-/// Asks the daemon at `socket` for its report. A daemon that does not answer in time is an answer too, and its text
-/// says why.
-pub(crate) async fn answer(socket: &Path) -> Answer {
-    match tokio::time::timeout(DAEMON_TIMEOUT, query(socket)).await {
-        Ok(Ok(report)) => Answer {
-            answering: true,
-            text: report_text(&report),
-        },
-        Ok(Err(error)) => Answer {
-            answering: false,
-            text: not_answering(socket, &agent_runtime::process::error_chain(&error)),
-        },
-        Err(_elapsed) => Answer {
-            answering: false,
-            text: not_answering(socket, &format!("no answer within {DAEMON_TIMEOUT:?}")),
-        },
-    }
+/// Asks the daemon at `socket` for its report: whether it answers, and the text of the report. A daemon that does not
+/// answer in time is an answer too, and its text says why.
+pub(crate) async fn answer(socket: &Path) -> (bool, String) {
+    let reason = match tokio::time::timeout(DAEMON_TIMEOUT, query(socket)).await {
+        Ok(Ok(report)) => return (true, report_text(&report)),
+        Ok(Err(error)) => agent_runtime::process::error_chain(&error),
+        Err(_elapsed) => format!("no answer within {DAEMON_TIMEOUT:?}"),
+    };
+    (
+        false,
+        format!("daemon does not answer at {}: {reason}\n", socket.display()),
+    )
 }
 
 /// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
@@ -73,34 +59,24 @@ pub(crate) async fn answer(socket: &Path) -> Answer {
 /// # Errors
 /// [`HostctlError::Output`] when the report cannot be written.
 pub(crate) async fn report(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
-    let answer = answer(socket).await;
-    out.write_all(answer.text.as_bytes()).map_err(HostctlError::Output)?;
+    let (answering, text) = answer(socket).await;
+    out.write_all(text.as_bytes()).map_err(HostctlError::Output)?;
     out.flush().map_err(HostctlError::Output)?;
-    Ok(if answer.answering {
+    Ok(if answering {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
 }
 
-/// The text of a report that cannot be had: the daemon does not answer, and `reason` says why.
-fn not_answering(socket: &Path, reason: &str) -> String {
-    format!("daemon does not answer at {}: {reason}\n", socket.display())
-}
-
-/// The lines of the report of a daemon that answers.
+/// The lines of the report of a daemon that answers, each ended by a newline.
 fn report_text(report: &DaemonReport) -> String {
-    let mut lines = vec![daemon_line(report.versions.as_ref())];
-    if report.blockers.is_empty() {
-        lines.push("nothing would be cut".to_owned());
-    }
-    lines.extend(report.blockers.iter().map(restart_check::line));
-    let mut text = String::new();
-    for line in &lines {
-        text.push_str(line);
-        text.push('\n');
-    }
-    text
+    let nothing_cut = report.blockers.is_empty().then(|| "nothing would be cut".to_owned());
+    std::iter::once(daemon_line(report.versions.as_ref()))
+        .chain(nothing_cut)
+        .chain(report.blockers.iter().map(restart_check::line))
+        .map(|line| line + "\n")
+        .collect()
 }
 
 /// Asks the daemon at `socket` for its versions, then for what a restart would cut. The versions are read before the

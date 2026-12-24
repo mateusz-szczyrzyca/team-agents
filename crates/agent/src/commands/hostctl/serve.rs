@@ -3,9 +3,9 @@
 //! is refused, naming the verb that runs.
 
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb};
@@ -24,26 +24,28 @@ mod tests;
 const DIRECTORY_MODE: u32 = 0o700;
 /// The mode of the socket: only the owner may connect to it.
 const SOCKET_MODE: u32 = 0o600;
-/// How long a client may take to send its request before its connection is closed.
+/// How long a client may take to send its request before its connection closes.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// The longest request line that is read; a longer one is cut short and fails to parse.
+/// The longest request line read; a longer one is cut short and fails to parse.
 const REQUEST_MAX_BYTES: u64 = 64 * 1024;
-/// How many connections are served at once; a connection that comes while this many are open is closed at once.
+/// How many connections are open at once; a connection beyond that is closed at once.
 const MAX_CONNECTIONS: usize = 16;
-/// The name of the log of the requests, beside the socket.
+/// The log of the requests, beside the socket.
 const LOG_FILE: &str = "hostctl.log";
 /// The verb written in the log for a line that is not a request.
 const INVALID_VERB: &str = "invalid";
-/// The requester written in the log for a line that is not a request.
+/// The requester written for a line that is not a request.
 const NO_REQUESTER: &str = "-";
 
 /// Why the service stopped.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ServeError {
-    /// The directory of the socket cannot be made, or made private.
-    #[error("cannot prepare the socket directory {path:?}")]
-    Directory {
-        /// The directory.
+    /// An I/O step on the socket, its directory or the log failed.
+    #[error("cannot {action} {path:?}")]
+    Socket {
+        /// What was being done, in the words of the message.
+        action: &'static str,
+        /// The file or directory it was done on.
         path: PathBuf,
         /// What the operating system said.
         #[source]
@@ -54,24 +56,6 @@ pub(crate) enum ServeError {
     NoDirectory {
         /// The socket, as the configuration names it.
         path: PathBuf,
-    },
-    /// The socket cannot be bound.
-    #[error("cannot bind the socket {path:?}")]
-    Bind {
-        /// The socket.
-        path: PathBuf,
-        /// What the operating system said.
-        #[source]
-        source: io::Error,
-    },
-    /// A file is left at the socket's path, and it cannot be told whether a service still serves it.
-    #[error("cannot inspect the file left at the socket {path:?}")]
-    Stale {
-        /// The socket's path.
-        path: PathBuf,
-        /// What the operating system said.
-        #[source]
-        source: io::Error,
     },
     /// A file that is not a socket is at the socket's path; it is not removed.
     #[error("{path:?} exists and is not a socket")]
@@ -85,48 +69,18 @@ pub(crate) enum ServeError {
         /// The socket.
         path: PathBuf,
     },
-    /// The socket cannot be made private.
-    #[error("cannot make the socket {path:?} private")]
-    Permissions {
-        /// The socket.
-        path: PathBuf,
-        /// What the operating system said.
-        #[source]
-        source: io::Error,
-    },
-    /// A connection cannot be accepted.
-    #[error("cannot accept a connection on {path:?}")]
-    Accept {
-        /// The socket.
-        path: PathBuf,
-        /// What the operating system said.
-        #[source]
-        source: io::Error,
-    },
     /// A connection task ended by a panic, which stops the service.
     #[error("a connection of the hostctl service failed")]
     Connection(#[source] JoinError),
     /// A reply cannot be encoded as a line.
     #[error("cannot encode a reply")]
     Encode(#[source] serde_json::Error),
-    /// The log of the requests cannot be written.
-    #[error("cannot write the hostctl log {path:?}")]
-    Log {
-        /// The log.
-        path: PathBuf,
-        /// What the operating system said.
-        #[source]
-        source: io::Error,
-    },
 }
 
 /// Why a connection did not bring a request.
 #[derive(Debug, thiserror::Error)]
 enum RequestError {
-    /// No request line came within [`REQUEST_TIMEOUT`].
-    #[error("cannot read the request: none came in time")]
-    Late,
-    /// The line cannot be read from the connection.
+    /// The line cannot be read from the connection, or none came within [`REQUEST_TIMEOUT`].
     #[error("cannot read the request")]
     Read(#[source] io::Error),
     /// The line is not a request of the verbs the service serves.
@@ -134,7 +88,7 @@ enum RequestError {
     Parse(#[source] serde_json::Error),
 }
 
-/// What the connections share: where the daemon is, where the log goes, and the slot that one request holds.
+/// What the connections share: the daemon's socket, the log, and the slot that one request holds.
 struct Service {
     /// The daemon's socket: `agent.sock` in its `AGENTS_HOME`.
     daemon_socket: PathBuf,
@@ -147,7 +101,7 @@ struct Service {
 /// Serves the socket of `config` until an error stops the service.
 ///
 /// # Errors
-/// [`ServeError`] when the socket cannot be made, a connection cannot be accepted, or a connection task fails.
+/// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     let socket = config.socket();
     let listener = bind(socket).await?;
@@ -158,14 +112,11 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     });
     let mut connections = JoinSet::new();
     loop {
-        // A finished connection is reaped here: a panic in it stops the service, an error is the service's own.
+        // A panic in a finished connection stops the service; an error of the connection is the service's own.
         while let Some(finished) = connections.try_join_next() {
             finished.map_err(ServeError::Connection)??;
         }
-        let (stream, _) = listener.accept().await.map_err(|source| ServeError::Accept {
-            path: socket.to_path_buf(),
-            source,
-        })?;
+        let (stream, _) = listener.accept().await.map_err(at("accept a connection on", socket))?;
         if connections.len() >= MAX_CONNECTIONS {
             // Closed at once: the client sees the end of the stream and may ask again later.
             drop(stream);
@@ -173,6 +124,12 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         }
         connections.spawn(serve_connection(stream, Arc::clone(&service)));
     }
+}
+
+/// The error of the I/O `action` on the file at `path`, for `map_err`.
+fn at(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> ServeError {
+    let path = path.to_path_buf();
+    move |source| ServeError::Socket { action, path, source }
 }
 
 /// The directory of `socket`, which the service makes private and where it keeps its log.
@@ -188,66 +145,49 @@ fn directory_of(socket: &Path) -> Result<&Path, ServeError> {
         })
 }
 
-/// Binds `socket` in its directory, which is made private, and makes the socket itself private. A socket that a
-/// stopped service left behind is replaced; a socket that another service still serves is not taken.
+/// Binds `socket` in its private directory, replacing a socket that a stopped service left behind.
 ///
 /// # Errors
 /// [`ServeError`] when the directory or the socket cannot be made, or another service serves the socket.
 async fn bind(socket: &Path) -> Result<UnixListener, ServeError> {
-    prepare_directory(directory_of(socket)?)?;
+    prepare_directory(directory_of(socket)?).await?;
     let listener = match UnixListener::bind(socket) {
-        Ok(listener) => listener,
         Err(source) if source.kind() == io::ErrorKind::AddrInUse => {
             replace_stale(socket).await?;
-            UnixListener::bind(socket).map_err(|source| ServeError::Bind {
-                path: socket.to_path_buf(),
-                source,
-            })?
+            UnixListener::bind(socket).map_err(at("bind the socket", socket))?
         }
-        Err(source) => {
-            return Err(ServeError::Bind {
-                path: socket.to_path_buf(),
-                source,
-            });
-        }
+        bound => bound.map_err(at("bind the socket", socket))?,
     };
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(SOCKET_MODE)).map_err(|source| {
-        ServeError::Permissions {
-            path: socket.to_path_buf(),
-            source,
-        }
-    })?;
+    tokio::fs::set_permissions(socket, std::fs::Permissions::from_mode(SOCKET_MODE))
+        .await
+        .map_err(at("make the socket private", socket))?;
     Ok(listener)
 }
 
-/// Makes `directory`, and its missing parents, and makes it private: only the owner may enter it.
+/// Makes `directory` and its missing parents private: only the owner may enter them.
 ///
 /// # Errors
-/// [`ServeError::Directory`] when the directory cannot be made or its mode cannot be set.
-fn prepare_directory(directory: &Path) -> Result<(), ServeError> {
-    let directory_error = |source: io::Error| ServeError::Directory {
-        path: directory.to_path_buf(),
-        source,
-    };
-    std::fs::DirBuilder::new()
+/// [`ServeError::Socket`] when the directory cannot be made or its mode cannot be set.
+async fn prepare_directory(directory: &Path) -> Result<(), ServeError> {
+    tokio::fs::DirBuilder::new()
         .recursive(true)
         .mode(DIRECTORY_MODE)
         .create(directory)
-        .map_err(directory_error)?;
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(DIRECTORY_MODE)).map_err(directory_error)
+        .await
+        .map_err(at("prepare the socket directory", directory))?;
+    tokio::fs::set_permissions(directory, std::fs::Permissions::from_mode(DIRECTORY_MODE))
+        .await
+        .map_err(at("prepare the socket directory", directory))
 }
 
-/// Removes the socket that a stopped service left at `socket`. A socket that accepts a connection belongs to a running
-/// service, and a file that is not a socket is never removed.
+/// Removes the socket a stopped service left at `socket`; a live socket and a file that is not a socket stay.
 ///
 /// # Errors
 /// [`ServeError`] when the file cannot be inspected or removed, is not a socket, or a service still serves it.
 async fn replace_stale(socket: &Path) -> Result<(), ServeError> {
-    let stale = |source: io::Error| ServeError::Stale {
-        path: socket.to_path_buf(),
-        source,
-    };
-    let metadata = std::fs::symlink_metadata(socket).map_err(stale)?;
+    let metadata = tokio::fs::symlink_metadata(socket)
+        .await
+        .map_err(at("inspect the file left at the socket", socket))?;
     if !metadata.file_type().is_socket() {
         return Err(ServeError::NotASocket {
             path: socket.to_path_buf(),
@@ -257,16 +197,17 @@ async fn replace_stale(socket: &Path) -> Result<(), ServeError> {
         Ok(_) => Err(ServeError::Taken {
             path: socket.to_path_buf(),
         }),
-        Err(source) if source.kind() == io::ErrorKind::ConnectionRefused => std::fs::remove_file(socket).map_err(stale),
-        Err(source) => Err(stale(source)),
+        Err(source) if source.kind() == io::ErrorKind::ConnectionRefused => tokio::fs::remove_file(socket)
+            .await
+            .map_err(at("remove the stale socket", socket)),
+        Err(source) => Err(at("inspect the file left at the socket", socket)(source)),
     }
 }
 
-/// Carries out the one request of a connection, logs it and writes its answer. A connection that closes without a
-/// request is not a request: nothing is logged or answered.
+/// Carries out the one request of a connection, logs it and writes its answer; a connection without a request is not logged.
 ///
 /// # Errors
-/// [`ServeError::Encode`] when the answer cannot be encoded, which stops the service.
+/// [`ServeError::Encode`] when the answer cannot be encoded.
 async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(), ServeError> {
     let (reader, mut writer) = stream.into_split();
     let (verb, requester, reply) = match read_request(reader).await {
@@ -275,23 +216,19 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
             let reply = carry_out(&request, &service).await;
             (request.verb().name(), request.from().to_owned(), reply)
         }
-        Err(error) => (
-            INVALID_VERB,
-            NO_REQUESTER.to_owned(),
-            HostReply {
-                outcome: HostOutcome::Failed,
-                text: agent_runtime::process::error_chain(&error),
-            },
-        ),
+        Err(error) => (INVALID_VERB, NO_REQUESTER.to_owned(), failure(&error)),
     };
-    // The log is written before the answer, so that a client that has its answer finds the request in the log.
+    // The log comes before the answer, so a client that has its answer finds the request in the log.
     let reply = match service.record(verb, &requester, reply.outcome).await {
         Ok(()) => reply,
-        Err(error) => HostReply {
-            outcome: HostOutcome::Failed,
-            text: agent_runtime::process::error_chain(&error),
-        },
+        Err(error) => failure(&error),
     };
+    tracing::info!(
+        verb,
+        from = requester.as_str(),
+        outcome = outcome_name(reply.outcome),
+        "hostctl request"
+    );
     let mut line = serde_json::to_string(&reply).map_err(ServeError::Encode)?;
     line.push('\n');
     if let Err(source) = writer.write_all(line.as_bytes()).await {
@@ -305,6 +242,14 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     Ok(())
 }
 
+/// The answer that reports `error` as a failure, with its cause chain.
+fn failure(error: &dyn std::error::Error) -> HostReply {
+    HostReply {
+        outcome: HostOutcome::Failed,
+        text: agent_runtime::process::error_chain(error),
+    }
+}
+
 /// Reads the request line of a connection, bounded in length and time.
 ///
 /// # Errors
@@ -314,7 +259,8 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
     let mut lines = BufReader::new(reader.take(REQUEST_MAX_BYTES));
     let read = tokio::time::timeout(REQUEST_TIMEOUT, lines.read_line(&mut line))
         .await
-        .map_err(|_elapsed| RequestError::Late)?
+        .map_err(|_elapsed| io::Error::new(io::ErrorKind::TimedOut, "no request line came in time"))
+        .and_then(|read| read)
         .map_err(RequestError::Read)?;
     if read == 0 {
         return Ok(None);
@@ -322,8 +268,7 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
     serde_json::from_str(&line).map(Some).map_err(RequestError::Parse)
 }
 
-/// Carries out `request` while it holds the slot. A request that finds the slot taken is refused, and the answer names
-/// the verb that holds it.
+/// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
 async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
@@ -338,7 +283,17 @@ async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
         }
     };
     match request {
-        HostRequest::Status { .. } => status_reply(service).await,
+        HostRequest::Status { .. } => {
+            let (answering, text) = status::answer(&service.daemon_socket).await;
+            HostReply {
+                outcome: if answering {
+                    HostOutcome::Done
+                } else {
+                    HostOutcome::Failed
+                },
+                text,
+            }
+        }
         HostRequest::Notify { .. } => HostReply {
             outcome: HostOutcome::Failed,
             text: "the verb notify is not served by this build".to_owned(),
@@ -346,40 +301,34 @@ async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
     }
 }
 
-/// The answer to a status request: what the daemon says about itself, or why it does not say it.
-async fn status_reply(service: &Service) -> HostReply {
-    let answer = status::answer(&service.daemon_socket).await;
-    HostReply {
-        outcome: if answer.answering {
-            HostOutcome::Done
-        } else {
-            HostOutcome::Failed
-        },
-        text: answer.text,
-    }
-}
-
 impl Service {
     /// Appends the line of a request to the log.
     ///
     /// # Errors
-    /// [`ServeError::Log`] when the log cannot be written.
+    /// [`ServeError::Socket`] when the log cannot be written.
     async fn record(&self, verb: &str, requester: &str, outcome: HostOutcome) -> Result<(), ServeError> {
-        let line = log_line(unix_seconds(), verb, requester, outcome);
-        append_line(&self.log, &line).await.map_err(|source| ServeError::Log {
-            path: self.log.clone(),
-            source,
-        })
+        // The seconds since the Unix epoch; a clock before the epoch is written as the epoch.
+        let when = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let line = format!(
+            "{when} verb={verb} from={requester:?} outcome={}\n",
+            outcome_name(outcome)
+        );
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .await
+            .map_err(at("write the hostctl log", &self.log))?;
+        file.write_all(line.as_bytes())
+            .await
+            .map_err(at("write the hostctl log", &self.log))?;
+        file.flush().await.map_err(at("write the hostctl log", &self.log))
     }
 }
 
-/// The line of a request in the log: when it came, its verb, who asked as the request says it (quoted, so that a
-/// newline in it cannot split the line), and the outcome.
-fn log_line(at: u64, verb: &str, requester: &str, outcome: HostOutcome) -> String {
-    format!("{at} verb={verb} from={requester:?} outcome={}", outcome_name(outcome))
-}
-
-/// The outcome as the log writes it.
+/// The outcome as the log and the tracing line write it.
 fn outcome_name(outcome: HostOutcome) -> &'static str {
     match outcome {
         HostOutcome::Done => "done",
@@ -388,29 +337,7 @@ fn outcome_name(outcome: HostOutcome) -> &'static str {
     }
 }
 
-/// The seconds since the Unix epoch, for the log. A clock that is before the epoch is written as the epoch.
-fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-/// Appends `line` and a newline to the file at `path`, which is created when it is missing.
-///
-/// # Errors
-/// The I/O error of opening, writing or flushing the file.
-async fn append_line(path: &Path, line: &str) -> io::Result<()> {
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await?;
-    file.write_all(format!("{line}\n").as_bytes()).await?;
-    file.flush().await
-}
-
-/// The single-flight slot: one request holds it while it is carried out. A request that finds it taken is refused
-/// with the verb of the request that holds it.
+/// The single-flight slot: one request holds it while it is carried out.
 #[derive(Debug)]
 pub(crate) struct Slot {
     /// The verb of the request that holds the slot, when one does.
@@ -437,23 +364,18 @@ impl Slot {
     /// # Errors
     /// The verb of the request that holds the slot, when another request holds it.
     pub(crate) fn try_take(&self, verb: HostVerb) -> Result<SlotGuard<'_>, HostVerb> {
-        let mut running = self.lock();
+        // A poisoned lock still holds one `Option` written in one step, so the poison is ignored.
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(holder) = *running {
             return Err(holder);
         }
         *running = Some(verb);
         Ok(SlotGuard { slot: self })
     }
-
-    /// The lock of the slot. A poisoned lock still holds the slot's state, a single `Option` written in one step, so the
-    /// poison is ignored on purpose.
-    fn lock(&self) -> MutexGuard<'_, Option<HostVerb>> {
-        self.running.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 impl Drop for SlotGuard<'_> {
     fn drop(&mut self) {
-        *self.slot.lock() = None;
+        *self.slot.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
