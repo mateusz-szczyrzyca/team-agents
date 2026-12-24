@@ -91,7 +91,7 @@ pub enum Release {
     NotHeld,
     /// The lock is free again, or the first caller in line holds it now.
     Released {
-        /// How long the released holder kept the lock, for the `resource_released` log.
+        /// How long the released holder kept the lock, for the release log that the caller of `agent resource run` writes.
         held_for: Duration,
         /// The caller that holds the lock now, when someone was waiting.
         next: Option<Caller>,

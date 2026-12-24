@@ -747,8 +747,4 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 97,
         sql: include_str!("097-resource-device-missing-event.sql"),
     },
-    Migration {
-        version: 98,
-        sql: include_str!("098-resource-lock-events.sql"),
-    },
 ];

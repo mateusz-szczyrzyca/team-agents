@@ -443,13 +443,6 @@ pub enum LogEvent {
     /// A device of a `[resources.NAME]` rules entry is missing at the daemon's start; the resource is unusable until
     /// the path exists. Fields: `resource`, `path`.
     ResourceDeviceMissing,
-    /// A task got the installation-wide lock of a resource and runs its command or stage check with it. Fields:
-    /// `resource`, `task`, `what`.
-    ResourceAcquired,
-    /// A task released the lock of a resource after holding it. Fields: `resource`, `task`, `held_seconds`.
-    ResourceReleased,
-    /// A caller waited for a resource longer than its wait and is refused. Fields: `resource`, `task`, `wait_seconds`.
-    ResourceWaitRefused,
 }
 
 impl Keyword for LogEvent {
@@ -542,7 +535,6 @@ impl LogEvent {
             | Self::RunCgroupFailed
             | Self::RulesEntryIgnored
             | Self::StageCheckFinished
-            | Self::ResourceWaitRefused
             | Self::ResourceDeviceMissing => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
@@ -617,9 +609,7 @@ impl LogEvent {
             | Self::TaskWaitForFreeAgent
             | Self::ShiftNoFreeAgent
             | Self::SandboxApplied
-            | Self::RunLimitsApplied
-            | Self::ResourceAcquired
-            | Self::ResourceReleased => LogLevel::Info,
+            | Self::RunLimitsApplied => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }
