@@ -409,24 +409,33 @@ async fn an_agent_check_beside_a_command_check_lets_the_team_close() {
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
 
-    rig.notification_with("is finished").await;
-    let base_tip = rig.remote_tip("main");
-    rig.wait_for("the merged worktree to be removed", || !rig.worktree(&lead).exists())
+    // The command check passes; the agent check has no pool worker, so it is recorded `failed` with exit code 2 and the
+    // acceptance fails: the team stays open.
+    let state = rig
+        .state_where("the acceptance to fail", |state| {
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. }))
+        })
         .await;
-    let state = rig.state();
+    let base_tip = rig.remote_tip("main");
     let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
-    let Some(Acceptance::Accepted { by, .. }) = acceptance else {
-        panic!("the command check must accept the team beside an agent check, was {acceptance:?}");
-    };
-    assert_eq!(by, AcceptanceBy::Checks);
-    let records = stage_records(&rig, &lead, 1).await;
-    assert_eq!(records.len(), 1, "only the command check records a result: {records:?}");
-    assert_eq!(records[0].check.as_str(), "site");
-    assert_eq!(records[0].commit.as_str(), base_tip);
-    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
-    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), base_tip);
-    wait_for_team_changed(&rig, &team, "closed").await;
+    let records = stage_records(&rig, &lead, 2).await;
     rig.stop().await.unwrap();
+
+    let Some(Acceptance::Failed { commit, checks, .. }) = acceptance else {
+        panic!("acceptance: {acceptance:?}");
+    };
+    assert_eq!(commit.as_str(), base_tip);
+    assert_eq!(check_names(&checks), vec!["judge"]);
+    assert_eq!(records.len(), 2, "both checks record a result: {records:?}");
+    let site = records.iter().find(|record| record.check.as_str() == "site").unwrap();
+    let judge = records.iter().find(|record| record.check.as_str() == "judge").unwrap();
+    assert_eq!(site.outcome, StageCheckOutcome::Passed);
+    assert_eq!(judge.outcome, StageCheckOutcome::Failed);
+    assert_eq!(judge.exit_code, Some(2));
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), base_tip);
 }
 
 #[tokio::test]
@@ -435,17 +444,30 @@ async fn an_agent_check_alone_in_before_task_closes_lets_the_team_close() {
     rig.write_rules(&closing_rules_with_agents(&[], &[("judge", "cl.md")]));
     write_checklist(&rig, "cl.md");
     rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
 
-    rig.notification_with("is finished").await;
-    rig.wait_for("the merged worktree to be removed", || !rig.worktree(&lead).exists())
+    // No pool worker is configured: the agent check is recorded `failed` with exit code 2, so the acceptance fails and
+    // the team stays open.
+    let state = rig
+        .state_where("the acceptance to fail", |state| {
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. }))
+        })
         .await;
-    assert!(
-        !rig.home.stages_file(&lead).exists(),
-        "an agent check records no stage result"
-    );
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    let records = stage_records(&rig, &lead, 1).await;
     rig.stop().await.unwrap();
+
+    assert_eq!(records[0].check.as_str(), "judge");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(2));
+    assert!(
+        matches!(acceptance, Some(Acceptance::Failed { .. })),
+        "a failed agent check keeps the team open: {acceptance:?}"
+    );
 }
 
 #[tokio::test]

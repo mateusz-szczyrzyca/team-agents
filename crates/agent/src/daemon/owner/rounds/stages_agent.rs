@@ -1,0 +1,751 @@
+//! The owner runs the `kind = "agent"` checks of `[repo.stages]`: each missing one becomes a step-less pool request
+//! whose worker judges the named checklist at the stage's commit, and its verdict is recorded as a stage check, so the
+//! stage acts exactly as it does for a command check.
+//!
+//! The request is titled `Stage check <name> of <stage> at <short commit>`; the worker's checkout starts at the stage
+//! commit and is thrown away, never merged. `PASS` records a pass, `FAIL: <reason>` a failure with exit code 1; anything
+//! else — an unclear answer, a failed or timed-out run — goes once more to a worker of another provider, and a second
+//! such end records a failure with exit code 2. A repository with no pool worker records the failure at once.
+
+use std::collections::HashMap;
+use std::num::{NonZeroI32, NonZeroU32};
+use std::path::Path;
+
+use agent_core::config::{AbsolutePath, CheckName, Program, StageCheck, StageName};
+use agent_core::decide::worker_result::WorkerEnding;
+use agent_core::ids::{TaskId, TeamId};
+use agent_core::log::LogEvent;
+use agent_core::prompt::{TeamPrompt, Variables};
+use agent_core::stage_check_verdict::{self, StageCheckVerdict};
+use agent_core::state::{CommitId, PrNumber, StageCheckRecord, StageCheckResult, Timestamp};
+use agent_runtime::agentbus::{Delegation, DelegationStatus, DelegationUpdate, FailureClass, RequestId};
+use agent_runtime::process::error_chain;
+use agent_runtime::request_workspace::RequestWorkspace;
+use agent_runtime::worker_request::{Checked, Pending, Settlement, Stage, Try};
+
+use super::super::worker_steps::path_text;
+use super::super::{Owner, OwnerError};
+use super::Lead;
+
+/// The exit code recorded for an agent stage check that failed: the worker answered `FAIL`.
+const FAILED_EXIT: NonZeroI32 = NonZeroI32::new(1).unwrap();
+
+/// The exit code recorded for an agent stage check that ended without a verdict.
+const NO_VERDICT_EXIT: NonZeroI32 = NonZeroI32::new(2).unwrap();
+
+/// How a pool worker's run of an agent stage check ended, before the check is settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::daemon::owner) enum StageRunEnding {
+    /// The worker ended `STATUS: DONE`: its report is parsed as the verdict.
+    Done,
+    /// The worker ran out of time.
+    TimedOut,
+    /// The worker ended without a usable report: a failure, a question, no status, a hang or a crash.
+    Failed(String),
+}
+
+/// One agent stage check this daemon asked a pool worker for; cleared on a restart, so a missing check is asked again.
+#[derive(Debug, Clone)]
+pub(in crate::daemon::owner) struct StageAgentRequest {
+    /// The team the check belongs to.
+    pub(in crate::daemon::owner) team: TeamId,
+    /// The task whose records keep the result.
+    pub(in crate::daemon::owner) task: TaskId,
+    /// The pull request the stage belongs to; none for an acceptance stage.
+    pub(in crate::daemon::owner) pr: Option<PrNumber>,
+    /// The stage the check belongs to.
+    pub(in crate::daemon::owner) stage: StageName,
+    /// The commit the worker judges.
+    pub(in crate::daemon::owner) commit: CommitId,
+    /// The check's name in its stage.
+    pub(in crate::daemon::owner) check: CheckName,
+    /// The repository checkout the worker's workspace is prepared from and released through.
+    pub(in crate::daemon::owner) source: AbsolutePath,
+    /// How the current worker's run ended, consumed during settlement.
+    pub(in crate::daemon::owner) last_ending: Option<StageRunEnding>,
+}
+
+/// What a pending result is before it is settled, as far as its bus request shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::daemon::owner) enum PendingIs {
+    /// The request is an agent stage check.
+    StageCheck,
+    /// The request is an ordinary worker result.
+    Ordinary,
+    /// The bus cannot say now: the pending is left for the next look.
+    Unknown,
+}
+
+/// The identity of one agent check execution for a task, stage, commit and check name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(in crate::daemon::owner) struct StageAgentKey {
+    /// The task whose records keep the result.
+    pub(in crate::daemon::owner) task: TaskId,
+    /// The stage the check belongs to.
+    pub(in crate::daemon::owner) stage: StageName,
+    /// The commit the worker judges.
+    pub(in crate::daemon::owner) commit: CommitId,
+    /// The check's name in its stage.
+    pub(in crate::daemon::owner) check: CheckName,
+}
+
+/// The agent stage checks this daemon asked, by request and by check; empty after a restart.
+#[derive(Debug, Default)]
+pub(in crate::daemon::owner) struct State {
+    /// The active requests, by bus request.
+    pub(in crate::daemon::owner) by_request: HashMap<RequestId, StageAgentRequest>,
+    /// The active requests by their check, so the same check is not asked twice.
+    pub(in crate::daemon::owner) by_key: HashMap<StageAgentKey, RequestId>,
+}
+
+impl State {
+    /// The request of the check `key`, when this daemon asked it and it is still out.
+    pub(in crate::daemon::owner) fn request_of(&self, key: &StageAgentKey) -> Option<RequestId> {
+        self.by_key.get(key).copied()
+    }
+
+    /// Forgets the request `request`, if this daemon made it.
+    fn forget(&mut self, request: RequestId) {
+        if let Some(meta) = self.by_request.remove(&request) {
+            self.by_key.remove(&StageAgentKey {
+                task: meta.task,
+                stage: meta.stage,
+                commit: meta.commit,
+                check: meta.check,
+            });
+        }
+    }
+}
+
+/// The short form of `commit` used in the title of a request.
+fn short_commit(commit: &CommitId) -> String {
+    commit.as_str().chars().take(7).collect()
+}
+
+/// The title of the request for `check` of `stage` at `commit`, which is also its first line.
+fn title_of(check: &CheckName, stage: StageName, commit: &CommitId) -> String {
+    format!(
+        "Stage check {} of {} at {}",
+        check.as_str(),
+        stage.as_str(),
+        short_commit(commit)
+    )
+}
+
+/// Whether the text of a bus request is one of the daemon's agent stage checks, whatever daemon asked it.
+pub(in crate::daemon::owner) fn is_stage_check_request(text: &str) -> bool {
+    text.starts_with("Stage check ")
+}
+
+/// The report of one wrong try, as the log and the second worker read it.
+fn attempt_report(worker: &agent_core::ids::AgentName, report: &str) -> String {
+    format!("{worker} answered:\n{report}")
+}
+
+/// The report of a second wrong try: the reasons of every try, oldest first.
+fn second_failure_report(tried: &Try, report: &str) -> String {
+    if tried.earlier.is_empty() {
+        return format!("{report}\n(no pool worker of another provider is available)\n");
+    }
+    let mut text = String::new();
+    for earlier in &tried.earlier {
+        text.push_str(earlier);
+        text.push_str("\n--- second attempt ---\n");
+    }
+    text.push_str(report);
+    text.push('\n');
+    text
+}
+
+/// How a worker's run of an agent stage check ended, as the settlement judges it.
+pub(in crate::daemon::owner) fn stage_ending_of(ending: WorkerEnding) -> StageRunEnding {
+    match ending {
+        WorkerEnding::Done => StageRunEnding::Done,
+        WorkerEnding::Failed => StageRunEnding::Failed("the worker reported STATUS: FAILED".to_owned()),
+        WorkerEnding::Cannot => StageRunEnding::Failed("the worker asked a question".to_owned()),
+        WorkerEnding::NoStatus => StageRunEnding::Failed("the worker did not end its run with STATUS: DONE".to_owned()),
+    }
+}
+
+/// The stage of a pending agent stage check whose worker answered wrongly: a settled, step-less result, so that the
+/// second try can be released through the ownership machinery, which reads the check the wrong result was judged on.
+fn mark_stage_agent_settled(pending: &mut Pending) {
+    pending.stage = Stage::Settled {
+        checked: Box::new(Checked {
+            step: None,
+            files: Vec::new(),
+            head: None,
+            committed: false,
+            outside: Vec::new(),
+            found: None,
+        }),
+        settlement: Settlement::Again { reasons: Vec::new() },
+    };
+}
+
+/// Logs a finished agent stage check at info when it passed and at warn otherwise, with its result fields.
+fn log_finished(meta: &StageAgentRequest, record: &StageCheckRecord, result: StageCheckResult) {
+    match result {
+        StageCheckResult::Passed => tracing::info!(
+            event = LogEvent::StageCheckFinished.as_str(),
+            team = %meta.team,
+            task = %meta.task,
+            stage = meta.stage.as_str(),
+            check = record.check.as_str(),
+            commit = meta.commit.as_str(),
+            outcome = record.outcome.as_str(),
+            log = %record.log.as_path().display(),
+            "a stage check finished"
+        ),
+        StageCheckResult::Failed { exit_code } => tracing::warn!(
+            event = LogEvent::StageCheckFinished.as_str(),
+            team = %meta.team,
+            task = %meta.task,
+            stage = meta.stage.as_str(),
+            check = record.check.as_str(),
+            commit = meta.commit.as_str(),
+            outcome = record.outcome.as_str(),
+            exit_code = exit_code.get(),
+            log = %record.log.as_path().display(),
+            "a stage check finished"
+        ),
+        StageCheckResult::TimedOut => tracing::warn!(
+            event = LogEvent::StageCheckFinished.as_str(),
+            team = %meta.team,
+            task = %meta.task,
+            stage = meta.stage.as_str(),
+            check = record.check.as_str(),
+            commit = meta.commit.as_str(),
+            outcome = record.outcome.as_str(),
+            log = %record.log.as_path().display(),
+            "a stage check finished"
+        ),
+    }
+}
+
+impl Owner {
+    /// The key of one agent check of `task`, `stage` and `commit`.
+    fn stage_agent_key(task: &TaskId, stage: StageName, commit: &CommitId, check: &CheckName) -> StageAgentKey {
+        StageAgentKey {
+            task: task.clone(),
+            stage,
+            commit: commit.clone(),
+            check: check.clone(),
+        }
+    }
+
+    /// Starts a pool request for every `agent` check of `checks` that has no record yet at `stage` and `commit`, or
+    /// records the check failed at once when the repository has no pool worker. A failure to ask is logged and tried
+    /// again at the next look, because no record was written.
+    pub(in crate::daemon::owner) async fn start_agent_stage_checks(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: Option<PrNumber>,
+        stage: StageName,
+        commit: &CommitId,
+        checks: &[StageCheck],
+    ) {
+        let agent_checks: Vec<StageCheck> = checks.iter().filter(|check| check.is_agent()).cloned().collect();
+        if agent_checks.is_empty() {
+            return;
+        }
+        if let Err(error) = self
+            .ask_agent_stage_checks(team, lead, pr, stage, commit, &agent_checks)
+            .await
+        {
+            tracing::warn!(
+                event = LogEvent::WorkerRequestDamaged.as_str(),
+                team = %team,
+                task = %lead.task,
+                stage = stage.as_str(),
+                commit = commit.as_str(),
+                error = %error_chain(&error),
+                "an agent stage check cannot be asked now: it is tried again at the next look"
+            );
+        }
+    }
+
+    /// The fallible part of [`Owner::start_agent_stage_checks`].
+    async fn ask_agent_stage_checks(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: Option<PrNumber>,
+        stage: StageName,
+        commit: &CommitId,
+        checks: &[StageCheck],
+    ) -> Result<(), OwnerError> {
+        let stored = self.parts.store.load_stage_records(&lead.task).await?;
+        let recorded = |check: &CheckName| {
+            stored
+                .iter()
+                .any(|record| record.stage == stage && record.commit == *commit && &record.check == check)
+        };
+        let missing: Vec<StageCheck> = checks.iter().filter(|check| !recorded(check.name())).cloned().collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let workers = self.parts.settings.config.worker_agents().to_vec();
+        if workers.is_empty() {
+            for check in &missing {
+                let meta = self.stage_agent_meta(team, lead, pr, stage, commit, check);
+                let report = "no pool worker is configured\n";
+                self.record_stage_agent_result(
+                    &meta,
+                    StageCheckResult::Failed {
+                        exit_code: NO_VERDICT_EXIT,
+                    },
+                    report,
+                )
+                .await?;
+                tracing::warn!(
+                    event = LogEvent::StageCheckFinished.as_str(),
+                    team = %team,
+                    task = %lead.task,
+                    stage = stage.as_str(),
+                    check = check.name().as_str(),
+                    commit = commit.as_str(),
+                    "no pool worker is configured"
+                );
+            }
+            // A stage that does not poll (after-merge) settles here; the acceptance settles in its own look. Boxed
+            // because settling an acceptance starts its checks again, which comes back here.
+            Box::pin(self.maybe_finish_stage(team, &lead.task, pr, stage, commit)).await?;
+            return Ok(());
+        }
+        let Some(source) = self.stage_source(team, lead, stage).await else {
+            return Ok(());
+        };
+        for check in &missing {
+            let key = Self::stage_agent_key(&lead.task, stage, commit, check.name());
+            if self.stage_agents.request_of(&key).is_some() {
+                continue;
+            }
+            let mut meta = self.stage_agent_meta(team, lead, pr, stage, commit, check);
+            meta.source = source.clone();
+            if let Some(request) = self.ask_one_agent_stage_check(lead, check, &meta).await? {
+                self.stage_agents.by_key.insert(key, request);
+                self.stage_agents.by_request.insert(request, meta);
+            }
+        }
+        Ok(())
+    }
+
+    /// The bookkeeping of one agent stage check.
+    fn stage_agent_meta(
+        &self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: Option<PrNumber>,
+        stage: StageName,
+        commit: &CommitId,
+        check: &StageCheck,
+    ) -> StageAgentRequest {
+        StageAgentRequest {
+            team: team.clone(),
+            task: lead.task.clone(),
+            pr,
+            stage,
+            commit: commit.clone(),
+            check: check.name().clone(),
+            source: self.parts.store.home().absolute_root().clone(),
+            last_ending: None,
+        }
+    }
+
+    /// Asks the pool for one agent stage check; `None` when the request cannot be made now.
+    async fn ask_one_agent_stage_check(
+        &mut self,
+        lead: &Lead,
+        check: &StageCheck,
+        meta: &StageAgentRequest,
+    ) -> Result<Option<RequestId>, OwnerError> {
+        let Some(checklist_name) = check.checklist() else {
+            tracing::warn!(
+                event = LogEvent::RulesEntryIgnored.as_str(),
+                team = %meta.team,
+                task = %meta.task,
+                check = check.name().as_str(),
+                "an agent stage check names no checklist: it cannot be asked"
+            );
+            return Ok(None);
+        };
+        let Some(checklist_text) = self.parts.rules.checklist(&lead.repo, checklist_name) else {
+            tracing::warn!(
+                event = LogEvent::RulesEntryIgnored.as_str(),
+                team = %meta.team,
+                task = %meta.task,
+                check = check.name().as_str(),
+                checklist = checklist_name.as_str(),
+                "the checklist of an agent stage check was not read at start: it cannot be asked"
+            );
+            return Ok(None);
+        };
+        let identity = agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
+        let source_git = self.git_for_checkout(&meta.source, identity);
+        let branch = match source_git.current_branch().await {
+            Ok(Some(branch)) => branch,
+            Ok(None) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %meta.team,
+                    task = %meta.task,
+                    "the checkout of an agent stage check has a detached head: it cannot be asked"
+                );
+                return Ok(None);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %meta.team,
+                    task = %meta.task,
+                    error = %error_chain(&error),
+                    "the branch of an agent stage check's checkout cannot be read: it cannot be asked"
+                );
+                return Ok(None);
+            }
+        };
+        let worktree: AbsolutePath =
+            path_text(&self.parts.store.home().worktree_dir(&lead.repo, &lead.task))?.parse()?;
+        let dispatcher_path = self.parts.engine.agent_binary_dir().as_path().join("agent");
+        let dispatcher: Program = path_text(&dispatcher_path)?.parse()?;
+        let body = self.parts.team_texts.render(
+            TeamPrompt::StageCheckRequest,
+            &Variables::new()
+                .with("check", check.name().as_str())?
+                .with("stage", meta.stage.as_str())?
+                .with("commit", meta.commit.as_str())?
+                .with("checklist", checklist_text)?,
+        )?;
+        let text = format!("{}\n\n{}", title_of(check.name(), meta.stage, &meta.commit), body);
+        let delegation = Delegation {
+            step: None,
+            team: meta.team.clone(),
+            requester: lead.agent.clone(),
+            task: lead.task.clone(),
+            repo: lead.repo.clone(),
+            branch,
+            worktree,
+            dispatcher,
+            request: text,
+            context: String::new(),
+        };
+        let workers = self.parts.settings.config.worker_agents().to_vec();
+        let request = self.parts.bus.delegate_with_workers(&delegation, &workers).await?;
+        tracing::info!(
+            event = LogEvent::RequestDelegated.as_str(),
+            team = %meta.team,
+            task = %meta.task,
+            request = %request,
+            stage = meta.stage.as_str(),
+            check = check.name().as_str(),
+            commit = meta.commit.as_str(),
+            "a worker is asked to judge an agent stage check"
+        );
+        Ok(Some(request))
+    }
+
+    /// Whether the pool has a worker of a provider other than `failed_provider` that is not in an active crew.
+    pub(in crate::daemon::owner) fn pool_has_other_provider(&self, failed_provider: &str) -> bool {
+        self.parts.settings.config.worker_agents().iter().any(|name| {
+            self.parts.settings.config.agent(name).is_some_and(|agent| {
+                agent_core::decide::pool::provider_of(agent.cli, agent.model.as_ref()) != failed_provider
+                    && !self.is_in_active_crew(name)
+            })
+        })
+    }
+
+    /// Records how the current worker's run of a stage check ended, so the settlement can judge it. Called from the
+    /// end of a pool worker's run.
+    pub(in crate::daemon::owner) fn keep_stage_agent_ending(&mut self, request: RequestId, ending: StageRunEnding) {
+        if let Some(meta) = self.stage_agents.by_request.get_mut(&request) {
+            meta.last_ending = Some(ending);
+        }
+    }
+
+    /// Whether `request` is an agent stage check this daemon asked.
+    pub(in crate::daemon::owner) fn is_agent_stage_request(&self, request: RequestId) -> bool {
+        self.stage_agents.by_request.contains_key(&request)
+    }
+
+    /// Whether the result of `request` is an agent stage check, of this daemon or of an earlier one. The bus names a
+    /// request of an earlier daemon, whose answer is dropped without a record; one whose request cannot be read now is
+    /// settled at the next look.
+    pub(in crate::daemon::owner) async fn stage_agent_pending(&self, request: RequestId) -> PendingIs {
+        if self.is_agent_stage_request(request) {
+            return PendingIs::StageCheck;
+        }
+        match self.parts.bus.helper_get(request).await {
+            Ok(known) if is_stage_check_request(&known.request) => PendingIs::StageCheck,
+            Ok(_) => PendingIs::Ordinary,
+            Err(error) if error.class() == Some(FailureClass::NotFound) => PendingIs::Ordinary,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    request = %request,
+                    error = %error_chain(&error),
+                    "the bus cannot say whether a pending result is an agent stage check: it is settled at the next look"
+                );
+                PendingIs::Unknown
+            }
+        }
+    }
+
+    /// Whether `pending` is settled by the stage-check settlement instead of as a worker result. `true` means this call
+    /// handled it: it settled it, or the bus could not say and it is left for the next look.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the record, the log or the bus cannot be written.
+    pub(in crate::daemon::owner) async fn stage_agent_settled(
+        &mut self,
+        task_dir: &Path,
+        pending: &Pending,
+        workspace: Option<&RequestWorkspace>,
+    ) -> Result<bool, OwnerError> {
+        match self.stage_agent_pending(pending.request).await {
+            PendingIs::StageCheck => {
+                Box::pin(self.settle_stage_agent(task_dir, pending.clone(), workspace)).await?;
+                Ok(true)
+            }
+            PendingIs::Ordinary => Ok(false),
+            PendingIs::Unknown => Ok(true),
+        }
+    }
+
+    /// Settles the agent stage check whose pending `pending` is, called before the ordinary worker result handling.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a record, a log or the bus cannot be written.
+    pub(in crate::daemon::owner) async fn settle_stage_agent(
+        &mut self,
+        task_dir: &Path,
+        mut pending: Pending,
+        workspace: Option<&RequestWorkspace>,
+    ) -> Result<(), OwnerError> {
+        let Some(meta) = self.stage_agents.by_request.get(&pending.request).cloned() else {
+            return self.drop_stage_orphan(task_dir, &pending, workspace).await;
+        };
+        match meta.last_ending.clone() {
+            Some(StageRunEnding::Done) => match stage_check_verdict::parse(&pending.summary) {
+                StageCheckVerdict::Pass => {
+                    self.finish_stage_agent(
+                        &meta,
+                        &pending,
+                        StageCheckResult::Passed,
+                        &pending.summary,
+                        task_dir,
+                        workspace,
+                    )
+                    .await
+                }
+                StageCheckVerdict::Fail { .. } => {
+                    self.finish_stage_agent(
+                        &meta,
+                        &pending,
+                        StageCheckResult::Failed { exit_code: FAILED_EXIT },
+                        &pending.summary,
+                        task_dir,
+                        workspace,
+                    )
+                    .await
+                }
+                StageCheckVerdict::Unclear => {
+                    mark_stage_agent_settled(&mut pending);
+                    let report = attempt_report(&pending.worker, &pending.summary);
+                    self.bad_stage_agent_answer(&meta, &pending, report, task_dir, workspace)
+                        .await
+                }
+            },
+            Some(StageRunEnding::TimedOut) => {
+                mark_stage_agent_settled(&mut pending);
+                let report = attempt_report(&pending.worker, "the worker ran out of time");
+                self.bad_stage_agent_answer(&meta, &pending, report, task_dir, workspace)
+                    .await
+            }
+            Some(StageRunEnding::Failed(reason)) => {
+                mark_stage_agent_settled(&mut pending);
+                let report = attempt_report(&pending.worker, &reason);
+                self.bad_stage_agent_answer(&meta, &pending, report, task_dir, workspace)
+                    .await
+            }
+            None => self.drop_stage_orphan(task_dir, &pending, workspace).await,
+        }
+    }
+
+    /// Records the verdict of an agent stage check and settles the stage.
+    async fn finish_stage_agent(
+        &mut self,
+        meta: &StageAgentRequest,
+        pending: &Pending,
+        result: StageCheckResult,
+        report: &str,
+        task_dir: &Path,
+        workspace: Option<&RequestWorkspace>,
+    ) -> Result<(), OwnerError> {
+        self.record_stage_agent_result(meta, result, report).await?;
+        let passed = result == StageCheckResult::Passed;
+        self.answer_stage_agent(&pending.request, passed, report).await?;
+        if passed {
+            self.pool_dispatch.turns.succeeded(&pending.worker);
+        } else {
+            self.pool_dispatch.turns.failed(&pending.worker);
+        }
+        self.stage_agents.forget(pending.request);
+        Self::drop_try(task_dir, pending.request);
+        self.drop_settled(task_dir, pending, workspace).await?;
+        self.finish_stage_agent_look(meta).await
+    }
+
+    /// A wrong answer of an agent stage check: once more to a worker of another provider, else failed with exit code 2.
+    async fn bad_stage_agent_answer(
+        &mut self,
+        meta: &StageAgentRequest,
+        pending: &Pending,
+        report: String,
+        task_dir: &Path,
+        workspace: Option<&RequestWorkspace>,
+    ) -> Result<(), OwnerError> {
+        let tried = self.try_of(pending);
+        let failed_provider = self.provider_of_agent(&pending.worker);
+        if tried.number == 1 && self.pool_has_other_provider(&failed_provider) {
+            self.give_again(pending, &[report]).await?;
+            self.keep_stage_agent_ending(pending.request, StageRunEnding::Failed(String::new()));
+            self.drop_settled(task_dir, pending, workspace).await?;
+            return Ok(());
+        }
+        let report = second_failure_report(&tried, &report);
+        self.record_stage_agent_result(
+            meta,
+            StageCheckResult::Failed {
+                exit_code: NO_VERDICT_EXIT,
+            },
+            &report,
+        )
+        .await?;
+        self.answer_stage_agent(&pending.request, false, &report).await?;
+        self.pool_dispatch.turns.failed(&pending.worker);
+        self.stage_agents.forget(pending.request);
+        Self::drop_try(task_dir, pending.request);
+        self.drop_settled(task_dir, pending, workspace).await?;
+        self.finish_stage_agent_look(meta).await
+    }
+
+    /// Lets the stage go on after an agent check was recorded: the team is looked at again, and a stage that does not
+    /// poll (acceptance, after-merge) is finished here.
+    async fn finish_stage_agent_look(&mut self, meta: &StageAgentRequest) -> Result<(), OwnerError> {
+        self.maybe_finish_stage(&meta.team, &meta.task, meta.pr, meta.stage, &meta.commit)
+            .await?;
+        self.look_at(&meta.team);
+        Ok(())
+    }
+
+    /// Answers the bus for an agent stage check: its status, without telling the lead anything.
+    async fn answer_stage_agent(&mut self, request: &RequestId, passed: bool, summary: &str) -> Result<(), OwnerError> {
+        let update = DelegationUpdate {
+            status: Some(if passed {
+                DelegationStatus::Done
+            } else {
+                DelegationStatus::Failed
+            }),
+            task: None,
+            summary: Some(summary.to_owned()),
+        };
+        self.parts.bus.helper_set(*request, &update).await?;
+        Ok(())
+    }
+
+    /// Drops a pending of an agent stage check that this daemon did not ask: an answer of an earlier daemon is ignored
+    /// without a record, and the worker's workspace is thrown away. The request is closed on the bus, so its worker is
+    /// free for the check this daemon asked again.
+    async fn drop_stage_orphan(
+        &mut self,
+        task_dir: &Path,
+        pending: &Pending,
+        workspace: Option<&RequestWorkspace>,
+    ) -> Result<(), OwnerError> {
+        tracing::warn!(
+            event = LogEvent::WorkerRequestDamaged.as_str(),
+            request = %pending.request,
+            "an answer for an agent stage check of an earlier daemon is ignored"
+        );
+        let update = DelegationUpdate {
+            status: Some(DelegationStatus::Failed),
+            task: None,
+            summary: Some("the request belongs to an earlier daemon".to_owned()),
+        };
+        if let Err(error) = self.parts.bus.helper_set(pending.request, &update).await {
+            // A request the bus no longer holds needs no closing; any other failure is tried again at the next look,
+            // because the pending file is still there.
+            if error.class() != Some(FailureClass::NotFound) {
+                return Err(OwnerError::RequestBus(error));
+            }
+        }
+        Self::drop_try(task_dir, pending.request);
+        self.drop_settled(task_dir, pending, workspace).await
+    }
+
+    /// Writes the report of an agent stage check to its own `stage-<n>.log`, records the result and logs the end.
+    async fn record_stage_agent_result(
+        &mut self,
+        meta: &StageAgentRequest,
+        result: StageCheckResult,
+        report: &str,
+    ) -> Result<StageCheckRecord, OwnerError> {
+        let (path, log) = self.claim_stage_agent_log(&meta.task).await?;
+        tokio::fs::write(&path, report.as_bytes())
+            .await
+            .map_err(|source| OwnerError::WriteRecord {
+                path: path.clone(),
+                source,
+            })?;
+        let finished_at = Timestamp::now(&self.parts.clock)?;
+        let record = StageCheckRecord::new(
+            meta.stage,
+            meta.check.clone(),
+            meta.commit.clone(),
+            result,
+            log,
+            finished_at,
+        );
+        self.parts.store.upsert_stage_record(&meta.task, &record).await?;
+        log_finished(meta, &record, result);
+        Ok(record)
+    }
+
+    /// Claims the first unused `stage-<n>.log` of `task`, writing nothing yet, and returns its path and absolute form.
+    async fn claim_stage_agent_log(&self, task: &TaskId) -> Result<(std::path::PathBuf, AbsolutePath), OwnerError> {
+        let home = self.parts.store.home();
+        let mut number = NonZeroU32::MIN;
+        loop {
+            let path = home.stage_log(task, number);
+            let made = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .await;
+            match made {
+                Ok(_claimed) => {
+                    let text = path.to_str().ok_or_else(|| OwnerError::WriteRecord {
+                        path: path.clone(),
+                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "not UTF-8"),
+                    })?;
+                    let log = text.parse().map_err(|source| OwnerError::WriteRecord {
+                        path: path.clone(),
+                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, source),
+                    })?;
+                    return Ok((path, log));
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                    number = number.checked_add(1).ok_or_else(|| OwnerError::WriteRecord {
+                        path: path.clone(),
+                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "no free log number"),
+                    })?;
+                }
+                Err(source) => {
+                    return Err(OwnerError::WriteRecord { path, source });
+                }
+            }
+        }
+    }
+}

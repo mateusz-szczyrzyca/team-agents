@@ -760,6 +760,11 @@ impl Owner {
         if self.answered_requests.contains(&pending.request) {
             return self.drop_settled(task_dir, &pending, workspace).await;
         }
+        // An agent stage check is settled by the stage-check settlement, not as a worker result; an answer of an
+        // earlier daemon is dropped there without a record.
+        if Box::pin(self.stage_agent_settled(task_dir, &pending, workspace)).await? {
+            return Ok(());
+        }
         loop {
             let next = match &pending.stage {
                 Stage::Ended | Stage::Checked(_) if !self.still_the_workers(&pending).await? => {
@@ -861,7 +866,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the clock or the state fails.
-    async fn drop_settled(
+    pub(in crate::daemon::owner) async fn drop_settled(
         &mut self,
         task_dir: &Path,
         pending: &Pending,

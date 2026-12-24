@@ -37,6 +37,7 @@ mod security;
 mod stage_questions;
 pub(crate) use stage_questions::StageTipsError;
 mod stages;
+pub(in crate::daemon::owner) mod stages_agent;
 mod stuck;
 mod verdicts;
 mod waiting;

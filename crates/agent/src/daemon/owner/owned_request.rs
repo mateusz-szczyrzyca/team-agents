@@ -127,9 +127,12 @@ impl Owner {
         };
         let journal = self.owned_journal(&served.requester_task, served.request).await?;
         if stop_cause == StopCause::WorkerSeconds && journal.is_some() {
-            return self
+            let observed = self
                 .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
                 .await;
+            // A run stopped for lasting past its limit is a timed-out stage check, not a failed one.
+            self.keep_stage_agent_ending(served.request, super::rounds::stages_agent::StageRunEnding::TimedOut);
+            return observed;
         }
         if let Some(journal) = journal
             && !self
@@ -662,6 +665,8 @@ impl Owner {
         if !self.advance_observed(&served, task, run, ending, &journal).await? {
             return Ok(true);
         }
+        // An agent stage check judges the worker's report itself, so its run's ending is kept here for the settlement.
+        self.keep_stage_agent_ending(served.request, super::rounds::stages_agent::stage_ending_of(ending));
         if let Some(team) = self
             .parts
             .state

@@ -1344,9 +1344,11 @@ impl Service {
                 } else {
                     records.push(record.clone());
                 }
+                // Only this check's record is written: an agent stage check running beside this command check writes its
+                // own record from the owner, and saving the whole vector would drop it.
                 self.parts
                     .store
-                    .save_stage_records(&job.task, &records)
+                    .upsert_stage_record(&job.task, &record)
                     .await
                     .map_err(|source| GateError::StageRecords {
                         task: job.task.clone(),

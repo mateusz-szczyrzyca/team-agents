@@ -993,6 +993,10 @@ pub(super) struct Owner {
     /// lifecycle futures compact. Empty after a restart: a request of an earlier daemon is found on the bus, but its
     /// report goes out bare.
     checklists: Box<rounds::checklist::State>,
+    /// The agent stage checks this daemon asked pool workers for, and how their runs ended; empty after a restart, so a
+    /// check without a record is asked again and an answer of an earlier daemon is ignored. Boxed to keep owner
+    /// lifecycle futures compact.
+    stage_agents: Box<rounds::stages_agent::State>,
     /// Listings and results keyed by the exact round commits, without blocking the owner loop. Boxed to keep owner
     /// lifecycle futures compact.
     census_checks: Box<census::Comparisons>,
@@ -1226,6 +1230,7 @@ impl Owner {
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
             checklists: Box::default(),
+            stage_agents: Box::default(),
             census_checks: Box::new(census::Comparisons::default()),
             shift_tracking: Box::default(),
             gate: None,

@@ -111,9 +111,7 @@ impl Owner {
                 let checked = self
                     .config_for_team(team)
                     .repo(&publisher.repo)
-                    .is_some_and(|configured| {
-                        !configured.stages().command_checks(StageName::BeforePrMerged).is_empty()
-                    });
+                    .is_some_and(|configured| !configured.stages().checks(StageName::BeforePrMerged).is_empty());
                 if checked {
                     let site = Site {
                         pulls,

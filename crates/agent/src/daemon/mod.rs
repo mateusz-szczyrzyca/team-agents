@@ -19,7 +19,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, Config, OpenQuestions, RepoName};
+use agent_core::config::{AbsolutePath, OpenQuestions, RepoName};
 use agent_core::decide::control::TokenRequirement;
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -632,7 +632,6 @@ async fn run_with_rng_and_log_layer(
         .with_subscriber(dispatch.clone())
         .await;
     log_layer.attach_history(opened.history.clone());
-    warn_agent_stage_checks(&settings.config, &dispatch);
     let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
     let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
@@ -1064,32 +1063,6 @@ fn log_start(home: &Home, dispatch: &tracing::Dispatch) {
             home = %home.root().display(),
             "the daemon starts"
         );
-    });
-}
-
-/// Logs under `dispatch`, once per agent stage check of `config`'s repositories, that the check is read and validated
-/// at start but not run yet: the stage lanes leave it out of every stage job.
-fn warn_agent_stage_checks(config: &Config, dispatch: &tracing::Dispatch) {
-    tracing::dispatcher::with_default(dispatch, || {
-        for repo in config.repo_names() {
-            let Some(repo_config) = config.repo(repo) else {
-                continue;
-            };
-            for (stage, checks) in repo_config.stages().iter() {
-                for check in checks {
-                    if !check.is_agent() {
-                        continue;
-                    }
-                    tracing::warn!(
-                        event = LogEvent::RulesEntryIgnored.as_str(),
-                        repo = %repo,
-                        stage = stage.as_str(),
-                        check = check.name().as_str(),
-                        "ignoring an agent stage check: agent checks are not run yet"
-                    );
-                }
-            }
-        }
     });
 }
 
