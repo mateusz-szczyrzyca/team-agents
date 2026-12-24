@@ -1,7 +1,9 @@
 //! The configuration, the requests and the replies of `agent hostctl`: the host service that carries out a fixed set
 //! of verbs for a sandboxed supervisor. Pure: no I/O here; the service and its client are in the `agent` crate.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -129,4 +131,73 @@ struct RawHostConfig {
     restarts_per_hour: u32,
     /// Whether `restart --force` is accepted.
     allow_force: bool,
+}
+
+/// The most characters a notification title may have.
+pub const TITLE_MAX_CHARS: usize = 120;
+
+/// The most bytes a notification text may have.
+pub const TEXT_MAX_BYTES: usize = 8 * 1024;
+
+/// Why a notification is refused: its title or its text is outside the bounds, or the title is not one line.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum NotificationError {
+    /// The title has more characters than [`TITLE_MAX_CHARS`].
+    #[error("the title has {len} characters; the most is {max}")]
+    TitleTooLong {
+        /// The number of characters the title has.
+        len: usize,
+        /// The most characters a title may have.
+        max: usize,
+    },
+    /// The text has more bytes than [`TEXT_MAX_BYTES`].
+    #[error("the text has {len} bytes; the most is {max}")]
+    TextTooLong {
+        /// The number of bytes the text has.
+        len: usize,
+        /// The most bytes a text may have.
+        max: usize,
+    },
+    /// The title has a line break or another control character.
+    #[error("the title has a control character; a title is one line of plain text")]
+    TitleControl,
+}
+
+/// Checks a notification's title and text against their bounds.
+///
+/// # Errors
+/// [`NotificationError::TitleTooLong`], [`NotificationError::TitleControl`] and [`NotificationError::TextTooLong`], in
+/// that order of checks.
+pub fn check_notification(_title: &str, _text: &str) -> Result<(), NotificationError> {
+    Ok(())
+}
+
+/// How many requests may be admitted in a period, for the requests that the service limits (the notifications).
+#[derive(Debug)]
+pub struct RateLimit {
+    /// How many requests the period admits.
+    limit: usize,
+    /// The length of the period.
+    period: Duration,
+    /// The instants at which the admitted requests came, the oldest first.
+    admitted: VecDeque<Instant>,
+}
+
+impl RateLimit {
+    /// A limit that admits `limit` requests in every `period`.
+    #[must_use]
+    pub fn new(limit: usize, period: Duration) -> Self {
+        Self {
+            limit,
+            period,
+            admitted: VecDeque::new(),
+        }
+    }
+
+    /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
+    /// records it; a refused request is not recorded.
+    pub fn admit(&mut self, now: Instant) -> bool {
+        let _ = (self.limit, self.period, self.admitted.len(), now);
+        true
+    }
 }

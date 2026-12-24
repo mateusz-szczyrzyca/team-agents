@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use agent_core::hostctl::HostConfig;
+use agent_core::hostctl::{NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
+use std::time::{Duration, Instant};
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -34,4 +36,49 @@ fn the_design_configuration_is_read_with_the_runtime_directory_expanded() {
     assert_eq!(config.socket, Path::new("/run/user/1000/team-agents-hostctl/hostctl.sock"));
     assert_eq!(config.restarts_per_hour, 4);
     assert_eq!(config.wait_minutes, 240);
+}
+
+#[test]
+fn notify_refuses_an_oversized_text() {
+    let text = "x".repeat(TEXT_MAX_BYTES + 1);
+
+    let err = check_notification("a title", &text).expect_err("a text over the bound");
+
+    assert_eq!(
+        err,
+        NotificationError::TextTooLong {
+            len: TEXT_MAX_BYTES + 1,
+            max: TEXT_MAX_BYTES,
+        }
+    );
+}
+
+#[test]
+fn notify_refuses_an_oversized_title() {
+    let title = "t".repeat(TITLE_MAX_CHARS + 1);
+
+    let err = check_notification(&title, "a text").expect_err("a title over the bound");
+
+    assert_eq!(
+        err,
+        NotificationError::TitleTooLong {
+            len: TITLE_MAX_CHARS + 1,
+            max: TITLE_MAX_CHARS,
+        }
+    );
+}
+
+#[test]
+fn notify_is_rate_limited() {
+    let start = Instant::now();
+    let mut limit = RateLimit::new(30, Duration::from_secs(3600));
+    for _ in 0..30 {
+        assert!(limit.admit(start), "the first 30 requests of the hour are admitted");
+    }
+
+    assert!(!limit.admit(start), "the 31st request within an hour is refused");
+    assert!(
+        limit.admit(start + Duration::from_secs(3600)),
+        "an hour later the window is free again"
+    );
 }
