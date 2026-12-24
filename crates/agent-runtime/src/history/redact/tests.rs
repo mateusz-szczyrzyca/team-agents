@@ -23,7 +23,10 @@ fn assert_identity_rejected(secret: &str, event: agent_core::history::HistoryEve
     let secrets = Secrets::parse(&format!("github_token = {secret:?}"), 0o600).unwrap();
     let redactor = Redactor::new(secrets);
     let mut record = event_record(event);
-    assert!(!redactor.record(&mut record), "the credential in {secret} must reject the event");
+    assert!(
+        !redactor.record(&mut record),
+        "the credential in {secret} must reject the event"
+    );
 }
 
 #[test]
@@ -56,9 +59,7 @@ fn answered_question_deciders_with_credentials_are_rejected() {
             number: NonZeroU32::MIN,
             text: "## 1. Which?\n**Verdict:** ok".to_owned(),
             via: AnsweredVia::Command,
-            by: Some(DecidedBy::Run {
-                task: deciding.clone(),
-            }),
+            by: Some(DecidedBy::Run { task: deciding.clone() }),
         },
     );
 }
@@ -92,9 +93,7 @@ fn controlled_deciders_with_credentials_are_rejected() {
             target: Target::Task(controlled.clone()),
             by: Client::Cli,
             tasks: vec![controlled],
-            decided_by: Some(DecidedBy::Run {
-                task: deciding.clone(),
-            }),
+            decided_by: Some(DecidedBy::Run { task: deciding.clone() }),
         },
     );
 }
