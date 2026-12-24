@@ -18,6 +18,9 @@ use time::{Date, Month, Time, UtcDateTime};
 /// Longest agent or investigator name, in bytes: names become parts of branch names, file names and unit names.
 pub const MAX_NAME_LEN: usize = 32;
 
+/// Longest supervisor name, in bytes: supervisor names are configuration table keys and directory names.
+pub const MAX_SUPERVISOR_NAME_LEN: usize = 40;
+
 /// Longest branch name, in bytes: a bound on untrusted input, far above the branches the harness creates.
 pub const MAX_BRANCH_LEN: usize = 255;
 
@@ -169,6 +172,17 @@ impl From<&InvestigatorName> for AgentName {
     }
 }
 
+/// Name of a supervisor from the configuration, such as `alpha`: 1 to [`MAX_SUPERVISOR_NAME_LEN`] bytes of lowercase
+/// ASCII letters, digits and `-`, starting with a letter and not ending with `-`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SupervisorName(String);
+
+text_newtype!(SupervisorName, InvalidName, |text: &str| check_name(
+    NameKind::Supervisor,
+    text
+));
+
 /// Which kind of name a text was parsed as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameKind {
@@ -176,6 +190,8 @@ pub enum NameKind {
     Agent,
     /// An [`InvestigatorName`].
     Investigator,
+    /// A [`SupervisorName`].
+    Supervisor,
 }
 
 impl fmt::Display for NameKind {
@@ -183,6 +199,7 @@ impl fmt::Display for NameKind {
         f.write_str(match self {
             Self::Agent => "agent name",
             Self::Investigator => "investigator name",
+            Self::Supervisor => "supervisor name",
         })
     }
 }
@@ -239,7 +256,11 @@ fn check_name(kind: NameKind, text: &str) -> Result<(), InvalidName> {
     let Some(first) = chars.next() else {
         return refuse(NameRule::Empty);
     };
-    if text.len() > MAX_NAME_LEN {
+    let max_len = match kind {
+        NameKind::Agent | NameKind::Investigator => MAX_NAME_LEN,
+        NameKind::Supervisor => MAX_SUPERVISOR_NAME_LEN,
+    };
+    if text.len() > max_len {
         return refuse(NameRule::TooLong);
     }
     if !first.is_ascii_lowercase() {
