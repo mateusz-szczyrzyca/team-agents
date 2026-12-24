@@ -111,7 +111,14 @@ impl Owner {
         self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
         self.save().await?;
         // The control is recorded before what it causes: a team stopped ends its rounds after it.
-        self.record_controlled(now, client, steer.into(), target, &aimed, &reached, &decided_by);
+        self.record_controlled(
+            now,
+            steer.into(),
+            target,
+            aimed.first().map(|first| &first.team),
+            &reached,
+            (client, &decided_by),
+        );
         for event in events {
             self.publish(now, event);
         }
@@ -407,19 +414,18 @@ impl Owner {
     fn record_controlled(
         &self,
         at: Timestamp,
-        client: &Client,
         action: ControlAction,
         target: &Target,
-        aimed: &[Aimed],
+        team: Option<&TeamId>,
         reached: &[TaskId],
-        decided_by: &DecidedBy,
+        (client, decided_by): (&Client, &DecidedBy),
     ) {
-        let Some(first) = aimed.first() else {
+        let Some(team) = team else {
             return;
         };
         self.record_event_at(
             at,
-            &first.team,
+            team,
             self.rounds_of_tasks(reached),
             HistoryEvent::Controlled {
                 action,
@@ -521,12 +527,11 @@ impl Owner {
         self.save().await?;
         self.record_controlled(
             now,
-            client,
             ControlAction::Renew,
             &target,
-            &aimed,
+            aimed.first().map(|first| &first.team),
             std::slice::from_ref(&task),
-            &decided_by,
+            (client, &decided_by),
         );
         self.record_control(
             client,
