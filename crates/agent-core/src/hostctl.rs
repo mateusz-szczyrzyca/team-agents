@@ -84,6 +84,9 @@ impl HostConfig {
         if raw.wait_minutes == 0 {
             return Err(HostConfigError::NoWaitTime);
         }
+        if raw.restarts_per_hour == 0 {
+            return Err(HostConfigError::NoRestartRate);
+        }
         Ok(Self {
             socket,
             agents_home: raw.agents_home,
