@@ -5,6 +5,7 @@
 //! worker of another provider; a second such answer is `failed` with exit code 2. With no pool worker the check fails
 //! at once (exit code 2, `no pool worker is configured`). The worker's checkout is its own and is thrown away.
 
+use std::fmt::Write as _;
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, Program, StageName};
@@ -36,7 +37,7 @@ fn claude_worker(name: &'static str, scenario: &'static str) -> Worker {
     }
 }
 
-/// A worker of another provider, whose stand-in answers with OpenCode's records.
+/// A worker of another provider, whose stand-in answers with `OpenCode`'s records.
 fn opencode_worker(name: &'static str, model: &'static str, scenario: &'static str) -> Worker {
     Worker {
         name,
@@ -65,10 +66,12 @@ fn add_workers(rig: &Rig, workers: &[Worker]) {
         let model = worker
             .model
             .map_or(String::new(), |model| format!("model = \"{model}\"\n"));
-        text.push_str(&format!(
-            "[agents.{}]\ncli = \"{}\"\n{model}args = [{args}]\n",
+        writeln!(
+            text,
+            "[agents.{}]\ncli = \"{}\"\n{model}args = [{args}]",
             worker.name, worker.cli
-        ));
+        )
+        .unwrap();
         names.push(format!("\"{}\"", worker.name));
     }
     text = text.replace("[tiers]\n", &format!("[tiers]\nworkers = [{}]\n", names.join(", ")));
