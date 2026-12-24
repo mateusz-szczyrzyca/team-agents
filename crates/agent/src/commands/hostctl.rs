@@ -82,10 +82,20 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
         }
         HostctlVerb::Serve { config } => {
             let config = read_config(&config)?;
-            runtime()?.block_on(serve::run(&config)).map_err(HostctlError::Serve)?;
+            tracing::subscriber::with_default(serve_log(), || {
+                runtime()?.block_on(serve::run(&config)).map_err(HostctlError::Serve)
+            })?;
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// The subscriber of `serve`: its tracing lines go to stderr, which the service's journal keeps, at `info` and above.
+fn serve_log() -> impl tracing::Subscriber + Send + Sync + 'static {
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_max_level(tracing::Level::INFO)
+        .finish()
 }
 
 /// The runtime that asks the daemon and serves the socket: one thread.
