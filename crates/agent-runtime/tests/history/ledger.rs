@@ -849,6 +849,18 @@ fn opinion_event_kinds(text: &str) -> Vec<HistoryEvent> {
     ]
 }
 
+/// A corrected split decision of item 1.1 with `text` as its reason.
+fn split_decision_event(task: &agent_core::ids::TaskId, text: &str) -> HistoryEvent {
+    HistoryEvent::SplitDecision {
+        task: task.clone(),
+        item: "1.1".parse().unwrap(),
+        decision: agent_core::history::SplitDecision::Corrected,
+        corrections: 1,
+        question: None,
+        reason: text.to_owned(),
+    }
+}
+
 /// One event of every [`EventKind`](agent_core::history::EventKind), with `text` in every free-text field.
 fn all_event_kinds(world: &World, text: &str) -> Vec<HistoryEvent> {
     use agent_core::config::TailscaleLogin;
@@ -859,14 +871,7 @@ fn all_event_kinds(world: &World, text: &str) -> Vec<HistoryEvent> {
     let task = world.runs[0].start.task.clone();
     let num = NonZeroU32::new(1).unwrap();
     let mut events = vec![
-        HistoryEvent::SplitDecision {
-            task: task.clone(),
-            item: "1.1".parse().unwrap(),
-            decision: agent_core::history::SplitDecision::Corrected,
-            corrections: 1,
-            question: None,
-            reason: text.to_owned(),
-        },
+        split_decision_event(&task, text),
         HistoryEvent::Gate {
             task: task.clone(),
             started_at: at(10, 0),

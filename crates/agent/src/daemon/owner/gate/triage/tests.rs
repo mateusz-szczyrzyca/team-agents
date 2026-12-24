@@ -318,7 +318,7 @@ async fn triage_history_rows(bus: &Path) -> Vec<agent_core::log::LogEntry> {
 /// Provokes [`LogEvent::GateTriageAsked`] and [`LogEvent::GateTriageNotAsked`] through the owner, as the daemon does, and
 /// records them in `observed` once the history holds each one at its level.
 pub(in crate::daemon::owner) async fn record_gate_triage_events(observed: &mut BTreeSet<LogEvent>) {
-    let asked = triage_history_rows(agentbus_binary()).await;
+    let asked = Box::pin(triage_history_rows(agentbus_binary())).await;
     let row = asked
         .iter()
         .find(|entry| entry.event() == LogEvent::GateTriageAsked)
@@ -327,7 +327,7 @@ pub(in crate::daemon::owner) async fn record_gate_triage_events(observed: &mut B
     assert_eq!(row.task(), Some(&task(2)));
     observed.insert(LogEvent::GateTriageAsked);
 
-    let refused = triage_history_rows(Path::new("false")).await;
+    let refused = Box::pin(triage_history_rows(Path::new("false"))).await;
     let row = refused
         .iter()
         .find(|entry| entry.event() == LogEvent::GateTriageNotAsked)
