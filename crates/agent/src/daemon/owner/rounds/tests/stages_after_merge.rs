@@ -2097,7 +2097,10 @@ async fn a_refused_follow_up_answer_arriving_after_the_source_rests_is_asked() {
     let text = wait_for_after_merge_question(&rig, &lead, 1).await;
     rig.stop().await.unwrap();
 
-    assert!(text.contains("could not start"), "the refusal arrives after the source rests: {text}");
+    assert!(
+        text.contains("could not start"),
+        "the refusal arrives after the source rests: {text}"
+    );
 }
 
 #[tokio::test]
@@ -2146,9 +2149,8 @@ async fn a_refused_follow_up_beside_a_question_is_kept_in_the_question() {
     wait_for_after_merge_question(&rig, &lead, 1).await;
     let path = rig.home.after_merge_question_file(&lead);
     rig.wait_for("the refused follow-up to be kept in the question", || {
-        std::fs::read_to_string(&path).is_ok_and(|saved| {
-            saved.contains("\"ask-check\"") && saved.contains("\"publish-check\"")
-        })
+        std::fs::read_to_string(&path)
+            .is_ok_and(|saved| saved.contains("\"ask-check\"") && saved.contains("\"publish-check\""))
     })
     .await;
     rig.stop().await.unwrap();
@@ -2223,7 +2225,10 @@ async fn a_follow_up_teams_own_failed_follow_up_check_asks_its_lead() {
         .count();
     rig.stop().await.unwrap();
 
-    assert!(text.contains("publish-check"), "the lead of the follow-up is asked: {text}");
+    assert!(
+        text.contains("publish-check"),
+        "the lead of the follow-up is asked: {text}"
+    );
     assert_eq!(chained, 0, "the follow-up team starts no follow-up of its own");
 }
 
