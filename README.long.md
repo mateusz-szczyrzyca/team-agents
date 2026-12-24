@@ -718,6 +718,30 @@ repository.
    `/sys/fs/cgroup` is read-only and runs start without cgroup limits (logged and notified once per start). The daemon in
    the container logs to journald, not to `AGENTS_HOME/daemon.log`: read it with `journalctl --user -u team-agents-daemon`.
 
+#### Passing a device into the container
+
+A host device that a run may open (for example the USB serial port `/dev/ttyACM0`) is passed into the daemon
+container, and only `agent resource run` and stage checks with a `needs` on its resource reach it. Add one line to
+the `[Container]` section of `~/.config/containers/systemd/team-agents-daemon.container`:
+
+```
+AddDevice=/dev/ttyACM0
+```
+
+If your host user reaches the device only through a group (for example `dialout` for `/dev/ttyACM0`), add one more
+line so the container keeps your supplementary groups:
+
+```
+GroupAdd=keep-groups
+```
+
+Then reload the unit and restart the installation:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart team-agents.target
+```
+
 #### Updating after a merge
 
 Rebuild the image and restart the target:
