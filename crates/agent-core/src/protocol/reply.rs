@@ -103,6 +103,35 @@ pub enum Outcome {
     },
 }
 
+/// Outcome and optional log path of a `resource_run` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceRunResult {
+    /// How the command ended, or why it was refused.
+    pub outcome: ResourceOutcome,
+    /// Command log `tasks/<task>/resource-<n>.log`, absent on refusal before launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<AbsolutePath>,
+}
+
+/// How a `resource_run` command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResourceOutcome {
+    /// Exited with `code` (`128 + signal` when killed by a signal).
+    Exited {
+        /// Exit code.
+        code: i32,
+    },
+    /// Stopped after exceeding the resource's `hold_minutes`.
+    TimedOut,
+    /// Refused before running (undeclared, unusable, or wait expired).
+    Refused {
+        /// Human-readable reason.
+        reason: String,
+    },
+}
+
 /// What a request that was carried out gives back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -196,6 +225,12 @@ pub enum Reply {
     GateRecorded {
         /// The record.
         record: GateRecord,
+    },
+    /// `resource_run`: how the command ended, or why it was not run. The daemon answers with it once the command has
+    /// ended, timed out or been refused; a refusal is an answer, not a failure of the request.
+    ResourceRun {
+        /// The result.
+        result: ResourceRunResult,
     },
     /// `subscribe`: the teams subscribed to as they are now, in short; the events follow on this connection and
     /// change them from this state on, so a dashboard starts without a gap or a race. A client keeps the summaries

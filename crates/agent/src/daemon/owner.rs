@@ -76,6 +76,7 @@ mod replacement_rules_tests;
 #[cfg(test)]
 mod repo_rules_tests;
 mod request_end;
+mod resource_run;
 mod restart_check;
 #[cfg(test)]
 mod restart_check_tests;
@@ -184,6 +185,7 @@ use super::notifier::Delivery;
 use super::questions;
 use super::questions::watch::{Report, Saves, Watcher};
 use super::recovery::{AfterCut, RecoveryError, after_cut, interrupted_status, open_round_of, recover_with_config};
+use super::resources::Board;
 use super::settle::{Settled, limit_of, settle};
 use super::team::{AssignmentError, DoneNoticeError, NoticeRenderError, Why};
 use agent_runtime::process::error_chain;
@@ -982,6 +984,10 @@ pub(super) struct Owner {
     /// What stops the gates of each task that asked for one, whether its run is going or not; the human's stop or pause
     /// of the task cancels and removes it.
     gate_stops: HashMap<TaskId, CancellationToken>,
+    /// Shared devices board for resource runs.
+    resources: Arc<Board>,
+    /// In-flight `agent resource run` jobs, aborted on shutdown.
+    resource_runs: JoinSet<()>,
     /// Replies whose arrival proves the gate service has finished using task files.
     gate_answers: JoinSet<()>,
     /// The bus requests of the gate triages: a worker reads the log of a failed gate. Each answer is handled by
@@ -1222,6 +1228,8 @@ impl Owner {
             refused_saves: HashMap::new(),
             holds: HashMap::new(),
             gate_stops: HashMap::new(),
+            resources: Arc::new(Board::default()),
+            resource_runs: JoinSet::new(),
             gate_answers: JoinSet::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
@@ -1269,6 +1277,12 @@ impl Owner {
     /// The same, with the gates it is asked for going to `queue`.
     pub(super) fn with_gate(mut self, queue: GateQueue) -> Self {
         self.gate = Some(queue);
+        self
+    }
+
+    /// The same, with the shared devices of the daemon, whose locks the resource runs take.
+    pub(super) fn with_resources(mut self, board: Arc<Board>) -> Self {
+        self.resources = board;
         self
     }
 
@@ -1409,6 +1423,11 @@ impl Owner {
                     }
                     None => break,
                 },
+                Some(joined) = self.resource_runs.join_next() => {
+                    if let Err(error) = joined {
+                        tracing::error!(%error, "resource run task panicked");
+                    }
+                }
                 Some(joined) = self.gate_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.gate_answer_done(joined)?;
@@ -1518,6 +1537,14 @@ impl Owner {
         // directory half removed.
         while let Some(joined) = self.disk_jobs.join_next_with_id().await {
             self.disk_job_done(joined).await;
+        }
+        self.resource_runs.abort_all();
+        while let Some(joined) = self.resource_runs.join_next().await {
+            if let Err(error) = joined
+                && !error.is_cancelled()
+            {
+                tracing::error!(%error, "resource run task panicked");
+            }
         }
         while let Some(joined) = self.gate_answers.join_next_with_id().await {
             self.gate_answer_done(joined)?;
@@ -4734,6 +4761,21 @@ impl Owner {
 
     // ---- requests -------------------------------------------------------------------------------------------
 
+    /// Dispatches a command whose reply is sent asynchronously by its own job, or returns `(command, reply)` otherwise.
+    async fn handle_deferred(
+        &mut self,
+        command: Command,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+    ) -> Result<Option<(Command, oneshot::Sender<Result<Reply, Failure>>)>, OwnerError> {
+        match command {
+            Command::Gate(request) => self.gate_request(request, reply),
+            Command::ResourceRun(request) => self.resource_run_request(request, reply),
+            Command::Run(request) => self.run_request(request, reply).await?,
+            other => return Ok(Some((other, reply))),
+        }
+        Ok(None)
+    }
+
     /// Answers one message of a connection.
     ///
     /// # Errors
@@ -4748,18 +4790,11 @@ impl Owner {
                     authority,
                     reply,
                 } => {
-                    // A gate is answered when it has run, by the service: the reply goes with the job.
-                    let command = match command {
-                        Command::Gate(request) => {
-                            self.gate_request(request, reply);
-                            return Ok(());
-                        }
-                        Command::Run(request) => {
-                            self.run_request(request, reply).await?;
-                            return Ok(());
-                        }
-                        other => other,
+                    // A gate, resource run or start is answered when its job finishes: the reply goes with the job.
+                    let Some(command) = self.handle_deferred(command, reply).await? else {
+                        return Ok(());
                     };
+                    let (command, reply) = command;
                     let decided_by = DecidedBy::from(&authority);
                     let answer = match command {
                         Command::Answer(request) => self
