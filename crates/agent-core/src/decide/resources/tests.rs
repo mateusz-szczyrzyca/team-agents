@@ -158,7 +158,10 @@ fn each_release_hands_the_lock_on_to_the_next_of_two_waiters() {
             }),
         }
     );
-    assert_eq!(lock.holder(&rp2350()).map(|holder| holder.task.clone()), Some(caller(3, 2).task));
+    assert_eq!(
+        lock.holder(&rp2350()).map(|holder| holder.task.clone()),
+        Some(caller(3, 2).task)
+    );
     assert_eq!(lock.waiting(&rp2350()), 0);
 }
 
