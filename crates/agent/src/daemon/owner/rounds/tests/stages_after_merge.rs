@@ -2336,8 +2336,11 @@ async fn removing_the_source_while_its_follow_up_starts_does_not_stop_the_owner(
         .await
         .unwrap();
     assert!(matches!(reply, Reply::Removed { .. }), "{reply:?}");
+    // The owner has handled the refusal once it logs that the removed source has no lead to tell: only then does the
+    // stop follow the completion, so the test fails when that completion ends the owner.
     rig.wait_for("the refused follow-up start to end", || done.exists())
         .await;
+    wait_for_log(&rig, LogEvent::GateCannotStart, "has no lead to tell").await;
 
     rig.stop()
         .await
