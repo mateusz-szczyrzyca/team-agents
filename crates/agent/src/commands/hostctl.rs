@@ -86,9 +86,7 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
         }
         HostctlVerb::Serve(args) => {
             let config = read_config(&args.config)?;
-            runtime()?
-                .block_on(serve::run(&config))
-                .map_err(HostctlError::Serve)?;
+            runtime()?.block_on(serve::run(&config)).map_err(HostctlError::Serve)?;
             Ok(ExitCode::SUCCESS)
         }
     }
