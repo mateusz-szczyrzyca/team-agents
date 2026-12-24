@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.438.0 · agent-core 0.371.0 · agent-runtime 0.292.0 — 24.12.2026 — PR #1135
+
+### New features
+- [agent] [agent-core] [agent-runtime] A configured supervisor gets a token of its own and talks to the daemon only through `supervisor.sock`, which refuses every other credential.
+
 ## agent-core 0.370.0 — 25.12.2026 — PR #1136
 
 ### Bug fixes
