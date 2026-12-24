@@ -135,3 +135,18 @@ fn a_round_waiting_for_the_human_does_not_block() {
 
     assert_eq!(blockers(&facts), Vec::new());
 }
+
+#[test]
+fn a_stage_job_of_a_round_blocks() {
+    let facts = RestartFacts {
+        stage_jobs: vec![round("round-20261111-153001-q1w2")],
+        ..RestartFacts::default()
+    };
+
+    assert_eq!(
+        blockers(&facts),
+        vec![RestartBlocker::StageJob {
+            round: round("round-20261111-153001-q1w2"),
+        }]
+    );
+}

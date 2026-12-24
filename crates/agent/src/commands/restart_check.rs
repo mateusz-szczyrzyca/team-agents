@@ -63,3 +63,6 @@ fn owed(obligation: Obligation) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
