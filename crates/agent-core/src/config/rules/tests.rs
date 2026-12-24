@@ -1436,7 +1436,10 @@ fn a_rules_file_without_kind_reads_as_before() {
             assert!(check.checklist().is_none(), "{stage:?} {}", check.name().as_str());
         }
     }
-    assert_eq!(stages.checks(StageName::AfterPrMerged)[0].name().as_str(), "publish-check");
+    assert_eq!(
+        stages.checks(StageName::AfterPrMerged)[0].name().as_str(),
+        "publish-check"
+    );
 }
 
 /// Requires a rules refusal to name the rules file, the stage, the check and every `part` of the mistake.
