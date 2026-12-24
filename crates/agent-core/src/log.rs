@@ -543,7 +543,6 @@ impl LogEvent {
             | Self::StageCheckFinished
             | Self::ResourceDeviceMissing
             | Self::ResourceWaitRefused => LogLevel::Warn,
-            Self::ResourceAcquired | Self::ResourceReleased => LogLevel::Info,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
@@ -554,6 +553,8 @@ impl LogEvent {
             | Self::RoundChanged
             | Self::ItemPhaseChanged
             | Self::TaskStatusChanged
+            | Self::ResourceAcquired
+            | Self::ResourceReleased
             | Self::GateFinished
             | Self::GateDropped
             | Self::RunStarted
