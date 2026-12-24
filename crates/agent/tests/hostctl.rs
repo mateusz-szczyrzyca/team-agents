@@ -196,3 +196,41 @@ async fn a_second_request_while_one_runs_is_refused_with_75() -> Result<(), Test
     assert_eq!(code(&first), Some(0));
     Ok(())
 }
+
+#[tokio::test]
+async fn notify_refuses_an_oversized_text_and_names_the_bound() -> Result<(), TestError> {
+    let service = Service::start().await?;
+    let text = "x".repeat(8 * 1024 + 1);
+
+    let output = service.client(&["notify", "--title", "A title", "--text", &text]).await?;
+
+    assert_eq!(code(&output), Some(1));
+    assert!(
+        std::str::from_utf8(&output.stdout)?.contains("the most is 8192"),
+        "the refusal names the bound"
+    );
+    assert!(!service.received.exists(), "a refused text reaches no notify command");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_is_refused_past_the_hourly_limit() -> Result<(), TestError> {
+    let service = Service::start().await?;
+    for sent in 1..=30 {
+        let output = service
+            .client(&["notify", "--title", "A title", "--text", &format!("notice {sent}")])
+            .await?;
+        assert_eq!(code(&output), Some(0), "notification {sent} of the hour is admitted");
+    }
+
+    let output = service
+        .client(&["notify", "--title", "A title", "--text", "one too many"])
+        .await?;
+
+    assert_eq!(code(&output), Some(75));
+    assert!(
+        std::str::from_utf8(&output.stdout)?.contains("limit of 30 notifications an hour"),
+        "the refusal names the limit"
+    );
+    Ok(())
+}
