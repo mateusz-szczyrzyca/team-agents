@@ -600,6 +600,10 @@ pub struct Team {
     /// The source, stage, check and commit a follow-up team was started for; absent in other teams and older follow-ups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow_up_key: Option<FollowUpKey>,
+    /// The keys of the follow-ups this team started, also those whose teams were removed since: a restart does not start
+    /// one of them again. Absent when this team started none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    follow_up_started: Vec<FollowUpKey>,
 }
 
 /// The provenance of a follow-up team: the source team, stage, check and commit of the failure it follows up.
@@ -694,6 +698,9 @@ struct TeamWire {
     /// Older teams have no follow-up provenance key.
     #[serde(default)]
     follow_up_key: Option<FollowUpKey>,
+    /// Older teams started no follow-up that is kept by its key.
+    #[serde(default)]
+    follow_up_started: Vec<FollowUpKey>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -871,6 +878,7 @@ impl Team {
             start_hold: None,
             follow_up_of: None,
             follow_up_key: None,
+            follow_up_started: Vec::new(),
         };
         team.record_activities(created_at);
         team
@@ -891,6 +899,18 @@ impl Team {
     pub fn record_follow_up_key(&mut self, key: FollowUpKey) {
         self.follow_up_of = Some(key.source.clone());
         self.follow_up_key = Some(key);
+    }
+
+    /// The keys of the follow-ups this team started, also those whose teams were removed since.
+    pub fn follow_up_started(&self) -> &[FollowUpKey] {
+        &self.follow_up_started
+    }
+
+    /// Records that the follow-up for `key` started from this team; a key is recorded once.
+    pub fn record_follow_up_started(&mut self, key: FollowUpKey) {
+        if !self.follow_up_started.contains(&key) {
+            self.follow_up_started.push(key);
+        }
     }
 
     /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.
@@ -982,6 +1002,11 @@ impl Team {
 pub type TeamMut<'a> = CheckedMut<'a, Team>;
 
 impl CheckedMut<'_, Team> {
+    /// See [`Team::record_follow_up_started`].
+    pub fn record_follow_up_started(&mut self, key: FollowUpKey) {
+        self.value.record_follow_up_started(key);
+    }
+
     /// See [`Team::record_start_hold`].
     pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
         self.value.record_start_hold(hold);

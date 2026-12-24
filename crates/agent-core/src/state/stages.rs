@@ -447,7 +447,8 @@ pub struct AfterMergeQuestion {
     /// The names of the failed checks, in the order of the stage.
     pub checks: Vec<CheckName>,
     /// Where the question stands: deferred (waiting to be asked), waiting (asked, unanswered), run again (answered `a`,
-    /// the rerun's records not yet arrived), dismissed (answered `b`), or follow up (answered `c <text>`).
+    /// the rerun's records not yet arrived), dismissed (answered `b`), follow up (answered `c <text>`), or started (its
+    /// follow-up team was started).
     pub state: AfterMergeQuestionState,
     /// The text the human wrote after `c)`, kept while its follow-up team is to be started; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -472,6 +473,9 @@ pub enum AfterMergeQuestionState {
     /// failure again.
     Dismissed,
     /// The human answered `c <text>`: a follow-up team is started with `follow_up_text` as its task list. The entry
-    /// stays, so that a restart starts the follow-up again only if its team does not exist.
+    /// stays until the team is started, so that a restart starts the follow-up again.
     FollowUp,
+    /// The follow-up team was started: the entry has no text and stays for good, so that a restart does not start the
+    /// follow-up again, also after its team is removed.
+    Started,
 }

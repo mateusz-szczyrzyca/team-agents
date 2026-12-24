@@ -2,6 +2,7 @@
 //! human's `c <text>` answer. The source team and its merged round are not changed; a refused start becomes a question.
 
 use agent_core::config::{CheckName, OnFail, StageName};
+use agent_core::log::LogEvent;
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::Reply;
@@ -14,6 +15,16 @@ use tokio::sync::oneshot;
 
 use super::follow_up::{FollowUpCompletion, FollowUpList, MergedStart};
 use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
+
+/// Adds the names of `checks` that `question` does not hold yet, so that the question covers them.
+fn add_missing_checks(question: &mut AfterMergeQuestion, checks: &[CheckName]) {
+    let missing: Vec<CheckName> = checks
+        .iter()
+        .filter(|check| !question.checks.contains(check))
+        .cloned()
+        .collect();
+    question.checks.extend(missing);
+}
 
 impl Owner {
     /// Whether `team` is a follow-up team: its own failed checks are asked of the human, never followed up again.
@@ -45,8 +56,14 @@ impl Owner {
             commit: record.commit.clone(),
         };
         let pending = (team.clone(), record.check.clone(), record.commit.clone());
-        let exists = self.parts.state.teams().iter().any(|t| t.follow_up_key() == Some(&key));
-        if exists || self.watch.after_merge_follow_ups_pending.contains_key(&pending) {
+        if self.follow_up_started_for(team, &key) {
+            // The follow-up was started before: a `c` answer still waiting for its start is settled as started.
+            let Some(lead) = self.lead_or_log(team) else {
+                return Ok(());
+            };
+            return self.keep_started_after_merge(&lead, team, pr, &record.commit).await;
+        }
+        if self.watch.after_merge_follow_ups_pending.contains_key(&pending) {
             return Ok(());
         }
         // Pending while the request is built: a second start of the same follow-up waits for this one.
@@ -86,11 +103,19 @@ impl Owner {
     }
 
     /// Settles the start of an after-merge follow-up when its answer arrives: a started team is noticed, a refused one
-    /// becomes a question of the lead.
+    /// becomes a question of the lead. The source team is looked at again afterwards: it was held open for this answer.
     ///
     /// # Errors
     /// [`OwnerError`] when the notice cannot be rendered or the question cannot be kept.
     pub(super) async fn after_merge_follow_up_done(&mut self, found: FollowUpCompletion) -> Result<(), OwnerError> {
+        let source = found.source.clone();
+        let result = self.settle_after_merge_follow_up(found).await;
+        self.look_at(&source);
+        result
+    }
+
+    /// The settle of [`Self::after_merge_follow_up_done`]: removes the pending start and tells its result.
+    async fn settle_after_merge_follow_up(&mut self, found: FollowUpCompletion) -> Result<(), OwnerError> {
         let pending = (
             found.source.clone(),
             found.record.check.clone(),
@@ -101,13 +126,13 @@ impl Owner {
         };
         let refusal = match found.answer {
             Ok(Ok(Reply::Started { team, .. })) => {
-                return self.tell_after_merge_follow_up_started(
-                    &found.source,
-                    &team,
-                    &found.record,
-                    &found.list,
-                    merged.pr,
-                );
+                let Some(lead) = self.lead_or_log(&found.source) else {
+                    return Ok(());
+                };
+                self.keep_started_after_merge(&lead, &found.source, merged.pr, &found.record.commit)
+                    .await?;
+                self.tell_after_merge_follow_up_started(&lead, &found.source, &team, &found.record, &found.list, merged.pr);
+                return Ok(());
             }
             Ok(Ok(other)) => format!("the follow-up team was not started: the daemon replied {other:?}"),
             Ok(Err(failure)) => failure.message,
@@ -132,7 +157,16 @@ impl Owner {
     /// [`OwnerError`] when the records cannot be read or the start cannot be made.
     pub(super) async fn start_after_merge_answer(&mut self, question: &AfterMergeQuestion) -> Result<(), OwnerError> {
         let Some(text) = question.follow_up_text.clone() else {
-            return Ok(());
+            return self
+                .refuse_after_merge_follow_up(
+                    &question.team,
+                    &question.publisher,
+                    question.pr,
+                    &question.commit,
+                    &question.checks,
+                    "the text of the answer is missing from the question file",
+                )
+                .await;
         };
         let records = self.parts.store.load_stage_records(&question.publisher).await?;
         let failed = records.into_iter().find(|record| {
@@ -182,7 +216,7 @@ impl Owner {
         if self.is_follow_up_team(team) {
             return Ok(());
         }
-        let Ok(lead) = self.lead_of(team) else {
+        let Some(lead) = self.lead_or_log(team) else {
             return Ok(());
         };
         let configured = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
@@ -226,7 +260,9 @@ impl Owner {
         checks: &[CheckName],
         refusal: &str,
     ) -> Result<(), OwnerError> {
-        let lead = self.lead_of(team)?;
+        let Some(lead) = self.lead_or_log(team) else {
+            return Ok(());
+        };
         let mut questions = self
             .watch
             .after_merge_questions
@@ -254,15 +290,16 @@ impl Owner {
                     question.state = AfterMergeQuestionState::Deferred;
                     question.follow_up_text = None;
                     question.refusal = Some(refusal.to_owned());
-                    let missing: Vec<CheckName> = checks
-                        .iter()
-                        .filter(|c| !question.checks.contains(c))
-                        .cloned()
-                        .collect();
-                    question.checks.extend(missing);
+                    add_missing_checks(question, checks);
                 }
             }
-            Some(_) => {
+            Some((index, _)) => {
+                // The refusal joins the question that is already asked or settled: its checks are kept in it, so that
+                // a restart does not start their follow-up again.
+                if let Some(question) = questions.get_mut(index) {
+                    add_missing_checks(question, checks);
+                }
+                self.put_after_merge_questions(&lead.task, questions).await?;
                 let now = Timestamp::now(&self.parts.clock)?;
                 let check = checks.first().map_or("-", CheckName::as_str);
                 let values = Variables::new()
@@ -288,14 +325,20 @@ impl Owner {
     /// Notices the human that the after-merge follow-up `follow` started for the failed check `record` of `pr`.
     fn tell_after_merge_follow_up_started(
         &self,
+        lead: &Lead,
         source: &TeamId,
         follow: &TeamId,
         record: &StageCheckRecord,
         list: &FollowUpList,
         pr: PrNumber,
-    ) -> Result<(), OwnerError> {
-        let lead = self.lead_of(source)?;
-        let now = Timestamp::now(&self.parts.clock)?;
+    ) {
+        let now = match Timestamp::now(&self.parts.clock) {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %source, error = %error_chain(&error), "the started follow-up notice has no time");
+                return;
+            }
+        };
         let list_text = match list {
             FollowUpList::File(file) => format!("rules/{}/{}", lead.repo.as_str(), file.as_str()),
             FollowUpList::Answer(_) => "the text written after c)".to_owned(),
@@ -311,9 +354,60 @@ impl Owner {
             AutopilotNotice::AfterMergeFollowUpStarted,
             TeamPrompt::NoticeAfterMergeFollowUpStarted,
             values,
-            &lead,
+            lead,
             now,
         );
+    }
+
+    /// The lead of `team` for a notice or a question about its after-merge follow-up. A team that is gone (removed while
+    /// its follow-up starts) has nobody to tell: that is logged, and the owner goes on, since an error would end the daemon.
+    fn lead_or_log(&self, team: &TeamId) -> Option<Lead> {
+        match self.lead_of(team) {
+            Ok(lead) => Some(lead),
+            Err(error) => {
+                tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, error = %error_chain(&error), "an after-merge follow-up has no lead to tell");
+                None
+            }
+        }
+    }
+
+    /// Whether the follow-up `key` was started: its team exists, or the source team keeps its key after the team was
+    /// removed. The source keeps the key in the save that creates the team, so no restart starts it again.
+    fn follow_up_started_for(&self, source: &TeamId, key: &FollowUpKey) -> bool {
+        self.parts.state.teams().iter().any(|t| t.follow_up_key() == Some(key))
+            || self
+                .parts
+                .state
+                .team(source)
+                .is_some_and(|found| found.follow_up_started().contains(key))
+    }
+
+    /// Moves the `c` answer of the started follow-up of the failed check `check` of `pr` at `commit` from `follow_up` to
+    /// `started`, so that its text is not kept and a restart does not start it. Nothing else of the sidecar changes.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the sidecar cannot be written.
+    async fn keep_started_after_merge(
+        &mut self,
+        lead: &Lead,
+        source: &TeamId,
+        pr: PrNumber,
+        commit: &CommitId,
+    ) -> Result<(), OwnerError> {
+        let mut questions = self
+            .watch
+            .after_merge_questions
+            .get(&lead.task)
+            .cloned()
+            .unwrap_or_default();
+        let answered = questions.iter().position(|q| {
+            q.team == *source && q.pr == pr && q.commit == *commit && q.state == AfterMergeQuestionState::FollowUp
+        });
+        if let Some(question) = answered.and_then(|index| questions.get_mut(index)) {
+            question.state = AfterMergeQuestionState::Started;
+            question.follow_up_text = None;
+            self.put_after_merge_questions(&lead.task, questions).await?;
+        }
         Ok(())
     }
 

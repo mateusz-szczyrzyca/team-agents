@@ -939,6 +939,13 @@ impl Owner {
                 error_chain(&error)
             ))));
         }
+        // The source team keeps the key of the follow-up in the same save as the new team: a restart does not start the
+        // follow-up again, also after its team is removed. A source that is gone keeps no mark, and nothing restarts it.
+        if let Some(key) = formed.team.follow_up_key().cloned()
+            && let Some(mut source) = next.team_mut(&key.source)
+        {
+            source.record_follow_up_started(key);
+        }
         if let Err(failure) = self
             .make_workspaces(request, &formed, start.as_ref())
             .instrument(team_span.clone())

@@ -23,10 +23,15 @@ use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 /// The answer of a follow-up start: source team, failed checks, check, task-list source and reply or lost channel.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpCompletion {
+    /// The team whose failed check the follow-up is for.
     pub(super) source: TeamId,
+    /// The other failed records of the same job, carried for the brief; empty for an after-merge start.
     pub(super) failed: Vec<StageCheckRecord>,
+    /// The failed check record the follow-up is for.
     pub(super) record: StageCheckRecord,
+    /// The task list the follow-up team is started with.
     pub(super) list: FollowUpList,
+    /// The daemon's answer to the start; `Err` when the owner dropped the request before it answered.
     pub(super) answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
 }
 

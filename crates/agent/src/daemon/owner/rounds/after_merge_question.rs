@@ -1,5 +1,5 @@
 //! The human's answer to a failed `after_pr_merged` check with `on_fail = "ask_human"`: `a` runs the failed checks
-//! again, `b` does nothing. The questions are kept in `after-merge-questions.json` beside the task's other question
+//! again, `b` does nothing, `c <text>` starts a follow-up team with the text as its task list. The questions are kept in `after-merge-questions.json` beside the task's other question
 //! files. A failure waits as `deferred` while its lead runs or has another question open, so none is lost.
 
 use std::num::NonZeroU32;
@@ -134,11 +134,19 @@ impl Owner {
                 question.team == *team
                     && !matches!(
                         question.state,
-                        AfterMergeQuestionState::Dismissed | AfterMergeQuestionState::FollowUp
+                        AfterMergeQuestionState::Dismissed
+                            | AfterMergeQuestionState::FollowUp
+                            | AfterMergeQuestionState::Started
                     )
             })
         });
-        if asked {
+        // A follow-up start still being answered keeps the source team open: its refusal is a question of this lead.
+        let starting = self
+            .watch
+            .after_merge_follow_ups_pending
+            .keys()
+            .any(|(source, _, _)| source == team);
+        if asked || starting {
             return true;
         }
         // A team without a lead has no task to ask a question of, so there is nothing to wait for.
@@ -316,8 +324,9 @@ impl Owner {
     }
 
     /// Applies the human's answer `file` to after-merge question `number` of `task`: `a` starts the rerun of the failed
-    /// checks and keeps the entry until its records arrive, `b` dismisses the question and keeps it so. An answer that
-    /// is neither changes nothing.
+    /// checks and keeps the entry until its records arrive, `b` dismisses the question and keeps it so, `c <text>` keeps
+    /// the text for the follow-up team that [`Owner::start_after_merge_answer`] starts. An answer that is none of these
+    /// changes nothing.
     ///
     /// # Errors
     /// [`OwnerError`] when the sidecar cannot be written or the rerun cannot be started.
@@ -529,7 +538,9 @@ impl Owner {
             self.watch.after_merge_questions.insert(task.clone(), questions.clone());
             for question in questions {
                 match question.state {
-                    AfterMergeQuestionState::Deferred | AfterMergeQuestionState::Dismissed => {}
+                    AfterMergeQuestionState::Deferred
+                    | AfterMergeQuestionState::Dismissed
+                    | AfterMergeQuestionState::Started => {}
                     AfterMergeQuestionState::Waiting => self.reconcile_waiting_after_merge(&task, question).await?,
                     AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(question).await?,
                     AfterMergeQuestionState::FollowUp => Box::pin(self.start_after_merge_answer(&question)).await?,

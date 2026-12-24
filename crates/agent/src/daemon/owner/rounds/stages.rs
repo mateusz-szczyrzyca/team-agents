@@ -1140,17 +1140,15 @@ impl Owner {
             .cloned()
             .collect();
         self.notify_stage_failures(team, task, pr, &told)?;
+        // A failure may come from an earlier job, before a restart: the follow-ups and the question take every failed
+        // check of the commit on record, not only this job's.
+        let stored = self.parts.store.load_stage_records(task).await?;
         if !follow_up_team {
-            Box::pin(self.start_after_merge_follow_ups(team, task, pr, commit, records)).await?;
+            Box::pin(self.start_after_merge_follow_ups(team, task, pr, commit, &stored)).await?;
         }
-        // A failure of an `ask_human` check may come from an earlier job, before a restart: the stored records are
-        // read whenever such a check is configured, not only when this job's own failures include one.
         if !checks.iter().any(|check| asks_human(check, follow_up_team)) {
             return Ok(());
         }
-        // The question takes every failed check of the commit on record, not only this job's: a failure recorded
-        // before a restart belongs to the same question.
-        let stored = self.parts.store.load_stage_records(task).await?;
         self.reconcile_after_merge_failures(team, task, pr, commit, &stored)
             .await
     }
