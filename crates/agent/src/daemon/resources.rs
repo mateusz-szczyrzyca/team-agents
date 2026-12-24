@@ -2,10 +2,10 @@
 //! unusable; the daemon starts anyway.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use agent_core::config::{CheckName, Resources};
-use agent_core::decide::resources::{Limits, Lock};
+use agent_core::decide::resources::{Limits, Lock, Use};
 use agent_core::log::LogEvent;
 use agent_core::protocol::{ResourceHolder, ResourceStatus};
 
@@ -26,17 +26,45 @@ pub(crate) struct Board {
 impl Board {
     /// The board for resources with `limits`, where each name in `missing` is unusable because of the path it names.
     pub(crate) fn new(limits: BTreeMap<CheckName, Limits>, missing: BTreeMap<CheckName, String>) -> Self {
-        let _ = (limits, missing);
+        let names = limits.keys().cloned().collect();
         Self {
-            lock: Mutex::new(Lock::new(BTreeMap::new())),
-            names: Vec::new(),
-            missing: BTreeMap::new(),
+            lock: Mutex::new(Lock::new(limits)),
+            names,
+            missing,
         }
     }
 
     /// The state of each resource, in name order: its holder and waiting callers, and the missing path when unusable.
     pub(crate) fn statuses(&self) -> Vec<ResourceStatus> {
-        Vec::new()
+        let lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.names
+            .iter()
+            .map(|name| ResourceStatus {
+                name: name.clone(),
+                holder: lock.holder(name).map(|caller| ResourceHolder {
+                    task: caller.task.clone(),
+                    what: what_of(&caller.what),
+                    since: caller.at,
+                }),
+                waiting: u32::try_from(lock.waiting(name)).unwrap_or(u32::MAX),
+                missing: self.missing.get(name).cloned(),
+            })
+            .collect()
+    }
+}
+
+impl Default for Board {
+    /// A board without resources: what a daemon with no `[resources.NAME]` shows.
+    fn default() -> Self {
+        Self::new(BTreeMap::new(), BTreeMap::new())
+    }
+}
+
+/// The text of what a caller uses a device for, as a status answer shows it.
+fn what_of(use_of: &Use) -> String {
+    match use_of {
+        Use::Command(command) => command.clone(),
+        Use::StageCheck(check) => format!("stage check {}", check.as_str()),
     }
 }
 
