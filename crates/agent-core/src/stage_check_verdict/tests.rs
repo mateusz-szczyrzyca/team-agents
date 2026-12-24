@@ -53,3 +53,22 @@ fn leading_blank_lines_are_skipped() {
 
     assert_eq!(parse(report), StageCheckVerdict::Pass);
 }
+
+#[test]
+fn pass_with_surrounding_whitespace_is_a_pass() {
+    let report = "  PASS\t\nlooks good\n";
+
+    assert_eq!(parse(report), StageCheckVerdict::Pass);
+}
+
+#[test]
+fn fail_with_surrounding_whitespace_is_a_fail_with_that_reason() {
+    let report = "  FAIL: the changelog is missing  \nIt lists only older releases.\n";
+
+    assert_eq!(
+        parse(report),
+        StageCheckVerdict::Fail {
+            reason: "the changelog is missing".to_owned(),
+        }
+    );
+}
