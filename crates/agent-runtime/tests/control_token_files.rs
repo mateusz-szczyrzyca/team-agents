@@ -140,3 +140,10 @@ fn supervisor_token_errors_keep_the_destination_and_filesystem_cause() {
         TokenError::SupervisorWrite { path, .. } if path == root.join("alpha").join("token")
     ));
 }
+
+#[test]
+fn writing_supervisor_tokens_with_none_into_a_fresh_home_creates_no_directory() {
+    let home = tempfile::tempdir().unwrap();
+    write_supervisor_tokens(home.path(), &BTreeMap::new()).unwrap();
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
