@@ -22,6 +22,7 @@ fn requests() -> Result<Vec<Request>, ProtocolError> {
         json!({"command":"remove", "team":"team-20261111-193000-a1b2"}),
         json!({"command":"swap", "task":TASK, "agent":"codex-1"}),
         json!({"command":"add", "round":"round-20261111-193001-a1b2", "agent":"codex-1"}),
+        json!({"command":"restart_check"}),
         json!({"command":"accept", "team":"team-20261111-193000-a1b2"}),
     ] {
         requests.push(Request::from_line(
@@ -50,6 +51,7 @@ fn command_index(command: &Command) -> usize {
         Command::Swap(_) => 13,
         Command::Add(_) => 14,
         Command::Accept(_) => 15,
+        Command::RestartCheck => 16,
     }
 }
 
@@ -63,7 +65,7 @@ fn human_credentials_and_legacy_mode_are_checked_for_every_command() {
             .iter()
             .map(|r| command_index(&r.command))
             .collect::<BTreeSet<_>>(),
-        (0..16).collect()
+        (0..17).collect()
     );
     for mut request in requests {
         for requirement in [TokenRequirement::Optional, TokenRequirement::Required] {

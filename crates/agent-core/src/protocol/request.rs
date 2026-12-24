@@ -186,6 +186,8 @@ pub enum Command {
     Add(AddRequest),
     /// Accept a finished team whose closing checks are still accepting, and close it as done.
     Accept(AcceptRequest),
+    /// List what a restart of the daemon would cut now, and send nothing else.
+    RestartCheck,
 }
 
 /// The task, the team or the round a command is about.
