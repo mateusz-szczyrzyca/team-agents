@@ -59,6 +59,7 @@ mod requests_source_tests;
 #[path = "tests/run_command.rs"]
 mod run_command_tests;
 mod split_context;
+#[cfg(test)]
 #[path = "tests/status_devices.rs"]
 mod status_devices_tests;
 #[cfg(test)]
