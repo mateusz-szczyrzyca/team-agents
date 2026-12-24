@@ -34,13 +34,15 @@ pub fn context_bound(agent: Option<u64>, section: u64) -> Option<u64> {
     (bound != 0).then_some(bound)
 }
 
-/// The section of `agents.toml` whose `context` an agent sets: `[agents]` or `[investigators]`.
+/// The section of `agents.toml` whose `context` an agent sets: `[agents]`, `[investigators]` or `[supervisors]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextKey {
     /// The key `[agents.NAME] context`: a normal agent's or a worker's window.
     Agent,
     /// The key `[investigators.NAME] context`: an investigator's window.
     Investigator,
+    /// The key `[supervisors.NAME] context`: a supervisor's window.
+    Supervisor,
 }
 
 impl ContextKey {
@@ -50,16 +52,17 @@ impl ContextKey {
         match self {
             Self::Agent => "agents",
             Self::Investigator => "investigators",
+            Self::Supervisor => "supervisors",
         }
     }
 }
 
-/// Checks the `context` window `context` of the agent or investigator `name` of `key`. `0` is refused: it would tell the
+/// Checks the `context` window `context` of the agent, investigator or supervisor `name` of `key`. `0` is refused: it would tell the
 /// CLI that the model reads nothing, and no message fits a window of none. Any other window is accepted, also one below
 /// the bound of the session: that is a window at which the CLI compacts a session before the harness replaces it.
 ///
 /// # Errors
-/// [`ConfigError::AgentContextZero`] for `0`, naming the section, the agent and the key.
+/// [`ConfigError::AgentContextZero`] for `0`, naming the section, the agent, investigator or supervisor and the key.
 pub(super) fn check_context(key: ContextKey, name: &str, context: Option<u64>) -> Result<(), ConfigError> {
     match context {
         Some(0) => Err(ConfigError::AgentContextZero {
@@ -70,13 +73,13 @@ pub(super) fn check_context(key: ContextKey, name: &str, context: Option<u64>) -
     }
 }
 
-/// Checks the `output` limit `output` of the agent or investigator `name` of `key` against its `context`. `0` is refused
+/// Checks the `output` limit `output` of the agent, investigator or supervisor `name` of `key` against its `context`. `0` is refused
 /// for the reason `context` of `0` is; an `output` above the window is refused, because a model writes inside its
 /// window. An `output` without a `context` is accepted: nothing is written for it, and the other key may come later.
 ///
 /// # Errors
 /// [`ConfigError::AgentOutputZero`] for `0`, [`ConfigError::AgentOutputAboveContext`] above the window, each naming the
-/// section, the agent and the keys.
+/// section, the agent, investigator or supervisor and the keys.
 pub(super) fn check_output(
     key: ContextKey,
     name: &str,

@@ -56,7 +56,7 @@ const SECTION_RULES: &[(&str, &str, &str)] = &[
     ("investigations", "answer_minutes", ""),
 ];
 /// Top-level sections of `agents.toml` that stay machine-wide as a whole.
-const MACHINE_WIDE: &str = "language,agents,investigators,accounts,tiers,binaries,build,watchdog,disk,snapshot,git,github,notifications,questions,history,log,web,sandbox,verify,control,repos";
+const MACHINE_WIDE: &str = "language,agents,investigators,supervisors,accounts,tiers,binaries,build,watchdog,disk,snapshot,git,github,notifications,questions,history,log,web,sandbox,verify,control,repos";
 /// Keys of `[repo.checks]` a rules file may set: every key of `[repos.<repo>.checks]`.
 const REPO_CHECKS_KEYS: &str =
     "test_paths,code_paths,protected_paths,commit_guard,versioned_dirs,worker_paths,worker_checklist";
