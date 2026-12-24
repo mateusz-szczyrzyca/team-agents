@@ -348,6 +348,10 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::RunCgroupFailed, "run_cgroup_failed", LogLevel::Warn),
         (LogEvent::RulesEntryIgnored, "rules_entry_ignored", LogLevel::Warn),
         (LogEvent::StageCheckFinished, "stage_check_finished", LogLevel::Warn),
+        (LogEvent::ResourceDeviceMissing, "resource_device_missing", LogLevel::Warn),
+        (LogEvent::ResourceAcquired, "resource_acquired", LogLevel::Info),
+        (LogEvent::ResourceReleased, "resource_released", LogLevel::Info),
+        (LogEvent::ResourceWaitRefused, "resource_wait_refused", LogLevel::Warn),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
