@@ -869,7 +869,7 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `..`), `hold_minutes` (1 to 240, default 30) and `wait_minutes` (1 to 1440, default 60) are described in
 [`docs/configuration.md`](docs/configuration.md#project-rules). Rules files that declare a name with other `devices`
 stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
-starts anyway.
+starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
 
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a

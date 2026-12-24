@@ -130,7 +130,7 @@ A rules file may declare shared devices in `[resources.NAME]` (`NAME` is 1 to 40
 `agents.toml`): `devices` (required, 1 to 8 absolute paths, no `..`), `hold_minutes` (1 to 240, default 30: the longest
 one holder keeps the device) and `wait_minutes` (1 to 1440, default 60: the longest a caller waits in line). Rules files
 that declare a name with other `devices` stop the start; the longest limits of the name apply. At its start the daemon
-checks every device path and logs a path it cannot read as `resource_device_missing`; the daemon starts anyway.
+checks every device path and logs a path it cannot read as `resource_device_missing`; the daemon starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.
