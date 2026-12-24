@@ -1,0 +1,2 @@
+### Configuration
+- [agent-core] [agent] new: `[resources.NAME]` in a rules file — devices (paths), hold_minutes (default 30, 1–240), wait_minutes (default 60, 1–1440): a device only the harness reaches; used by agent resource run with a later version.
