@@ -25,7 +25,7 @@ pub struct Question {
     file: AbsolutePath,
     /// When the questions were put to the human.
     asked_at: Timestamp,
-    /// Whether the human has answered.
+    /// Whether the questions have been answered.
     state: QuestionState,
 }
 
@@ -48,15 +48,15 @@ checked!(Question, QuestionWire, |question: &Question| match &question.state {
     QuestionState::Open => Ok(()),
 });
 
-/// Whether the human has answered a [`Question`].
+/// Whether the questions of a [`Question`] were answered.
 ///
 /// Deserialization refuses fields that the variant does not have.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum QuestionState {
-    /// The human has not answered yet.
+    /// The questions have not been answered yet.
     Open,
-    /// The human answered.
+    /// The questions were answered.
     Answered {
         /// When the answers arrived.
         at: Timestamp,
@@ -144,11 +144,11 @@ impl Question {
 
     getter!("When the questions were put to the human.", pub const fn asked_at(&self) -> Timestamp = self.asked_at);
 
-    getter!("Whether the human has answered.", pub const fn state(&self) -> &QuestionState = &self.state);
+    getter!("Whether the questions have been answered.", pub const fn state(&self) -> &QuestionState = &self.state);
 
-    getter!("Whether the human has not answered yet.", pub const fn is_open(&self) -> bool = matches!(self.state, QuestionState::Open));
+    getter!("Whether the questions have not been answered yet.", pub const fn is_open(&self) -> bool = matches!(self.state, QuestionState::Open));
 
-    /// Records the human's answer.
+    /// Records the answer, given by `by` (`None` is the human).
     ///
     /// # Errors
     /// [`AnswerBeforeQuestion`] when `at` is earlier than the time the questions were asked.
@@ -156,10 +156,10 @@ impl Question {
         &mut self,
         at: Timestamp,
         via: AnsweredVia,
-        _by: Option<DecidedBy>,
+        by: Option<DecidedBy>,
     ) -> Result<(), AnswerBeforeQuestion> {
         check_answer(self.number, self.asked_at, at)?;
-        self.state = QuestionState::Answered { at, via, by: None };
+        self.state = QuestionState::Answered { at, via, by };
         Ok(())
     }
 }

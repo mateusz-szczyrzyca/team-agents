@@ -1421,7 +1421,7 @@ impl Member {
         Ok(())
     }
 
-    /// Records the human's answer to questions.
+    /// Records the answer to questions, given by `by` (`None` is the human).
     ///
     /// # Errors
     /// [`QuestionError::NoSuchQuestions`], [`QuestionError::AlreadyAnswered`], or
