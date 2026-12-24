@@ -38,7 +38,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112 |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112, item 2.1 (`[resources.NAME]` read and validated) in PR #1114 |
 
 ## Supervisor outside the daemon
 
