@@ -33,7 +33,10 @@ fn the_configuration_refuses_unknown_keys() {
 fn the_design_configuration_is_read_with_the_runtime_directory_expanded() {
     let config = HostConfig::from_toml_str(DESIGN, Some(Path::new("/run/user/1000"))).expect("the design");
 
-    assert_eq!(config.socket, Path::new("/run/user/1000/team-agents-hostctl/hostctl.sock"));
+    assert_eq!(
+        config.socket,
+        Path::new("/run/user/1000/team-agents-hostctl/hostctl.sock")
+    );
     assert_eq!(config.restarts_per_hour, 4);
     assert_eq!(config.wait_minutes, 240);
 }
