@@ -366,8 +366,18 @@ fn unfinished(plan: &Plan) -> Option<PlanReason> {
 /// order of `reason`; a step no earlier version had is left out. Empty for a reason that loses no step. The daemon keeps
 /// them with the send-back, so that the agent is told what to put back (#1113).
 #[must_use]
-pub fn lost_titles(_earlier: &[Plan], _reason: &PlanReason) -> Vec<LostTitle> {
-    Vec::new()
+pub fn lost_titles(earlier: &[Plan], reason: &PlanReason) -> Vec<LostTitle> {
+    reason
+        .lost_steps()
+        .iter()
+        .filter_map(|id| {
+            let step = earlier.iter().rev().find_map(|version| version.step(id))?;
+            Some(LostTitle {
+                id: *id,
+                title: step.title().to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The steps that `newer` no longer has though an earlier version had them — every earlier version counts, so that a

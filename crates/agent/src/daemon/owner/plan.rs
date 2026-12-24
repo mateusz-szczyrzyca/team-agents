@@ -2652,7 +2652,32 @@ fn render_correction_with(
     target: Option<(&Home, &TaskId)>,
     reason: &PlanReason,
     seeded: &[SeededStep],
-    _lost: &[LostTitle],
+    lost: &[LostTitle],
+) -> Result<String, ComposeError> {
+    let mut text = render_reason(texts, target, reason, seeded)?;
+    let titles: Vec<String> = reason
+        .lost_steps()
+        .iter()
+        .filter_map(|id| lost.iter().find(|title| title.id == *id))
+        .map(|title| format!("- {} {}", title.id, title.title))
+        .collect();
+    if !titles.is_empty() {
+        let told = texts.render(
+            HarnessPrompt::PlanLostStepTitles,
+            &Variables::new().with("titles", titles.join("\n"))?,
+        )?;
+        text.push('\n');
+        text.push_str(&told);
+    }
+    Ok(text)
+}
+
+/// The text of the correction for `reason` alone, as [`render_correction`] tells it.
+fn render_reason(
+    texts: &HarnessPrompts,
+    target: Option<(&Home, &TaskId)>,
+    reason: &PlanReason,
+    seeded: &[SeededStep],
 ) -> Result<String, ComposeError> {
     let steps =
         |steps: &[agent_core::ids::ItemId]| steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");

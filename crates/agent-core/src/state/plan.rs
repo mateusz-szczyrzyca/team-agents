@@ -186,6 +186,26 @@ impl PlanReason {
         Self::FaultAndMismatch { fault, mismatch }
     }
 
+    /// The steps this reason finds lost, alone or beside a failed step check; empty for any other reason.
+    #[must_use]
+    pub fn lost_steps(&self) -> &[ItemId] {
+        match self {
+            Self::LostStep { steps }
+            | Self::FaultAndMismatch {
+                fault: PlanFault::LostStep { steps },
+                ..
+            } => steps,
+            Self::Missing
+            | Self::Unreadable { .. }
+            | Self::Unfinished { .. }
+            | Self::WorkerStepDropped(_)
+            | Self::NoRequirement { .. }
+            | Self::Mismatch { .. }
+            | Self::FaultAndMismatch { .. }
+            | Self::QuestionsUnreadable { .. } => &[],
+        }
+    }
+
     /// Builds a [`Self::QuestionsUnreadable`] send-back reason for questions file `number` and error `detail`.
     #[must_use]
     pub fn questions_unreadable(number: NonZeroU32, detail: impl Into<String>) -> Self {
@@ -267,7 +287,9 @@ impl PlanKeeping {
 
     /// Keeps `titles` as the titles of the steps the send-back or question being made found lost, in place of those of
     /// the one before.
-    pub(super) fn keep_lost_titles(&mut self, _titles: Vec<LostTitle>) {}
+    pub(super) fn keep_lost_titles(&mut self, titles: Vec<LostTitle>) {
+        self.lost_titles = titles;
+    }
 
     /// The plan keeping of a new task created under step judging (`#163` or newer).
     #[must_use]
