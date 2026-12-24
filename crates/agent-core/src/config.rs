@@ -40,8 +40,8 @@ mod split;
 pub use split::Split;
 mod control;
 mod prompts;
-mod review_count;
 mod resources;
+mod review_count;
 mod rules;
 mod sandbox;
 mod secrets;
@@ -58,8 +58,8 @@ mod worker_step_config_tests;
 pub use control::Control;
 pub use prompts::{RepoPrompts, RulesFileName};
 pub use replacement::Replacement;
-pub use review_count::{ReviewCount, ReviewCountError};
 pub use resources::{DevicePath, MAX_DEVICES, Resource, Resources};
+pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
 pub use stages::{CheckName, OnFail, StageCheck, StageName, Stages};
@@ -338,8 +338,10 @@ pub enum ConfigError {
         /// The key of `[repo]` that is set in both places.
         key: String,
     },
-    /// The same `[resources.NAME]` declares other devices in two rules files; the devices must agree everywhere.
-    #[error("[resources.{name}] has other devices in rules/{first}.toml than in rules/{second}.toml")]
+    /// Two rules files declare the same `[resources.NAME]` with other values; a name means the same device everywhere.
+    #[error(
+        "[resources.{name}] in rules/{second}.toml differs from rules/{first}.toml: devices, hold_minutes and wait_minutes must agree"
+    )]
     ResourcesDiffer {
         /// The resource name that both rules files declare.
         name: CheckName,

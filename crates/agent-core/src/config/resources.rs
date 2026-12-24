@@ -1,7 +1,7 @@
 //! `[resources.NAME]` of a rules file: devices that only the harness reaches, held one caller at a time by name.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use super::CheckName;
@@ -12,13 +12,36 @@ pub const MAX_DEVICES: usize = 8;
 /// A device path of `[resources.NAME] devices`: absolute, and without a `..` component, so that no part of it can
 /// lead the harness's access outside the path written in the rules file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DevicePath(std::path::PathBuf);
+pub struct DevicePath(PathBuf);
 
 impl DevicePath {
     /// The device path as it is written in the rules file.
     #[must_use]
     pub fn as_path(&self) -> &Path {
         &self.0
+    }
+}
+
+/// Why a `devices` entry of `[resources.NAME]` is refused.
+#[derive(Debug, thiserror::Error)]
+#[error("device path {path:?} must be absolute and must not contain `..`")]
+pub struct InvalidDevicePath {
+    /// The path as it was written.
+    path: String,
+}
+
+impl TryFrom<&str> for DevicePath {
+    type Error = InvalidDevicePath;
+
+    /// Accepts an absolute path with no `..` component: the harness reaches only the device it names.
+    fn try_from(text: &str) -> Result<Self, Self::Error> {
+        let path = Path::new(text);
+        let plain = path.components().all(|part| !matches!(part, Component::ParentDir));
+        if path.is_absolute() && plain {
+            Ok(Self(path.to_owned()))
+        } else {
+            Err(InvalidDevicePath { path: text.to_owned() })
+        }
     }
 }
 
@@ -34,6 +57,11 @@ pub struct Resource {
 }
 
 impl Resource {
+    /// Builds a resource from its checked parts, the defaults already filled in by the caller.
+    pub(super) const fn new(devices: Vec<DevicePath>, hold: Duration, wait: Duration) -> Self {
+        Self { devices, hold, wait }
+    }
+
     /// The device paths of this resource.
     #[must_use]
     pub fn devices(&self) -> &[DevicePath] {
@@ -61,8 +89,13 @@ pub struct Resources(BTreeMap<CheckName, Resource>);
 impl Resources {
     /// The resource named `name`, or `None` when no rules file declares it.
     #[must_use]
-    pub fn get(&self, _name: &CheckName) -> Option<&Resource> {
-        None
+    pub fn get(&self, name: &CheckName) -> Option<&Resource> {
+        self.0.get(name)
+    }
+
+    /// Wraps the merged resources of the rules files, already checked to agree on each name.
+    pub(super) const fn from_merged(resources: BTreeMap<CheckName, Resource>) -> Self {
+        Self(resources)
     }
 
     /// Whether no rules file declares a resource.

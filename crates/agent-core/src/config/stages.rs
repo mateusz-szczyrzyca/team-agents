@@ -100,7 +100,7 @@ impl StageName {
 /// with a letter or digit.
 ///
 /// Refused, with the [`ValueRule`] it breaks: the empty text, a longer one, a `-` first and any other character.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct CheckName(String);
 
