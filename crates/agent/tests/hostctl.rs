@@ -540,3 +540,176 @@ async fn serve_writes_each_request_to_its_stderr() -> Result<(), TestError> {
     assert!(line.contains("outcome=\"done\""), "{line}");
     Ok(())
 }
+
+/// How long a test waits for the service's own limits, which are 10 seconds, to end a request or an answer.
+const SERVICE_LIMIT: Duration = Duration::from_secs(15);
+
+/// Runs `agent hostctl serve` with the configuration `text` in `root`, until it ends by itself, and returns its output.
+async fn run_service_to_end(root: &Path, text: &str) -> Result<std::process::Output, TestError> {
+    let config = root.join("hostctl-once.toml");
+    std::fs::write(&config, text)?;
+    let output = tokio::time::timeout(
+        IO_TIMEOUT,
+        ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+            .arg("hostctl")
+            .arg("serve")
+            .arg("--config")
+            .arg(&config)
+            .current_dir(root)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    Ok(output)
+}
+
+#[tokio::test]
+async fn a_stale_socket_left_by_a_stopped_service_is_replaced() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let service = root.join("service");
+    std::fs::create_dir(&service)?;
+    // Dropping the listener leaves its socket file behind, with nothing that accepts on it.
+    drop(std::os::unix::net::UnixListener::bind(service.join("hostctl.sock"))?);
+    let fake = tokio::spawn(serve(UnixListener::bind(home.join("agent.sock"))?, vec![]));
+    let started = start_service(&root, &home).await;
+    let reply = match &started {
+        Ok((_, socket)) => ask(socket, STATUS).await,
+        Err(error) => Err(error.to_string().into()),
+    };
+    stop(fake).await?;
+    assert_eq!(reply?.outcome, HostOutcome::Done);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_service_is_refused_while_the_first_serves_the_socket() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_first, socket) = start_service(&root, &home).await?;
+    let second = run_service_to_end(&root, &configuration(&root.join("service"), &home)).await?;
+    assert_eq!(second.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("another hostctl service serves"), "{stderr}");
+    // The first service still answers: the second one did not take its socket.
+    let reply = ask(&socket, STATUS).await?;
+    assert!(reply.text.contains("does not answer"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_a_socket_is_left_alone() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let service = root.join("service");
+    std::fs::create_dir(&service)?;
+    let path = service.join("hostctl.sock");
+    std::fs::write(&path, "keep")?;
+    let output = run_service_to_end(&root, &configuration(&service, &home)).await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("exists and is not a socket"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&path)?, "keep");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_socket_path_without_a_directory_is_refused() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let text = configuration(&root.join("service"), &home).replace(
+        &root.join("service").join("hostctl.sock").to_string_lossy().into_owned(),
+        "hostctl.sock",
+    );
+    let output = run_service_to_end(&root, &text).await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("needs a directory of its own"), "{stderr}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_service_closes_a_connection_beyond_sixteen_at_once() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    // These sixteen send nothing, so the service holds them until its request timeout.
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(UnixStream::connect(&socket).await?);
+    }
+    let mut extra = UnixStream::connect(&socket).await?;
+    let mut rest = String::new();
+    let read = tokio::time::timeout(
+        IO_TIMEOUT,
+        tokio::io::AsyncReadExt::read_to_string(&mut extra, &mut rest),
+    )
+    .await??;
+    drop(held);
+    assert_eq!(read, 0, "{rest}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_client_gets_a_failed_reply_after_the_request_timeout() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let (reader, _writer) = UnixStream::connect(&socket).await?.into_split();
+    let mut line = String::new();
+    tokio::time::timeout(SERVICE_LIMIT, BufReader::new(reader).read_line(&mut line)).await??;
+    let reply: HostReply = serde_json::from_str(&line)?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("cannot read the request"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_longer_than_64_kib_is_refused() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let reply = ask(&socket, &"a".repeat(70 * 1024)).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("cannot read the request"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_daemon_that_holds_its_answer_gives_a_failed_reply_after_the_daemon_timeout() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let fake = tokio::spawn(hold_status(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    ));
+    let (_service, socket) = start_service(&root, &home).await?;
+    let (reader, mut writer) = UnixStream::connect(&socket).await?.into_split();
+    writer.write_all(format!("{STATUS}\n").as_bytes()).await?;
+    let mut line = String::new();
+    let answered = tokio::time::timeout(SERVICE_LIMIT, BufReader::new(reader).read_line(&mut line)).await;
+    // The fake daemon holds the answer for good: it is cancelled, not released.
+    stop(fake).await?;
+    answered??;
+    let reply: HostReply = serde_json::from_str(&line)?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("does not answer"), "{}", reply.text);
+    Ok(())
+}
