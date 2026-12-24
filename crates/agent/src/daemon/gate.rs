@@ -207,45 +207,66 @@ fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageChe
     }
 }
 
-/// The stage jobs queued or running, counted per task and round: the owner reads the rounds for `restart-check`, and the
-/// service takes a count off when it answers the job.
+/// The stage jobs queued or running, counted per round: the owner reads the rounds for `restart-check`, and a job takes its
+/// count off when it is answered or dropped (see [`StageTicket`]).
 #[derive(Debug, Default)]
 pub(in crate::daemon) struct StageLedger {
-    /// Jobs counted per task and round; a key with no job has no entry, so the keys are the jobs in flight.
-    counts: Mutex<BTreeMap<(TaskId, Option<RoundId>), usize>>,
+    /// Jobs counted per round; a round with no job has no entry, so the keys are the rounds with jobs in flight.
+    counts: Mutex<BTreeMap<RoundId, usize>>,
 }
 
 impl StageLedger {
-    /// Counts one more stage job of `task` for `round`.
-    pub(super) fn add(&self, task: &TaskId, round: Option<&RoundId>) {
+    /// Counts one more stage job of `round`.
+    fn add(&self, round: &RoundId) {
         let mut counts = self.lock();
-        *counts.entry((task.clone(), round.cloned())).or_insert(0) += 1;
+        *counts.entry(round.clone()).or_insert(0) += 1;
     }
 
-    /// Takes one stage job of `task` for `round` off the count; a key whose count reaches zero leaves the ledger.
-    pub(super) fn done(&self, task: &TaskId, round: Option<&RoundId>) {
+    /// Takes one stage job of `round` off the count; a round whose count reaches zero leaves the ledger.
+    fn done(&self, round: &RoundId) {
         let mut counts = self.lock();
-        let key = (task.clone(), round.cloned());
-        if let Some(count) = counts.get_mut(&key) {
+        if let Some(count) = counts.get_mut(round) {
             *count -= 1;
             if *count == 0 {
-                counts.remove(&key);
+                counts.remove(round);
             }
         }
     }
 
-    /// The rounds that have a stage job queued or running, each once, in ascending order. A job of no round is not listed.
+    /// The rounds that have a stage job queued or running, in ascending order.
     pub(in crate::daemon) fn rounds(&self) -> Vec<RoundId> {
-        let mut rounds: Vec<RoundId> = self.lock().keys().filter_map(|(_, round)| round.clone()).collect();
-        rounds.sort();
-        rounds.dedup();
-        rounds
+        self.lock().keys().cloned().collect()
     }
 
     /// The counts, locked. A poisoned lock still holds consistent counts, because each change is one step, so its data
     /// is read as it is.
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(TaskId, Option<RoundId>), usize>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<RoundId, usize>> {
         self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One count of a stage job on a [`StageLedger`], taken off when the ticket is dropped: a job that is answered, refused,
+/// cancelled or lost to a panic stops counting by the same path, and nothing else can take a count off.
+#[derive(Debug)]
+pub(super) struct StageTicket {
+    /// The ledger the job is counted in.
+    ledger: Arc<StageLedger>,
+    /// The round the job is counted under.
+    round: RoundId,
+}
+
+impl StageTicket {
+    /// Counts one job of `round` in `ledger` until the returned ticket is dropped.
+    fn count(ledger: Arc<StageLedger>, round: RoundId) -> Self {
+        ledger.add(&round);
+        Self { ledger, round }
+    }
+}
+
+impl Drop for StageTicket {
+    /// Takes the job's count off the ledger it was counted in.
+    fn drop(&mut self) {
+        self.ledger.done(&self.round);
     }
 }
 
@@ -272,10 +293,11 @@ pub(super) struct StageJob {
     pub(super) cancel: CancellationToken,
     /// Where the results of the checks that finished go.
     pub(super) reply: oneshot::Sender<Result<Vec<StageCheckRecord>, Failure>>,
-    /// The ledger that counts this job from its queueing until it is answered.
-    pub(super) ledger: Arc<StageLedger>,
-    /// The round the stage belongs to; `None` for a stage before the task of its round starts.
+    /// The round the stage belongs to; `None` for a stage before the task of its round starts, which no ledger counts.
     pub(super) round: Option<RoundId>,
+    /// The count of this job in the queue's ledger, taken by [`GateQueue::enqueue_stage`]; `None` until the job is
+    /// queued, and for a job of no round. Dropping the job drops the count.
+    pub(super) ticket: Option<StageTicket>,
 }
 
 /// Why a stage job could not be queued.
@@ -384,23 +406,21 @@ impl GateQueue {
         (self, lane)
     }
 
-    /// Puts the stage `job` on the stage lane.
+    /// Puts the stage `job` on the stage lane, counted in this queue's ledger under its round until the service answers it.
     ///
     /// # Errors
-    /// [`StageNotQueued`], with the job.
-    pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
+    /// [`StageNotQueued`]. The job is dropped with it, which takes its count off the ledger again.
+    pub(super) fn enqueue_stage(&self, mut job: StageJob) -> Result<(), StageNotQueued> {
         let Some(stage) = self.lanes.as_ref().and_then(|lanes| lanes.stage.as_ref()) else {
             return Err(StageNotQueued::Unavailable);
         };
         // Counted before the send: the service may answer the job before this function returns.
-        job.ledger.add(&job.task, job.round.as_ref());
-        let (ledger, task, round) = (Arc::clone(&job.ledger), job.task.clone(), job.round.clone());
-        stage.try_send(job).map_err(|refused| {
-            ledger.done(&task, round.as_ref());
-            match refused {
-                mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
-                mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
-            }
+        if let Some(round) = job.round.clone() {
+            job.ticket = Some(StageTicket::count(Arc::clone(&self.stages), round));
+        }
+        stage.try_send(job).map_err(|refused| match refused {
+            mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
+            mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
         })
     }
 }
@@ -1197,11 +1217,11 @@ impl Service {
             task,
             team,
             reply,
-            ledger,
-            round,
+            ticket,
             ..
         } = job;
-        ledger.done(&task, round.as_ref());
+        // The count goes off before the answer, so a reader that gets the answer finds the job no longer counted.
+        drop(ticket);
         let answer = match outcome {
             Ok(records) => Ok(records),
             Err(error) => {

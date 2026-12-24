@@ -693,7 +693,7 @@ impl Owner {
             cancel: self.gate_cancel(&lead.task),
             reply,
             round: self.stage_round_of(team, lead),
-            ledger: queue.stage_ledger(),
+            ticket: None,
         };
         if let Err(refused) = queue.enqueue_stage(job) {
             let reason = match refused {
