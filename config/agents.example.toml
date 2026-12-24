@@ -54,8 +54,9 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 # A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
 # questions and allows what the agents may not decide themselves. It has the keys of an investigator plus:
 #   permissions  optional: the daemon commands this supervisor may ask for, an array; the empty default makes it read only
-#   checks       optional: "none" or "test_changes" - whether it is asked the questions of the precheck about a
-#                change of an existing test; the default is "none"
+#   checks       optional: "none" or "test_changes" - a permission to answer the precheck's [checks:v1] questions,
+#                not their automatic routing: "test_changes" lets it answer only when every issue is a TestChanged,
+#                "none" forbids checks answers; the default is "none"
 # A supervisor requires [control] require_token = true and [sandbox] mode = "full".
 # [supervisors.sup-opus]
 # cli = "claude"
