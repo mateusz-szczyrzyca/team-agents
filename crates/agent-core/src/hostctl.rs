@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The configuration of `agent hostctl`, read from `hostctl.toml`, which the human writes. The client never sends a
@@ -227,4 +227,77 @@ impl RateLimit {
         self.admitted.push_back(now);
         true
     }
+}
+
+/// The verbs of `agent hostctl` that the service carries out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostVerb {
+    /// Notifies the human: a file with the title and the text is given to the notify command.
+    Notify,
+}
+
+impl HostVerb {
+    /// The verb as it is written in a request, in the log and in a refusal.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Notify => "notify",
+        }
+    }
+}
+
+/// A request on the service's socket: one JSON line that names the verb and gives its values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostRequest {
+    /// Notifies the human; the title and the text are checked against their bounds first.
+    Notify {
+        /// The title, one line of at most [`TITLE_MAX_CHARS`] characters.
+        title: String,
+        /// The text, of at most [`TEXT_MAX_BYTES`] bytes.
+        text: String,
+        /// Who asks, as free text: the service logs it and does nothing else with it.
+        #[serde(default)]
+        from: String,
+    },
+}
+
+impl HostRequest {
+    /// The verb of this request.
+    #[must_use]
+    pub fn verb(&self) -> HostVerb {
+        match self {
+            Self::Notify { .. } => HostVerb::Notify,
+        }
+    }
+
+    /// Who asks, as the request says it.
+    #[must_use]
+    pub fn from(&self) -> &str {
+        match self {
+            Self::Notify { from, .. } => from,
+        }
+    }
+}
+
+/// What came of a request: carried out, refused for now, or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOutcome {
+    /// The request was carried out.
+    Done,
+    /// The request is not carried out now (another one runs, or a limit is reached); it may be asked again later.
+    Refused,
+    /// The request was not valid, or it could not be carried out.
+    Failed,
+}
+
+/// The service's answer to a request: one JSON line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostReply {
+    /// What came of the request.
+    pub outcome: HostOutcome,
+    /// What the client prints: the result, or the reason for a refusal or a failure.
+    pub text: String,
 }
