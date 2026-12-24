@@ -44,7 +44,7 @@ The old `agents.conf` (a Bash file) is not read, converted or kept compatible. T
 A repository may have a rules file, `AGENTS_HOME/rules/<repo>.toml`, where `<repo>` is a `[repos.<repo>]` table of
 `agents.toml`; it is optional, a home without `rules/` behaves as before, and it holds only the project keys of
 [`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]`, `[repo.stages]` and `[repo.prompts]` for
-`[repos.<repo>]`). `Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or
+`[repos.<repo>]`), and the shared devices of `[resources.NAME]`, which only a rules file may set. `Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or
 invalid keys naming `rules/<repo>.toml` and the key, and returns global and per-repository effective configs. The
 daemon reads the rules files at its start with `agents.toml`; a change takes effect when the daemon is restarted. It
 copies them to `run-config/rules/<repo>.toml` for the in-run commands (`load_config` reads those copies first and
@@ -116,6 +116,17 @@ sandbox; each check's output is in `tasks/<lead>/stage-<n>.log` and each finishe
 is. The `after_pr_published` checks run on each pushed tip, the merge waits for them at the approved tip, and a failed
 check sends the round to a fix pass with its log lines as the finding. At the fix-pass limit a failed check holds the merge
 and the human is asked a stage question in the lead's questions file (`a` allows the merge; any other answer refuses it, renewing the fix-pass limit once and sending the items back with the checks' output). Until it is answered, the merge waits, and the daemon logs `checks_decided` with `outcome = "stage_limit_held"` once for each task, stage and tip. The `before_pr_merged` checks run on the commit about to be merged — the gated head of a per-item team (the base merged into the branch, which is pushed and merged only once the checks passed on it) or the approved head of an integration team — and the merge waits until every check has a record at that commit. A failed or timed-out check stops the merge and sends the round back to a fix pass with the checks' output as the finding; at the fix-pass limit the stage question above is asked, and until it is answered the merge waits.
+
+A rules file may also declare shared devices in `[resources.NAME]`, one table per device a run must not share: a device
+that only the harness reaches, and that one caller at a time may use. It is refused in `agents.toml`. The keys are
+`devices` (required: 1 to 8 absolute paths, none with a `..` component), `hold_minutes` (1 to 240, default 30: the
+longest one holder keeps the device) and `wait_minutes` (1 to 1440, default 60: the longest a caller waits in line
+before it is refused). `NAME` is 1 to 40 characters of `a-z`, `0-9` and `-`. An unknown key is refused naming
+`rules/<repo>.toml`, the resource and the key. The daemon merges the resources of every rules file by name: a name that two
+rules files declare with other `devices` stops the start, naming both files and the name. At its start the daemon
+checks every device path; a path it cannot read is logged as `resource_device_missing` (warn, with the resource and the
+path), the resource is unusable until the path can be read, and the daemon starts anyway. Today the device check is the
+only use of `[resources.NAME]`; `agent resource run` and the stage checks with `needs` come with a later version.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.

@@ -877,6 +877,15 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
 
+**`[resources.NAME]`.** Optional table per shared device, only in the rules file: a device that only the harness reaches
+and one caller at a time may use. `devices` is required (1 to 8 absolute paths, none with a `..` component);
+`hold_minutes` (1 to 240, default 30) is the longest one holder keeps it, and `wait_minutes` (1 to 1440, default 60) the
+longest a caller waits in line. The resources of all rules files are merged by name, and a name declared with other
+`devices` in two rules files stops the start. At the daemon's start each device path is checked: a path that cannot be
+read is logged as `resource_device_missing` (warn, with the resource and the path) and its resource stays unusable until
+the path exists; the daemon starts anyway. The sections of [`docs/configuration.md`](docs/configuration.md#project-rules)
+give the exact bounds; `agent resource run` uses the resources in a later version.
+
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
 list of at most 10 checks, each a command judged by its exit code (0 passes). A `stages` table under
