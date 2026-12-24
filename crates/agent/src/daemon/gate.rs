@@ -23,7 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::config::{
-    AbsolutePath, Build, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, StageName, Verify,
+    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, StageName,
+    Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
@@ -173,9 +174,12 @@ impl StageCheckJob {
     /// The job of `check`, or `None` for an agent check: agent checks are read and validated, but not run yet, so they
     /// are left out of every stage job and record nothing.
     pub(super) fn from_check(check: &StageCheck) -> Option<Self> {
+        let CheckKind::Command { run } = check.kind() else {
+            return None;
+        };
         Some(Self {
             name: check.name().clone(),
-            run: check.run()?.clone(),
+            run: run.clone(),
             timeout: check.timeout().as_duration(),
         })
     }
@@ -515,6 +519,13 @@ pub(super) enum GateError {
     /// The reviewer or investigator run that asked for this queued gate has ended before its turn came.
     #[error("the run that asked for this gate has ended; the gate was not run")]
     RunEnded,
+    /// A `before_pr_published` check is an agent check. The stage refuses agent checks when the rules file is read, so
+    /// a check without a command here is a daemon bug, and the gate names it instead of running nothing.
+    #[error("the before_pr_published check `{name}` is an agent check; agent checks are not run yet")]
+    AgentCheckBeforePublishing {
+        /// The name of the agent check in its stage.
+        name: CheckName,
+    },
     /// Git cannot say what the worktree has out.
     #[error("the gate cannot run in {worktree:?}: git cannot read the worktree")]
     Git {
@@ -689,7 +700,8 @@ impl GateError {
             | Self::Clock(_)
             | Self::Record { .. }
             | Self::StageRecords { .. }
-            | Self::StageCensusMismatch => FailureKind::Internal,
+            | Self::StageCensusMismatch
+            | Self::AgentCheckBeforePublishing { .. } => FailureKind::Internal,
         };
         Failure {
             kind,
@@ -727,7 +739,8 @@ impl GateError {
                 | Self::Clock(_)
                 | Self::Record { .. }
                 | Self::StageRecords { .. }
-                | Self::StageCensusMismatch => error_chain(self),
+                | Self::StageCensusMismatch
+                | Self::AgentCheckBeforePublishing { .. } => error_chain(self),
             },
         }
     }
@@ -1667,9 +1680,12 @@ impl Service {
                 path: log.to_path_buf(),
                 source,
             })?;
-            // `before_pr_published` refuses agent checks when the rules file is read, so every check has a command.
+            // `before_pr_published` refuses agent checks when the rules file is read, so every check has a command; a
+            // job that carries one anyway is a daemon bug and is not swallowed.
             let Some(run) = stage_check.run() else {
-                continue;
+                return Err(GateError::AgentCheckBeforePublishing {
+                    name: stage_check.name().clone(),
+                });
             };
             let spec = self.command_spec(run.program(), run.args().as_slice(), checkout.checkout(), log)?;
             let run = RunControl {
