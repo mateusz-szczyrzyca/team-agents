@@ -833,11 +833,6 @@ The `id` is the client's number for the request, any `u64`, echoed so that a cli
 says who asks — `{"kind":"cli"}` or `{"kind":"dashboard","login":"you@example.com"}` — and the daemon names it in the
 activity of a control (who paused, who answered).
 
-The daemon also listens on a second socket, `AGENTS_HOME/supervisor-socket/supervisor.sock`, for a configured
-supervisor. It carries the same framing but accepts only a supervisor token of its own — one per configured
-supervisor, kept in `AGENTS_HOME/supervisors/<name>/token` while the supervisor runs — and refuses every other
-credential: the owner's `control.token` and the run tokens of `run-tokens/` are not accepted on it.
-
 ### Versions
 
 Legacy APIs and clients use `"protocol":3`. Split-aware clients send `"protocol":4`; the daemon answers in the

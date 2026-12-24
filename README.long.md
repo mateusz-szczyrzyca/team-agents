@@ -411,17 +411,6 @@ each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
 it as `history_record_incomplete` and the run still ends.
 
-### What a supervisor may ask the daemon
-
-A configured supervisor talks to the daemon through a second socket, `AGENTS_HOME/supervisor-socket/supervisor.sock`,
-with a token of its own. While a supervisor runs, the daemon keeps its token in
-`AGENTS_HOME/supervisors/<name>/token` — the directory has mode `0700`, the file mode `0600`, like the run tokens of
-`run-tokens/` — and the supervisor sends it with every request. The socket refuses every other credential: the
-owner's `control.token` and a run token are not accepted on it. The daemon allows only the commands the supervisor's
-`permissions` name and records who decided every answer, allowance and control, as in
-[What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon).
-The tokens are redacted from history and logs like the other secrets.
-
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
