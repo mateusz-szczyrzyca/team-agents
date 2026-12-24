@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::cli::{ActivityEvent, RunUsage};
 use crate::decide::checks::{Change, FileChange, Lines};
+use crate::decide::control::DecidedBy;
 use crate::decide::opinion::MAX_OPINION_ATTEMPTS;
 use crate::decide::round::AskReason;
 use crate::history::{
@@ -900,8 +901,8 @@ fn event_block(page: &mut Page, stored: &SequencedRecord, record: &EventRecord) 
             target,
             by,
             tasks,
-            ..
-        } => controlled(page, at, *action, target, by, tasks),
+            decided_by,
+        } => controlled(page, at, *action, target, by, tasks, decided_by.as_ref()),
         HistoryEvent::SerenaReminded { run, searches, cli, .. } => {
             let name = cli.as_str();
             entry(
@@ -934,14 +935,14 @@ fn event_block(page: &mut Page, stored: &SequencedRecord, record: &EventRecord) 
             number,
             text,
             via,
-            ..
+            by,
         } => {
             let via = channel(*via);
-            entry(
-                page,
-                at,
-                &format!("task {task}: the human answered questions {number} ({via})"),
-            );
+            let answered = match by {
+                None => format!("task {task}: the human answered questions {number} ({via})"),
+                Some(decider) => format!("task {task}: questions {number} answered by {decider} ({via})"),
+            };
+            entry(page, at, &answered);
             page.raw(2, "answered questions", text);
         }
         HistoryEvent::Notified { task, title, body } => {
@@ -993,8 +994,16 @@ fn checked(page: &mut Page, at: Timestamp, head: &CommitId, issues: &[String], o
     page.line(2, &outcome_text(outcome));
 }
 
-/// The human used a control.
-fn controlled(page: &mut Page, at: Timestamp, action: ControlAction, target: &Target, by: &Client, tasks: &[TaskId]) {
+/// The human, a supervisor or a run used a control.
+fn controlled(
+    page: &mut Page,
+    at: Timestamp,
+    action: ControlAction,
+    target: &Target,
+    by: &Client,
+    tasks: &[TaskId],
+    decided_by: Option<&DecidedBy>,
+) {
     let list: Vec<String> = tasks.iter().map(|task| format!("task {task}")).collect();
     let reached = if list.is_empty() {
         "no task".to_owned()
@@ -1002,7 +1011,8 @@ fn controlled(page: &mut Page, at: Timestamp, action: ControlAction, target: &Ta
         list.join(", ")
     };
     let (v, t, w) = (control_verb(action), target_text(target), client(by));
-    entry(page, at, &format!("the human {v} {t} ({w}); reached {reached}"));
+    let who = decided_by.map_or_else(|| "the human".to_owned(), ToString::to_string);
+    entry(page, at, &format!("{who} {v} {t} ({w}); reached {reached}"));
 }
 
 /// Renders finding evidence separately from the pull request lifecycle.
