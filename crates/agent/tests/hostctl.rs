@@ -321,9 +321,11 @@ async fn ask(socket: &Path, line: &str) -> Result<HostReply, TestError> {
     Ok(serde_json::from_str(&reply)?)
 }
 
-/// Serves the control protocol like [`serve`] with no blockers, but holds the answer to every status request until
-/// `release` is notified; `received` is notified when a status request came in.
+/// Serves the control protocol like [`serve`] with no blockers, but holds the answer to the first status request until
+/// `release` is notified; `received` is notified when that request came in. The later status requests are answered at once:
+/// the client negotiates the protocol with several of them.
 async fn hold_status(listener: UnixListener, received: Arc<Notify>, release: Arc<Notify>) -> Result<(), TestError> {
+    let mut held = false;
     loop {
         let (stream, _) = listener.accept().await?;
         let (reader, mut writer) = stream.into_split();
@@ -331,7 +333,8 @@ async fn hold_status(listener: UnixListener, received: Arc<Notify>, release: Arc
         while let Some(line) = lines.next_line().await? {
             let (request, format) = Request::from_line_negotiated(&line)
                 .map_err(|error| format!("the fake daemon cannot read a request: {error}"))?;
-            if matches!(request.command, Command::Status(_)) {
+            if !held && matches!(request.command, Command::Status(_)) {
+                held = true;
                 received.notify_one();
                 release.notified().await;
             }
