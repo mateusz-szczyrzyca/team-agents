@@ -2005,3 +2005,105 @@ async fn a_run_control_records_the_decider() {
     let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(event["decided_by"], serde_json::to_value(&decider).unwrap());
 }
+
+#[tokio::test]
+async fn a_run_authority_request_through_dispatch_records_the_decider() {
+    use agent_core::decide::control::{Authority, DecidedBy};
+    use agent_core::history::MaxTextBytes;
+    use agent_core::ids::RunId;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use std::sync::Arc;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner = owner.with_history(started.history.clone());
+    let decider = DecidedBy::Run { task: task(1) };
+    let authority = Authority::Run {
+        task: task(1),
+        run: "run-20261224-070000-abcd".parse::<RunId>().unwrap(),
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    owner
+        .handle(super::super::Message::Request {
+            client: Client::Cli,
+            command: control(ControlAction::Stop, of_task(1)),
+            authority,
+            reply,
+        })
+        .await
+        .unwrap();
+    let Ok(_) = answer.await.unwrap() else {
+        panic!("the stop must be applied");
+    };
+    started.writer.close().unwrap();
+
+    let connection = rusqlite::Connection::open(daemon.home.history_file()).unwrap();
+    let payload: String = connection
+        .query_row(
+            "SELECT payload FROM history_records WHERE kind = 'controlled'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(event["decided_by"], serde_json::to_value(&decider).unwrap());
+}
+
+#[tokio::test]
+async fn a_run_authority_stop_through_dispatch_records_the_decider() {
+    use agent_core::decide::control::{Authority, DecidedBy};
+    use agent_core::history::MaxTextBytes;
+    use agent_core::ids::RunId;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use std::sync::Arc;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner = owner.with_history(started.history.clone());
+    let decider = DecidedBy::Run { task: task(1) };
+    let authority = Authority::Run {
+        task: task(1),
+        run: "run-20261224-070000-abcd".parse::<RunId>().unwrap(),
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    owner
+        .handle(super::super::Message::Stop {
+            client: Client::Cli,
+            request: ControlRequest { target: of_task(1) },
+            authority,
+            reply,
+        })
+        .await
+        .unwrap();
+    let Ok((_reply, _)) = answer.await.unwrap() else {
+        panic!("the stop must be applied");
+    };
+    started.writer.close().unwrap();
+
+    let connection = rusqlite::Connection::open(daemon.home.history_file()).unwrap();
+    let payload: String = connection
+        .query_row(
+            "SELECT payload FROM history_records WHERE kind = 'controlled'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(event["decided_by"], serde_json::to_value(&decider).unwrap());
+}

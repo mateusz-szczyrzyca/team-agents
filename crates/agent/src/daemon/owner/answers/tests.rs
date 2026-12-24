@@ -1075,3 +1075,52 @@ async fn a_run_answer_records_the_decider() {
     let event: serde_json::Value = serde_json::from_str(&payloads[0]).unwrap();
     assert_eq!(event["by"], serde_json::to_value(&decider).unwrap());
 }
+
+#[tokio::test]
+async fn a_run_authority_answer_through_dispatch_records_the_decider() {
+    use agent_core::decide::control::{Authority, DecidedBy};
+    use agent_core::history::MaxTextBytes;
+    use agent_core::ids::RunId;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use std::sync::Arc;
+
+    let mut daemon = waiting_for_answers().await;
+    daemon.stop().await.unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner = owner.with_history(started.history.clone());
+    let Command::Answer(request) = answer(1, 1, &[(1, "ok")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let decider = DecidedBy::Run { task: task(1) };
+    let authority = Authority::Run {
+        task: task(1),
+        run: "run-20261224-070000-abcd".parse::<RunId>().unwrap(),
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    owner
+        .handle(super::super::Message::Answer {
+            client: Client::Cli,
+            request,
+            authority,
+            reply,
+        })
+        .await
+        .unwrap();
+    let Ok((_reply, _)) = answer.await.unwrap() else {
+        panic!("the answer must be applied");
+    };
+    started.writer.close().unwrap();
+
+    let payloads = question_answered_payloads(&daemon);
+    assert_eq!(payloads.len(), 1, "{payloads:?}");
+    let event: serde_json::Value = serde_json::from_str(&payloads[0]).unwrap();
+    assert_eq!(event["by"], serde_json::to_value(&decider).unwrap());
+}

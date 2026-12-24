@@ -1552,4 +1552,22 @@ mod tests {
         let too_long = "a".repeat(MAX_SUPERVISOR_NAME_LEN + 1);
         assert_eq!(too_long.parse::<SupervisorName>().unwrap_err().rule, NameRule::TooLong);
     }
+
+    #[test]
+    fn a_too_long_supervisor_name_reports_its_own_limit() {
+        let too_long = "a".repeat(MAX_SUPERVISOR_NAME_LEN + 1);
+        let message = too_long.parse::<SupervisorName>().unwrap_err().to_string();
+        assert!(
+            message.contains(&format!("longer than {MAX_SUPERVISOR_NAME_LEN} bytes")),
+            "{message}"
+        );
+        assert!(!message.contains("32"), "{message}");
+
+        let agent = "a".repeat(MAX_NAME_LEN + 1);
+        let agent_message = agent.parse::<AgentName>().unwrap_err().to_string();
+        assert!(
+            agent_message.contains(&format!("longer than {MAX_NAME_LEN} bytes")),
+            "{agent_message}"
+        );
+    }
 }
