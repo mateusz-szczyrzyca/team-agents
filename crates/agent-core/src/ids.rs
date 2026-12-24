@@ -204,12 +204,12 @@ impl fmt::Display for NameKind {
     }
 }
 
-/// The rule of [`AgentName`] and [`InvestigatorName`] that a text breaks.
+/// The rule of an agent, investigator or supervisor name that a text breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameRule {
     /// The text is empty.
     Empty,
-    /// The text is longer than [`MAX_NAME_LEN`] bytes.
+    /// The text is longer than the limit of its kind: [`MAX_NAME_LEN`] or [`MAX_SUPERVISOR_NAME_LEN`] bytes.
     TooLong,
     /// The first character is not a lowercase ASCII letter.
     FirstNotLetter,
@@ -231,9 +231,8 @@ impl fmt::Display for NameRule {
     }
 }
 
-/// Why a text is not an [`AgentName`] or an [`InvestigatorName`].
+/// Why a text is not an [`AgentName`], an [`InvestigatorName`] or a [`SupervisorName`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid {kind} {value:?}: {rule}")]
 pub struct InvalidName {
     /// The kind of name the text was parsed as.
     pub kind: NameKind,
@@ -241,6 +240,18 @@ pub struct InvalidName {
     pub value: String,
     /// The rule the text breaks.
     pub rule: NameRule,
+}
+
+impl fmt::Display for InvalidName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid {} {:?}: ", self.kind, self.value)?;
+        match (self.kind, self.rule) {
+            (NameKind::Supervisor, NameRule::TooLong) => {
+                write!(f, "it is longer than {MAX_SUPERVISOR_NAME_LEN} bytes")
+            }
+            (_, rule) => fmt::Display::fmt(&rule, f),
+        }
+    }
 }
 
 /// Checks `text` against the rules of a name of `kind`.

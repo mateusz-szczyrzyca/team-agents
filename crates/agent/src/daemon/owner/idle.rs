@@ -131,7 +131,12 @@ impl Owner {
     /// [`OwnerError`] when the state cannot be saved.
     async fn remove_idle(&mut self, request: RemoveRequest, reason: &str) -> Result<Result<(), Failure>, OwnerError> {
         let state = match self
-            .removal_inline(&Client::Cli, &request, Measurement::AtDeletion)
+            .removal_inline(
+                &Client::Cli,
+                &request,
+                Measurement::AtDeletion,
+                agent_core::decide::control::DecidedBy::Human,
+            )
             .await?
         {
             Ok(state) => state,
