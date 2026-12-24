@@ -475,10 +475,28 @@ impl Entry {
         })
     }
 
-    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks. Its answers are
-    /// `a`, `b` or `c <text>`.
+    /// Whether this is an acceptance question: the one about failed `before_task_closes` checks, whose answers are
+    /// `a`, `b` or `c <text>`, or the after-merge question of failed `after_pr_merged` checks, whose answers are `a`
+    /// and `b` (and `c <text>` once it offers `c)`). Only these answers are accepted: any other verdict is refused.
     #[must_use]
     pub fn is_acceptance_question(&self) -> bool {
+        self.is_before_task_closes_question() || self.is_after_merge_question()
+    }
+
+    /// Whether this is the after-merge question of failed `after_pr_merged` checks (see [`Self::is_acceptance_question`]).
+    fn is_after_merge_question(&self) -> bool {
+        self.title.starts_with("Pull request ")
+            && self
+                .title
+                .contains("is merged, but these after_pr_merged checks failed on")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "a) Run the failed checks again.")
+    }
+
+    /// Whether this is the acceptance question about failed `before_task_closes` checks.
+    fn is_before_task_closes_question(&self) -> bool {
         self.title.starts_with("Every item of team ")
             && self.title.contains("before_task_closes checks failed on")
             && self
@@ -1807,6 +1825,39 @@ b) Accept the team as done.
             [(n(1), AnswerProblem::MissingVerdict)],
             "an empty verdict is reported like any other missing verdict"
         );
+    }
+
+    /// The after-merge question of a failed `after_pr_merged` check, as the harness writes it: `a` and `b` only.
+    const AFTER_MERGE_QUESTION: &str = "\
+# Questions — task-20261222-081938-grg9
+
+## 1. Pull request 12 of team team-1 is merged, but these after_pr_merged checks failed on 0123456789abcdef0123456789abcdef01234567: what now?
+- site: failed
+
+a) Run the failed checks again.
+b) Do nothing.
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
+    #[test]
+    fn after_merge_question_takes_a_and_b_only() {
+        for answer in ["a", "b"] {
+            let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let answers = parsed.answers().unwrap_or_else(|error| panic!("{answer}: {error}"));
+            assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
+        }
+        for answer in ["ok", "c fix the site", "yes"] {
+            let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(answer);
+            assert_eq!(error.problems[0].0, n(1), "{answer}");
+        }
     }
 
     /// The acceptance question of [`ACCEPTANCE_QUESTION`] with the `c)` option that a question written from this

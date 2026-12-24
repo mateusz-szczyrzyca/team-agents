@@ -180,11 +180,17 @@ impl Owner {
                             && record.check.as_str() == name.as_str()
                     })
                 });
-                if !missing || !queued.insert((lead.task.clone(), commit.clone())) {
+                if missing {
+                    // A question is asked only once every check of the commit has its record: a question asked
+                    // while a check still runs would lack that check's failure.
+                    if queued.insert((lead.task.clone(), commit.clone())) {
+                        self.start_stage(&team_id, &lead, pull.number, StageName::AfterPrMerged, Some(&commit))
+                            .await;
+                    }
                     continue;
                 }
-                self.start_stage(&team_id, &lead, pull.number, StageName::AfterPrMerged, Some(&commit))
-                    .await;
+                self.reconcile_after_merge_failures(&team_id, &lead.task, pull.number, &commit, &records)
+                    .await?;
             }
         }
         Ok(())
@@ -303,7 +309,7 @@ impl Owner {
 
     /// The checks of `stage` for `team`: the rules file's checks, and in `before_task_closes` also the checks of the
     /// team's task list `## Acceptance` section.
-    fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
+    pub(super) fn stage_checks(&self, team: &TeamId, repo: &RepoName, stage: StageName) -> Vec<StageCheck> {
         let mut checks = self
             .config_for_team(team)
             .repo(repo)
@@ -544,11 +550,77 @@ impl Owner {
         pr: impl Into<Option<PrNumber>>,
         stage: StageName,
         commit: Option<&CommitId>,
-    ) {
+    ) -> bool {
+        let again = if stage == StageName::BeforeTaskCloses {
+            RunAgain::Failed
+        } else {
+            RunAgain::Never
+        };
+        self.queue_stage(team, lead, pr, stage, commit, again).await
+    }
+
+    /// Starts the rerun of the failed `after_pr_merged` checks of pull request `pr` at its merge `commit`, after the
+    /// human answered `a`. Returns whether the rerun is queued.
+    pub(super) async fn start_after_merge_rerun(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: PrNumber,
+        commit: &CommitId,
+        checks: &[CheckName],
+    ) -> bool {
+        self.queue_stage_of(
+            team,
+            lead,
+            pr,
+            StageName::AfterPrMerged,
+            Some(commit),
+            RunAgain::Failed,
+            Some(checks),
+        )
+        .await
+    }
+
+    /// Queues the checks of `stage` at `commit` with the rerun mode `again`. Returns whether the job is queued, is
+    /// already queued or running, or has no check to run; `false` means it was refused and may be tried again.
+    async fn queue_stage(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: impl Into<Option<PrNumber>>,
+        stage: StageName,
+        commit: Option<&CommitId>,
+        again: RunAgain,
+    ) -> bool {
+        self.queue_stage_of(team, lead, pr, stage, commit, again, None).await
+    }
+
+    /// Like [`Self::queue_stage`], for the checks named in `only` when it is given; the others of the stage do not run.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the stage job's parts, as queue_stage takes them, plus the filter"
+    )]
+    async fn queue_stage_of(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: impl Into<Option<PrNumber>>,
+        stage: StageName,
+        commit: Option<&CommitId>,
+        again: RunAgain,
+        only: Option<&[CheckName]>,
+    ) -> bool {
         let pr = pr.into();
-        let checks = self.stage_checks(team, &lead.repo, stage);
+        let checks: Vec<StageCheck> = self
+            .stage_checks(team, &lead.repo, stage)
+            .into_iter()
+            .filter(|check| match only {
+                None => true,
+                Some(names) => names.contains(check.name()),
+            })
+            .collect();
         if checks.is_empty() {
-            return;
+            return true;
         }
         let Some(commit) = commit else {
             tracing::warn!(
@@ -559,11 +631,11 @@ impl Owner {
                 stage = stage.as_str(),
                 "the stage checks are skipped: GitHub reported no merge commit"
             );
-            return;
+            return false;
         };
         let key = (lead.task.clone(), stage, commit.clone());
         if self.watch.stage_runs.contains(&key) {
-            return;
+            return true;
         }
         let Some(queue) = self.gate.clone() else {
             tracing::warn!(
@@ -573,10 +645,10 @@ impl Owner {
                 stage = stage.as_str(),
                 "the stage checks are not queued: this daemon runs without a gate service"
             );
-            return;
+            return false;
         };
         let Some(source) = self.stage_source(team, lead, stage).await else {
-            return;
+            return false;
         };
         let checks = checks
             .iter()
@@ -586,11 +658,6 @@ impl Owner {
                 timeout: check.timeout().as_duration(),
             })
             .collect();
-        let again = if stage == StageName::BeforeTaskCloses {
-            RunAgain::Failed
-        } else {
-            RunAgain::Never
-        };
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
@@ -617,7 +684,7 @@ impl Owner {
                 stage = stage.as_str(),
                 "the stage checks are not queued"
             );
-            return;
+            return false;
         }
         self.watch.stage_runs.insert(key);
         let (task, team, stage, commit) = (lead.task.clone(), team.clone(), stage, commit.clone());
@@ -638,6 +705,7 @@ impl Owner {
                 result,
             }
         });
+        true
     }
 
     /// Queues the `after_pr_merged` checks of pull request `pr` right after the harness merged it.
@@ -1036,6 +1104,49 @@ impl Owner {
         Ok(())
     }
 
+    /// Handles the failed `after_pr_merged` checks in `records`: a check with `on_fail = "ask_human"` is kept as a
+    /// question of the lead, the others tell the human once, as `notify` does. `follow_up_task` tells the human as
+    /// `notify` until its part is delivered.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the question cannot be kept or asked.
+    async fn after_merge_failures(
+        &mut self,
+        team: &TeamId,
+        task: &TaskId,
+        pr: PrNumber,
+        commit: &CommitId,
+        records: &[StageCheckRecord],
+    ) -> Result<(), OwnerError> {
+        // Without a lead the notice path logs the missing lead and tells nobody, as before.
+        let Ok(lead) = self.lead_of(team) else {
+            return self.notify_stage_failures(team, task, pr, records);
+        };
+        self.finish_after_merge_rerun(&lead.task, pr, commit).await?;
+        let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
+        let told: Vec<StageCheckRecord> = records
+            .iter()
+            .filter(|record| record.outcome != StageCheckOutcome::Passed)
+            .filter(|record| {
+                !checks
+                    .iter()
+                    .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
+            })
+            .cloned()
+            .collect();
+        self.notify_stage_failures(team, task, pr, &told)?;
+        // A failure of an `ask_human` check may come from an earlier job, before a restart: the stored records are
+        // read whenever such a check is configured, not only when this job's own failures include one.
+        if !checks.iter().any(|check| check.on_fail() == OnFail::AskHuman) {
+            return Ok(());
+        }
+        // The question takes every failed check of the commit on record, not only this job's: a failure recorded
+        // before a restart belongs to the same question.
+        let stored = self.parts.store.load_stage_records(task).await?;
+        self.reconcile_after_merge_failures(team, task, pr, commit, &stored)
+            .await
+    }
+
     /// Finishes a stage job. An `after_pr_merged` job tells the human once for each failed or timed-out check; an
     /// `after_pr_published` job tells nobody, because the merge reads its results at the approved tip.
     pub(in crate::daemon::owner) async fn stage_answer_done(
@@ -1084,7 +1195,7 @@ impl Owner {
                 tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, "an after-merge stage had no pull request");
                 return Ok(());
             };
-            return self.notify_stage_failures(&team, &task, pr, &records);
+            self.after_merge_failures(&team, &task, pr, &commit, &records).await?;
         }
         self.look_at(&team);
         Ok(())

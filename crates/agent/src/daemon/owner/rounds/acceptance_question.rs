@@ -27,7 +27,7 @@ use crate::daemon::questions::{self, Judgement};
 
 impl Owner {
     /// The acceptance question of `task` that still waits for its answer, if its question is open in the task.
-    fn open_acceptance_question(&self, task: &TaskId) -> Option<&AcceptanceQuestion> {
+    pub(super) fn open_acceptance_question(&self, task: &TaskId) -> Option<&AcceptanceQuestion> {
         let question = self.watch.acceptance_questions.get(task)?;
         if !question.is_asked() {
             return None;
@@ -45,7 +45,7 @@ impl Owner {
     }
 
     /// Whether the lead of `task` cannot take an acceptance question now: it runs or has a question open.
-    fn lead_is_busy(&self, task: &TaskId) -> bool {
+    pub(super) fn lead_is_busy(&self, task: &TaskId) -> bool {
         self.parts.state.find_task(task).is_some_and(|found| {
             matches!(found.member.status(), TaskStatus::Running | TaskStatus::Questions)
                 || found.member.open_question().is_some()
@@ -245,7 +245,7 @@ impl Owner {
     }
 
     /// The failed checks with their outcome and the last lines of their log, as the question shows them.
-    async fn acceptance_checks_text(&self, failed: &[StageCheckRecord]) -> String {
+    pub(super) async fn acceptance_checks_text(&self, failed: &[StageCheckRecord]) -> String {
         let mut sections = Vec::new();
         for record in failed {
             let tail = match read_log_tail(record.log.as_path()).await {

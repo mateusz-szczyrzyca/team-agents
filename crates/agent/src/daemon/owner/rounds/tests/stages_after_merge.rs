@@ -11,16 +11,42 @@ use agent_runtime::history::Reader;
 use serde_json::json;
 
 use super::Pulls;
-use super::rig::{ONE, Rig, investigator, normal};
+use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, LogEvents};
 use agent_core::config::AbsolutePath;
 use agent_core::state::PrNumber;
 use agent_core::state::StageCheckResult;
+use agent_core::state::State;
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::Arc;
 use tracing_subscriber::layer::SubscriberExt;
+
+use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply, StatusRequest};
+use agent_core::questions::Verdict;
+use agent_core::status::TaskStatus;
+
+use super::rig::open_store;
+use crate::client::Connection;
+use crate::daemon::gate::{GateQueue, RunAgain};
+use crate::daemon::owner::{MAX_RUNS, OwnerParts};
+use agent_core::state::AfterMergeQuestionState;
+use agent_runtime::agentbus::AgentBus;
+use agent_runtime::autopilot_prompts::AutopilotPrompts;
+use agent_runtime::checks_prompts::ChecksPrompts;
+use agent_runtime::harness_prompts::HarnessPrompts;
+use agent_runtime::history::Writer;
+use agent_runtime::process::Supervisor;
+use agent_runtime::prompts::PromptLoader;
+use agent_runtime::questions_prompts::QuestionsPrompts;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+use agent_runtime::settings::Settings;
+use agent_runtime::team_prompts::TeamPrompts;
+use rand::{SeedableRng, rngs::StdRng};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// A rules file with one `after_pr_merged` check `name` that runs `script`.
 fn after_merge_rules(name: &str, script: &str) -> String {
@@ -750,4 +776,977 @@ async fn two_merge_commits_for_the_same_pull_request_are_ambiguous_and_skipped_a
 
     assert!(!rig.home.stages_file(&lead).exists());
     assert!(!counter.exists());
+}
+
+/// A rules file with one `after_pr_merged` check `name` that runs `script` and asks the human when it fails.
+fn after_merge_ask_rules(name: &str, script: &str) -> String {
+    let run = serde_json::to_string(script).unwrap();
+    format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = {name:?}, run = [\"sh\", \"-c\", {run}], on_fail = \"ask_human\" }}]\n"
+    )
+}
+
+/// A rig with two agents, so that a team of two items can have both items merged.
+async fn two_agent_rig() -> Rig {
+    let rig = Rig::new(
+        &[
+            investigator("claude-1", "integrate"),
+            normal("claude-2", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig
+}
+
+/// Waits until question `number` of `lead` is written and is the open question, and returns its text.
+async fn wait_for_after_merge_question(rig: &Rig, lead: &TaskId, number: u32) -> String {
+    let path = rig.home.questions_file(lead, NonZeroU32::new(number).unwrap());
+    rig.wait_for(&format!("after-merge question {number} of {lead}"), || path.exists())
+        .await;
+    rig.state_where(&format!("the lead {lead} to wait for question {number}"), |state| {
+        state.find_task(lead).is_some_and(|found| {
+            found.member.status() == TaskStatus::Questions
+                && found
+                    .member
+                    .open_question()
+                    .is_some_and(|question| question.number().get() == number)
+        })
+    })
+    .await;
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// Sends the answer `text` to question `number` of `task` through the socket, as `agent answer` does, and asserts it
+/// was applied.
+async fn answer_after_merge(rig: &Rig, task: &TaskId, number: u32, text: &str) {
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text(text).unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Answer(AnswerRequest {
+                task: task.clone(),
+                number: NonZeroU32::new(number).unwrap(),
+                answers,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
+/// Sends a status request, so that a restarted owner has finished its recovery, and returns the recovered state.
+async fn status_after_restart(rig: &Rig) -> State {
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    rig.state()
+}
+
+/// Waits until the saved stage records of `task` hold a passed check and returns them.
+async fn stage_records_until_passed(rig: &Rig, task: &TaskId) -> Vec<StageCheckRecord> {
+    rig.wait_for(&format!("a passed stage record of {task}"), || {
+        std::fs::read(rig.home.stages_file(task))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .is_some_and(|records| records.iter().any(|record| record.outcome == StageCheckOutcome::Passed))
+    })
+    .await;
+    serde_json::from_slice(&std::fs::read(rig.home.stages_file(task)).unwrap()).unwrap()
+}
+
+/// A rules file with the `ask_human` after-merge check `publish-check`, which fails until the file `marker` exists.
+fn marker_rules(marker: &std::path::Path) -> String {
+    after_merge_ask_rules(
+        "publish-check",
+        &format!("test -f {marker:?}", marker = marker.display()),
+    )
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_with_ask_human_asks_the_lead() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let notifications = rig.notifications();
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert!(text.contains(&format!("# Questions — {lead}")), "{text}");
+    assert!(text.contains("publish-check"), "{text}");
+    assert!(text.contains("failed"), "{text}");
+    assert!(text.contains(&format!("team {team}")), "{text}");
+    assert!(text.contains("a) Run the failed checks again."), "{text}");
+    assert!(text.contains("b) Do nothing."), "{text}");
+    assert!(text.contains("**Verdict:**"), "{text}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed);
+    assert!(
+        !notifications
+            .iter()
+            .any(|note| note.contains("Check publish-check after the merge of pull request 1")),
+        "the question replaces the failure notice: {notifications:?}"
+    );
+    let team_state = state.team(&team).expect("team in state");
+    let round = team_state.rounds().last().expect("last round");
+    assert_eq!(round.ended(), Some(RoundEnd::Merged));
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_with_notify_asks_nobody() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.notification_with("Check publish-check after the merge of pull request 1")
+        .await;
+    let asked = rig.home.questions_file(&lead, NonZeroU32::MIN).exists();
+    rig.stop().await.unwrap();
+
+    assert!(!asked, "notify keeps the old notice and asks nobody");
+}
+
+#[tokio::test]
+async fn answering_a_after_merge_question_runs_the_failed_check_again() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    std::fs::write(&marker, "").unwrap();
+    answer_after_merge(&rig, &lead, 1, "a").await;
+    let records = stage_records_until_passed(&rig, &lead).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1, "the rerun replaces the failed record of its check");
+    assert_eq!(records[0].check.as_str(), "publish-check");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+}
+
+#[tokio::test]
+async fn answering_b_after_merge_question_dismisses_it_and_runs_nothing_again() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    let state = rig
+        .state_where("the lead to have no open question after b", |state| {
+            state
+                .find_task(&lead)
+                .is_some_and(|found| found.member.open_question().is_none())
+        })
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1, "b runs no check again");
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+    let team_state = state.team(&team).expect("team in state");
+    let round = team_state.rounds().last().expect("last round");
+    assert_eq!(round.ended(), Some(RoundEnd::Merged), "the merged round is not changed");
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_waits_while_the_lead_has_a_question_open() {
+    let mut rig = two_agent_rig().await;
+    let fail_now = rig.home.root().join("fail-now");
+    let script = format!("while ! test -e {}; do sleep 0.05; done; exit 3", fail_now.display());
+    rig.write_rules(&after_merge_ask_rules("publish-check", &script));
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
+    let lead = tasks[0].clone();
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    std::fs::write(&fail_now, "").unwrap();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    stage_records(&rig, &lead, 2).await;
+    let second_asked = rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists();
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    let second = wait_for_after_merge_question(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        !second_asked,
+        "the second failure waits while the first question is open"
+    );
+    assert!(second.contains("publish-check"), "{second}");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_a_deferred_after_merge_failure_until_the_lead_rests() {
+    let mut rig = two_agent_rig().await;
+    let fail_now = rig.home.root().join("fail-now");
+    let script = format!("while ! test -e {}; do sleep 0.05; done; exit 3", fail_now.display());
+    rig.write_rules(&after_merge_ask_rules("publish-check", &script));
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
+    let lead = tasks[0].clone();
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    std::fs::write(&fail_now, "").unwrap();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    stage_records(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    let found = state.find_task(&lead).expect("lead after restart");
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    let second = wait_for_after_merge_question(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(second.contains("publish-check"), "{second}");
+}
+
+#[tokio::test]
+async fn a_restart_during_a_retry_answer_runs_the_failed_check_once() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    std::fs::write(&marker, "").unwrap();
+    answer_after_merge(&rig, &lead, 1, "a").await;
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    status_after_restart(&rig).await;
+    let records = stage_records_until_passed(&rig, &lead).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        records.len(),
+        1,
+        "the retry replaces the failed record once, restart or not"
+    );
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+}
+
+#[tokio::test]
+async fn a_member_published_after_merge_failure_is_asked_and_rerun_in_its_own_records() {
+    let mut rig = two_agent_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&format!(
+        "[repo]\npublication = \"per-item\"\n{}",
+        marker_rules(&marker)
+    ));
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
+    let lead = tasks[0].clone();
+    let publisher = tasks[1].clone();
+    rig.item_where("2.1", "item 2.1 to be merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    let failed = stage_records(&rig, &publisher, 1).await;
+    let lead_has_records = rig.home.stages_file(&lead).exists();
+    std::fs::write(&marker, "").unwrap();
+    answer_after_merge(&rig, &lead, 1, "a").await;
+    let commit = failed[0].commit.clone();
+    let path = rig.home.stages_file(&publisher);
+    rig.wait_for("the rerun of the failed commit in the publisher's records", || {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .is_some_and(|records| {
+                records
+                    .iter()
+                    .any(|record| record.commit == commit && record.outcome == StageCheckOutcome::Passed)
+            })
+    })
+    .await;
+    let rerun: Vec<StageCheckRecord> = stage_records(&rig, &publisher, 1)
+        .await
+        .into_iter()
+        .filter(|record| record.commit == commit)
+        .collect();
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("publish-check"), "{text}");
+    assert_eq!(failed[0].outcome, StageCheckOutcome::Failed);
+    assert!(
+        !lead_has_records,
+        "the lead's own records are not written for a member's check"
+    );
+    assert_eq!(
+        rerun.len(),
+        1,
+        "the rerun replaces the failed record in the publisher's file"
+    );
+    assert_eq!(rerun[0].outcome, StageCheckOutcome::Passed);
+}
+
+#[tokio::test]
+async fn a_failed_check_whose_sidecar_was_lost_is_asked_again_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    std::fs::remove_file(rig.home.after_merge_question_file(&lead)).unwrap();
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    status_after_restart(&rig).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    let text = wait_for_after_merge_question(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("publish-check"), "{text}");
+}
+
+#[tokio::test]
+async fn a_dismissed_after_merge_failure_is_not_asked_again_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    status_after_restart(&rig).await;
+    let asked_again = rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists();
+    rig.stop().await.unwrap();
+
+    assert!(!asked_again, "a dismissed failure is not asked again after a restart");
+}
+
+/// Holds the channel consumers of a stepped owner, so that the owner's sends do not fail.
+struct Stepped {
+    /// The production owner, driven method by method: no scheduling loop runs.
+    owner: Owner,
+    /// The history writer to drain before the test ends.
+    writer: Option<Writer>,
+    /// Notices are retained for the whole test.
+    _notices: mpsc::Receiver<crate::daemon::notifier::Delivery>,
+    /// Events are retained for the whole test.
+    _events: broadcast::Receiver<agent_core::protocol::Event>,
+}
+
+/// Opens a production owner over the stopped rig's home, without its scheduling loop.
+async fn stepped(rig: &Rig) -> Stepped {
+    let store = open_store(rig).await;
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, language).await.unwrap());
+    let opened = crate::daemon::history::open(&settings, &rig.home).await;
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: rig.history_test_clock(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: std::time::Duration::from_millis(20),
+            hang: std::time::Duration::from_secs(20),
+            stop_grace: std::time::Duration::from_secs(5),
+        },
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+    })
+    .with_history(opened.history.clone());
+    let (notices, deliveries) = mpsc::channel(64);
+    let (events, kept) = broadcast::channel(64);
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: rig.history_test_clock(),
+        rng: StdRng::seed_from_u64(88),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: std::time::Duration::from_millis(25),
+        store,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(rig.free_space.clone()),
+        settings,
+        texts,
+    };
+    Stepped {
+        owner: Owner::new(parts, CancellationToken::new())
+            .with_history(opened.history)
+            .with_pulls(pulls),
+        writer: opened.writer,
+        _notices: deliveries,
+        _events: kept,
+    }
+}
+
+#[tokio::test]
+async fn a_rerun_refused_by_the_gate_is_queued_again_at_the_next_look() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let failed = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (refusing, _gates) = GateQueue::new();
+    let (refusing, lane) = refusing.with_stage_lane();
+    drop(lane);
+    stepped.owner.gate = Some(refusing);
+    stepped.owner.recover().await.unwrap();
+    std::fs::write(&marker, "").unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = stepped
+        .owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    assert_eq!(kept[0].state, AfterMergeQuestionState::RunAgain);
+
+    let (queue, _gates) = GateQueue::new();
+    let (queue, mut stage_lane) = queue.with_stage_lane();
+    stepped.owner.gate = Some(queue);
+    stepped.owner.look_at_every_team();
+    stepped.owner.team_life().await.unwrap();
+    let job = stage_lane.try_recv();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+    let job = job.expect("the next look queues the refused rerun again");
+    assert_eq!(job.stage, StageName::AfterPrMerged);
+    assert_eq!(job.commit, failed[0].commit);
+    assert_eq!(job.again, RunAgain::Failed);
+}
+
+#[tokio::test]
+async fn a_rerun_stopped_while_pending_stays_in_the_sidecar_and_runs_again_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    let started = rig.home.root().join("rerun-started");
+    let release = rig.home.root().join("rerun-release");
+    let script =
+        format!("test -f {marker:?} || exit 3; touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done");
+    rig.write_rules(&after_merge_ask_rules("publish-check", &script));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    std::fs::write(&marker, "").unwrap();
+    answer_after_merge(&rig, &lead, 1, "a").await;
+    rig.wait_for("the rerun to start", || started.exists()).await;
+    rig.stop().await.unwrap();
+
+    let kept = open_store(&rig).await.load_after_merge_questions(&lead).await.unwrap();
+    assert_eq!(kept.len(), 1, "the pending rerun keeps its entry while it runs");
+    assert_eq!(kept[0].state, AfterMergeQuestionState::RunAgain);
+
+    std::fs::remove_file(&started).unwrap();
+    rig.start().await;
+    status_after_restart(&rig).await;
+    rig.wait_for("the rerun to start again after the restart", || started.exists())
+        .await;
+    std::fs::write(&release, "").unwrap();
+    let records = stage_records_until_passed(&rig, &lead).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1, "the rerun replaces the failed record of its check");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+}
+
+#[tokio::test]
+async fn a_rerun_job_that_fails_is_queued_again_at_the_next_look() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let failed = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (queue, _gates) = GateQueue::new();
+    let (queue, mut stage_lane) = queue.with_stage_lane();
+    stepped.owner.gate = Some(queue);
+    stepped.owner.recover().await.unwrap();
+    std::fs::write(&marker, "").unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = stepped
+        .owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    let first = stage_lane.try_recv().expect("the answer queues the rerun");
+    drop(first);
+    let joined = stepped.owner.watch.stage_answers.join_next_with_id().await.unwrap();
+    stepped.owner.stage_answer_done(joined).await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    assert_eq!(kept[0].state, AfterMergeQuestionState::RunAgain);
+
+    stepped.owner.look_at_every_team();
+    stepped.owner.team_life().await.unwrap();
+    let second = stage_lane.try_recv();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+    let second = second.expect("the next look queues the failed rerun again");
+    assert_eq!(second.stage, StageName::AfterPrMerged);
+    assert_eq!(second.commit, failed[0].commit);
+    assert_eq!(second.again, RunAgain::Failed);
+}
+
+#[tokio::test]
+async fn a_deferred_after_merge_question_is_not_asked_of_a_lead_that_is_done() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("pass-now");
+    rig.write_rules(&marker_rules(&marker));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    rig.state_where("the lead to be done", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Done)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // A failure kept as deferred for the done lead: the same entry as the dismissed one, waiting to be asked.
+    let store = open_store(&rig).await;
+    let mut questions = store.load_after_merge_questions(&lead).await.unwrap();
+    for question in &mut questions {
+        question.state = AfterMergeQuestionState::Deferred;
+    }
+    store.save_after_merge_questions(&lead, &questions).await.unwrap();
+    drop(store);
+
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover_after_merge_questions().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert_eq!(
+        kept[0].state,
+        AfterMergeQuestionState::Deferred,
+        "a done lead takes no question"
+    );
+    assert_eq!(kept[0].team, team);
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+}
+
+#[tokio::test]
+async fn an_answer_written_while_the_daemon_is_stopped_does_not_queue_the_lead_again() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // The human answers `b` in the file while the daemon is stopped.
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let file = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("b").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let answered = crate::daemon::questions::apply(&file, &answers).unwrap();
+    std::fs::write(&path, answered.render()).unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    stepped.owner.adopt_open_questions().await.unwrap();
+    let status = stepped.owner.parts.state.find_task(&lead).unwrap().member.status();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert!(
+        !matches!(status, TaskStatus::Queued | TaskStatus::Running),
+        "the answered question queues no run of the lead: {status:?}"
+    );
+    assert_eq!(kept[0].state, AfterMergeQuestionState::Dismissed);
+}
+
+#[tokio::test]
+async fn a_second_failing_check_of_the_same_merge_commit_joins_the_question_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A second `ask_human` check of the same merge commit fails after the restart: its failure joins the question.
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    let first = kept[0].clone();
+    let second = agent_core::config::CheckName::from_str("second-check").unwrap();
+    stepped
+        .owner
+        .keep_after_merge_question(&lead, &team, &lead, first.pr, &first.commit, vec![second.clone()])
+        .await
+        .unwrap();
+    let joined = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert_eq!(joined.len(), 1, "one question per pull request and commit");
+    assert!(joined[0].checks.contains(&first.checks[0]), "{:?}", joined[0].checks);
+    assert!(joined[0].checks.contains(&second), "{:?}", joined[0].checks);
+}
+
+#[tokio::test]
+async fn answering_a_reruns_only_the_checks_of_its_question_beside_a_notify_check() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(
+        "[repo.stages]\nafter_pr_merged = [\
+         { name = \"notify-check\", run = [\"sh\", \"-c\", \"exit 3\"] }, \
+         { name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" }]\n",
+    );
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (queue, _gates) = GateQueue::new();
+    let (queue, mut stage_lane) = queue.with_stage_lane();
+    stepped.owner.gate = Some(queue);
+    stepped.owner.recover().await.unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = stepped
+        .owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    let job = stage_lane.try_recv();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    let job = job.expect("the answer queues the rerun");
+    let names: Vec<&str> = job.checks.iter().map(|check| check.name.as_str()).collect();
+    assert_eq!(names, ["publish-check"], "the rerun runs the question's checks only");
+}
+
+#[tokio::test]
+async fn a_restart_between_two_failing_ask_human_checks_asks_one_question_naming_both() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("second-check-started");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", &slow));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the second after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::MIN).exists());
+
+    // After the restart the second check fails: the question must name both failed checks.
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", "exit 3"));
+    rig.start().await;
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("first-check"), "{text}");
+    assert!(text.contains("second-check"), "{text}");
+}
+
+#[tokio::test]
+async fn a_restart_after_a_failing_ask_human_check_still_asks_it_when_the_other_check_passes() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("second-check-started");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", &slow));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the second after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::MIN).exists());
+
+    // After the restart the first check still fails and the second one passes: the failure of the first check is
+    // not dropped, so the question names it.
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", "exit 0"));
+    rig.start().await;
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("first-check"), "{text}");
+}
+
+/// Rules with two `ask_human` checks of the merged pull request, `first-check` and then `second-check`.
+fn two_after_merge_ask_rules(first: &str, second: &str) -> String {
+    let first = serde_json::to_string(first).unwrap();
+    let second = serde_json::to_string(second).unwrap();
+    format!(
+        "[repo.stages]\nafter_pr_merged = [\n  {{ name = \"first-check\", run = [\"sh\", \"-c\", {first}], on_fail = \"ask_human\" }},\n  {{ name = \"second-check\", run = [\"sh\", \"-c\", {second}], on_fail = \"ask_human\" }},\n]\n"
+    )
+}
+
+#[tokio::test]
+async fn an_answer_a_whose_checks_are_no_longer_configured_drops_the_question_at_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // The human answers `a` in the file while the daemon is stopped, and the rules no longer configure the check.
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let file = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("a").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let answered = crate::daemon::questions::apply(&file, &answers).unwrap();
+    std::fs::write(&path, answered.render()).unwrap();
+    rig.write_rules(&stage_rules(&[("other-check", "exit 0")]));
+
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    stepped.owner.adopt_open_questions().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert!(
+        kept.is_empty(),
+        "a rerun with no configured check is dropped, so it holds no team: {kept:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_once() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A second `ask_human` check fails after the question was asked: its text does not name it, so the human is
+    // told of it once, and a second keep of the same failure tells nothing more.
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    let (notices, mut deliveries) = mpsc::channel(64);
+    stepped.owner.parts.notices = notices;
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    let first = kept[0].clone();
+    let second = agent_core::config::CheckName::from_str("second-check").unwrap();
+    let mut records = stepped.owner.parts.store.load_stage_records(&lead).await.unwrap();
+    let failed = StageCheckRecord::new(
+        StageName::AfterPrMerged,
+        second.clone(),
+        first.commit.clone(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(3).unwrap(),
+        },
+        records[0].log.clone(),
+        crate::fixtures::at(21),
+    );
+    records.push(failed);
+    stepped
+        .owner
+        .parts
+        .store
+        .save_stage_records(&lead, &records)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        stepped
+            .owner
+            .keep_after_merge_question(&lead, &team, &lead, first.pr, &first.commit, vec![second.clone()])
+            .await
+            .unwrap();
+    }
+    drop(stepped.owner);
+    let mut notes = Vec::new();
+    while let Ok(delivery) = deliveries.try_recv() {
+        notes.push(format!(
+            "{}\n{}",
+            delivery.notification.title(),
+            delivery.notification.body()
+        ));
+    }
+    crate::daemon::history::close(stepped.writer).await;
+
+    let told: Vec<&String> = notes
+        .iter()
+        .filter(|note| note.contains("Check second-check after the merge of pull request"))
+        .collect();
+    assert_eq!(told.len(), 1, "{notes:?}");
 }

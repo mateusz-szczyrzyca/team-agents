@@ -1631,11 +1631,12 @@ impl Owner {
         }
         self.ask_unanswered_reviews().await?;
         self.recover_security_checks().await?;
-        self.recover_after_pr_merged_stages().await?;
         Box::pin(self.recover_follow_ups()).await?;
         self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
         Box::pin(self.recover_acceptance_questions()).await?;
+        Box::pin(self.recover_after_merge_questions()).await?;
+        self.recover_after_pr_merged_stages().await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

@@ -979,7 +979,12 @@ a merge in the last 24 hours that lack a record. Every recorded check is also lo
 `stage_check_finished` (`info` when it passed, `warn` otherwise) with the team, the task, its stage, its name, the
 commit it judged, its outcome, its exit code and its log file, so `agent log` and the history show it. A failed or
 timed-out check is told to the human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
-is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
+is undone. A check with `on_fail = "ask_human"` asks instead: the lead gets a question in its questions file, with the
+failed checks, the pull request and the commit, and the answers are `a)` run the failed checks again, `b)` nothing to
+do. A rerun replaces the failed record when it passes, and the question is then gone; `b)` drops the question. While the
+lead is busy, or another question of the lead is open, the failure waits in `after-merge-questions.json` (see
+[`docs/state.md`](docs/state.md)) and is asked when the lead rests, so that failures of several merges are all kept, also
+across a restart. A `follow_up_task` check acts as `notify` for now. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
 on each pushed tip, the merge waits for them at the approved tip, and a failed check sends the round to a fix pass.
 At the fix-pass limit the lead asks you a stage question in its questions file: `a` allows the merge for all items of the
 pull request, any other answer refuses it, which renews the fix-pass limit once and sends the items back with the checks' output. The question
