@@ -40,7 +40,10 @@ mod resource_process {
         BINARY.get_or_init(|| {
             if let Some(prebuilt) = std::env::var_os("AGENTBUS_UNDER_TEST") {
                 let binary = PathBuf::from(prebuilt);
-                assert!(binary.exists(), "AGENTBUS_UNDER_TEST names {binary:?}, which does not exist");
+                assert!(
+                    binary.exists(),
+                    "AGENTBUS_UNDER_TEST names {binary:?}, which does not exist"
+                );
                 return binary;
             }
             let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agentbus");
@@ -85,6 +88,7 @@ mod resource_process {
     struct World {
         _dir: tempfile::TempDir,
         home: PathBuf,
+        env_dir: PathBuf,
         repo: PathBuf,
         device: PathBuf,
         daemon: Option<Child>,
@@ -95,30 +99,40 @@ mod resource_process {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let home = root.join("home");
+            let env_dir = root.join("env-seen");
+            let claude_config = root.join("claude-config");
             std::fs::create_dir(&home).unwrap();
-            let mut config = String::new();
-            for (name, table) in [
-                ("inv-opus", "investigators"),
-                ("inv-codex", "investigators"),
-                ("inv-gemini", "investigators"),
-                ("claude-1", "agents"),
-                ("claude-2", "agents"),
+            std::fs::create_dir(&env_dir).unwrap();
+            std::fs::create_dir(&claude_config).unwrap();
+            let mut config = format!(
+                "[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{cc}\"\n\
+                 [accounts.inv]\nowner = \"inv\"\n[accounts.inv.env]\nCLAUDE_CONFIG_DIR = \"{cc}\"\n",
+                cc = claude_config.display(),
+            );
+            for (name, table, account) in [
+                ("inv-opus", "investigators", "inv"),
+                ("inv-codex", "investigators", "inv"),
+                ("inv-gemini", "investigators", "inv"),
+                ("claude-1", "agents", "claude"),
+                ("claude-2", "agents", "claude"),
             ] {
                 write!(
                     config,
-                    "[{table}.{name}]\ncli = \"claude\"\nargs = [\"--scenario\", \"env-sleep:AGENT_RUN_TOKEN+AGENT_RUN_TASK,sleep\", \
-                     \"--as\", \"{name}\", \"--bus-bin\", \"{bus}\", \"--bus-dir\", \"{home}/bus\", \"--home\", \"{home}\"]\n",
+                    "[{table}.{name}]\ncli = \"claude\"\naccount = \"{account}\"\nargs = [\"--scenario\", \"env-sleep:AGENT_RUN_TOKEN+AGENT_RUN_TASK,sleep\", \
+                     \"--as\", \"{name}\", \"--bus-bin\", \"{bus}\", \"--bus-dir\", \"{home}/bus\", \"--home\", \"{env_dir}\"]\n",
                     bus = agentbus_binary().display(),
                     home = home.display(),
+                    env_dir = env_dir.display(),
                 )
                 .unwrap();
             }
             write!(
                 config,
                 "[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\", \"claude-2\"]\n[binaries]\nclaude = \"{}\"\nagentbus = \"{}\"\n\
-                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n[sandbox]\nmode = \"writes\"\nextra_writable = [\"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
                 script("team-cli.sh").display(),
                 agentbus_binary().display(),
+                env_dir.display(),
             )
             .unwrap();
             std::fs::write(home.join("agents.toml"), config).unwrap();
@@ -130,8 +144,8 @@ mod resource_process {
                 device = device.display(),
                 missing = home.join("no-such-device").display(),
             );
-            std::fs::create_dir_all(home.join("rules/example")).unwrap();
-            std::fs::write(home.join("rules/example/devices.toml"), rules).unwrap();
+            std::fs::create_dir(home.join("rules")).unwrap();
+            std::fs::write(home.join("rules/example.toml"), rules).unwrap();
             let repo = root.join("example");
             std::fs::create_dir(&repo).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
@@ -157,6 +171,7 @@ mod resource_process {
             Self {
                 _dir: dir,
                 home,
+                env_dir,
                 repo,
                 device,
                 daemon: None,
@@ -211,7 +226,7 @@ mod resource_process {
 
         /// The run token that the first run of `task` was given, which the stand-in wrote to the home.
         fn run_token_of(&self, agent_name: &str) -> String {
-            let seen = std::fs::read_to_string(self.home.join(format!("env-seen-{agent_name}.txt"))).unwrap();
+            let seen = std::fs::read_to_string(self.env_dir.join(format!("env-seen-{agent_name}.txt"))).unwrap();
             seen.lines()
                 .find_map(|line| line.strip_prefix("AGENT_RUN_TOKEN="))
                 .unwrap()
@@ -261,7 +276,10 @@ mod resource_process {
 
     /// The exit code of a finished `agent` process; a process killed by a signal has none, which fails the test.
     fn code_of(output: &Output) -> i32 {
-        output.status.code().unwrap_or_else(|| panic!("killed by a signal: {}", stderr(output)))
+        output
+            .status
+            .code()
+            .unwrap_or_else(|| panic!("killed by a signal: {}", stderr(output)))
     }
 
     /// The lines the device holds: what the commands of the tests wrote to it, in order.
@@ -278,9 +296,7 @@ mod resource_process {
         vec![
             "sh".to_owned(),
             "-c".to_owned(),
-            format!(
-                "echo start \"$2\" >> \"$1\"; sleep {seconds}; echo end \"$2\" >> \"$1\""
-            ),
+            format!("echo start \"$2\" >> \"$1\"; sleep {seconds}; echo end \"$2\" >> \"$1\""),
             "sh".to_owned(),
             device.display().to_string(),
             mark.to_owned(),
@@ -308,8 +324,16 @@ mod resource_process {
         let lines = device_lines(&world);
         assert_eq!(lines.len(), 4, "{lines:?}");
         // Whoever got the lock first ends before the other starts: the lines come in pairs.
-        assert_eq!(lines[1].replace("end ", ""), lines[0].replace("start ", ""), "{lines:?}");
-        assert_eq!(lines[3].replace("end ", ""), lines[2].replace("start ", ""), "{lines:?}");
+        assert_eq!(
+            lines[1].replace("end ", ""),
+            lines[0].replace("start ", ""),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[3].replace("end ", ""),
+            lines[2].replace("start ", ""),
+            "{lines:?}"
+        );
         assert_ne!(lines[0], lines[2], "each task wrote its own pair: {lines:?}");
     }
 
@@ -320,10 +344,7 @@ mod resource_process {
         let (_, first) = world.solo("claude-1");
         let (_, second) = world.solo("claude-2");
         // The holder keeps the device for 70 seconds, longer than the one minute the waiter waits in line.
-        let holder = world
-            .resource_run(&first, "rp2350", &["sleep", "70"])
-            .spawn()
-            .unwrap();
+        let holder = world.resource_run(&first, "rp2350", &["sleep", "70"]).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let waiter = world.resource_run(&second, "rp2350", &["true"]).output().unwrap();
         assert_eq!(code_of(&waiter), REFUSED, "{}", stderr(&waiter));
@@ -373,7 +394,10 @@ mod resource_process {
             .output()
             .unwrap();
         assert_ne!(code_of(&attempt), 0, "{}", stderr(&attempt));
-        assert!(device_lines(&world).is_empty(), "the device was written outside the command");
+        assert!(
+            device_lines(&world).is_empty(),
+            "the device was written outside the command"
+        );
     }
 
     #[test]
@@ -385,7 +409,17 @@ mod resource_process {
         // The credential of the run of the first task asks for the second task's worktree: the daemon refuses it.
         let token = world.run_token_of("claude-1");
         let asked = world
-            .resource_run(&second, "rp2350", &["sh", "-c", "echo intruder >> \"$1\"", "sh", world.device.to_str().unwrap()])
+            .resource_run(
+                &second,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo intruder >> \"$1\"",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                ],
+            )
             .env("AGENT_RUN_TOKEN", &token)
             .env("AGENT_RUN_TASK", &first_task)
             .env("AGENT_RUN_HOME", &world.home)
@@ -405,7 +439,10 @@ mod resource_process {
         assert!(stderr(&undeclared).contains("not declared"), "{}", stderr(&undeclared));
         let started = Instant::now();
         let unusable = world.resource_run(&worktree, "dead", &["true"]).output().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(30), "the refusal waited in line");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the refusal waited in line"
+        );
         assert_eq!(code_of(&unusable), REFUSED, "{}", stderr(&unusable));
         assert!(
             stderr(&unusable).contains(&world.home.join("no-such-device").display().to_string()),
