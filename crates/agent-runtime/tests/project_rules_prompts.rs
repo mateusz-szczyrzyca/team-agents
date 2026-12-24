@@ -259,4 +259,78 @@ gate = ["true"]
         assert!(not_utf8.contains("not UTF-8"), "{not_utf8}");
         assert_ne!(missing, not_utf8);
     }
+
+    const AGENT_CHECK: &str =
+        "[repo.stages]\nafter_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" }]\n";
+
+    #[tokio::test]
+    async fn an_agent_checklist_is_read_and_yielded_by_named_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), CONFIG);
+        write(&home.rules_dir().join("a.toml"), AGENT_CHECK);
+        let content = "Is the changelog written for a reader?\n";
+        write(&home.rules_dir().join("a/changelog-checklist.md"), content);
+        let settings = Settings::load(&home).await.unwrap();
+        let files = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .unwrap();
+
+        let named = files.named_files();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].0, &repo_name("a"));
+        assert_eq!(named[0].1.as_str(), "changelog-checklist.md");
+        assert_eq!(named[0].2, content);
+    }
+
+    #[tokio::test]
+    async fn a_missing_checklist_file_stops_the_start() {
+        use agent_runtime::prompts::ProjectRuleFilesError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), CONFIG);
+        write(&home.rules_dir().join("a.toml"), AGENT_CHECK);
+        let settings = Settings::load(&home).await.unwrap();
+        let error = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .expect_err("a missing checklist file must be refused");
+
+        assert!(
+            matches!(&error, ProjectRuleFilesError::Missing { key, .. } if *key == "checklist"),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("changelog-checklist.md"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_broken_checklist_file_reports_its_cause() {
+        use agent_runtime::prompts::ProjectRuleFilesError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), CONFIG);
+        write(&home.rules_dir().join("a.toml"), AGENT_CHECK);
+        let path = home.rules_dir().join("a/changelog-checklist.md");
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        let settings = Settings::load(&home).await.unwrap();
+        let error = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .expect_err("a non-UTF-8 checklist file must be refused");
+        assert!(
+            matches!(&error, ProjectRuleFilesError::NotUtf8 { key, .. } if *key == "checklist"),
+            "{error:?}"
+        );
+
+        let big = "x".repeat((1 << 20) + 1);
+        write(&path, &big);
+        let settings = Settings::load(&home).await.unwrap();
+        let error = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .expect_err("an over-long checklist file must be refused");
+        assert!(
+            matches!(&error, ProjectRuleFilesError::TooLarge { key, .. } if *key == "checklist"),
+            "{error:?}"
+        );
+    }
 }
