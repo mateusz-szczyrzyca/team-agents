@@ -26,7 +26,10 @@ fn the_configuration_refuses_unknown_keys() {
 
     let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
 
-    assert!(result.is_err(), "a key the configuration does not know is refused");
+    assert!(
+        matches!(result, Err(HostConfigError::Parse { .. })),
+        "a key the configuration does not know is refused as a parse error"
+    );
 }
 
 #[test]
