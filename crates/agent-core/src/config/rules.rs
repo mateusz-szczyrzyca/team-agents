@@ -198,21 +198,23 @@ fn refuse_resources(table: &Table) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Merges the resources of every rules file by name; a name that another rules file declares with other values stops
-/// the start, naming both files.
+/// Merges the resources of every rules file by name. A name is one lock, so a name that another rules file declares
+/// with other devices stops the start, naming both files; the limits may differ, and the lock keeps the longest.
 fn merge_resources(parsed: &[(RepoName, ValidatedRules)]) -> Result<BTreeMap<CheckName, Resource>, ConfigError> {
     let mut merged: BTreeMap<CheckName, (RepoName, Resource)> = BTreeMap::new();
     for (repo, validated) in parsed {
         for (name, resource) in &validated.resources {
-            match merged.get(name) {
-                Some((first, existing)) if existing != resource => {
-                    return Err(ConfigError::ResourcesDiffer {
-                        name: name.clone(),
-                        first: first.clone(),
-                        second: repo.clone(),
-                    });
+            match merged.get_mut(name) {
+                Some((first, existing)) => {
+                    if existing.devices() != resource.devices() {
+                        return Err(ConfigError::ResourcesDiffer {
+                            name: name.clone(),
+                            first: first.clone(),
+                            second: repo.clone(),
+                        });
+                    }
+                    *existing = existing.with_longest_limits(resource);
                 }
-                Some(_) => {}
                 None => {
                     merged.insert(name.clone(), (repo.clone(), resource.clone()));
                 }

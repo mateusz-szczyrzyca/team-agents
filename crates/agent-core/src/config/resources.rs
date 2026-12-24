@@ -62,6 +62,17 @@ impl Resource {
         Self { devices, hold, wait }
     }
 
+    /// The same devices with the longer of each limit of `self` and `other`: rules files that share a lock may ask for
+    /// different limits, and the shared lock keeps the longest of them.
+    #[must_use]
+    pub(super) fn with_longest_limits(&self, other: &Self) -> Self {
+        Self {
+            devices: self.devices.clone(),
+            hold: self.hold.max(other.hold),
+            wait: self.wait.max(other.wait),
+        }
+    }
+
     /// The device paths of this resource.
     #[must_use]
     pub fn devices(&self) -> &[DevicePath] {
