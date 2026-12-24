@@ -889,6 +889,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RulesEntryIgnored,
             LogEvent::StageCheckFinished,
             LogEvent::ResourceDeviceMissing,
+            LogEvent::ResourceWaitRefused,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::warn!(
@@ -957,6 +958,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GateDropped,
             LogEvent::MemberFinishedRepeat,
             LogEvent::VerifyCheckoutRemoved,
+            LogEvent::ResourceAcquired,
+            LogEvent::ResourceReleased,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
