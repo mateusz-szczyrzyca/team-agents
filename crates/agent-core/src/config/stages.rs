@@ -378,20 +378,15 @@ impl StageCheck {
 
 /// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
 /// nor `agent` is kept so that the load can refuse it naming the value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum RawCheckKind {
     /// `kind = "command"`, or no `kind` key: judged by the exit code of its `run` command.
+    #[default]
     Command,
     /// `kind = "agent"`: judged by an agent's answer to a `checklist`.
     Agent,
     /// Any other value, kept to be refused with the value in the message.
     Other(String),
-}
-
-impl Default for RawCheckKind {
-    fn default() -> Self {
-        Self::Command
-    }
 }
 
 impl<'de> Deserialize<'de> for RawCheckKind {
