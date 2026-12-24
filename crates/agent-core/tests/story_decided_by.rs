@@ -2,39 +2,59 @@
 //! a human's row as it always was.
 
 #[cfg(test)]
-#[path = "support/story_world.rs"]
-mod story_world;
-
-#[cfg(test)]
 mod story_decided_by {
-    use agent_core::decide::control::DecidedBy;
-    use agent_core::history::HistoryEvent;
-    use agent_core::protocol::{Client, ControlAction, Target};
-    use agent_core::state::AnsweredVia;
-    use agent_core::story::{PromptView, Selection, StepView, StoryOptions, render};
+    use std::num::NonZeroU32;
 
-    use super::story_world::{Written, number, round, task, team};
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::history::{Cut, EventRecord, HistoryEvent, Record, SequencedRecord};
+    use agent_core::ids::{RoundId, TaskId, TeamId};
+    use agent_core::protocol::{Client, ControlAction, Target};
+    use agent_core::state::{AnsweredVia, Timestamp};
+    use agent_core::story::{PromptView, Selection, StepView, StoryOptions, render};
 
     const PREVIEW: StoryOptions = StoryOptions {
         prompts: PromptView::Preview,
         steps: StepView::Listed,
     };
 
+    fn task(n: u32) -> TaskId {
+        format!("task-20261111-1930{n:02}-k3x9").parse().unwrap()
+    }
+
+    fn team() -> TeamId {
+        "team-20261111-193001-t5m8".parse().unwrap()
+    }
+
+    fn round() -> RoundId {
+        "round-20261111-193001-q1w2".parse().unwrap()
+    }
+
     fn story(events: Vec<HistoryEvent>) -> String {
-        let mut written = Written::default();
-        written.team(&team(1), 0);
-        written.round(&team(1), &round(1), 1);
-        for (index, event) in events.into_iter().enumerate() {
-            let seconds = u32::try_from(10 + index).unwrap();
-            written.event(&team(1), seconds, &[round(1)], event);
-        }
-        render(&written.records, &Selection::Round(round(1)), PREVIEW)
+        let at: Timestamp = "2026-11-11T19:30:10Z".parse().unwrap();
+        let records: Vec<SequencedRecord> = events
+            .into_iter()
+            .enumerate()
+            .map(|(index, event)| SequencedRecord {
+                sequence: u64::try_from(index).unwrap() + 1,
+                at,
+                team: team(),
+                rounds: vec![round()],
+                record: Record::Event(Box::new(EventRecord {
+                    at,
+                    team: team(),
+                    rounds: vec![round()],
+                    event,
+                })),
+                cut: Cut::default(),
+            })
+            .collect();
+        render(&records, &Selection::Round(round()), PREVIEW)
     }
 
     fn answered(by: Option<DecidedBy>) -> HistoryEvent {
         HistoryEvent::QuestionAnswered {
             task: task(1),
-            number: number(1),
+            number: NonZeroU32::MIN,
             text: "## 1. Which?\n**Verdict:** ok".to_owned(),
             via: AnsweredVia::Command,
             by,

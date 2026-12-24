@@ -175,6 +175,17 @@ mod history_events {
         }
     }
 
+    /// A pull request opened with a long body and non-ASCII text.
+    fn pull_opened() -> HistoryEvent {
+        HistoryEvent::PullOpened {
+            number: pr(7),
+            branch: "agents/a1/20261111-193001".parse::<BranchName>().unwrap(),
+            head: head('b'),
+            title: "Add the thing — 日本語".to_owned(),
+            body: "x".repeat(1000),
+        }
+    }
+
     /// One event of every kind, with texts that are not ASCII and a text of a thousand characters.
     fn every_event() -> Vec<HistoryEvent> {
         let mut events = vec![
@@ -188,13 +199,7 @@ mod history_events {
                 ],
                 outcome: CheckOutcome::SentBack { pass: number(1), of: 2 },
             },
-            HistoryEvent::PullOpened {
-                number: pr(7),
-                branch: "agents/a1/20261111-193001".parse::<BranchName>().unwrap(),
-                head: head('b'),
-                title: "Add the thing — 日本語".to_owned(),
-                body: "x".repeat(1000),
-            },
+            pull_opened(),
             HistoryEvent::PullPushed {
                 pr: pr(7),
                 head: head('c'),
