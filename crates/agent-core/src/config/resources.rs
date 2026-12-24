@@ -93,6 +93,11 @@ impl Resources {
         self.0.get(name)
     }
 
+    /// Every resource with its name, in name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&CheckName, &Resource)> {
+        self.0.iter()
+    }
+
     /// Wraps the merged resources of the rules files, already checked to agree on each name.
     pub(super) const fn from_merged(resources: BTreeMap<CheckName, Resource>) -> Self {
         Self(resources)
