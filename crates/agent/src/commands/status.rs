@@ -993,6 +993,32 @@ pub(crate) async fn status_json(
     out.flush().map_err(StatusError::Output)
 }
 
+/// Asks the daemon for the shared devices and writes to `out` what `agent status --devices` shows: their lines, or with
+/// `json` one object `{"resources": [...]}`. The devices belong to the whole installation, so no team is asked for.
+///
+/// # Errors
+/// [`StatusError`]: the daemon cannot be asked, the devices cannot be written as JSON, or `out` cannot be written.
+pub(crate) async fn status_devices(
+    connection: &mut Connection,
+    json: bool,
+    zone: Zone,
+    out: &mut impl Write,
+) -> Result<(), StatusError> {
+    let resources = connection.request_resources(Client::Cli).await?;
+    let text = render_devices(&resources, json, zone)?;
+    out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
+    out.flush().map_err(StatusError::Output)
+}
+
+/// What `agent status --devices` writes for `resources`: one line per device in `zone`'s time, or with `json` the object
+/// `{"resources": [...]}` and a newline.
+///
+/// # Errors
+/// [`StatusError::Json`] when the devices cannot be written as JSON.
+pub(crate) fn render_devices(_resources: &[ResourceStatus], _json: bool, _zone: Zone) -> Result<String, StatusError> {
+    Ok(String::new())
+}
+
 /// The teams as one JSON array and a newline.
 ///
 /// # Errors

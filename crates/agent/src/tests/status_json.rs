@@ -81,6 +81,7 @@ async fn the_command_prints_what_the_daemon_lists_as_json() {
     execute(
         &environment,
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: false,
             task: false,
