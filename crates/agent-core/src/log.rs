@@ -544,7 +544,6 @@ impl LogEvent {
             | Self::StageCheckFinished
             | Self::ResourceWaitRefused
             | Self::ResourceDeviceMissing => LogLevel::Warn,
-            Self::ResourceAcquired | Self::ResourceReleased => LogLevel::Info,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
@@ -618,7 +617,9 @@ impl LogEvent {
             | Self::TaskWaitForFreeAgent
             | Self::ShiftNoFreeAgent
             | Self::SandboxApplied
-            | Self::RunLimitsApplied => LogLevel::Info,
+            | Self::RunLimitsApplied
+            | Self::ResourceAcquired
+            | Self::ResourceReleased => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }

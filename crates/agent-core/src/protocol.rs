@@ -305,6 +305,15 @@ fn encode_idle_cause<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     encode(&value)
 }
 
+/// Serializes protocol fourteen, carrying the state of each shared device on status answers.
+fn encode_resources<T: Serialize>(message: &T) -> Result<String, EncodeError> {
+    let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    if let Some(protocol) = value.get_mut("protocol") {
+        *protocol = serde_json::Value::from(RESOURCES_PROTOCOL_VERSION);
+    }
+    encode(&value)
+}
+
 /// Projects only the resume result for strict clients that predate protocol twelve.
 fn strip_outside_round_reply(value: &mut serde_json::Value) -> bool {
     let Some(reply) = value
@@ -322,6 +331,10 @@ fn strip_outside_round_reply(value: &mut serde_json::Value) -> bool {
 }
 
 /// Checks the wire boundary before decoding a supported format into the shared domain types.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per protocol version, each a few lines: the arms of the versions are read together"
+)]
 fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, ReplyFormat), ProtocolError> {
     if line.len() > max {
         return Err(ProtocolError::TooLong { len: line.len(), max });
@@ -419,6 +432,16 @@ fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, 
             }
             serde_json::from_value(value)
                 .map(|message| (message, ReplyFormat::IdleCause))
+                .map_err(|source| ProtocolError::Malformed { source })
+        }
+        version if version == u64::from(RESOURCES_PROTOCOL_VERSION) => {
+            let mut value: serde_json::Value =
+                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
+            if let Some(protocol) = value.get_mut("protocol") {
+                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
+            }
+            serde_json::from_value(value)
+                .map(|message| (message, ReplyFormat::Resources))
                 .map_err(|source| ProtocolError::Malformed { source })
         }
         found => Err(UnsupportedVersion { found }.into()),
@@ -680,6 +703,15 @@ impl Frame {
     /// # Errors
     /// [`EncodeError`] when serialization fails.
     pub fn to_line_for(&self, format: ReplyFormat) -> Result<String, EncodeError> {
+        // Only protocol 14 carries the shared devices: an older client would refuse the field, so it is left out.
+        if format != ReplyFormat::Resources
+            && let Self::Response(response) = self
+            && !response.resources.is_empty()
+        {
+            let mut without = response.clone();
+            without.resources.clear();
+            return Self::Response(without).to_line_for(format);
+        }
         match format {
             ReplyFormat::Legacy => self.to_line(),
             ReplyFormat::Split => encode_split(self),
@@ -691,7 +723,7 @@ impl Frame {
             ReplyFormat::Shares => encode_shares(self),
             ReplyFormat::Resume => encode_resume(self),
             ReplyFormat::IdleCause => encode_idle_cause(self),
-            ReplyFormat::Resources => encode_idle_cause(self),
+            ReplyFormat::Resources => encode_resources(self),
         }
     }
 
