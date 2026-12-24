@@ -183,7 +183,7 @@ pub enum TeamPrompt {
     /// for a merged pull request; the source team is not changed.
     NoticeAfterMergeFollowUpStarted,
     /// The notification that a failed `after_pr_merged` check could not start its follow-up team, and that the
-    /// question about it is kept for the lead.
+    /// question about it is not asked again: its refusal is kept with it.
     NoticeAfterMergeFollowUpRefused,
     /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,

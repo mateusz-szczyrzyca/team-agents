@@ -1,1 +1,1 @@
-Check {{check}} of pull request {{pr}} failed on {{commit}}, and its follow-up task could not start: {{refusal}} The question about it is kept for the lead of team {{team}}; team {{team}} is not changed.
+Check {{check}} of pull request {{pr}} failed on {{commit}}, and its follow-up task could not start: {{refusal}} The question about this failure is not asked again: its refusal is kept with it, and team {{team}} is not changed.
