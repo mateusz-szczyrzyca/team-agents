@@ -1283,6 +1283,7 @@ async fn a_rerun_refused_by_the_gate_is_queued_again_at_the_next_look() {
                 number: NonZeroU32::MIN,
                 answers,
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -1378,6 +1379,7 @@ async fn a_rerun_job_that_fails_is_queued_again_at_the_next_look() {
                 number: NonZeroU32::MIN,
                 answers,
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -1571,6 +1573,7 @@ async fn answering_a_reruns_only_the_checks_of_its_question_beside_a_notify_chec
                 number: NonZeroU32::MIN,
                 answers,
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, RepoName};
+use agent_core::decide::control::DecidedBy;
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{HarnessPrompt, Variables};
@@ -343,6 +344,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: RemoveRequest,
+        _decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         Ok(self
             .remove_request(client, request)
@@ -544,7 +546,12 @@ impl Owner {
                 .iter()
                 .any(|task| self.in_flight.contains(task) || self.parked.contains_key(task))
                 && let Err(failure) = self
-                    .control_request(client, Steer::Stop, &Target::Team(request.team.clone()))
+                    .control_request(
+                        client,
+                        Steer::Stop,
+                        &Target::Team(request.team.clone()),
+                        DecidedBy::Human,
+                    )
                     .await?
             {
                 return Ok(Err(failure));

@@ -281,7 +281,11 @@ async fn resume_reopens_only_the_reached_tasks_item_and_persists_it() {
     daemon.clock.advance(time::Duration::seconds(30));
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let reply = owner
-        .resume_request(&Client::Cli, &Target::Task(task(2)))
+        .resume_request(
+            &Client::Cli,
+            &Target::Task(task(2)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -339,7 +343,11 @@ async fn a_resume_whose_round_cannot_reopen_is_still_applied_and_the_round_stays
     let daemon = Daemon::new(&separately_stopped_items(), None);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let reply = owner
-        .resume_request(&Client::Cli, &Target::Task(task(2)))
+        .resume_request(
+            &Client::Cli,
+            &Target::Task(task(2)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -402,7 +410,11 @@ async fn a_resume_whose_round_cannot_reopen_logs_a_reopen_failed_warning_and_rep
     let warnings = RoundWarnings::default();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(warnings.clone()));
     let reply = owner
-        .resume_request(&Client::Cli, &Target::Task(task(2)))
+        .resume_request(
+            &Client::Cli,
+            &Target::Task(task(2)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .with_subscriber(dispatch)
         .await
         .unwrap()

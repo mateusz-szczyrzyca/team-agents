@@ -1,6 +1,7 @@
 //! `Owner::swap_request`: changes the agent holding a task on the human's word.
 
 use agent_core::cli::ActivityEvent;
+use agent_core::decide::control::DecidedBy;
 use agent_core::decide::ladder::Trouble;
 use agent_core::history::HistoryEvent;
 use agent_core::ids::{AgentName, TaskId, TeamId};
@@ -128,6 +129,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: SwapRequest,
+        _decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let team_id = match self.check_swap_refusal(&request) {
             Ok(team_id) => team_id,

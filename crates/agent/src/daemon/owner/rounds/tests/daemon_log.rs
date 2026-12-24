@@ -267,6 +267,7 @@ async fn owner_refusals_are_emitted_inside_a_request_span() {
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(scopes.clone()));
     let (reply, answer) = tokio::sync::oneshot::channel();
     let message = Message::Request {
+        authority: agent_core::decide::control::Authority::Legacy,
         client: Client::Cli,
         command: Command::Status(StatusRequest {
             target: Some(Target::Task("task-20261115-090000-none".parse().unwrap())),
@@ -1225,6 +1226,7 @@ async fn send_task_control(owner: &mut crate::daemon::owner::Owner, unpause: boo
     let (reply, _rx) = tokio::sync::oneshot::channel();
     owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command,
             reply,
@@ -1286,6 +1288,7 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
     let (reply, answer) = tokio::sync::oneshot::channel();
     pair_owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command: Command::Status(StatusRequest {
                 target: Some(Target::Task("task-20261115-090000-none".parse().unwrap())),

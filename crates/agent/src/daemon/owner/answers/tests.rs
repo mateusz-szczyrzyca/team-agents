@@ -996,3 +996,79 @@ async fn a_watch_whose_task_directory_is_missing_is_not_kept() {
         "a half-made watch of the task is not kept"
     );
 }
+
+/// The `question_answered` payloads in the history, as stored.
+fn question_answered_payloads(daemon: &Daemon) -> Vec<String> {
+    let connection = rusqlite::Connection::open(daemon.home.history_file()).unwrap();
+    let mut query = connection
+        .prepare("SELECT payload FROM history_records WHERE kind = 'question_answered' ORDER BY sequence")
+        .unwrap();
+    query
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_human_answer_is_recorded_as_before() {
+    let baseline: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/question-answered-before-decided-by.json"
+    ))
+    .unwrap();
+
+    let mut saved = waiting_for_answers().await;
+    let path = saved.questions_file(1, 1);
+    let file = answered_with(written(&path).await, "ok");
+    std::fs::write(&path, file.render()).unwrap();
+    saved.status_is(1, TaskStatus::Done).await;
+    saved.stop().await.unwrap();
+    let saved_payload = question_answered_payloads(&saved);
+
+    let mut command = waiting_for_answers().await;
+    command.ask(answer(1, 1, &[(1, "ok")])).await.unwrap();
+    command.status_is(1, TaskStatus::Done).await;
+    command.stop().await.unwrap();
+    let command_payload = question_answered_payloads(&command);
+
+    assert_eq!(saved_payload.len(), 1, "{saved_payload:?}");
+    assert_eq!(saved_payload[0], baseline["saved_file"].as_str().unwrap());
+    assert_eq!(command_payload.len(), 1, "{command_payload:?}");
+    assert_eq!(command_payload[0], baseline["command"].as_str().unwrap());
+}
+
+#[tokio::test]
+async fn a_run_answer_records_the_decider() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::history::MaxTextBytes;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use std::sync::Arc;
+
+    let mut daemon = waiting_for_answers().await;
+    daemon.stop().await.unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner = owner.with_history(started.history.clone());
+    let Command::Answer(request) = answer(1, 1, &[(1, "ok")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let decider = DecidedBy::Run { task: task(1) };
+    let reply = owner
+        .answer_request(&Client::Cli, request, decider.clone())
+        .await
+        .unwrap();
+    assert!(reply.is_ok(), "{reply:?}");
+    started.writer.close().unwrap();
+
+    let payloads = question_answered_payloads(&daemon);
+    assert_eq!(payloads.len(), 1, "{payloads:?}");
+    let event: serde_json::Value = serde_json::from_str(&payloads[0]).unwrap();
+    assert_eq!(event["by"], serde_json::to_value(&decider).unwrap());
+}

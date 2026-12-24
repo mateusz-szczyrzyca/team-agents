@@ -14,6 +14,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
+use agent_core::decide::control::DecidedBy;
 use agent_core::history::HistoryEvent;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -387,6 +388,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: AnswerRequest,
+        _decided_by: DecidedBy,
     ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
         let AnswerRequest { task, number, answers } = request;
         let open = match self.waiting_questions(&task) {

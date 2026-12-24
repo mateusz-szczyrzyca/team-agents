@@ -706,7 +706,10 @@ async fn a_missing_document_question_is_answerable() {
         number: question,
         answers: answers(&[(1, "a")]),
     };
-    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let reply = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     let Ok(_) = reply else {
         panic!("the human's answer is refused: {reply:?}");
     };
@@ -838,7 +841,10 @@ async fn any_other_answer_refuses_and_starts_a_fix_pass() {
         number: question,
         answers: answers(&[(1, "b")]),
     };
-    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let reply = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     let Ok(_) = reply else {
         panic!("the human's answer is refused: {reply:?}");
     };
@@ -1173,7 +1179,10 @@ async fn a_refused_missing_document_question_keeps_the_diagnostic() {
         number: question,
         answers: answers(&[(1, "b")]),
     };
-    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let reply = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     let Ok(_) = reply else {
         panic!("the human's answer is refused: {reply:?}");
     };
@@ -1617,7 +1626,10 @@ async fn a_refusal_at_the_fix_pass_limit_renews_the_budget_and_starts_a_fix_pass
         number: question,
         answers: answers(&[(1, "b")]),
     };
-    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let reply = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     let Ok(_) = reply else {
         panic!("the human's answer is refused: {reply:?}");
     };
