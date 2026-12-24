@@ -24,8 +24,8 @@ fn render_refusal(prompt: TeamPrompt) -> Result<String, Box<dyn std::error::Erro
 }
 
 #[test]
-fn a_refusal_beside_an_answered_question_says_the_question_is_not_asked_again()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_refusal_beside_an_answered_question_says_the_question_is_not_asked_again() -> Result<(), Box<dyn std::error::Error>>
+{
     let text = render_refusal(TeamPrompt::NoticeAfterMergeFollowUpRefusedSettled)?;
 
     assert!(
@@ -40,8 +40,7 @@ fn a_refusal_beside_an_answered_question_says_the_question_is_not_asked_again()
 }
 
 #[test]
-fn a_refusal_beside_an_open_question_says_it_is_told_again_with_the_answer()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_refusal_beside_an_open_question_says_it_is_told_again_with_the_answer() -> Result<(), Box<dyn std::error::Error>> {
     let text = render_refusal(TeamPrompt::NoticeAfterMergeFollowUpRefused)?;
 
     assert!(
