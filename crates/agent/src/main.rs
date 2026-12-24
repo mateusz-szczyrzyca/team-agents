@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use agent_core::config::CheckName;
 use agent_core::ids::{AgentName, InvalidId, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::protocol::{SayError, Target};
@@ -95,6 +96,7 @@ use crate::commands::log::{LogError, LogRequest, log_in};
 use crate::commands::pause::pause;
 use crate::commands::remove::remove;
 use crate::commands::renew::renew;
+use crate::commands::resource::{ResourceRunError, resource_run};
 use crate::commands::resume::resume;
 use crate::commands::run::{RunError, RunInput, prepare, start};
 use crate::commands::sandbox_exec::{self, SandboxExecArgs, SandboxExecError};
@@ -139,6 +141,12 @@ const RUN: &str = "run";
 
 /// The name of the command that runs the repository's gate.
 const GATE: &str = "gate";
+
+/// The name of the command that runs a command with a shared device.
+const RESOURCE: &str = "resource";
+
+/// What `agent resource` does, in short, for `agent --help`.
+const RESOURCE_ABOUT: &str = "Runs a command with a shared device, one task at a time, under the lock of the daemon";
 
 /// What `agent gate` is for, as the help says.
 const GATE_ABOUT: &str =
@@ -245,6 +253,11 @@ fn command() -> clap::Command {
     let with_run = Cli::command()
         .subcommand(RunArgs::augment_args(clap::Command::new(RUN)).about(RUN_ABOUT))
         .subcommand(GateArgs::augment_args(clap::Command::new(GATE)).about(GATE_ABOUT))
+        .subcommand(Resource::augment_subcommands(
+            clap::Command::new(RESOURCE)
+                .subcommand_required(true)
+                .about(RESOURCE_ABOUT),
+        ))
         .subcommand(
             GuardCommitArgs::augment_args(clap::Command::new(GUARD_COMMIT))
                 .about(GUARD_COMMIT_ABOUT)
@@ -297,6 +310,8 @@ enum Invocation {
     Steer(Steer),
     /// `gate`.
     Gate(GateArgs),
+    /// `resource`.
+    Resource(Resource),
     /// `guard-commit`.
     GuardCommit(GuardCommitArgs),
     /// `log`.
@@ -338,6 +353,9 @@ where
     // `gate` is added to the command line like `run`, so the matches are read here, where it is taken out of them.
     if let Some((GATE, gate)) = matches.subcommand() {
         return Ok(Invocation::Gate(GateArgs::from_arg_matches(gate)?));
+    }
+    if let Some((RESOURCE, resource)) = matches.subcommand() {
+        return Ok(Invocation::Resource(Resource::from_arg_matches(resource)?));
     }
     if let Some((GUARD_COMMIT, guard)) = matches.subcommand() {
         return Ok(Invocation::GuardCommit(GuardCommitArgs::from_arg_matches(guard)?));
@@ -529,6 +547,29 @@ fn parse_team(text: &str) -> Result<TeamId, TeamArgError> {
         text: text.to_owned(),
         source,
     })
+}
+
+/// `agent resource` subcommands.
+#[derive(Debug, Subcommand)]
+enum Resource {
+    /// Runs a command with a shared device under the daemon's lock.
+    Run(ResourceRunArgs),
+}
+
+/// Arguments of `agent resource run`.
+#[derive(Debug, Args)]
+struct ResourceRunArgs {
+    /// Declared `[resources.NAME]` to lock.
+    #[arg(value_parser = |s: &str| s.parse::<CheckName>().map_err(|e| e.to_string()))]
+    name: CheckName,
+    /// Command and arguments after `--`.
+    #[arg(
+        required = true,
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "COMMAND [ARGS...]"
+    )]
+    command: Vec<String>,
 }
 
 /// The arguments of `agent gate`.
@@ -854,6 +895,9 @@ enum CommandError {
     /// `agent gate` failed.
     #[error(transparent)]
     Gate(#[from] GateError),
+    /// `agent resource run` failed, or its command did not succeed.
+    #[error(transparent)]
+    ResourceRun(#[from] ResourceRunError),
     /// `agent guard-commit` refused the commit or cannot write its answer.
     #[error(transparent)]
     GuardCommit(#[from] GuardCommitError),
@@ -942,6 +986,7 @@ where
         Ok(Invocation::Parsed(Parsed::Run(args))) => finish(execute_blocking(environment, Work::Run(args), out), err)?,
         Ok(Invocation::Steer(steer)) => finish(execute_blocking(environment, Work::Steer(steer), out), err)?,
         Ok(Invocation::Gate(args)) => finish(execute_blocking(environment, Work::Gate(args), out), err)?,
+        Ok(Invocation::Resource(command)) => finish(execute_blocking(environment, Work::Resource(command), out), err)?,
         Ok(Invocation::GuardCommit(args)) => finish(execute_blocking(environment, Work::GuardCommit(args), out), err)?,
         // `log` reads a file and needs no runtime: it runs on the thread of the command.
         Ok(Invocation::Log(args)) => finish(execute_log(environment, args, out), err)?,
@@ -1023,6 +1068,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::Checkpoints(error) => ExitCode::from(error.exit_code()),
                 CommandError::Debug(error) => ExitCode::from(error.exit_code()),
                 CommandError::SandboxExec(error) => ExitCode::from(error.exit_code()),
+                CommandError::ResourceRun(error) => ExitCode::from(error.exit_code()),
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
@@ -1061,6 +1107,8 @@ enum Work {
     Steer(Steer),
     /// `gate`.
     Gate(GateArgs),
+    /// `resource`.
+    Resource(Resource),
     /// `guard-commit`.
     GuardCommit(GuardCommitArgs),
     /// `debug`.
@@ -1079,6 +1127,7 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
             Work::Run(args) => execute_run(environment, args, out).await,
             Work::Steer(steer) => execute_steer(environment, steer, out).await,
             Work::Gate(args) => execute_gate(environment, args, out).await,
+            Work::Resource(command) => execute_resource(environment, command, out).await,
             Work::GuardCommit(args) => {
                 Ok(guard_commit(environment, args.run_dir.as_deref(), &args.message_file, out).await?)
             }
@@ -1447,6 +1496,24 @@ async fn execute_gate(environment: &Environment, args: GateArgs, out: &mut impl 
     .map_err(GateError::Output)?;
     gate(&mut connection, task, out).await?;
     Ok(())
+}
+
+/// Runs `agent resource run` for the task of the current worktree.
+async fn execute_resource(
+    environment: &Environment,
+    command: Resource,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    let Resource::Run(args) = command;
+    let home = environment.home()?;
+    let directory = environment.directory()?;
+    let task = task_in(&home, directory)
+        .await
+        .ok_or_else(|| ResourceRunError::NoTask {
+            directory: directory.to_path_buf(),
+        })?;
+    let mut connection = Connection::connect(&home.socket_file()).await?;
+    Ok(resource_run(&mut connection, task, args.name, args.command, out).await?)
 }
 
 /// Carries out `agent run`.
