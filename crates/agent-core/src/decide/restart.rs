@@ -1,6 +1,6 @@
 //! The bounded restart allowance of one task-list lineage, independent of team identities.
 
-use super::wait::{Obligation, Waiting};
+use super::wait::{Obligation, WaitOwner, Waiting};
 use crate::ids::{AgentName, RoundId, TaskId, TeamId};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
@@ -94,8 +94,24 @@ pub struct RestartFacts {
 /// Lists what a restart of the daemon would cut, given what it has in progress: runs, pool workers, the harness's owed
 /// obligations and stage jobs. An empty list means a restart cuts nothing.
 #[must_use]
-pub fn blockers(_facts: &RestartFacts) -> Vec<RestartBlocker> {
-    Vec::new()
+pub fn blockers(facts: &RestartFacts) -> Vec<RestartBlocker> {
+    let runs = facts.runs.iter().map(|task| RestartBlocker::Run { task: task.clone() });
+    let serving = facts.serving.iter().map(|worker| RestartBlocker::PoolWorker {
+        worker: worker.worker.clone(),
+        team: worker.team.clone(),
+    });
+    let owed = facts.round_waits.iter().filter_map(|wait| match wait.waiting {
+        Waiting::For(obligation) if obligation.owner() == WaitOwner::Harness => Some(RestartBlocker::Harness {
+            round: wait.round.clone(),
+            obligation,
+        }),
+        Waiting::For(_) | Waiting::Provider | Waiting::Resume | Waiting::Unpause | Waiting::Defect => None,
+    });
+    let stages = facts
+        .stage_jobs
+        .iter()
+        .map(|round| RestartBlocker::StageJob { round: round.clone() });
+    runs.chain(serving).chain(owed).chain(stages).collect()
 }
 
 #[cfg(test)]
