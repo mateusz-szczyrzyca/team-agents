@@ -110,7 +110,9 @@ mod control_daemon_process {
     fn write_supervisor_config(home: &Home, base: &str, names: &[&str]) {
         let mut config = format!("{base}[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n");
         for name in names {
-            config.push_str(&format!("[supervisors.{name}]\ncli = \"claude\"\n"));
+            config.push_str("[supervisors.");
+            config.push_str(name);
+            config.push_str("]\ncli = \"claude\"\n");
         }
         std::fs::write(home.config_file(), config).unwrap();
     }
