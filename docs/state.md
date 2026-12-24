@@ -715,10 +715,10 @@ Removing a task removes its protected records too.
   name that the configuration no longer has is the daemon's problem to report, not a reason to refuse the state.
 - **Supervisor tokens** — each configured supervisor's token in `AGENTS_HOME/supervisors/<name>/token`: the
   `supervisors` directory and each supervisor's directory in it have mode `0700`, and the token file mode `0600`. The
-  runtime writes and replaces each token file atomically; the directory is what a supervisor container mounts, not the
-  file. Writing tokens with the current configuration removes the directory of a supervisor that is no longer
-  configured, and with no configured supervisor there is no `supervisors` directory at all. Daemon startup does not
-  write these tokens yet; that integration belongs to part 3.1b of the supervisor plan.
+  token files are written and replaced atomically; the directory is what a supervisor container mounts, not the file.
+  Writing tokens with the current configuration removes the directory of a supervisor that is no longer configured,
+  and with no configured supervisor there is no `supervisors` directory at all. The daemon does not write these tokens
+  at start yet; it will do so when it gains the supervisor socket.
 - **The text of questions and answers** — in `records/<task>/questions-<number>.md` (the copy the human answers). A run's own
   file in `tasks/<task>/` is not read for answers. Questions files from before this layout are moved to the records when the
   daemon starts.
