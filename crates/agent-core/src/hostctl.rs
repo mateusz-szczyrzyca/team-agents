@@ -59,6 +59,9 @@ pub enum HostConfigError {
     /// `wait_minutes` is zero, so `restart` would never wait for the blockers to clear.
     #[error("wait_minutes must be at least 1")]
     NoWaitTime,
+    /// `restarts_per_hour` is zero, so every restart would be refused.
+    #[error("restarts_per_hour must be at least 1")]
+    NoRestartRate,
 }
 
 impl HostConfig {

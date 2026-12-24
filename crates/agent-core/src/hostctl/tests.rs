@@ -200,3 +200,12 @@ fn a_notification_with_a_line_break_in_the_title_is_refused() {
 
     assert_eq!(err, NotificationError::TitleControl);
 }
+
+#[test]
+fn zero_restarts_per_hour_is_refused() {
+    let text = DESIGN.replace("restarts_per_hour = 4", "restarts_per_hour = 0");
+
+    let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
+
+    assert!(matches!(result, Err(HostConfigError::NoRestartRate)));
+}
