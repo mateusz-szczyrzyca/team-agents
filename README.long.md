@@ -720,27 +720,15 @@ repository.
 
 #### Passing a device into the container
 
-A host device that a run may open (for example the USB serial port `/dev/ttyACM0`) is passed into the daemon
-container, and only `agent resource run` and stage checks with a `needs` on its resource reach it. Add one line to
-the `[Container]` section of `~/.config/containers/systemd/team-agents-daemon.container`:
+A host device (for example `/dev/ttyACM0`) is passed into the daemon container; only `agent resource run` and stage checks
+with `needs` reach it. In `~/.config/containers/systemd/team-agents-daemon.container`, add to `[Container]`:
 
 ```
 AddDevice=/dev/ttyACM0
 ```
 
-If your host user reaches the device only through a group (for example `dialout` for `/dev/ttyACM0`), add one more
-line so the container keeps your supplementary groups:
-
-```
-GroupAdd=keep-groups
-```
-
-Then reload the unit and restart the installation:
-
-```sh
-systemctl --user daemon-reload
-systemctl --user restart team-agents.target
-```
+If your host user reaches the device through a group (for example `dialout`), add `GroupAdd=keep-groups` as well. Then
+run `systemctl --user daemon-reload` and `systemctl --user restart team-agents.target`.
 
 #### Updating after a merge
 
@@ -877,14 +865,11 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
 
-**`[resources.NAME]`.** Optional table per shared device, only in the rules file: a device that only the harness reaches
-and one caller at a time may use. `devices` is required (1 to 8 absolute paths, none with a `..` component);
-`hold_minutes` (1 to 240, default 30) is the longest one holder keeps it, and `wait_minutes` (1 to 1440, default 60) the
-longest a caller waits in line. The resources of all rules files are merged by name, and a name declared with other
-`devices` in two rules files stops the start. At the daemon's start each device path is checked: a path that cannot be
-read is logged as `resource_device_missing` (warn, with the resource and the path) and its resource stays unusable until
-the path exists; the daemon starts anyway. The sections of [`docs/configuration.md`](docs/configuration.md#project-rules)
-give the exact bounds; `agent resource run` uses the resources in a later version.
+**`[resources.NAME]`.** Optional table per shared device, only in the rules file. `devices` (1 to 8 absolute paths, no
+`..`), `hold_minutes` (1 to 240, default 30) and `wait_minutes` (1 to 1440, default 60) are described in
+[`docs/configuration.md`](docs/configuration.md#project-rules). Rules files that declare a name with other `devices`
+stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
+starts anyway.
 
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a

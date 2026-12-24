@@ -190,11 +190,7 @@ session = "new"
 #   { name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" },
 # ]
 
-# A device that only the harness reaches, held one caller at a time by NAME. Rules files only: agents.toml refuses it.
-# devices: 1 to 8 absolute paths; hold_minutes (1 to 240, default 30) is the longest one holder keeps the device;
-# wait_minutes (1 to 1440, default 60) is the longest a caller waits in line. The daemon checks the paths at its start
-# and logs a missing one as resource_device_missing; the daemon starts anyway.
+# A device only the harness reaches, held one caller at a time (rules files only). devices: 1 to 8 absolute paths;
+# hold_minutes: 1 to 240, default 30; wait_minutes: 1 to 1440, default 60.
 # [resources.rp2350]
 # devices = ["/dev/ttyACM0"]
-# hold_minutes = 30
-# wait_minutes = 60

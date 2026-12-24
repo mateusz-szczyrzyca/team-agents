@@ -313,39 +313,31 @@ fn parse_resource(repo: &RepoName, name: &str, table: &Table) -> Result<Resource
             ));
         }
     }
-    let Some(list) = table.get("devices") else {
-        return Err(rules_parse(
-            repo,
-            format!("`devices` of `[resources.{name}]` is missing"),
-        ));
-    };
-    let Some(paths) = list.as_array() else {
-        return Err(rules_parse(
-            repo,
-            format!("`devices` of `[resources.{name}]` must be a list of paths"),
-        ));
-    };
-    if paths.is_empty() || paths.len() > MAX_DEVICES {
-        return Err(rules_parse(
-            repo,
-            format!("`devices` of `[resources.{name}]` must name 1 to {MAX_DEVICES} paths"),
-        ));
-    }
-    let mut devices = Vec::with_capacity(paths.len());
-    for path in paths {
-        let Some(text) = path.as_str() else {
-            return Err(rules_parse(
-                repo,
-                format!("`devices` of `[resources.{name}]` must be a list of paths"),
-            ));
-        };
-        let device = DevicePath::try_from(text)
-            .map_err(|error| rules_parse(repo, format!("`devices` of `[resources.{name}]`: {error}")))?;
-        devices.push(device);
-    }
+    let devices = devices_in(repo, name, table)?;
     let hold = minutes_in(repo, name, table, "hold_minutes", DEFAULT_HOLD_MINUTES, HOLD_MINUTES)?;
     let wait = minutes_in(repo, name, table, "wait_minutes", DEFAULT_WAIT_MINUTES, WAIT_MINUTES)?;
     Ok(Resource::new(devices, hold, wait))
+}
+/// Reads `devices` of `[resources.NAME]`: a list of one to [`MAX_DEVICES`] absolute device paths, each checked.
+fn devices_in(repo: &RepoName, name: &str, table: &Table) -> Result<Vec<DevicePath>, ConfigError> {
+    let shape = || {
+        rules_parse(
+            repo,
+            format!("`devices` of `[resources.{name}]` must be 1 to {MAX_DEVICES} paths"),
+        )
+    };
+    let paths = table.get("devices").and_then(Value::as_array).ok_or_else(shape)?;
+    if paths.is_empty() || paths.len() > MAX_DEVICES {
+        return Err(shape());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let text = path.as_str().ok_or_else(shape)?;
+            DevicePath::try_from(text)
+                .map_err(|error| rules_parse(repo, format!("`devices` of `[resources.{name}]`: {error}")))
+        })
+        .collect()
 }
 /// Reads a whole number of minutes of `[resources.NAME]` from `table`, or `default` when the key is absent.
 fn minutes_in(
