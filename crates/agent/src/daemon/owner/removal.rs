@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, RepoName};
+use agent_core::decide::control::DecidedBy;
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{HarnessPrompt, Variables};
@@ -343,13 +344,27 @@ impl Owner {
         &mut self,
         client: &Client,
         request: RemoveRequest,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         Ok(self
-            .remove_request(client, request)
+            .remove_request_for(client, request, decided_by)
             .await?
             .map(|removal| Reply::Removed {
                 removal: Box::new(removal),
             }))
+    }
+
+    /// Removes the team `request.team` as the human did.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    #[cfg(test)]
+    pub(super) async fn remove_request(
+        &mut self,
+        client: &Client,
+        request: RemoveRequest,
+    ) -> Result<Result<Removal, Failure>, OwnerError> {
+        self.remove_request_for(client, request, DecidedBy::Human).await
     }
 
     /// Removes the team `request.team` and reports what it took away, bundled, closed and kept. The human waits for
@@ -357,20 +372,28 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
-    pub(super) async fn remove_request(
+    async fn remove_request_for(
         &mut self,
         client: &Client,
         request: RemoveRequest,
+        decided_by: DecidedBy,
     ) -> Result<Result<Removal, Failure>, OwnerError> {
-        let reason = "requested by the human";
-        let state = match self.removal_inline(client, &request, Measurement::Before).await? {
+        let reason = match &decided_by {
+            DecidedBy::Human => "requested by the human".to_owned(),
+            DecidedBy::Supervisor { name } => format!("requested by supervisor {name}"),
+            DecidedBy::Run { task } => format!("requested by the run of task {task}"),
+        };
+        let state = match self
+            .removal_inline(client, &request, Measurement::Before, decided_by)
+            .await?
+        {
             Ok(state) => state,
             Err(failure) => return Ok(Err(failure)),
         };
         let RemovalState { plan, removal, git } = state;
         let removal = delete_local(git, plan, removal).await;
-        log_team_removed(&removal, reason);
-        self.removal_notice(&removal, reason).await;
+        log_team_removed(&removal, &reason);
+        self.removal_notice(&removal, &reason).await;
         Ok(Ok(removal))
     }
 
@@ -386,6 +409,7 @@ impl Owner {
         client: &Client,
         request: &RemoveRequest,
         measurement: Measurement,
+        decided_by: DecidedBy,
     ) -> Result<Result<RemovalState, Failure>, OwnerError> {
         let Some(team) = self.parts.state.team(&request.team) else {
             return Ok(Err(not_found(&request.team)));
@@ -411,7 +435,7 @@ impl Owner {
             .cloned()
             .collect();
         let stopped = match self
-            .settle_removal(client, request, &tasks, &pool_workers, running)
+            .settle_removal(client, request, &tasks, &pool_workers, running, decided_by)
             .await?
         {
             Ok(stopped) => stopped,
@@ -523,6 +547,7 @@ impl Owner {
         tasks: &[TaskId],
         pool_workers: &[TaskId],
         running: Vec<TaskId>,
+        decided_by: DecidedBy,
     ) -> Result<Result<Vec<TaskId>, Failure>, OwnerError> {
         if !running.is_empty() {
             if !request.force {
@@ -544,7 +569,7 @@ impl Owner {
                 .iter()
                 .any(|task| self.in_flight.contains(task) || self.parked.contains_key(task))
                 && let Err(failure) = self
-                    .control_request(client, Steer::Stop, &Target::Team(request.team.clone()))
+                    .control_request(client, Steer::Stop, &Target::Team(request.team.clone()), decided_by)
                     .await?
             {
                 return Ok(Err(failure));

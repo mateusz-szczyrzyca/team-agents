@@ -375,9 +375,12 @@ impl Owner {
             }
             AcceptanceQuestionState::Accept => {
                 if let Err(failure) = self
-                    .accept_reply(AcceptRequest {
-                        team: question.team.clone(),
-                    })
+                    .accept_reply(
+                        AcceptRequest {
+                            team: question.team.clone(),
+                        },
+                        agent_core::decide::control::DecidedBy::Human,
+                    )
                     .await?
                 {
                     tracing::warn!(

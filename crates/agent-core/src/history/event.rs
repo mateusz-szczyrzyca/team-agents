@@ -11,6 +11,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray, VariantNames};
 
+use crate::decide::control::DecidedBy;
 use crate::decide::round::AskReason;
 use crate::ids::{AgentName, BranchName, InvestigatorName, ItemId, RoundId, RunId, TaskId, TeamId};
 use crate::kinds::{CliKind, Keyword, Tier, UnknownKeyword};
@@ -570,6 +571,9 @@ pub enum HistoryEvent {
         text: String,
         /// The channel the answer came through.
         via: AnsweredVia,
+        /// Who answered; absent means the human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<DecidedBy>,
     },
     /// The human controlled a task or a team.
     Controlled {
@@ -581,6 +585,9 @@ pub enum HistoryEvent {
         by: Client,
         /// The tasks it reached.
         tasks: Vec<TaskId>,
+        /// Who decided the control; absent means the human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decided_by: Option<DecidedBy>,
     },
     /// A run with Serena was told, once in its session, to find code with Serena.
     SerenaReminded {
@@ -864,11 +871,21 @@ impl HistoryEvent {
             | Self::FindingConfirmed { by, .. }
             | Self::FindingNotConfirmed { by, .. } => vec![by.as_str()],
             Self::PullMerged { commit, .. } => commit.iter().map(CommitId::as_str).collect(),
-            Self::SplitDecision { task, .. }
-            | Self::QuestionAsked { task, .. }
-            | Self::QuestionAnswered { task, .. }
-            | Self::SerenaReminded { task, .. } => vec![task.as_str()],
-            Self::Controlled { target, by, tasks, .. } => {
+            Self::SplitDecision { task, .. } | Self::QuestionAsked { task, .. } | Self::SerenaReminded { task, .. } => {
+                vec![task.as_str()]
+            }
+            Self::QuestionAnswered { task, by, .. } => {
+                let mut found = vec![task.as_str()];
+                push_decided_by(&mut found, by.as_ref());
+                found
+            }
+            Self::Controlled {
+                target,
+                by,
+                tasks,
+                decided_by,
+                ..
+            } => {
                 let mut found = vec![match target {
                     Target::Team(id) => id.as_str(),
                     Target::Task(id) => id.as_str(),
@@ -880,6 +897,7 @@ impl HistoryEvent {
                     Client::Run { task } => found.push(task.as_str()),
                 }
                 found.extend(tasks.iter().map(TaskId::as_str));
+                push_decided_by(&mut found, decided_by.as_ref());
                 found
             }
             Self::Notified { task, .. } | Self::Lost { task, .. } => task.iter().map(TaskId::as_str).collect(),
@@ -903,5 +921,14 @@ impl HistoryEvent {
             | Self::PullClosed { .. }
             | Self::TeamEnded {} => Vec::new(),
         }
+    }
+}
+
+/// Adds the identity carried by `decided_by` to `found`, when it is not the human.
+fn push_decided_by<'a>(found: &mut Vec<&'a str>, decided_by: Option<&'a DecidedBy>) {
+    match decided_by {
+        Some(DecidedBy::Supervisor { name }) => found.push(name.as_str()),
+        Some(DecidedBy::Run { task }) => found.push(task.as_str()),
+        None | Some(DecidedBy::Human) => {}
     }
 }

@@ -4551,7 +4551,11 @@ async fn accept_done_plan(owner: &mut super::super::Owner, number: u32) {
         panic!("expected answer request");
     };
     owner
-        .answer_request(&agent_core::protocol::Client::Cli, request)
+        .answer_request(
+            &agent_core::protocol::Client::Cli,
+            request,
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();

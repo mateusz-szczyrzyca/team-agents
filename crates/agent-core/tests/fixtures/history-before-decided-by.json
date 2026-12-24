@@ -1,0 +1,22 @@
+[
+  {
+    "event": "question_answered",
+    "task": "task-20261111-193001-k3x9",
+    "number": 1,
+    "text": "## 1. Which?\n**Verdict:** ok",
+    "via": "command"
+  },
+  {
+    "event": "controlled",
+    "action": "stop",
+    "target": {
+      "task": "task-20261111-193001-k3x9"
+    },
+    "by": {
+      "kind": "cli"
+    },
+    "tasks": [
+      "task-20261111-193001-k3x9"
+    ]
+  }
+]

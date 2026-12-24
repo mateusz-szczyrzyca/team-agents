@@ -1819,7 +1819,10 @@ async fn an_answer_b_to_the_round_overdue_question_leaves_the_member_stopped() {
     let Command::Answer(request) = answer(2, number.get(), &[(1, "b")]) else {
         panic!("the fixture builds an answer command");
     };
-    let taken = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let taken = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     assert!(taken.is_ok(), "the answer b is taken: {taken:?}");
     let runs = owner.parts.state.find_task(&task(2)).unwrap().member.runs().len();
 
@@ -2006,7 +2009,10 @@ async fn an_answer_a_through_the_answer_request_starts_one_more_session() {
     let Command::Answer(request) = answer(2, number.get(), &[(1, "a")]) else {
         panic!("the fixture builds an answer command");
     };
-    let taken = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let taken = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     assert!(
         taken.is_ok(),
         "the answer to the stopped member's question is taken: {taken:?}"
@@ -2254,7 +2260,10 @@ async fn a_third_overdue_after_an_answer_a_through_the_answer_request_asks_again
     let Command::Answer(request) = answer(2, number.get(), &[(1, "a")]) else {
         panic!("the fixture builds an answer command");
     };
-    let taken = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let taken = owner
+        .answer_request(&Client::Cli, request, agent_core::decide::control::DecidedBy::Human)
+        .await
+        .unwrap();
     assert!(taken.is_ok(), "the answer a is taken: {taken:?}");
 
     // The one new session is begun and its overdue marker is kept: a further overdue of the round is the next question.

@@ -1,7 +1,14 @@
 //! Pure control-socket authorization; callers supply only currently live run credentials.
 
-use crate::ids::{RunId, TaskId};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{RunId, SupervisorName, TaskId};
 use crate::protocol::{Client, Command, ControlToken, Request};
+
+#[cfg(test)]
+mod tests;
 
 /// Whether legacy human clients may omit the owner's credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +47,43 @@ pub enum Authority {
         /// The run whose credential authenticated the request.
         run: RunId,
     },
+}
+
+/// Who made a decision recorded in the state or the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DecidedBy {
+    /// The human, from the command line or the dashboard.
+    Human,
+    /// A configured supervisor.
+    Supervisor {
+        /// The supervisor's name.
+        name: SupervisorName,
+    },
+    /// A live run, on behalf of its own task.
+    Run {
+        /// The task whose run made the decision.
+        task: TaskId,
+    },
+}
+
+impl fmt::Display for DecidedBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Human => f.write_str("the human"),
+            Self::Supervisor { name } => write!(f, "supervisor {name}"),
+            Self::Run { task } => write!(f, "the run of task {task}"),
+        }
+    }
+}
+
+impl From<&Authority> for DecidedBy {
+    fn from(authority: &Authority) -> Self {
+        match authority {
+            Authority::Owner | Authority::Legacy => Self::Human,
+            Authority::Run { task, .. } => Self::Run { task: task.clone() },
+        }
+    }
 }
 
 /// Why a request must be refused before dispatch.

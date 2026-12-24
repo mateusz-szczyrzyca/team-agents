@@ -1,6 +1,7 @@
 //! `Owner::add_request`: adds a free agent to the team of an open round, as a new member with its own task.
 
 use agent_core::config::{AbsolutePath, RepoName};
+use agent_core::decide::control::DecidedBy;
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Tier;
 use agent_core::log::LogEvent;
@@ -119,7 +120,11 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or the team is lost.
-    pub(super) async fn add_request(&mut self, request: AddRequest) -> Result<Result<Reply, Failure>, OwnerError> {
+    pub(super) async fn add_request(
+        &mut self,
+        request: AddRequest,
+        _decided_by: DecidedBy,
+    ) -> Result<Result<Reply, Failure>, OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let team_id = match self.check_add_refusal(&request, now) {
             Ok(team_id) => team_id,
