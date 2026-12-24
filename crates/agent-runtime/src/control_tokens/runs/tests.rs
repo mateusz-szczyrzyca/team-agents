@@ -1,7 +1,7 @@
 //! Lifetime, failure and secrecy contracts of in-memory run registrations.
 
 use super::*;
-use agent_core::decide::control::{Authority, Refusal, TokenRequirement, authorize};
+use agent_core::decide::control::{Authority, Listener, Refusal, TokenRequirement, authorize};
 use agent_core::protocol::{Client, Command, GateRequest, Request, RequestId};
 
 fn token() -> ControlToken {
@@ -34,7 +34,14 @@ fn a_lease_registers_authority_and_revokes_it_on_drop_but_keeps_redaction() {
     let active = tokens.active();
     let live: Vec<_> = active.iter().map(RunCredential::as_live).collect();
     assert_eq!(
-        authorize(&request, TokenRequirement::Required, &owner, &live),
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Required,
+            &owner,
+            &live,
+            &[],
+        ),
         Ok(Authority::Run { task, run })
     );
     drop(lease);
@@ -42,7 +49,14 @@ fn a_lease_registers_authority_and_revokes_it_on_drop_but_keeps_redaction() {
     let active = tokens.active();
     let live: Vec<_> = active.iter().map(RunCredential::as_live).collect();
     assert_eq!(
-        authorize(&request, TokenRequirement::Optional, &owner, &live),
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &owner,
+            &live,
+            &[],
+        ),
         Err(Refusal::InvalidOwnerToken)
     );
     assert_eq!(secrets.snapshot(), vec![token()]);

@@ -907,6 +907,46 @@ fn records_are_never_granted_through_extras_or_teammate_places() {
 }
 
 #[test]
+fn a_full_sandbox_cannot_read_supervisor_tokens() {
+    let protected = [
+        "/home/dev/agents-home/supervisors",
+        "/home/dev/agents-home/supervisors/alpha",
+        "/home/dev/agents-home/supervisors/alpha/token",
+        "/home/dev/agents-home/supervisor-socket",
+        "/home/dev/agents-home/supervisor-socket/supervisor.sock",
+    ];
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let mut task = base_task();
+        for path in protected {
+            task.teammate_places.push(TeammatePlaces {
+                task_dir: abs(path),
+                worktree: Some(abs(&format!("{path}/teammate"))),
+            });
+            task.teammate_entries.push(abs(path));
+        }
+        let mut agent = base_agent(CliKind::Claude, mode);
+        agent.extra_writable.extend(protected.iter().map(|path| spath(path)));
+        agent.extra_readable.extend(protected.iter().map(|path| spath(path)));
+        let mut env = base_env();
+        env.path_dirs.extend(protected.iter().map(|path| abs(path)));
+        env.resolved_binaries.extend(protected.iter().map(|path| abs(path)));
+        let rules = sandbox_rules(&task, &agent, &env).unwrap();
+        for grant in rules.writable().iter().chain(rules.readable().into_iter().flatten()) {
+            for path in protected {
+                assert!(
+                    !Path::new(path).starts_with(grant.as_path()),
+                    "no sandbox grant may cover the supervisor path {path}: {grant:?}"
+                );
+                assert!(
+                    !grant.as_path().starts_with(path),
+                    "the supervisor path {path} must not be granted: {grant:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn writes_grant_only_the_agents_own_branch_directories() {
     let rules = sandbox_rules(
         &base_task(),
