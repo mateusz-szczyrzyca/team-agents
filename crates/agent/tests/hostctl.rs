@@ -1,5 +1,6 @@
-//! `agent hostctl status` as a process: it reads `hostctl.toml`, asks the daemon of the `agents_home` it names and prints
-//! what it says. The daemon is a fake that speaks the control protocol on the daemon's socket.
+//! `agent hostctl status` and `agent hostctl serve` as processes: they read `hostctl.toml`, ask the daemon of the
+//! `agents_home` it names, and print or send what it says. The daemon is a fake that speaks the control protocol on the
+//! daemon's socket.
 
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
