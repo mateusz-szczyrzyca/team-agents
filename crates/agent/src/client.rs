@@ -573,7 +573,8 @@ impl Connection {
                 | ReplyFormat::Swap
                 | ReplyFormat::Shares
                 | ReplyFormat::Resume
-                | ReplyFormat::IdleCause => Frame::from_line_negotiated_with_format(&line)?,
+                | ReplyFormat::IdleCause
+                | ReplyFormat::Resources => Frame::from_line_negotiated_with_format(&line)?,
             };
             match frame {
                 Frame::Response(response) if response.id == id => return Ok((response, actual)),

@@ -601,7 +601,8 @@ fn carries_versions(format: ReplyFormat) -> bool {
         | ReplyFormat::Swap
         | ReplyFormat::Shares
         | ReplyFormat::Resume
-        | ReplyFormat::IdleCause => true,
+        | ReplyFormat::IdleCause
+        | ReplyFormat::Resources => true,
         ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
     }
 }
