@@ -709,28 +709,22 @@ async fn run_with_rng_and_log_layer(
     let serving = shutdown.clone();
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
     // dropped with it, and its spans close in the registry that made them.
-    sides.spawn(Scoped::new(
-        server::serve_gated(
-            listener,
-            inbox.clone(),
-            Arc::clone(&access),
-            Listener::Control,
-            serving.clone(),
-        ),
-        dispatch.clone(),
-    ));
     if let Some(supervisor_listener) = supervisor_listener {
         sides.spawn(Scoped::new(
             server::serve_gated(
                 supervisor_listener,
-                inbox,
+                inbox.clone(),
                 Arc::clone(&access),
                 Listener::Supervisor,
-                serving,
+                serving.clone(),
             ),
             dispatch.clone(),
         ));
     }
+    sides.spawn(Scoped::new(
+        server::serve_gated(listener, inbox, Arc::clone(&access), Listener::Control, serving),
+        dispatch.clone(),
+    ));
     let emergency_notifier = notifier.clone();
     sides.spawn(Scoped::new(
         notifier::run(deliveries, notifier, opened.history.clone()),
