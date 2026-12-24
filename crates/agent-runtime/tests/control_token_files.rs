@@ -51,10 +51,12 @@ fn owner_file_errors_keep_the_destination_and_filesystem_cause() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
 }
 
+#[cfg(test)]
 fn supervisor_name(text: &str) -> SupervisorName {
     text.parse().unwrap()
 }
 
+#[cfg(test)]
 fn supervisor_tokens(entries: &[(&str, &str)]) -> BTreeMap<SupervisorName, ControlToken> {
     entries
         .iter()
@@ -62,6 +64,7 @@ fn supervisor_tokens(entries: &[(&str, &str)]) -> BTreeMap<SupervisorName, Contr
         .collect()
 }
 
+#[cfg(test)]
 fn mode(path: &std::path::Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
