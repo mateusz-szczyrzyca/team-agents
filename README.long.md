@@ -871,6 +871,14 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
 starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
 
+**Status of the shared devices.** `agent status` (the list, not a targeted view) adds one line per declared resource, after the
+teams: `resource rp2350: free`, `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
+`resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read at the start. The command asks
+the daemon with a second status request of socket protocol 14, sent after its own; a daemon that refuses protocol 14 (an
+older one) gets no such line and the output is the same as before. The lock lives in the daemon's memory: a restart frees
+it, and the holder shows only once `agent resource run` takes the lock. `agent status --json` stays the bare array of
+teams and does not carry the devices.
+
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
 list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
