@@ -13,25 +13,25 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     /// The socket the service listens on; its directory is made 0700 and the socket 0600.
-    pub socket: PathBuf,
+    socket: PathBuf,
     /// The `AGENTS_HOME` whose `agent.sock` and `control.token` the service uses.
-    pub agents_home: PathBuf,
+    agents_home: PathBuf,
     /// The units that `restart` restarts, in this order.
-    pub units: Vec<String>,
+    units: Vec<String>,
     /// The clone that `rebuild` updates; it must be clean.
-    pub clone: PathBuf,
+    clone: PathBuf,
     /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
-    pub image: String,
+    image: String,
     /// The build command, run in `clone` with the new image name in `IMAGE`; never empty.
-    pub build: Vec<String>,
+    build: Vec<String>,
     /// The notify command, given the path of a file with the title and the text; never empty.
-    pub notify: Vec<String>,
+    notify: Vec<String>,
     /// How many minutes `restart` waits for the blockers to clear; at least one.
-    pub wait_minutes: u32,
+    wait_minutes: u32,
     /// How many restarts an hour are admitted; more are refused.
-    pub restarts_per_hour: u32,
+    restarts_per_hour: u32,
     /// Whether `restart --force` is accepted.
-    pub allow_force: bool,
+    allow_force: bool,
 }
 
 /// Why a `hostctl.toml` could not be read.
