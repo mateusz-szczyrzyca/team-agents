@@ -77,6 +77,8 @@ mod replacement_rules_tests;
 mod repo_rules_tests;
 mod request_end;
 mod restart_check;
+#[cfg(test)]
+mod restart_check_tests;
 mod returned;
 mod round_limit;
 mod round_state;
