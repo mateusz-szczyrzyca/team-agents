@@ -888,6 +888,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::QuestionsSelfAnswered,
             LogEvent::RulesEntryIgnored,
             LogEvent::StageCheckFinished,
+            LogEvent::ResourceDeviceMissing,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::warn!(
@@ -1906,6 +1907,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::security::record_security_check_events(&mut observed).await;
     super::security::record_security_check_skipped_events(&mut observed).await;
     super::security::record_security_check_ended_events(&mut observed).await;
+    record_resource_device_missing(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -3022,6 +3024,61 @@ async fn an_agent_stage_check_is_warned_once_at_start() {
             .any(|row| row.fields().get("check").and_then(|value| value.as_str()) == Some("site-up")),
         "{warned:?}"
     );
+}
+
+/// Provokes the `ResourceDeviceMissing` event: a rules file declares a device that does not exist, and the daemon's
+/// start checks it with the resources the settings load returns.
+async fn record_resource_device_missing(observed: &mut BTreeSet<LogEvent>) {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::settings::Settings;
+    use agent_runtime::store::Home;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(home_dir.join("rules")).unwrap();
+    std::fs::write(
+        home_dir.join("agents.toml"),
+        "[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+    )
+    .unwrap();
+    let device = dir.path().join("missing-device");
+    std::fs::write(
+        home_dir.join("rules").join("example.toml"),
+        format!("[resources.rp2350]\ndevices = [\"{}\"]\n", device.display()),
+    )
+    .unwrap();
+    let abs = AbsolutePath::try_from(home_dir.to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let daemon = Daemon::new(&solo_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let (_, _, _, resources) = Settings::load_with_config_and_rules_text(&home).await.unwrap();
+    let unusable = crate::daemon::resources::check_devices(&resources, &dispatch).await;
+    assert_eq!(unusable.len(), 1, "the missing device makes its resource unusable");
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::ResourceDeviceMissing)
+        .expect("a missing device must be recorded as resource_device_missing");
+    assert_eq!(row.level(), LogLevel::Warn);
+    observed.insert(LogEvent::ResourceDeviceMissing);
 }
 
 /// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.

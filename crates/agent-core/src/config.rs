@@ -44,6 +44,7 @@ pub use supervisor::{
 };
 mod control;
 mod prompts;
+mod resources;
 mod review_count;
 mod rules;
 mod sandbox;
@@ -61,6 +62,7 @@ mod worker_step_config_tests;
 pub use control::Control;
 pub use prompts::{RepoPrompts, RulesFileName};
 pub use replacement::Replacement;
+pub use resources::{DevicePath, MAX_DEVICES, Resource, Resources};
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
@@ -363,6 +365,18 @@ pub enum ConfigError {
         /// The key of `[repo]` that is set in both places.
         key: String,
     },
+    /// Two rules files declare the same `[resources.NAME]` with other values; a name means the same device everywhere.
+    #[error(
+        "[resources.{name}] in rules/{second}.toml differs from rules/{first}.toml: devices, hold_minutes and wait_minutes must agree"
+    )]
+    ResourcesDiffer {
+        /// The resource name that both rules files declare.
+        name: CheckName,
+        /// The first rules file that declares the resource, in repository order.
+        first: RepoName,
+        /// The second rules file that declares the resource with other devices.
+        second: RepoName,
+    },
     /// A rules file exists for a repository that `agents.toml` does not configure.
     #[error("rules/{repo}.toml names a repository with no [repos.{repo}] table in agents.toml")]
     RulesUnknownRepo {
@@ -409,6 +423,7 @@ impl ConfigError {
             | Self::InvalidCapability { .. }
             | Self::TooLarge { .. }
             | Self::Parse(_)
+            | Self::ResourcesDiffer { .. }
             | Self::UnknownName { .. }
             | Self::DuplicateName { .. }
             | Self::NameInTwoLists { .. }

@@ -718,6 +718,18 @@ repository.
    `/sys/fs/cgroup` is read-only and runs start without cgroup limits (logged and notified once per start). The daemon in
    the container logs to journald, not to `AGENTS_HOME/daemon.log`: read it with `journalctl --user -u team-agents-daemon`.
 
+#### Passing a device into the container
+
+A host device (for example `/dev/ttyACM0`) is passed into the daemon container; only `agent resource run` and stage checks
+with `needs` reach it. In `~/.config/containers/systemd/team-agents-daemon.container`, add to `[Container]`:
+
+```
+AddDevice=/dev/ttyACM0
+```
+
+If your host user reaches the device through a group (for example `dialout`), add `GroupAdd=keep-groups` as well. Then
+run `systemctl --user daemon-reload` and `systemctl --user restart team-agents.target`.
+
 #### Updating after a merge
 
 Rebuild the image and restart the target:
@@ -852,6 +864,12 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[security]` — `check`, `paths` and `document`; every key of `[review]`, `[merge]`, `[publish]`, `[plan]`, `[split]`,
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
+
+**`[resources.NAME]`.** Optional table per shared device, only in the rules file. `devices` (1 to 8 absolute paths, no
+`..`), `hold_minutes` (1 to 240, default 30) and `wait_minutes` (1 to 1440, default 60) are described in
+[`docs/configuration.md`](docs/configuration.md#project-rules). Rules files that declare a name with other `devices`
+stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
+starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
 
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
