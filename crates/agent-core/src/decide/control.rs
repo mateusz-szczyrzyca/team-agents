@@ -81,7 +81,7 @@ impl From<&Authority> for DecidedBy {
     fn from(authority: &Authority) -> Self {
         match authority {
             Authority::Owner | Authority::Legacy => Self::Human,
-            Authority::Run { .. } => Self::Human,
+            Authority::Run { task, .. } => Self::Run { task: task.clone() },
         }
     }
 }
