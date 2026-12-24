@@ -539,8 +539,8 @@ linked to every round of its team; a team-wide control or loss note when no roun
 | `pull_handed_over` | an approved pull request was left to the human (`--no-merge`) | `pr` | `pr N` |
 | `pull_closed` | an approved pull request was seen closed without a merge while merging or watching `--no-merge` | `pr` | `pr N` |
 | `question_asked` | a task asked the human | `task`, `number`, `text` whole | `task T questions N` |
-| `question_answered` | the human answered | `task`, `number`, `text` whole (every verdict), `via` | `task T questions N` |
-| `controlled` | the human controlled a task or a team | `action`, `target`, `by`, `tasks` reached | — |
+| `question_answered` | the human, a supervisor or a run answered | `task`, `number`, `text` whole (every verdict), `via`, optional `by` (absent: the human) | `task T questions N` |
+| `controlled` | the human, a supervisor or a run controlled a task or a team | `action`, `target`, `by`, `tasks` reached, optional `decided_by` (absent: the human) | — |
 | `notified` | a notification was sent | `task`, `title`, `body` | — |
 | `round_closed` | a round closed | `round`, `end` | `round R` |
 | `team_ended` | a team ended | — | `team` |
@@ -562,18 +562,16 @@ counts from `0`; the human text of a story counts review passes from `1`.
 
 ## Who decided: the `DecidedBy` type
 
-Certain history records track who made a decision using the `DecidedBy` type. This type represents the authority that
-initiated an action and is used in two event types:
+Two history events record who made a decision: `QuestionAnswered.by` (who answered the questions) and
+`Controlled.decided_by` (who decided to send a control command). Both are optional and omitted when the human decided,
+so a human's row is byte for byte as it was before these fields existed, and an old row without the field reads as
+`DecidedBy::Human`.
 
-- `QuestionAnswered.by`: who answered the questions (the human, a supervisor, or a run)
-- `Controlled.decided_by`: who decided to send a control command (the human, a supervisor, or a run)
+`DecidedBy` is serialized as an object tagged by `kind`:
 
-The `DecidedBy` type has three variants:
-- `Human`: the human, from the command line or the dashboard
-- `Supervisor { name }`: a configured supervisor
-- `Run { task }`: a live run, on behalf of its own task
-
-When the decision was made by the human, the field is often omitted (set to `None`) for brevity, as this is the most common case.
+- `{"kind":"human"}`: the human, from the command line or the dashboard
+- `{"kind":"supervisor","name":"alpha"}`: a configured supervisor
+- `{"kind":"run","task":"task-…"}`: a live run, on behalf of its own task
 
 ## What happens when the history cannot be written
 

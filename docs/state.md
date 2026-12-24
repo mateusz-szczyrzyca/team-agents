@@ -970,26 +970,14 @@ wrong and what to do — and carries no internals.
 | `run_started` | `task`, `run`, `rounds?` (the rounds the run works for; absent = none) |
 | `run_ended` | `task`, `run`, `rounds?`, `end` |
 | `question_asked` | `task`, `number` |
-| `question_answered` | `task`, `number`, `via`, `by?` (who answered: `human`, `supervisor:<name>`, or `run:<task>`) |
+| `question_answered` | `task`, `number`, `via` |
 | `pull_request_opened` | `item`, `round`, `pr` |
 | `review_submitted` | `item`, `round`, `reviewer`, `verdict` |
 | `gate_finished` | `task`, `outcome` |
-| `controlled` | `task?` (absent: the whole team), `action` (`stop`, `pause`, `unpause`, `resume`, `say`, `renew`), `by` (the client), `decided_by?` (who decided: `human`, `supervisor:<name>`, or `run:<task>`) |
+| `controlled` | `task?` (absent: the whole team), `action` (`stop`, `pause`, `unpause`, `resume`, `say`, `renew`), `by` (the client) |
 
-## Who decided: the `DecidedBy` type
-
-Certain protocol events track who made a decision using the `DecidedBy` type. This type represents the authority that
-initiated an action and is used in two event types:
-
-- `question_answered.by`: who answered the questions (the human, a supervisor, or a run)
-- `controlled.decided_by`: who decided to send a control command (the human, a supervisor, or a run)
-
-The `DecidedBy` type has three variants:
-- `Human`: the human, from the command line or the dashboard
-- `Supervisor { name }`: a configured supervisor
-- `Run { task }`: a live run, on behalf of its own task
-
-When the decision was made by the human, the field is often omitted (set to `null`) for brevity, as this is the most common case.
+History records carry the optional decider of an answer and a control (`by` and `decided_by`, absent for the human) as
+described in [`history.md`](history.md#who-decided-the-decidedby-type); the protocol events above do not change.
 
 The lines of version 3 are pinned by [`protocol-v3-requests.jsonl`](../crates/agent-core/tests/fixtures/protocol-v3-requests.jsonl)
 and [`protocol-v3-frames.jsonl`](../crates/agent-core/tests/fixtures/protocol-v3-frames.jsonl), and the lines about rounds by
