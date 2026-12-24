@@ -25,7 +25,11 @@ async fn a_missing_device_is_logged_and_the_daemon_starts() {
         .iter()
         .filter(|entry| entry.event() == LogEvent::ResourceDeviceMissing)
         .collect();
-    assert_eq!(missing.len(), 1, "one resource_device_missing row for the missing device");
+    assert_eq!(
+        missing.len(),
+        1,
+        "one resource_device_missing row for the missing device"
+    );
     assert_eq!(missing[0].level(), LogLevel::Warn);
     assert_eq!(missing[0].fields().get("resource"), Some(&json!("rp2350")));
     assert_eq!(
