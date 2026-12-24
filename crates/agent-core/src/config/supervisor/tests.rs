@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::config::{
-    AccountError, AccountName, CliKind, Config, ConfigError, ContextKey, ModelName, RepoName, SandboxMode, ValueRule,
+    AccountError, AccountName, CliKind, Config, ConfigError, ContextKey, ModelName, RepoName, SandboxMode,
 };
+use crate::ids::{NameKind, NameRule};
 
 /// A valid configuration with one agent, one investigator, the owner token required and the full sandbox.
 const BASE: &str = r#"
@@ -152,19 +153,29 @@ fn supervisor_names_follow_the_rule() {
     }
     let too_long = "a".repeat(41);
     let cases = [
-        ("", ValueRule::Empty),
-        (too_long.as_str(), ValueRule::TooLong { max: 40 }),
-        ("1alpha", ValueRule::StartsWithDigit),
-        ("-alpha", ValueRule::StartsWithHyphen),
-        ("Alpha", ValueRule::ForbiddenChar('A')),
-        ("a_b", ValueRule::ForbiddenChar('_')),
+        ("", NameRule::Empty),
+        (too_long.as_str(), NameRule::TooLong),
+        ("1alpha", NameRule::FirstNotLetter),
+        ("-alpha", NameRule::FirstNotLetter),
+        ("Alpha", NameRule::FirstNotLetter),
+        ("a_b", NameRule::ForbiddenChar('_')),
     ];
     for (text, rule) in cases {
         let error = text.parse::<SupervisorName>().expect_err("invalid supervisor name");
-        assert_eq!(error.what, "supervisor name");
+        assert_eq!(error.kind, NameKind::Supervisor);
         assert_eq!(error.value, text);
         assert_eq!(error.rule, rule);
     }
+}
+
+#[test]
+fn a_supervisor_name_is_the_canonical_ids_type() {
+    let name: crate::ids::SupervisorName = "alpha".parse().expect("supervisor name");
+    let config = Config::from_toml_str(&format!("{BASE}\n[supervisors.alpha]\ncli = \"claude\"\n"))
+        .expect("valid supervisors configuration");
+    assert!(config.supervisors().contains_key(&name));
+    let decided = crate::decide::control::DecidedBy::Supervisor { name: name.clone() };
+    assert_eq!(decided, crate::decide::control::DecidedBy::Supervisor { name });
 }
 
 /// Builds a configuration with one agent, one investigator and one supervisor, with the given sections and
