@@ -2,15 +2,19 @@
 //! what it says. The daemon is a fake that speaks the control protocol on the daemon's socket.
 
 use std::error::Error;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
 use agent_core::decide::wait::Obligation;
+use agent_core::hostctl::{HostOutcome, HostReply};
 use agent_core::protocol::{Command, Frame, Reply, Request, Response, Versions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
-use tokio::process::Command as ProcessCommand;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::process::{Child, Command as ProcessCommand};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// Errors from the isolated process and socket fixture.
@@ -276,5 +280,193 @@ async fn status_refuses_a_daemon_that_answers_the_restart_check_with_another_rep
         stdout.contains("the daemon answered with teams"),
         "stdout was {stdout:?}"
     );
+    Ok(())
+}
+
+/// A status request as a client of the service sends it.
+const STATUS: &str = r#"{"verb":"status","from":"tester"}"#;
+
+/// Starts `agent hostctl serve` with a configuration in `root` that names `agents_home`, and waits until its socket
+/// accepts connections. The socket is in `root/service`, which the service makes itself. The child is killed when the
+/// returned handle is dropped.
+async fn start_service(root: &Path, agents_home: &Path) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, agents_home))?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while UnixStream::connect(&socket).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+/// Sends one request line to the service's socket and reads its one reply line.
+async fn ask(socket: &Path, line: &str) -> Result<HostReply, TestError> {
+    let stream = UnixStream::connect(socket).await?;
+    let (reader, mut writer) = stream.into_split();
+    writer.write_all(format!("{line}\n").as_bytes()).await?;
+    let mut reply = String::new();
+    tokio::time::timeout(IO_TIMEOUT, BufReader::new(reader).read_line(&mut reply)).await??;
+    Ok(serde_json::from_str(&reply)?)
+}
+
+/// Serves the control protocol like [`serve`] with no blockers, but holds the answer to every status request until
+/// `release` is notified; `received` is notified when a status request came in.
+async fn hold_status(listener: UnixListener, received: Arc<Notify>, release: Arc<Notify>) -> Result<(), TestError> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        while let Some(line) = lines.next_line().await? {
+            let (request, format) = Request::from_line_negotiated(&line)
+                .map_err(|error| format!("the fake daemon cannot read a request: {error}"))?;
+            if matches!(request.command, Command::Status(_)) {
+                received.notify_one();
+                release.notified().await;
+            }
+            let response = answer(&request, &[])?;
+            let text = Frame::Response(response).to_line_for(format)?;
+            writer.write_all(text.as_bytes()).await?;
+        }
+    }
+}
+
+#[tokio::test]
+async fn serve_answers_a_status_request_with_the_daemon_report() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let fake = tokio::spawn(serve(UnixListener::bind(home.join("agent.sock"))?, vec![]));
+    let started = start_service(&root, &home).await;
+    let reply = match &started {
+        Ok((_, socket)) => ask(socket, STATUS).await,
+        Err(error) => Err(error.to_string().into()),
+    };
+    stop(fake).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done);
+    assert!(reply.text.contains("agent 1.2.3"), "{}", reply.text);
+    assert!(reply.text.contains("nothing would be cut"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn serve_reports_a_daemon_that_does_not_answer() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let reply = ask(&socket, STATUS).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("does not answer"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn serve_refuses_a_notify_request_it_does_not_serve_yet() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("not served"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn serve_fails_a_line_that_is_not_a_request() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let reply = ask(&socket, "restart now").await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("cannot read the request"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn serve_keeps_its_socket_directory_private() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let directory_mode = std::fs::metadata(root.join("service"))?.permissions().mode() & 0o777;
+    let socket_mode = std::fs::metadata(&socket)?.permissions().mode() & 0o777;
+    assert_eq!(directory_mode, 0o700);
+    assert_eq!(socket_mode, 0o600);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_request_while_one_runs_is_refused_with_75() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let fake = tokio::spawn(hold_status(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&received),
+        Arc::clone(&release),
+    ));
+    let (_service, socket) = start_service(&root, &home).await?;
+    let first_socket = socket.clone();
+    let first = tokio::spawn(async move { ask(&first_socket, STATUS).await });
+    let held = tokio::time::timeout(IO_TIMEOUT, received.notified()).await;
+    let second = ask(&socket, STATUS).await;
+    release.notify_one();
+    let first = first.await;
+    stop(fake).await?;
+    held?;
+    let second = second?;
+    let first = first??;
+    assert_eq!(second.outcome, HostOutcome::Refused);
+    assert!(second.text.contains("status"), "{}", second.text);
+    assert_eq!(first.outcome, HostOutcome::Done);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hostctl_log_records_each_request() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let fake = tokio::spawn(serve(UnixListener::bind(home.join("agent.sock"))?, vec![]));
+    let started = start_service(&root, &home).await;
+    let replies = match &started {
+        Ok((_, socket)) => match ask(socket, STATUS).await {
+            Ok(_) => ask(socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await.map(|_| ()),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error.to_string().into()),
+    };
+    stop(fake).await?;
+    replies?;
+    let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(lines[0].contains("verb=status") && lines[0].contains("from=\"tester\""), "{}", lines[0]);
+    assert!(lines[0].contains("outcome=done"), "{}", lines[0]);
+    assert!(lines[1].contains("verb=notify") && lines[1].contains("outcome=failed"), "{}", lines[1]);
     Ok(())
 }
