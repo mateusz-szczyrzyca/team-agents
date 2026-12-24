@@ -155,7 +155,10 @@ fn a_notify_request_round_trips_through_json() {
     let json = serde_json::to_string(&request).expect("a request serialises");
     let back: HostRequest = serde_json::from_str(&json).expect("the request reads back");
 
-    assert_eq!(json, r#"{"verb":"notify","title":"Merged","text":"Round 2 is merged.","from":"supervisor"}"#);
+    assert_eq!(
+        json,
+        r#"{"verb":"notify","title":"Merged","text":"Round 2 is merged.","from":"supervisor"}"#
+    );
     assert_eq!(back, request);
 }
 
