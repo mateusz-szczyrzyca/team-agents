@@ -1712,7 +1712,11 @@ async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_on
     drop(stepped.owner);
     let mut notes = Vec::new();
     while let Ok(delivery) = deliveries.try_recv() {
-        notes.push(format!("{}\n{}", delivery.notification.title(), delivery.notification.body()));
+        notes.push(format!(
+            "{}\n{}",
+            delivery.notification.title(),
+            delivery.notification.body()
+        ));
     }
     crate::daemon::history::close(stepped.writer).await;
 
