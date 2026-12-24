@@ -2757,3 +2757,133 @@ fn status_without_resources_is_unchanged() {
 
     assert_eq!(super::devices::lines(&[], zone), "");
 }
+
+/// The shared devices a daemon of protocol fourteen tells: one free, one held with two callers waiting, one unusable.
+fn shared_devices(since: Timestamp) -> Vec<ResourceStatus> {
+    vec![
+        ResourceStatus {
+            name: device("rp2350"),
+            holder: None,
+            waiting: 0,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("scope"),
+            holder: Some(ResourceHolder {
+                task: "task-20261224-120000-0000".parse().unwrap(),
+                what: String::from("flash the board"),
+                since,
+            }),
+            waiting: 2,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("bench"),
+            holder: None,
+            waiting: 0,
+            missing: Some(String::from("/dev/ttyACM1")),
+        },
+    ]
+}
+
+/// Answers the status requests of a daemon that speaks up to protocol `supported`, each in the format its request
+/// declares, with `team` and the shared devices `resources`. A request above `supported` is refused and its connection
+/// closed, as an older daemon does. Every connection is served on its own: the probe of the devices is a second one.
+async fn serve_devices(
+    listener: tokio::net::UnixListener,
+    supported: u64,
+    team: TeamSummary,
+    resources: Vec<ResourceStatus>,
+) {
+    use agent_core::protocol::{Failure, FailureKind, Frame, Request, Response};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        let team = team.clone();
+        let resources = resources.clone();
+        tokio::spawn(async move {
+            let (read, mut write) = stream.into_split();
+            let mut reader = tokio::io::BufReader::new(read);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() != 0 {
+                let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if value["protocol"].as_u64().unwrap() > supported {
+                    let refusal = Frame::Response(Response::error(
+                        agent_core::protocol::RequestId(0),
+                        Failure {
+                            kind: FailureKind::Invalid,
+                            message: "unsupported protocol".into(),
+                        },
+                    ))
+                    .to_line()
+                    .unwrap();
+                    write.write_all(refusal.as_bytes()).await.unwrap();
+                    return;
+                }
+                let (request, format) = Request::from_line_negotiated(&line).unwrap();
+                let mut response = Response::ok(request.id, Reply::Teams { teams: vec![team.clone()] });
+                response.resources = resources.clone();
+                let answer = Frame::Response(response).to_line_for(format).unwrap();
+                write.write_all(answer.as_bytes()).await.unwrap();
+                line.clear();
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn status_lists_the_shared_devices_of_a_daemon_of_protocol_fourteen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 14, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_shown(
+        &mut connection,
+        None,
+        &no_activity(dir.path()),
+        Detail::Short,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    server.abort();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("resource rp2350: free\n"), "{text}");
+    assert!(
+        text.contains("resource scope: held by task-20261224-120000-0000 (flash the board) since "),
+        "{text}"
+    );
+    assert!(text.contains(", 2 waiting\n"), "{text}");
+    assert!(text.contains("resource bench: unusable, /dev/ttyACM1 is missing\n"), "{text}");
+}
+
+#[tokio::test]
+async fn status_of_a_daemon_that_refuses_protocol_fourteen_shows_no_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 13, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_shown(
+        &mut connection,
+        None,
+        &no_activity(dir.path()),
+        Detail::Short,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    server.abort();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("resource "), "{text}");
+}
