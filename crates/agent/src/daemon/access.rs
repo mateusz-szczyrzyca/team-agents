@@ -1,9 +1,13 @@
 //! Who may ask the daemon for what: the check that comes before the dispatch of every request.
 //!
 //! The decision is [`agent_core::decide::control::authorize`]; this module supplies it the owner's token, the
-//! requirement of the configuration and the credentials of the runs that are live now, and logs each refusal.
+//! configured supervisors' tokens, the requirement of the configuration and the credentials of the runs that are live
+//! now, and logs each refusal.
 
-use agent_core::decide::control::{Authority, Listener, LiveRun, Refusal, TokenRequirement, authorize};
+use std::collections::BTreeMap;
+
+use agent_core::decide::control::{Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize};
+use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Client, Command, ControlToken, Failure, FailureKind, Request};
 use agent_runtime::control_tokens::{RunCredential, RunTokens};
@@ -16,36 +20,52 @@ pub(super) struct AccessGate {
     requirement: TokenRequirement,
     /// The credentials of the runs; a run's credential is valid while its run is live in this daemon.
     runs: RunTokens,
+    /// The configured supervisors' tokens, one for each supervisor of this start.
+    supervisors: BTreeMap<SupervisorName, ControlToken>,
 }
 
 impl AccessGate {
-    /// Makes the gate from the owner's token, the configured requirement and the registry of the runs.
-    pub(super) fn new(owner: ControlToken, requirement: TokenRequirement, runs: RunTokens) -> Self {
+    /// Makes the gate from the owner's token, the configured requirement, the registry of the runs and the
+    /// supervisors' tokens.
+    pub(super) fn new(
+        owner: ControlToken,
+        requirement: TokenRequirement,
+        runs: RunTokens,
+        supervisors: BTreeMap<SupervisorName, ControlToken>,
+    ) -> Self {
         Self {
             owner,
             requirement,
             runs,
+            supervisors,
         }
     }
 
-    /// Decides whether `request` may reach the dispatch; a refusal is logged here, with the command and, for a run's
-    /// credential, its task and run.
+    /// Decides whether `request` arrived on `listener` and may reach the dispatch; a refusal is logged here, with the
+    /// command and, for a run's credential, its task and run.
     ///
     /// # Errors
-    /// The [`Refusal`] of the policy, when the request lacks a valid credential or a run asks for more than its own gate.
-    pub(super) fn check(&self, request: &Request) -> Result<Authority, Refusal> {
+    /// The [`Refusal`] of the policy, when the request lacks a valid credential for that listener or a run asks for
+    /// more than its own gate.
+    pub(super) fn check(&self, listener: Listener, request: &Request) -> Result<Authority, Refusal> {
         let credentials: Vec<RunCredential> = self.runs.active();
         let live: Vec<LiveRun<'_>> = credentials.iter().map(RunCredential::as_live).collect();
-        let decision = authorize(request, Listener::Control, self.requirement, &self.owner, &live, &[]);
+        let supervisors: Vec<LiveSupervisor<'_>> = self
+            .supervisors
+            .iter()
+            .map(|(name, token)| LiveSupervisor { name, token })
+            .collect();
+        let decision = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors);
         if let Err(refusal) = &decision {
-            log_refusal(request, refusal);
+            log_refusal(listener, request, refusal);
         }
         decision
     }
 }
 
 impl AccessGate {
-    /// A gate that serves every request without a token and knows no run: only the tests of the connection use it.
+    /// A gate that serves every request without a token and knows no run or supervisor: only the tests of the
+    /// connection use it.
     #[cfg(test)]
     pub(super) fn unguarded() -> Self {
         Self::new(
@@ -55,6 +75,7 @@ impl AccessGate {
                 crate::control_tokens::generate,
                 agent_runtime::control_tokens::RuntimeSecrets::default(),
             ),
+            BTreeMap::new(),
         )
     }
 }
@@ -75,10 +96,27 @@ pub(super) fn refused(request: &Request, refusal: &Refusal) -> Failure {
     }
 }
 
-/// Logs a refused request as `control_refused`; the credential itself is never written.
-fn log_refusal(request: &Request, refusal: &Refusal) {
+/// Logs a refused request; the credential itself is never written. Refusals of the supervisor socket and of a
+/// supervisor's token on the control socket are `request_refused` with the reason, beside the `request_refused` lines
+/// of the socket layer; the other control refusals stay `control_refused`.
+fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
     let command = command_name(&request.command);
     match refusal {
+        Refusal::NotASupervisor => tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            listener = listener_name(listener),
+            %command,
+            reason = %refusal,
+            "a request on the supervisor socket did not carry a configured supervisor's token"
+        ),
+        Refusal::SupervisorTokenOnControl { name } => tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            listener = listener_name(listener),
+            %command,
+            %name,
+            reason = %refusal,
+            "a supervisor's token was refused on the owner's control socket"
+        ),
         Refusal::RunOnlyOwnGate { task, run } => tracing::warn!(
             event = LogEvent::ControlRefused.as_str(),
             %command,
@@ -105,6 +143,14 @@ fn log_refusal(request: &Request, refusal: &Refusal) {
             %command,
             "a request was refused by the control authorization"
         ),
+    }
+}
+
+/// The name of a listener for the log.
+const fn listener_name(listener: Listener) -> &'static str {
+    match listener {
+        Listener::Control => "control",
+        Listener::Supervisor => "supervisor",
     }
 }
 
