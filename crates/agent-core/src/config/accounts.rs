@@ -249,7 +249,7 @@ pub enum AccountError {
     },
     /// No agent, investigator or supervisor names an account.
     #[error(
-        "account {account} is used by no agent, investigator or supervisor: name it with `account = \"{account}\"` or remove it"
+        "account {account} is used by no agent or investigator: name it with `account = \"{account}\"` or remove it"
     )]
     Unused {
         /// The account nobody uses.
