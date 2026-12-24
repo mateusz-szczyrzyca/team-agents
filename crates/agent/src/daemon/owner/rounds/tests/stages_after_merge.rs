@@ -1805,14 +1805,19 @@ async fn an_after_merge_failure_with_follow_up_starts_a_team_and_keeps_the_round
     rig.stop().await.unwrap();
 
     assert!(list.contains("Repair the merged change.\n"), "{list}");
-    assert!(list.contains("pull request 1"), "the brief names the pull request: {list}");
+    assert!(
+        list.contains("pull request 1"),
+        "the brief names the pull request: {list}"
+    );
     assert_eq!(round.ended(), Some(RoundEnd::Merged));
     assert!(source.acceptance().is_none(), "the source team is not accepted");
     assert!(!asked, "a follow-up asks nobody");
-    assert!(
-        notes.iter().all(|note| !note.contains("is done")),
-        "the notice of a merged pull request claims no team is done: {notes:?}"
-    );
+    let started: Vec<&String> = notes
+        .iter()
+        .filter(|note| note.contains("started to follow up check publish-check of pull request 1"))
+        .collect();
+    assert_eq!(started.len(), 1, "one notice of the started follow-up: {notes:?}");
+    assert!(started[0].contains("is not changed"), "{}", started[0]);
 }
 
 #[tokio::test]
@@ -1830,7 +1835,10 @@ async fn an_after_merge_failure_with_notify_is_as_before() {
     rig.stop().await.unwrap();
 
     assert!(!asked, "notify asks nobody");
-    assert!(after_merge_follow_ups(&state, &team).is_empty(), "notify starts no team");
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "notify starts no team"
+    );
 }
 
 #[tokio::test]
@@ -1941,4 +1949,30 @@ async fn each_merge_commit_with_a_failed_follow_up_check_starts_its_own_follow_u
         2,
         "a restart starts no second follow-up"
     );
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_question_is_asked_again_with_its_refusal_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let saved = std::fs::read_to_string(rig.home.after_merge_question_file(&lead)).unwrap();
+    assert!(
+        saved.contains("\"refusal\""),
+        "the refusal is kept in the sidecar: {saved}"
+    );
+
+    // The daemon refuses to start without the follow-up file, so the human puts it back before the restart.
+    write_fix_pr(&rig);
+    rig.start().await;
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+    assert!(text.contains("could not start"), "{text}");
 }
