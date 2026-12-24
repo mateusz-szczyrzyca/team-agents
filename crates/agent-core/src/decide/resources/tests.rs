@@ -127,3 +127,64 @@ fn an_undeclared_resource_is_refused_by_acquire() {
 
     assert_eq!(lock.acquire(&other, caller(1, 0)), Err(UnknownResource { name: other }));
 }
+
+#[test]
+fn each_release_hands_the_lock_on_to_the_next_of_two_waiters() {
+    let mut lock = lock();
+    lock.acquire(&rp2350(), caller(1, 0)).expect("declared");
+    lock.acquire(&rp2350(), caller(2, 1)).expect("declared");
+    lock.acquire(&rp2350(), caller(3, 2)).expect("declared");
+
+    let first = lock.release(&rp2350(), &caller(1, 0).task, at(5)).expect("declared");
+    let second = lock.release(&rp2350(), &caller(2, 1).task, at(7)).expect("declared");
+
+    assert_eq!(
+        first,
+        Release::Released {
+            held_for: Duration::from_mins(5),
+            next: Some(Caller {
+                at: at(5),
+                ..caller(2, 1)
+            }),
+        }
+    );
+    assert_eq!(
+        second,
+        Release::Released {
+            held_for: Duration::from_mins(2),
+            next: Some(Caller {
+                at: at(7),
+                ..caller(3, 2)
+            }),
+        }
+    );
+    assert_eq!(lock.holder(&rp2350()).map(|holder| holder.task.clone()), Some(caller(3, 2).task));
+    assert_eq!(lock.waiting(&rp2350()), 0);
+}
+
+#[test]
+fn a_caller_that_holds_or_waits_already_is_answered_so_and_keeps_its_place() {
+    let mut lock = lock();
+    assert_eq!(lock.acquire(&rp2350(), caller(1, 0)), Ok(Acquisition::Holds));
+    assert_eq!(lock.acquire(&rp2350(), caller(1, 1)), Ok(Acquisition::AlreadyHolds));
+    assert_eq!(
+        lock.acquire(&rp2350(), caller(2, 2)),
+        Ok(Acquisition::Waits { ahead: 1 })
+    );
+    assert_eq!(lock.acquire(&rp2350(), caller(2, 3)), Ok(Acquisition::AlreadyWaits));
+    assert_eq!(lock.waiting(&rp2350()), 1);
+    assert_eq!(lock.holder(&rp2350()), Some(&caller(1, 0)));
+}
+
+#[test]
+fn a_waiter_can_leave_the_line_and_a_holder_is_not_taken_off_it() {
+    let mut lock = lock();
+    lock.acquire(&rp2350(), caller(1, 0)).expect("declared");
+    lock.acquire(&rp2350(), caller(2, 1)).expect("declared");
+
+    assert_eq!(lock.leave(&rp2350(), &caller(2, 1).task), Ok(true));
+    assert_eq!(lock.leave(&rp2350(), &caller(2, 1).task), Ok(false));
+    assert_eq!(lock.leave(&rp2350(), &caller(1, 0).task), Ok(false));
+    assert_eq!(lock.holder(&rp2350()), Some(&caller(1, 0)));
+    assert_eq!(lock.waiting(&rp2350()), 0);
+}

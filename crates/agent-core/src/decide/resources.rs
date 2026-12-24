@@ -82,6 +82,10 @@ pub enum Acquisition {
         /// How many callers are in line before this one.
         ahead: usize,
     },
+    /// The task already holds the lock: nothing changes, so a caller never queues behind itself.
+    AlreadyHolds,
+    /// The task already waits in line: nothing changes, and its place in the line is kept.
+    AlreadyWaits,
 }
 
 /// What a release did.
@@ -161,6 +165,12 @@ impl Lock {
     /// [`UnknownResource`] when no rules file declares `name`.
     pub fn acquire(&mut self, name: &CheckName, caller: Caller) -> Result<Acquisition, UnknownResource> {
         let line = self.line_mut(name)?;
+        if line.holder.as_ref().is_some_and(|holder| holder.task == caller.task) {
+            return Ok(Acquisition::AlreadyHolds);
+        }
+        if line.queue.iter().any(|waiting| waiting.task == caller.task) {
+            return Ok(Acquisition::AlreadyWaits);
+        }
         if line.holder.is_none() {
             line.holder = Some(caller);
             return Ok(Acquisition::Holds);
@@ -168,6 +178,18 @@ impl Lock {
         let ahead = line.queue.len() + 1;
         line.queue.push_back(caller);
         Ok(Acquisition::Waits { ahead })
+    }
+
+    /// Takes `task` off the line of `name` without giving it the lock. Returns whether it was waiting: `false` when
+    /// it held the lock, or was not in line at all (a holder leaves by releasing).
+    ///
+    /// # Errors
+    /// [`UnknownResource`] when no rules file declares `name`.
+    pub fn leave(&mut self, name: &CheckName, task: &TaskId) -> Result<bool, UnknownResource> {
+        let line = self.line_mut(name)?;
+        let before = line.queue.len();
+        line.queue.retain(|waiting| waiting.task != *task);
+        Ok(line.queue.len() != before)
     }
 
     /// Frees the lock `task` holds on `name` at `at`, and gives it to the first caller in line.
