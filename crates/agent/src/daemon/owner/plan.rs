@@ -2646,7 +2646,7 @@ fn render_correction(
     render_correction_with(texts, target, reason, seeded, &[])
 }
 
-/// Like [`render_correction`], telling each step that `reason` finds lost with its title in `lost`, when `lost` has it.
+/// Like `render_correction`, telling each step that `reason` finds lost with its title in `lost`, when `lost` has it.
 fn render_correction_with(
     texts: &HarnessPrompts,
     target: Option<(&Home, &TaskId)>,
@@ -2672,7 +2672,7 @@ fn render_correction_with(
     Ok(text)
 }
 
-/// The text of the correction for `reason` alone, as [`render_correction`] tells it.
+/// The text of the correction for `reason` alone, as `render_correction_with` tells it.
 fn render_reason(
     texts: &HarnessPrompts,
     target: Option<(&Home, &TaskId)>,
