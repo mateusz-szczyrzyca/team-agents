@@ -186,8 +186,7 @@ impl Owner {
             return Ok(());
         };
         let configured = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
-        // A question of the lead, or its answer, about this check at this commit decides the follow-up: an unanswered
-        // or dismissed refusal, and an answer `a` or `b`, are the human's, so a restart starts nothing for them.
+        // An unanswered, dismissed or answered question of the lead about this check decides it, not a restart.
         let asked = self
             .watch
             .after_merge_questions
