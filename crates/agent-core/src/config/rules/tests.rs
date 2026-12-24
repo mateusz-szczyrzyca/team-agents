@@ -1459,6 +1459,21 @@ fn the_same_resource_with_the_same_devices_in_two_rules_files_is_merged() {
 }
 
 #[test]
+fn the_same_devices_with_other_limits_in_two_rules_files_are_merged_with_the_longest_limits() {
+    let short = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 5\nwait_minutes = 7\n";
+    let long = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\nhold_minutes = 20\n";
+    let configs = Config::for_repos(BASE, &rules(&[("a", short), ("b", long)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices()[0].as_path(), std::path::Path::new("/dev/ttyACM0"));
+    assert_eq!(resource.hold(), minutes(20));
+    assert_eq!(resource.wait(), minutes(60));
+}
+
+#[test]
 fn a_rules_file_without_resources_reads_as_before() {
     let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
 
