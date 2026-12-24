@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.436.0 — 24.12.2026 — PR #1131
+
+### New features
+- [agent] `agent hostctl status --config hostctl.toml` asks the daemon of the home the file names for its versions and for what a restart would cut now; it exits `1` when the daemon does not answer. It changes nothing and needs no service.
+
 ## agent-core 0.368.0 — 24.12.2026 — PR #1127
 
 ### Enhancements

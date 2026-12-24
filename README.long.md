@@ -1202,6 +1202,8 @@ agent debug --team T | --round R | --task K   a diagnostic bundle with a summary
 agent restart-check                   what a restart of the daemon would cut now: runs, pool workers,
                                       gates and merges the harness owes; exit 75 when something, 0 when nothing,
                                       1 when the daemon does not answer
+agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
+                                      what a restart would cut now; 0 when it answers, 1 when it does not
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -1972,6 +1974,26 @@ With `[limits] run_memory_max_mib` set, a run that goes over it is killed whole 
 `agent status <task>` and the log say `the run went over its memory limit of <n> MiB`. With `run_tasks_max` set, they
 say `the run reached its limit of <n> processes` (also when the run did not end by it, because a fork failed inside the
 run). Raise the key or give the task less to build at once (fewer `cargo` jobs).
+
+### `agent hostctl status`
+
+`agent hostctl status --config FILE` runs on the host, as the human, outside any sandbox. `FILE` is a `hostctl.toml` (the
+template is `config/hostctl.example.toml`): it names the `AGENTS_HOME` of the daemon, and it is read strictly. An unknown
+key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. The
+command asks the daemon of that `AGENTS_HOME` through its `agent.sock`, the same way `agent restart-check` does, and
+prints:
+
+```text
+daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · agent-web 0.153.0
+nothing would be cut
+```
+
+or, one line for each thing a restart would cut (the lines of `agent restart-check`). A daemon that does not answer (not
+running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
+Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
+configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
+reports, it does not wait. The command changes nothing. It needs no service: `agent hostctl serve`, `restart`,
+`rebuild` and `notify` come in later versions.
 
 ### Snapshots, restarts and disk
 
