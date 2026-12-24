@@ -5,6 +5,7 @@ pub(crate) mod add;
 pub(crate) mod answer;
 pub(crate) mod board_done_check;
 pub(crate) mod checkpoints;
+pub(crate) mod hostctl;
 pub(crate) mod control;
 pub(crate) mod daemon;
 pub(crate) mod debug;
