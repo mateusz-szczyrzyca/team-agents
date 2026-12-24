@@ -159,6 +159,7 @@ impl Question {
         by: Option<DecidedBy>,
     ) -> Result<(), AnswerBeforeQuestion> {
         check_answer(self.number, self.asked_at, at)?;
+        let by = by.filter(|decider| !matches!(decider, DecidedBy::Human));
         self.state = QuestionState::Answered { at, via, by };
         Ok(())
     }

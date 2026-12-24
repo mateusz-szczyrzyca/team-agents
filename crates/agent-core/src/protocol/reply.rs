@@ -15,8 +15,8 @@ use crate::kinds::Role;
 use crate::plan::judge::JudgementState;
 use crate::state::{
     Acceptance, AcceptanceBy, ChecksRecord, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member,
-    MergeMode, Participant, PullRequest, Question, Review, Round, Run, RunEnd, RunState, StageCheckOutcome,
-    StageCheckRecord, StartHold, SubjectDecidedBy, Team, Timestamp,
+    MergeMode, Participant, PullRequest, Question, QuestionState, Review, Round, Run, RunEnd, RunState,
+    StageCheckOutcome, StageCheckRecord, StartHold, SubjectDecidedBy, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
 
@@ -818,7 +818,19 @@ impl MemberSummary {
             waits_for: None,
             failed_reason: failed_reason_of(member),
             idle: member.idle(),
-            answered: Vec::new(),
+            answered: member
+                .questions()
+                .iter()
+                .filter_map(|question| match question.state() {
+                    QuestionState::Answered { by: Some(by), at, .. } => Some(AnsweredQuestion {
+                        number: question.number(),
+                        by: by.clone(),
+                        at: *at,
+                    }),
+                    QuestionState::Open | QuestionState::Answered { by: None, .. } => None,
+                })
+                .filter(|answer| !matches!(answer.by, DecidedBy::Human))
+                .collect(),
         }
     }
 }
@@ -959,7 +971,19 @@ impl RoundDetail {
 
     /// The reply `self` with the allowances of the round's item that someone other than the human gave, from `record`.
     #[must_use]
-    pub fn with_allowed_by(self, _record: &ChecksRecord) -> Self {
+    pub fn with_allowed_by(mut self, record: &ChecksRecord) -> Self {
+        self.allowed_by = self
+            .round
+            .item()
+            .and_then(|item| record.items.get(&item))
+            .map(|held| {
+                held.allowed_by
+                    .iter()
+                    .filter(|entry| !matches!(entry.by, DecidedBy::Human))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         self
     }
 }
