@@ -453,7 +453,8 @@ pub struct AfterMergeQuestion {
     /// The text the human wrote after `c)`, kept while its follow-up team is to be started; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_text: Option<String>,
-    /// Why the follow-up team could not start, shown in the question that asks the human again; absent otherwise.
+    /// Why the follow-up team could not start: shown in the question that asks the human again, and kept with a question
+    /// that is already asked or settled, so that a restart still knows it; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 }

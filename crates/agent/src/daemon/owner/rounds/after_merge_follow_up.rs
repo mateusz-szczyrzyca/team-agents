@@ -302,9 +302,11 @@ impl Owner {
             }
             Some((index, _)) => {
                 // The refusal joins the question that is already asked or settled: its checks are kept in it, so that
-                // a restart does not start their follow-up again.
+                // a restart does not start their follow-up again, and its text is kept with them, so that a restart
+                // still knows why the follow-up did not start.
                 if let Some(question) = questions.get_mut(index) {
                     add_missing_checks(question, checks);
+                    question.refusal = Some(refusal.to_owned());
                 }
                 self.put_after_merge_questions(&lead.task, questions).await?;
                 let now = Timestamp::now(&self.parts.clock)?;
