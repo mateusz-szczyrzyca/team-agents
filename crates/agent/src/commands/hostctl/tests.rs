@@ -85,3 +85,12 @@ fn notify_is_rate_limited() {
         "an hour later the window is free again"
     );
 }
+
+#[test]
+fn the_example_configuration_of_the_repository_is_read() {
+    let text = include_str!("../../../../../config/hostctl.example.toml");
+
+    let config = HostConfig::from_toml_str(text, Some(Path::new("/run/user/1000"))).expect("the shipped example");
+
+    assert_eq!(config.restarts_per_hour, 4);
+}
