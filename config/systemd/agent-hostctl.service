@@ -1,3 +1,4 @@
+# Not to be installed before part 2.1d of the split of item 2.1: the `agent hostctl serve` command it starts comes with that part.
 [Unit]
 Description=team-agents hostctl daemon
 

@@ -8,28 +8,28 @@ socket = "%t/team-agents-hostctl/hostctl.sock"
 # The AGENTS_HOME whose agent.sock the status asks, and where the daemon keeps control.token.
 agents_home = "/home/you/agents"
 
-# The systemd user units that `restart` restarts, in this order. Used by a later version of the service.
+# The systemd user units that `restart` restarts, in this order.
 units = ["team-agents-daemon.service", "team-agents-web.service"]
 
-# The clone that `rebuild` updates. It must be clean. Used by a later version of the service.
+# The clone that `rebuild` updates. It must be clean.
 clone = "/home/you/team-agents"
 
-# The image name. `rebuild` tags the new image main-<sha>, latest and previous. Used by a later version of the service.
+# The image name. `rebuild` tags the new image main-<sha>, latest and previous.
 image = "localhost/team-agents"
 
 # The build command of `rebuild`: a program and its arguments, run in `clone` with IMAGE=<image>:main-<sha> in its
-# environment. It must not be empty. Used by a later version of the service.
+# environment. It must not be empty.
 build = ["make", "container-build"]
 
 # The command that tells the human. It is given the path of a file whose first line is the title, then an empty line,
 # then the text. It must not be empty.
 notify = ["/home/you/bin/notify-owner"]
 
-# How many minutes `restart` waits for the blockers to clear. At least 1. Used by a later version of the service.
+# How many minutes `restart` waits for the blockers to clear. At least 1.
 wait_minutes = 240
 
-# How many restarts an hour are admitted; more are refused for now. Used by a later version of the service.
+# How many restarts an hour are admitted; more are refused for now.
 restarts_per_hour = 4
 
-# Whether `restart --force` is accepted. Used by a later version of the service.
+# Whether `restart --force` is accepted.
 allow_force = false
