@@ -2296,51 +2296,6 @@ How the human answers the agents and steers a task or a team, through the daemon
 A control that changes nothing to a task is refused with the reason: a done task says `task <task> is done: it has
 nothing left to do`, and a team or round lists one such line per task.
 
-### The host service (`agent hostctl`)
-
-`agent hostctl` is a small service on the host for a sandboxed supervisor. It carries out a fixed set of verbs, and
-nothing the client sends changes what it does, except the verb. The human installs the binary once and writes the
-configuration; the service never changes its own configuration and does not read the clients' values.
-
-```text
-agent hostctl serve --config ~/.config/team-agents/hostctl.toml     runs the service (a systemd user unit)
-agent hostctl status --config ~/.config/team-agents/hostctl.toml    the daemon's versions and what a restart would cut
-agent hostctl notify --config ... --title TEXT --text TEXT          the notify command gets a file with the title and the text
-```
-
-The client takes `--socket PATH` in place of `--config`, and `--from TEXT` names who asks, for the log. The
-configuration, `hostctl.toml`, has these keys, and an unknown key is an error:
-
-| Key | Meaning |
-|---|---|
-| `socket` | the socket of the service; `%t` at its start is `$XDG_RUNTIME_DIR`. Its directory is made `0700` and the socket `0600` |
-| `agents_home` | the `AGENTS_HOME` whose `agent.sock` the status asks |
-| `units` | the systemd user units that a restart will restart, in this order (used by a later version) |
-| `clone` | the clone that a rebuild will update; it must be clean (used by a later version) |
-| `image` | the image name a rebuild will tag (used by a later version) |
-| `build` | the build command of a rebuild, a list of words; not empty (used by a later version) |
-| `notify` | the command that tells the human, a list of words; not empty. It is given the path of a file with the title on the first line, an empty line, then the text |
-| `wait_minutes` | how long a restart waits for the blockers to clear; at least `1` (used by a later version) |
-| `restarts_per_hour` | how many restarts an hour are admitted (used by a later version) |
-| `allow_force` | whether `restart --force` is accepted (used by a later version) |
-
-The service answers one request at a time. A request that comes while another one runs is refused and names the one
-that runs. Requests and answers are one JSON line each.
-
-- `status` asks the daemon for its versions and for the blockers of a restart, as `agent restart-check` does. A daemon
-  that does not answer is reported as `daemon: not answering`, and the status exits `0`.
-- `notify` refuses a title of more than 120 characters, or a title with a line break, and a text of more than 8 KiB;
-  the refusal names the bound. It admits 30 notifications an hour; the 31st is refused until an hour has passed. A
-  notification is written to a new file in the socket's directory, and the notify command runs with its path. The
-  command is killed after 60 seconds.
-
-Exit codes of the client: `0` when the request was carried out, `75` when it was refused for now (another request runs,
-or the limit is reached), `1` when it failed or the service does not answer.
-
-Every request is logged, one line each, in `hostctl.log` beside the socket: the time in seconds, the verb, the outcome,
-the free text of `--from` and the first line of the answer. The service's own messages go to standard error, where the
-service manager collects them. A restart and a rebuild are not in this version of the service.
-
 ### Removing a team
 
 `agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`). The task directories of the pool workers that worked for the team are deleted with it; the history names them.
