@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::*;
-use crate::config::{CommandLine, StageName};
+use crate::config::{CheckName, CommandLine, StageName};
 use crate::repo_path::RepoPath;
 
 const BASE: &str = r#"
@@ -1326,4 +1326,132 @@ before_task_closes = [{ name = "pdf", run = ["true"], on_fail = "ask_human" }]
     let closes = stages.checks(StageName::BeforeTaskCloses);
     assert_eq!(closes.len(), 1);
     assert_eq!(closes[0].on_fail(), OnFail::AskHuman);
+}
+
+const RESOURCE_EXAMPLE: &str = r#"
+[resources.rp2350]
+devices = ["/dev/ttyACM0"]
+"#;
+
+fn resource_name(name: &str) -> CheckName {
+    name.parse().expect("valid resource name")
+}
+
+#[test]
+fn a_resource_is_read_with_its_defaults() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", RESOURCE_EXAMPLE)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices().len(), 1);
+    assert_eq!(resource.devices()[0].as_path(), std::path::Path::new("/dev/ttyACM0"));
+    assert_eq!(resource.hold(), minutes(30));
+    assert_eq!(resource.wait(), minutes(60));
+}
+
+#[test]
+fn a_resource_keeps_its_hold_and_wait_minutes() {
+    let text = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\", \"/dev/ttyACM1\"]\nhold_minutes = 5\nwait_minutes = 7\n";
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices().len(), 2);
+    assert_eq!(resource.hold(), minutes(5));
+    assert_eq!(resource.wait(), minutes(7));
+}
+
+#[test]
+fn a_resource_with_a_relative_or_dotted_path_is_refused() {
+    for devices in [r#"["dev/ttyACM0"]"#, r#"["/dev/../etc/passwd"]"#] {
+        let text = format!("[resources.rp2350]\ndevices = {devices}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`devices`")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resource_with_no_devices_or_more_than_eight_is_refused() {
+    let nine = (0..9).map(|n| format!("\"/dev/ttyUSB{n}\"")).collect::<Vec<_>>().join(", ");
+    for devices in ["[]".to_owned(), format!("[{nine}]")] {
+        let text = format!("[resources.rp2350]\ndevices = {devices}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`devices`")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resource_hold_or_wait_outside_its_bounds_is_refused() {
+    for key in ["hold_minutes = 0", "hold_minutes = 241", "wait_minutes = 0", "wait_minutes = 1441"] {
+        let text = format!("[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\n{key}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`[resources.rp2350]`")),
+            "{key}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_resource_with_an_unknown_key_is_refused_naming_it() {
+    let text = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\ncolour = \"red\"\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("colour")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn resources_in_agents_toml_are_refused() {
+    let text = format!("{BASE}{RESOURCE_EXAMPLE}");
+    let error = Config::for_repos(&text, &rules(&[("a", "[review]\nfix_passes = 1\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::Parse(source) if source.message().contains("only in rules")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_same_resource_with_other_devices_in_two_rules_files_stops_the_start() {
+    let other = "[resources.rp2350]\ndevices = [\"/dev/ttyACM1\"]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", RESOURCE_EXAMPLE), ("b", other)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::ResourcesDiffer { name, first, second } if name.as_str() == "rp2350" && *first == repo_name("a") && *second == repo_name("b")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_same_resource_with_the_same_devices_in_two_rules_files_is_merged() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", RESOURCE_EXAMPLE), ("b", RESOURCE_EXAMPLE)])).unwrap();
+
+    let resource = configs
+        .resources()
+        .get(&resource_name("rp2350"))
+        .expect("resource rp2350");
+    assert_eq!(resource.devices()[0].as_path(), std::path::Path::new("/dev/ttyACM0"));
+}
+
+#[test]
+fn a_rules_file_without_resources_reads_as_before() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
+
+    assert!(configs.resources().is_empty());
 }

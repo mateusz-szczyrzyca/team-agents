@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde::de::Error as _;
 use toml::{Table, Value};
 
-use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName, Stages};
+use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName, Resources, Stages};
 
 /// The single table of sections and keys a rules file may set, as `(section, project keys, machine-wide keys)`;
 /// everything else stays machine-wide or is unknown.
@@ -83,9 +83,17 @@ pub struct RepoConfigs {
     global: Config,
     /// The effective configuration of each repository that has a rules file.
     effective: BTreeMap<RepoName, Config>,
+    /// The `[resources.NAME]` of every rules file, merged by name.
+    resources: Resources,
 }
 
 impl RepoConfigs {
+    /// The `[resources.NAME]` of every rules file, merged by name; empty when no rules file declares one.
+    #[must_use]
+    pub const fn resources(&self) -> &Resources {
+        &self.resources
+    }
+
     /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]`.
     #[must_use]
     pub const fn global(&self) -> &Config {
@@ -118,6 +126,7 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
         return Ok(RepoConfigs {
             global: Config::from_toml_str(text)?,
             effective: BTreeMap::new(),
+            resources: Resources::default(),
         });
     }
     if text.len() > MAX_CONFIG_BYTES {
@@ -153,7 +162,11 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
         overlay(&mut table, &validated.project);
         effective.insert(repo.clone(), parse_rules_table(repo, table)?);
     }
-    Ok(RepoConfigs { global, effective })
+    Ok(RepoConfigs {
+        global,
+        effective,
+        resources: Resources::default(),
+    })
 }
 
 /// Validates `agents.toml` with placeholders for every required `[repo]` key the rules files supply, then validates
