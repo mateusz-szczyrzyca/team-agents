@@ -72,6 +72,7 @@ async fn status_prints_the_teams_the_daemon_lists() {
     let result = execute(
         &environment(&dir),
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: false,
             task: true,
@@ -117,6 +118,7 @@ async fn investigators_prints_the_configured_investigators_and_not_the_teams() {
     let result = execute(
         &environment(&dir),
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: false,
             task: false,

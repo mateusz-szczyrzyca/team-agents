@@ -38,6 +38,39 @@ pub struct Response {
     /// before it told them, and from every other answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_versions: Option<Versions>,
+    /// The state of each `[resources.NAME]` of the daemon, on the answer to a status request of protocol 14; absent from
+    /// the answers of a daemon before it told them, and from every answer to a client of an older version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<ResourceStatus>,
+}
+
+/// One `[resources.NAME]` of the daemon: who holds its device, how many callers wait for it, and the device that is
+/// missing when the daemon started, which makes every use of it refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceStatus {
+    /// The name of the resource, as the rules file declares it.
+    pub name: CheckName,
+    /// The task that holds the device, or absent when it is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<ResourceHolder>,
+    /// How many callers wait for the device behind the holder, in first-come order.
+    pub waiting: u32,
+    /// The path of the first device that cannot be read at start; absent when every device can be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
+}
+
+/// The holder of a shared device on a status answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceHolder {
+    /// The task that holds the device.
+    pub task: TaskId,
+    /// What the task uses the device for: its command line, or the name of the stage check that needs it.
+    pub what: String,
+    /// When the task got the device.
+    pub since: Timestamp,
 }
 
 /// The versions of the four crates of one build, each taken from its own crate at build time.
@@ -1097,6 +1130,7 @@ impl Response {
             result: Outcome::Ok { reply },
             split: None,
             daemon_versions: None,
+            resources: Vec::new(),
         }
     }
 
@@ -1109,6 +1143,7 @@ impl Response {
             result: Outcome::Error { error },
             split: None,
             daemon_versions: None,
+            resources: Vec::new(),
         }
     }
 }
@@ -1820,6 +1855,9 @@ mod described_tests;
 
 #[cfg(test)]
 mod daemon_versions_tests;
+
+#[cfg(test)]
+mod resources_tests;
 
 #[cfg(test)]
 mod start_hold_tests;

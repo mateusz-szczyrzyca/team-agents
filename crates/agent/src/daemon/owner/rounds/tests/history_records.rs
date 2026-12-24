@@ -678,7 +678,7 @@ async fn a_daemon_stopped_in_the_middle_of_a_run_leaves_one_row_for_each_run_and
 async fn a_stop_and_a_resume_by_the_human_are_a_control_step_of_the_run_and_the_reason_of_the_next() {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "slowdone,work"),
+            normal("claude-1", "hold,work"),
             investigator("inv-r1", APPROVING),
             investigator("inv-r2", APPROVING),
         ],

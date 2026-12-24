@@ -16,8 +16,8 @@ use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::{
-    AcceptanceSummary, Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest,
-    Target, TeamSummary, Versions,
+    AcceptanceSummary, Client, Command, MemberSummary, PlanStepSummary, Reply, ResourceStatus, RoundDetail,
+    ShowRequest, StatusRequest, Target, TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
 use agent_core::state::{LimitReadings, Round, RoundLife, RunState, StageCheckRecord, Timestamp};
@@ -35,6 +35,8 @@ use time::UtcOffset;
 
 use crate::client::{ClientError, Connection};
 use crate::versions::of_this_build;
+
+mod devices;
 
 /// Why `agent status` failed.
 #[derive(Debug, thiserror::Error)]
@@ -380,6 +382,8 @@ struct Shown {
     history: Option<HistoryHealth>,
     /// Whether the targeted task (if `Target::Task`) is currently [`TaskStatus::Running`].
     target_running: bool,
+    /// The state of each shared device; empty when the daemon declares none or told none.
+    resources: Vec<ResourceStatus>,
 }
 
 /// Whether a status request negotiates the full status protocol (daemon versions and idle causes).
@@ -602,6 +606,12 @@ async fn listing_text(
     } else {
         None
     };
+    // The devices belong to the whole installation: a targeted status does not show them.
+    let resources = if is_targeted {
+        Vec::new()
+    } else {
+        connection.request_resources(Client::Cli).await?
+    };
     Ok(Shown {
         text: format!("{text}{}", told.unread()),
         cli_runs: reads.cli_runs,
@@ -610,6 +620,7 @@ async fn listing_text(
         daemon: listing.daemon,
         history: listing.history,
         target_running,
+        resources,
     })
 }
 
@@ -699,6 +710,7 @@ async fn running_text(
         daemon: listing.daemon,
         history: listing.history,
         target_running: false,
+        resources: Vec::new(),
     })
 }
 
@@ -886,9 +898,10 @@ fn write_shown(out: &mut impl Write, prefix: &str, shown: &Shown, activity: &Act
     let cli_runs = shown.cli_runs.as_deref().unwrap_or_default();
     let refused = shown.refused.as_deref().unwrap_or_default();
     let pool = shown.pool.as_deref().unwrap_or_default();
+    let devices = devices::lines(&shown.resources, activity.zone);
     write(
         out,
-        &format!("{prefix}{}{cli_runs}{refused}{pool}", shown.text),
+        &format!("{prefix}{}{devices}{cli_runs}{refused}{pool}", shown.text),
         shown.history.as_ref(),
         activity.disk_line().as_deref(),
     )
@@ -980,6 +993,53 @@ pub(crate) async fn status_json(
     };
     out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
     out.flush().map_err(StatusError::Output)
+}
+
+/// How `agent status --devices` writes the shared devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeviceForm {
+    /// One line per device, as `agent status` shows the devices of a team's status.
+    Lines,
+    /// One JSON object, `{"resources": [...]}`, so that a script reads the devices by name.
+    Json,
+}
+
+/// Asks the daemon for the shared devices, which belong to no team, and writes them in `form` to `out`.
+///
+/// # Errors
+/// [`StatusError`]: the daemon cannot be asked, the devices cannot be written as JSON, or `out` cannot be written.
+pub(crate) async fn status_devices(
+    connection: &mut Connection,
+    form: DeviceForm,
+    zone: Zone,
+    out: &mut impl Write,
+) -> Result<(), StatusError> {
+    let resources = connection.request_resources(Client::Cli).await?;
+    let text = render_devices(&resources, form, zone)?;
+    out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
+    out.flush().map_err(StatusError::Output)
+}
+
+/// What `agent status --devices` writes for `resources` in `form`: the device lines, or the JSON object.
+///
+/// # Errors
+/// [`StatusError::Json`] when the devices cannot be written as JSON.
+pub(crate) fn render_devices(
+    resources: &[ResourceStatus],
+    form: DeviceForm,
+    zone: Zone,
+) -> Result<String, StatusError> {
+    if form == DeviceForm::Lines {
+        return Ok(devices::lines(resources, zone));
+    }
+    let mut object = serde_json::Map::new();
+    object.insert(
+        String::from("resources"),
+        serde_json::to_value(resources).map_err(StatusError::Json)?,
+    );
+    let mut text = serde_json::to_string(&object).map_err(StatusError::Json)?;
+    text.push('\n');
+    Ok(text)
 }
 
 /// The teams as one JSON array and a newline.

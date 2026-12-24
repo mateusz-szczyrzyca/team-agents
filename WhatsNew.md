@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.437.0 · agent-core 0.369.0 — 24.12.2026 — PR #1128
+
+### New features
+- [agent] [agent-core] `agent status` lists each shared device with its holder and the callers waiting for it.
+- [agent] `agent status --devices` prints only the shared devices, one line each; with `--json` it prints `{"resources": [...]}`.
+
 ## agent-runtime 0.291.0 — 24.12.2026 — PR #1130
 
 ### New features

@@ -664,7 +664,8 @@ async fn run_with_rng_and_log_layer(
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
-    let _unusable_resources = resources::check_devices(&resources, &dispatch).await;
+    let unusable = resources::check_devices(&resources, &dispatch).await;
+    let board = Arc::new(resources::Board::new(resources::limits_of(&resources), unusable));
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
@@ -678,7 +679,7 @@ async fn run_with_rng_and_log_layer(
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
     // dropped with it, and its spans close in the registry that made them.
     sides.spawn(Scoped::new(
-        server::serve_gated(listener, inbox, Arc::clone(&access), serving),
+        server::serve_gated(listener, inbox, Arc::clone(&access), Arc::clone(&board), serving),
         dispatch.clone(),
     ));
     let emergency_notifier = notifier.clone();
