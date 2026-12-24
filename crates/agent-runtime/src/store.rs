@@ -2108,6 +2108,52 @@ mod tests {
         assert_eq!(store.load_after_merge_questions(&task).await.unwrap(), Vec::new());
     }
 
+    /// The after-merge questions file as one installation wrote it: one question in each state of the feature.
+    const AFTER_MERGE_QUESTIONS_FIXTURE: &str =
+        include_str!("../../agent-core/tests/fixtures/after-merge-questions.json");
+
+    #[tokio::test]
+    async fn after_merge_questions_fixture_loads_and_saves_its_recorded_fields() {
+        use agent_core::state::AfterMergeQuestionState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let file = home.after_merge_question_file(&task);
+        std::fs::create_dir_all(home.records_dir(&task)).unwrap();
+        std::fs::write(&file, AFTER_MERGE_QUESTIONS_FIXTURE).unwrap();
+        let recorded: serde_json::Value = serde_json::from_str(AFTER_MERGE_QUESTIONS_FIXTURE).unwrap();
+
+        let loaded = store.load_after_merge_questions(&task).await.unwrap();
+
+        assert_eq!(
+            loaded.iter().map(|question| question.state).collect::<Vec<_>>(),
+            vec![
+                AfterMergeQuestionState::Deferred,
+                AfterMergeQuestionState::Waiting,
+                AfterMergeQuestionState::RunAgain,
+                AfterMergeQuestionState::Dismissed,
+            ]
+        );
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), recorded);
+        store.save_after_merge_questions(&task, &loaded).await.unwrap();
+        let saved_again = store.load_after_merge_questions(&task).await.unwrap();
+        assert_eq!(saved_again, loaded);
+        assert_eq!(serde_json::to_value(&saved_again).unwrap(), recorded);
+    }
+
+    #[tokio::test]
+    async fn an_installation_without_after_merge_questions_loads_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+
+        assert!(!home.after_merge_question_file(&task).exists());
+        assert_eq!(store.load_after_merge_questions(&task).await.unwrap(), Vec::new());
+    }
+
     #[tokio::test]
     async fn missing_stage_records_load_as_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();

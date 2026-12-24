@@ -1,0 +1,38 @@
+[
+  {
+    "number": 1,
+    "team": "team-20261111-193001-k3x9",
+    "publisher": "task-20261111-193001-k3x9",
+    "pr": 1077,
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "checks": ["publish-check"],
+    "state": "deferred"
+  },
+  {
+    "number": 2,
+    "team": "team-20261111-193001-k3x9",
+    "publisher": "task-20261111-193001-k3x9",
+    "pr": 1078,
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "checks": ["publish-check", "build-pdf"],
+    "state": "waiting"
+  },
+  {
+    "number": 3,
+    "team": "team-20261111-193001-k3x9",
+    "publisher": "task-20261111-193001-k3x9",
+    "pr": 1079,
+    "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "checks": ["build-pdf"],
+    "state": "run_again"
+  },
+  {
+    "number": 4,
+    "team": "team-20261111-193001-k3x9",
+    "publisher": "task-20261111-193001-k3x9",
+    "pr": 1080,
+    "commit": "ffffffffffffffffffffffffffffffffffffffff",
+    "checks": ["publish-check"],
+    "state": "dismissed"
+  }
+]
