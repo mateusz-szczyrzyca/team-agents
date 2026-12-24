@@ -1,18 +1,35 @@
-# hostctl configuration
+# The configuration of `agent hostctl serve`, read once when the service starts. The human writes it; the service never
+# takes a value from a client. Copy it to ~/.config/team-agents/hostctl.toml and change the values. An unknown key is an
+# error, so a misspelt key stops the service instead of changing what it does.
 
-# Path to the directory where hostctl stores its persistent state (e.g., the bus)
-# This defaults to ~/.local/share/team-agents/hostctl
-state_dir = "~/.local/share/team-agents/hostctl"
+# The socket of the service. `%t` at the start is $XDG_RUNTIME_DIR. Its directory is made 0700 and the socket 0600.
+socket = "%t/team-agents-hostctl/hostctl.sock"
 
-# The socket file used for communication with the agent CLI
-# This defaults to ~/.local/run/team-agents/hostctl.sock
-socket_path = "~/.local/run/team-agents/hostctl.sock"
+# The AGENTS_HOME whose agent.sock the status asks, and where the daemon keeps control.token.
+agents_home = "/home/you/agents"
 
-# Maximum number of concurrent operations the hostctl daemon will handle
-max_concurrent_ops = 10
+# The systemd user units that `restart` restarts, in this order. Used by a later version of the service.
+units = ["team-agents-daemon.service", "team-agents-web.service"]
 
-# Log level for the hostctl daemon (e.g., info, debug, warn, error)
-log_level = "info"
+# The clone that `rebuild` updates. It must be clean. Used by a later version of the service.
+clone = "/home/you/team-agents"
 
-# Whether to enable automatic cleanup of old state/logs
-auto_cleanup = true
+# The image name. `rebuild` tags the new image main-<sha>, latest and previous. Used by a later version of the service.
+image = "localhost/team-agents"
+
+# The build command of `rebuild`: a program and its arguments, run in `clone` with IMAGE=<image>:main-<sha> in its
+# environment. It must not be empty. Used by a later version of the service.
+build = ["make", "container-build"]
+
+# The command that tells the human. It is given the path of a file whose first line is the title, then an empty line,
+# then the text. It must not be empty.
+notify = ["/home/you/bin/notify-owner"]
+
+# How many minutes `restart` waits for the blockers to clear. At least 1. Used by a later version of the service.
+wait_minutes = 240
+
+# How many restarts an hour are admitted; more are refused for now. Used by a later version of the service.
+restarts_per_hour = 4
+
+# Whether `restart --force` is accepted. Used by a later version of the service.
+allow_force = false
