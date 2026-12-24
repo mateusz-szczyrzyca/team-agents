@@ -234,3 +234,17 @@ async fn notify_is_refused_past_the_hourly_limit() -> Result<(), TestError> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn status_reports_a_daemon_that_does_not_answer() -> Result<(), TestError> {
+    let service = Service::start().await?;
+
+    let output = service.client(&["status"]).await?;
+
+    assert_eq!(code(&output), Some(0));
+    assert!(
+        std::str::from_utf8(&output.stdout)?.contains("daemon: not answering"),
+        "the status says that the daemon does not answer"
+    );
+    Ok(())
+}
