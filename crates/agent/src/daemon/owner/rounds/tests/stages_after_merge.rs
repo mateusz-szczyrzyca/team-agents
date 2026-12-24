@@ -2343,3 +2343,57 @@ async fn removing_the_source_while_its_follow_up_starts_does_not_stop_the_owner(
         .await
         .expect("the owner goes on after the source team is removed while its follow-up starts");
 }
+
+#[tokio::test]
+async fn the_owner_logs_a_refused_start_of_a_removed_source_before_it_goes_on() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let started = rig.home.root().join("start-check-started");
+    let done = rig.home.root().join("refusal-done");
+    let check = serde_json::to_string(&format!(
+        "test -e {flag} || {{ touch {started}; sleep 3; touch {done}; exit 3; }}",
+        flag = flag.display(),
+        started = started.display(),
+        done = done.display()
+    ))
+    .unwrap();
+    rig.write_rules(&format!(
+        "{}before_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n",
+        after_merge_follow_up_rules("publish-check", "exit 3")
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    rig.wait_for("the follow-up start check to run", || started.exists())
+        .await;
+
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            agent_core::protocol::Client::Cli,
+            agent_core::protocol::Command::Remove(agent_core::protocol::RemoveRequest {
+                team: team.clone(),
+                force: true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Removed { .. }), "{reply:?}");
+    rig.wait_for("the refused follow-up start to end", || done.exists())
+        .await;
+
+    // The owner has handled the refusal once it logs that the removed team has no lead to tell: only then is the
+    // daemon stopped, so the refusal is not cut before the owner takes it.
+    wait_for_log(
+        &rig,
+        agent_core::log::LogEvent::GateCannotStart,
+        "an after-merge follow-up has no lead to tell",
+    )
+    .await;
+    rig.stop()
+        .await
+        .expect("the owner goes on after the refusal of a removed source team");
+}
