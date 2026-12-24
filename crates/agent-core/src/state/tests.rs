@@ -184,6 +184,25 @@ fn a_state_without_decided_by_loads_and_saves_byte_for_byte() {
 }
 
 #[test]
+fn a_state_with_a_supervisor_decider_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-decided-by.json");
+    let state = State::from_json(before).unwrap();
+    let task: crate::ids::TaskId = "task-20261111-153001-k3x9".parse().unwrap();
+    let found = state.find_task(&task).unwrap();
+    assert_eq!(
+        found.member.questions()[0].state(),
+        &super::QuestionState::Answered {
+            at: "2026-11-11T15:32:00Z".parse().unwrap(),
+            via: super::AnsweredVia::SavedFile,
+            by: Some(crate::decide::control::DecidedBy::Supervisor {
+                name: "alpha".parse().unwrap(),
+            }),
+        }
+    );
+    assert_eq!(state.to_json().unwrap(), before);
+}
+
+#[test]
 fn a_checks_record_without_allowed_by_loads_and_saves_byte_for_byte() {
     let before = include_str!("../../tests/fixtures/checks-before-decided-by.json");
     let record: ChecksRecord = serde_json::from_str(before).unwrap();

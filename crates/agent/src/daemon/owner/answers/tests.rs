@@ -1077,6 +1077,36 @@ async fn a_run_answer_records_the_decider() {
 }
 
 #[tokio::test]
+async fn an_answer_with_a_non_human_authority_stores_its_decider_in_the_question_state() {
+    use agent_core::decide::control::DecidedBy;
+
+    let mut daemon = waiting_for_answers().await;
+    daemon.stop().await.unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let Command::Answer(request) = answer(1, 1, &[(1, "ok")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let reply = owner
+        .answer_request(&Client::Cli, request, decider.clone())
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, Ok((Reply::Applied { .. }, _))),
+        "the answer must be applied: {reply:?}"
+    );
+
+    let state = daemon.state();
+    let member = state.find_task(&task(1)).unwrap().member;
+    match member.questions()[0].state() {
+        QuestionState::Answered { by, .. } => assert_eq!(by, &Some(decider)),
+        other @ QuestionState::Open => panic!("the question must be answered: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn a_run_authority_answer_through_dispatch_records_the_decider() {
     use agent_core::decide::control::{Authority, DecidedBy};
     use agent_core::history::MaxTextBytes;

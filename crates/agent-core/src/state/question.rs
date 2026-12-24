@@ -182,6 +182,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::decide::control::DecidedBy;
     use crate::state::fixtures::{assert_refused, at, nz, path};
 
     #[test]
@@ -294,6 +295,60 @@ mod tests {
             let value = serde_json::to_value(&question).unwrap();
             assert_eq!(serde_json::from_value::<Question>(value).unwrap(), question);
         }
+    }
+
+    #[test]
+    fn answering_with_the_human_decider_stores_no_decider() {
+        let mut question = asked();
+
+        question
+            .answer(at(60), AnsweredVia::Command, Some(DecidedBy::Human))
+            .unwrap();
+
+        assert_eq!(
+            question.state(),
+            &QuestionState::Answered {
+                at: at(60),
+                via: AnsweredVia::Command,
+                by: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_answered_question_with_a_supervisor_decider_round_trips_through_json() {
+        let mut question = asked();
+        let decider = DecidedBy::Supervisor {
+            name: "alpha".parse().unwrap(),
+        };
+        question
+            .answer(at(60), AnsweredVia::Command, Some(decider.clone()))
+            .unwrap();
+
+        let value = serde_json::to_value(&question).unwrap();
+
+        assert_eq!(
+            value["state"],
+            json!({
+                "status": "answered",
+                "at": "2026-11-11T19:16:00Z",
+                "via": "command",
+                "by": {"kind": "supervisor", "name": "alpha"}
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<Question>(value).unwrap(),
+            question,
+            "a question answered by a supervisor loads again through the strict wire check"
+        );
+        assert_eq!(
+            question.state(),
+            &QuestionState::Answered {
+                at: at(60),
+                via: AnsweredVia::Command,
+                by: Some(decider),
+            }
+        );
     }
 
     #[test]

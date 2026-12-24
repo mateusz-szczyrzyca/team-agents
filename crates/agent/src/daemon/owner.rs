@@ -5047,7 +5047,7 @@ impl Owner {
                     .pr
                     .as_ref()
                     .and_then(|pr| crate::daemon::pr::publisher_of_pr(team, pr))
-                    .or_else(|| team.crew().roster().first().map(|(_, lead)| lead.task().clone()));
+                    .or_else(|| crate::daemon::pr::publisher_of_round(team, found));
                 if let Some(task) = &stage_task {
                     let records = match self.parts.store.load_stage_records(task).await {
                         Ok(records) => records,

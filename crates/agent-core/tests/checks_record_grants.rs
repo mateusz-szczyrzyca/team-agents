@@ -6,7 +6,7 @@ mod grants {
     use agent_core::decide::checks::Subject;
     use agent_core::decide::control::DecidedBy;
     use agent_core::ids::ItemId;
-    use agent_core::state::{Basis, ChecksRecord, CommitId, Covers};
+    use agent_core::state::{Basis, ChecksRecord, CommitId, Covers, SubjectDecidedBy};
 
     fn item() -> ItemId {
         "1.1".parse().unwrap()
@@ -147,6 +147,96 @@ mod grants {
                 .collect::<Vec<_>>(),
             ["tests/x.txt"]
         );
+    }
+
+    #[test]
+    fn a_human_allowance_clears_an_earlier_non_human_decider() {
+        let mut record = ChecksRecord::default();
+        let supervisor = DecidedBy::Supervisor {
+            name: "alpha".parse().unwrap(),
+        };
+        record.allow(&[item()], &[path("src/a.txt")], supervisor);
+
+        record.allow(&[item()], &[path("src/a.txt")], DecidedBy::Human);
+
+        let held = record.items.get(&item()).unwrap();
+        assert_eq!(held.allowed, [path("src/a.txt")].into_iter().collect());
+        assert!(held.allowed_by.is_empty(), "{:?}", held.allowed_by);
+    }
+
+    #[test]
+    fn revoking_a_subject_drops_its_non_human_decider_and_keeps_the_others() {
+        let mut record = ChecksRecord::default();
+        let supervisor = DecidedBy::Supervisor {
+            name: "alpha".parse().unwrap(),
+        };
+        record.allow(&[item()], &[path("src/a.txt"), path("src/b.txt")], supervisor.clone());
+
+        record.revoke(&[item()], &[path("src/a.txt")]);
+
+        let held = record.items.get(&item()).unwrap();
+        assert_eq!(
+            held.allowed_by,
+            [SubjectDecidedBy {
+                subject: path("src/b.txt"),
+                by: supervisor,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_later_non_human_allowance_replaces_the_earlier_decider_of_the_same_subject() {
+        let mut record = ChecksRecord::default();
+        let first = DecidedBy::Supervisor {
+            name: "alpha".parse().unwrap(),
+        };
+        let second = DecidedBy::Supervisor {
+            name: "beta".parse().unwrap(),
+        };
+        record.allow(&[item()], &[path("src/a.txt")], first);
+
+        record.allow(&[item()], &[path("src/a.txt")], second.clone());
+
+        let held = record.items.get(&item()).unwrap();
+        assert_eq!(
+            held.allowed_by,
+            [SubjectDecidedBy {
+                subject: path("src/a.txt"),
+                by: second,
+            }]
+        );
+    }
+
+    #[test]
+    fn an_allowance_of_a_supervisor_records_the_decider_for_every_item() {
+        let other: ItemId = "1.2".parse().unwrap();
+        let items = [item(), other];
+        let supervisor = DecidedBy::Supervisor {
+            name: "alpha".parse().unwrap(),
+        };
+        let basis = Basis {
+            head: head('a'),
+            covers: Covers::Everything,
+        };
+
+        let mut allowed = ChecksRecord::default();
+        allowed.allow(&items, &[path("src/a.txt")], supervisor.clone());
+        let mut allowed_on = ChecksRecord::default();
+        allowed_on.allow_on(&items, &[path("src/a.txt")], &basis, supervisor.clone());
+
+        for record in [allowed, allowed_on] {
+            for id in items {
+                let held = record.items.get(&id).unwrap();
+                assert_eq!(
+                    held.allowed_by,
+                    [SubjectDecidedBy {
+                        subject: path("src/a.txt"),
+                        by: supervisor.clone(),
+                    }],
+                    "item {id}"
+                );
+            }
+        }
     }
 
     #[test]
