@@ -1,7 +1,7 @@
 //! Unit tests of the control authorization: what authority a request gets and who that says decided.
 
 use super::{Authority, DecidedBy};
-use crate::ids::{RunId, TaskId};
+use crate::ids::{RunId, SupervisorName, TaskId};
 
 #[test]
 fn each_authority_decides_as_its_kind() {
@@ -15,5 +15,14 @@ fn each_authority_decides_as_its_kind() {
             run,
         }),
         DecidedBy::Run { task }
+    );
+}
+
+#[test]
+fn a_supervisor_authority_decides_as_the_supervisor() {
+    let name: SupervisorName = "alpha".parse().unwrap();
+    assert_eq!(
+        DecidedBy::from(&Authority::Supervisor { name: name.clone() }),
+        DecidedBy::Supervisor { name }
     );
 }

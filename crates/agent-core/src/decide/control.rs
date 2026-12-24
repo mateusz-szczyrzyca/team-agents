@@ -19,6 +19,26 @@ pub enum TokenRequirement {
     Required,
 }
 
+/// Which socket a request arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// The owner's control socket, `agent.sock`.
+    Control,
+    /// The supervisors' socket, `supervisor.sock`.
+    Supervisor,
+}
+
+/// A configured supervisor's credential held by the daemon for this lifetime.
+///
+/// The caller replaces these credentials at every start of the daemon.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveSupervisor<'a> {
+    /// The configured supervisor the credential belongs to.
+    pub name: &'a SupervisorName,
+    /// The in-memory credential issued to that supervisor at this start.
+    pub token: &'a ControlToken,
+}
+
 /// A credential whose run is live in this daemon's current lifetime.
 ///
 /// The caller removes ended runs and discards this collection on restart.
@@ -46,6 +66,11 @@ pub enum Authority {
         task: TaskId,
         /// The run whose credential authenticated the request.
         run: RunId,
+    },
+    /// A configured supervisor authenticated a request on its socket.
+    Supervisor {
+        /// The configured supervisor whose credential authenticated the request.
+        name: SupervisorName,
     },
 }
 
@@ -82,6 +107,7 @@ impl From<&Authority> for DecidedBy {
         match authority {
             Authority::Owner | Authority::Legacy => Self::Human,
             Authority::Run { task, .. } => Self::Run { task: task.clone() },
+            Authority::Supervisor { .. } => Self::Human,
         }
     }
 }
@@ -103,6 +129,17 @@ pub enum Refusal {
         /// The credential's actual live run, for refusal logging.
         run: RunId,
     },
+    /// A request on the supervisor socket did not carry a configured supervisor's credential.
+    #[error(
+        "this request carries no valid supervisor's token: supervisor.sock accepts only a configured supervisor's token"
+    )]
+    NotASupervisor,
+    /// A supervisor's credential tried to use the owner's control socket.
+    #[error("a supervisor's token is accepted only on supervisor.sock, not on the owner's control socket")]
+    SupervisorTokenOnControl {
+        /// The supervisor whose credential was presented.
+        name: SupervisorName,
+    },
 }
 
 /// Decides whether a request may reach the daemon's dispatch.
@@ -117,10 +154,13 @@ pub enum Refusal {
 /// when a live run credential asks for another task, another command or claims another task.
 pub fn authorize(
     request: &Request,
+    listener: Listener,
     requirement: TokenRequirement,
     owner: &ControlToken,
     runs: &[LiveRun<'_>],
+    supervisors: &[LiveSupervisor<'_>],
 ) -> Result<Authority, Refusal> {
+    let _ = (listener, supervisors);
     let Some(token) = &request.token else {
         return match (&request.client, requirement) {
             (Client::Cli | Client::Dashboard { .. }, TokenRequirement::Optional) => Ok(Authority::Legacy),
