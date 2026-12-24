@@ -3,7 +3,7 @@
 //! The decision is [`agent_core::decide::control::authorize`]; this module supplies it the owner's token, the
 //! requirement of the configuration and the credentials of the runs that are live now, and logs each refusal.
 
-use agent_core::decide::control::{Authority, LiveRun, Refusal, TokenRequirement, authorize};
+use agent_core::decide::control::{Authority, Listener, LiveRun, Refusal, TokenRequirement, authorize};
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Client, Command, ControlToken, Failure, FailureKind, Request};
 use agent_runtime::control_tokens::{RunCredential, RunTokens};
@@ -36,7 +36,7 @@ impl AccessGate {
     pub(super) fn check(&self, request: &Request) -> Result<Authority, Refusal> {
         let credentials: Vec<RunCredential> = self.runs.active();
         let live: Vec<LiveRun<'_>> = credentials.iter().map(RunCredential::as_live).collect();
-        let decision = authorize(request, self.requirement, &self.owner, &live);
+        let decision = authorize(request, Listener::Control, self.requirement, &self.owner, &live, &[]);
         if let Err(refusal) = &decision {
             log_refusal(request, refusal);
         }
