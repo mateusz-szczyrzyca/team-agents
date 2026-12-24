@@ -102,7 +102,7 @@ pub use item::{
 };
 pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading};
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
-pub use plan::{PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
+pub use plan::{LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
 pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
 pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};

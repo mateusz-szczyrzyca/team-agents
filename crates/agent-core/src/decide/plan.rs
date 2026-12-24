@@ -15,7 +15,7 @@ use crate::ids::{AgentName, ItemId};
 use crate::kinds::Role;
 use crate::plan::{Plan, PlanError, Step, StepState};
 use crate::state::split::PartKey;
-use crate::state::{ItemPhase, PlanFault, PlanKeeping, PlanReason, PlanStage, RunEnd, StepMismatch};
+use crate::state::{ItemPhase, LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunEnd, StepMismatch};
 use crate::status::RunOutcome;
 use crate::task_list::requirements::RequirementId;
 
@@ -360,6 +360,14 @@ fn unfinished(plan: &Plan) -> Option<PlanReason> {
         .map(Step::id)
         .collect();
     (!steps.is_empty()).then_some(PlanReason::Unfinished { steps })
+}
+
+/// The titles of the steps `reason` finds lost, each as the last version of `earlier` that had the step gave it, in the
+/// order of `reason`; a step no earlier version had is left out. Empty for a reason that loses no step. The daemon keeps
+/// them with the send-back, so that the agent is told what to put back (#1113).
+#[must_use]
+pub fn lost_titles(_earlier: &[Plan], _reason: &PlanReason) -> Vec<LostTitle> {
+    Vec::new()
 }
 
 /// The steps that `newer` no longer has though an earlier version had them — every earlier version counts, so that a

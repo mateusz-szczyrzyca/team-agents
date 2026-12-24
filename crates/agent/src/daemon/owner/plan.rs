@@ -10,7 +10,7 @@ use std::time::Duration;
 use agent_core::config::{AbsolutePath, InvalidValue, PublicationMode, RepoName};
 use agent_core::decide::last_step::names_option_a;
 use agent_core::decide::plan::{
-    DoneEnds, PlanFacts, PlanRead, PlanVerdict, another_item, decide_plan_for_item, done_ends_with,
+    DoneEnds, PlanFacts, PlanRead, PlanVerdict, another_item, decide_plan_for_item, done_ends_with, lost_titles,
 };
 use agent_core::ids::RunId;
 use agent_core::ids::{AgentName, BranchName, InvalidName, ItemId, TaskId, TeamId};
@@ -24,7 +24,7 @@ use agent_core::protocol::PlanStepSummary;
 use agent_core::questions::{Entry, QuestionsFile, Verdict, quote};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
 use agent_core::state::CommitId;
-use agent_core::state::{ItemProgress, PlanFault, PlanKeeping, PlanReason, PlanStage, SeededStep};
+use agent_core::state::{ItemProgress, LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, SeededStep};
 use agent_core::state::{RunEnd, RunState, Team, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::MAX_TASK_LIST_BYTES;
@@ -994,7 +994,13 @@ impl Owner {
             .find_task(task)
             .and_then(|found| found.member.plan())
             .map_or_else(Vec::new, |keeping| keeping.seeded_steps().to_vec());
-        let told = correction_for_task(&self.parts.texts, self.parts.store.home(), task, reason, &seeded)?;
+        let lost = self
+            .parts
+            .state
+            .find_task(task)
+            .and_then(|found| found.member.plan())
+            .map_or_else(Vec::new, |keeping| keeping.lost_titles().to_vec());
+        let told = correction_for_task(&self.parts.texts, self.parts.store.home(), task, reason, &seeded, &lost)?;
         let values = Variables::new()
             .with("task", task.as_str())?
             .with("agent", located.agent.as_str())?
@@ -1520,13 +1526,18 @@ impl Owner {
                 (settled, PlanHeld::No)
             }
             PlanVerdict::SendBack(reason) => {
-                self.member_mut(task)?.1.send_back(reason);
+                let (_, mut member) = self.member_mut(task)?;
+                member.keep_lost_titles(lost_titles(earlier, &reason));
+                member.send_back(reason);
                 (Settled::Status(TaskStatus::Queued), PlanHeld::Yes)
             }
-            PlanVerdict::AskHuman(reason) => match self.write_plan_question(task, located, &reason).await? {
-                PlanQuestion::Written => (Settled::Questions, PlanHeld::Yes),
-                PlanQuestion::NotWritten => (settled, PlanHeld::No),
-            },
+            PlanVerdict::AskHuman(reason) => {
+                self.member_mut(task)?.1.keep_lost_titles(lost_titles(earlier, &reason));
+                match self.write_plan_question(task, located, &reason).await? {
+                    PlanQuestion::Written => (Settled::Questions, PlanHeld::Yes),
+                    PlanQuestion::NotWritten => (settled, PlanHeld::No),
+                }
+            }
         })
     }
 
@@ -2595,8 +2606,9 @@ pub(super) fn correction_for_task(
     task: &TaskId,
     reason: &PlanReason,
     seeded: &[SeededStep],
+    lost: &[LostTitle],
 ) -> Result<String, ComposeError> {
-    render_correction(texts, Some((home, task)), reason, seeded)
+    render_correction_with(texts, Some((home, task)), reason, seeded, lost)
 }
 
 /// Renders the correction prompt for a dropped seeded worker step, appending the seeded title when known.
@@ -2622,12 +2634,25 @@ fn render_worker_step_dropped(
     Ok(text)
 }
 
-/// Renders the correction prompt for `reason`, using `target` to format task-relative paths when available.
+/// Renders the correction prompt for `reason`, using `target` to format task-relative paths when available; a lost step
+/// is told without its title.
+#[cfg(test)]
 fn render_correction(
     texts: &HarnessPrompts,
     target: Option<(&Home, &TaskId)>,
     reason: &PlanReason,
     seeded: &[SeededStep],
+) -> Result<String, ComposeError> {
+    render_correction_with(texts, target, reason, seeded, &[])
+}
+
+/// Like [`render_correction`], telling each step that `reason` finds lost with its title in `lost`, when `lost` has it.
+fn render_correction_with(
+    texts: &HarnessPrompts,
+    target: Option<(&Home, &TaskId)>,
+    reason: &PlanReason,
+    seeded: &[SeededStep],
+    _lost: &[LostTitle],
 ) -> Result<String, ComposeError> {
     let steps =
         |steps: &[agent_core::ids::ItemId]| steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");

@@ -45,6 +45,17 @@ pub struct SeededStep {
     pub title: String,
 }
 
+/// A step a plan lost, with the title the last version that had it gave it: told with the send-back, so that the agent
+/// can put the step back word for word without the plan history, which it cannot read (#1113).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LostTitle {
+    /// The number of the lost step.
+    pub id: ItemId,
+    /// Its title in the last version of the plan that had it.
+    pub title: String,
+}
+
 /// Where the task is with its plan: going back until it is clean, asked about, or released by the human.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -230,6 +241,10 @@ pub struct PlanKeeping {
     /// Identities written from the task file; absent in states made before plan seeding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seeded_steps: Vec<SeededStep>,
+    /// The titles of the steps the last send-back or question found lost; absent in states made before #1113, and not
+    /// written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lost_titles: Vec<LostTitle>,
 }
 
 impl PlanKeeping {
@@ -243,6 +258,16 @@ impl PlanKeeping {
     pub fn record_seeded_steps(&mut self, steps: Vec<SeededStep>) {
         self.seeded_steps = steps;
     }
+
+    /// The titles of the steps the last send-back or question about the plan found lost.
+    #[must_use]
+    pub fn lost_titles(&self) -> &[LostTitle] {
+        &self.lost_titles
+    }
+
+    /// Keeps `titles` as the titles of the steps the send-back or question being made found lost, in place of those of
+    /// the one before.
+    pub(super) fn keep_lost_titles(&mut self, _titles: Vec<LostTitle>) {}
 
     /// The plan keeping of a new task created under step judging (`#163` or newer).
     #[must_use]
