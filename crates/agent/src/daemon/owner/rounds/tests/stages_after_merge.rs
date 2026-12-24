@@ -2226,3 +2226,49 @@ async fn a_follow_up_teams_own_failed_follow_up_check_asks_its_lead() {
     assert!(text.contains("publish-check"), "the lead of the follow-up is asked: {text}");
     assert_eq!(chained, 0, "the follow-up team starts no follow-up of its own");
 }
+
+#[tokio::test]
+async fn removing_the_source_while_its_follow_up_starts_does_not_stop_the_owner() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let started = rig.home.root().join("start-check-started");
+    let done = rig.home.root().join("refusal-done");
+    let check = serde_json::to_string(&format!(
+        "test -e {flag} || {{ touch {started}; sleep 3; touch {done}; exit 3; }}",
+        flag = flag.display(),
+        started = started.display(),
+        done = done.display()
+    ))
+    .unwrap();
+    rig.write_rules(&format!(
+        "{}before_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n",
+        after_merge_follow_up_rules("publish-check", "exit 3")
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    rig.wait_for("the follow-up start check to run", || started.exists())
+        .await;
+
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            agent_core::protocol::Client::Cli,
+            agent_core::protocol::Command::Remove(agent_core::protocol::RemoveRequest {
+                team: team.clone(),
+                force: true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Removed { .. }), "{reply:?}");
+    rig.wait_for("the refused follow-up start to end", || done.exists())
+        .await;
+
+    rig.stop()
+        .await
+        .expect("the owner goes on after the source team is removed while its follow-up starts");
+}
