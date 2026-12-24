@@ -210,11 +210,12 @@ investigator name. The table has all keys of an investigator and two of its own:
 | `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for; an empty list makes it read only |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
 
-A `[supervisors.NAME]` table requires `[control] require_token = true` and `[sandbox] mode = "full"`, with no agent,
-investigator or supervisor setting `sandbox` to a weaker mode: the supervisor talks to the daemon only through a
-socket with a token of its own, in a full sandbox, with no host shell and no owner token. Its `account` must be an
-`[accounts.NAME]` table; unlike an agent's name, a supervisor's name need not start with the account's owner. See the
-Roadmap, "Supervisor outside the daemon".
+The daemon reads and validates the table now: it requires `[control] require_token = true` and
+`[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting
+`sandbox` to a weaker mode. Its `account` must be an `[accounts.NAME]` table; unlike an agent's name, a
+supervisor's name need not start with the account's owner. A running supervisor is a roadmap item: a supervisor
+will talk to the daemon only through a socket with a token of its own, in a full sandbox, with no host shell and
+no owner token. See the [Roadmap](../Roadmap.md#supervisor-outside-the-daemon).
 
 ### `[accounts.NAME]`
 
