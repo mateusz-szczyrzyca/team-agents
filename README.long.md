@@ -2156,7 +2156,8 @@ as JSON lines. In text, adjacent reviewer run blocks of the same team, pull requ
 review requests, and the pass's review reports follow all of those runs; if any request is missing, their original order
 remains. Every other event stays in place, run timestamps and contents are preserved, and JSON stays chronological. An unknown round or team exits with code `3`. See [`docs/log.md`](docs/log.md) for the story format,
 ordering and exit codes. `agent log` reads a history of an older schema without changing it; the daemon migrates it
-when it opens it for writing. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
+when it opens it for writing. It names the decider of an answer or a control when it was a supervisor or a run
+(`answered by supervisor alpha`); a human's row keeps its old wording. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
 prints the runs and steps of a pool worker.
 
 `agent log --calls` prints the calls the daemon made to `git`, to `agentbus` and to the GitHub API, from the `outside_calls` table, oldest first, the newest `-n` (100 by default). A call is one line: its time, tool, operation, task, exit code or HTTP status (`-` without one), outcome, duration and arguments. A call that did not succeed adds the first line of its output, indented:
