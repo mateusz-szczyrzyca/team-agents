@@ -186,10 +186,23 @@ impl Owner {
             return Ok(());
         };
         let configured = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
-        for record in records
-            .iter()
-            .filter(|r| r.commit == *commit && r.outcome != StageCheckOutcome::Passed)
-        {
+        // A question of the lead, or its answer, about this check at this commit decides the follow-up: an unanswered
+        // or dismissed refusal, and an answer `a` or `b`, are the human's, so a restart starts nothing for them.
+        let asked = self
+            .watch
+            .after_merge_questions
+            .get(&lead.task)
+            .cloned()
+            .unwrap_or_default();
+        for record in records.iter().filter(|r| {
+            r.stage == StageName::AfterPrMerged && r.commit == *commit && r.outcome != StageCheckOutcome::Passed
+        }) {
+            if asked
+                .iter()
+                .any(|q| q.pr == pr && q.commit == *commit && q.checks.contains(&record.check))
+            {
+                continue;
+            }
             let file = configured
                 .iter()
                 .find(|check| check.name() == &record.check && check.on_fail() == OnFail::FollowUpTask)
