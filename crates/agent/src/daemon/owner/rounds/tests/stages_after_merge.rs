@@ -1608,6 +1608,30 @@ async fn a_restart_between_two_failing_ask_human_checks_asks_one_question_naming
     assert!(text.contains("second-check"), "{text}");
 }
 
+#[tokio::test]
+async fn a_restart_after_a_failing_ask_human_check_still_asks_it_when_the_other_check_passes() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("second-check-started");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", &slow));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the second after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::MIN).exists());
+
+    // After the restart the first check still fails and the second one passes: the failure of the first check is
+    // not dropped, so the question names it.
+    rig.write_rules(&two_after_merge_ask_rules("exit 3", "exit 0"));
+    rig.start().await;
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("first-check"), "{text}");
+}
+
 /// Rules with two `ask_human` checks of the merged pull request, `first-check` and then `second-check`.
 fn two_after_merge_ask_rules(first: &str, second: &str) -> String {
     let first = serde_json::to_string(first).unwrap();
