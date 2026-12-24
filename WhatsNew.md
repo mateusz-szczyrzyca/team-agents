@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.370.0 — 25.12.2026 — PR #1136
+
+### Bug fixes
+- [agent-core] Your answer to a checks question is no longer refused as written by the agent when the agent's run only read the questions file on a line such as `cat … 2>/dev/null; echo ---`: a `2>/dev/null` or `2>&1` right before a `;` or a `|` no longer counts as a write.
+
 ## agent 0.437.0 · agent-core 0.369.0 — 24.12.2026 — PR #1128
 
 ### New features
