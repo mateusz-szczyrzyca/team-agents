@@ -203,7 +203,9 @@ enum InvalidStages {
         name: CheckName,
     },
     /// `kind = "agent"` is combined with a command-only key.
-    #[error("check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"` with `{key}`; an agent check runs no command")]
+    #[error(
+        "check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"` with `{key}`; an agent check runs no command"
+    )]
     AgentKindWithCommandKey {
         /// The key of the stage of the check.
         stage: &'static str,
@@ -213,7 +215,9 @@ enum InvalidStages {
         key: &'static str,
     },
     /// `kind = "agent"` is set in a stage that runs before the task starts or the pull request is published.
-    #[error("check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"`, allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`")]
+    #[error(
+        "check `{name}` of [repo.stages] `{stage}` sets `kind = \"agent\"`, allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`"
+    )]
     AgentKindNotAllowed {
         /// The key of the stage of the check.
         stage: &'static str,
@@ -221,7 +225,9 @@ enum InvalidStages {
         name: CheckName,
     },
     /// The `kind` of a check is neither `"command"` nor `"agent"`.
-    #[error("check `{name}` of [repo.stages] `{stage}` has the unknown `kind` \"{value}\"; expected \"command\" or \"agent\"")]
+    #[error(
+        "check `{name}` of [repo.stages] `{stage}` has the unknown `kind` \"{value}\"; expected \"command\" or \"agent\""
+    )]
     UnknownKind {
         /// The key of the stage of the check.
         stage: &'static str,
