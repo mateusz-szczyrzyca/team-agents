@@ -147,3 +147,51 @@ fn writing_supervisor_tokens_with_none_into_a_fresh_home_creates_no_directory() 
     write_supervisor_tokens(home.path(), &BTreeMap::new()).unwrap();
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn supervisor_token_writing_tightens_existing_directory_modes_and_removes_stray_entries() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("supervisors");
+    let alpha_dir = root.join("alpha");
+    fs::create_dir_all(&alpha_dir).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&alpha_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(alpha_dir.join("token"), "old").unwrap();
+    fs::write(root.join("stray-file"), "stray").unwrap();
+    let bad_dir = root.join("Bad_Name");
+    fs::create_dir_all(&bad_dir).unwrap();
+    fs::write(bad_dir.join("keep"), "content").unwrap();
+
+    let tokens = supervisor_tokens(&[("alpha", "aa")]);
+    write_supervisor_tokens(home.path(), &tokens).unwrap();
+
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(&alpha_dir), 0o700);
+    assert_eq!(mode(&alpha_dir.join("token")), 0o600);
+    assert!(!root.join("stray-file").try_exists().unwrap());
+    assert!(!bad_dir.try_exists().unwrap());
+}
+
+#[test]
+fn supervisor_token_remove_error_keeps_the_stale_path() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("supervisors");
+    fs::create_dir_all(&root).unwrap();
+    let alpha_dir = root.join("alpha");
+    fs::create_dir_all(&alpha_dir).unwrap();
+    fs::write(alpha_dir.join("token"), "aa").unwrap();
+    let stale_dir = root.join("stale");
+    fs::create_dir(&stale_dir).unwrap();
+    fs::write(stale_dir.join("keep"), "content").unwrap();
+    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let tokens = supervisor_tokens(&[("alpha", "aa")]);
+    let error = write_supervisor_tokens(home.path(), &tokens).unwrap_err();
+    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(matches!(
+        error,
+        TokenError::SupervisorRemove { path, source }
+            if path == stale_dir && source.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
