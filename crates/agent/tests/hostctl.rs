@@ -256,7 +256,10 @@ async fn status_refuses_a_daemon_that_answers_the_status_with_another_reply() ->
     let (code, stdout) = status_with(fake).await?;
     assert_eq!(code, Some(1));
     assert!(stdout.starts_with("daemon does not answer"), "stdout was {stdout:?}");
-    assert!(stdout.contains("the daemon answered with restart_check"), "stdout was {stdout:?}");
+    assert!(
+        stdout.contains("the daemon answered with restart_check"),
+        "stdout was {stdout:?}"
+    );
     Ok(())
 }
 
@@ -269,6 +272,9 @@ async fn status_refuses_a_daemon_that_answers_the_restart_check_with_another_rep
     let (code, stdout) = status_with(fake).await?;
     assert_eq!(code, Some(1));
     assert!(stdout.starts_with("daemon does not answer"), "stdout was {stdout:?}");
-    assert!(stdout.contains("the daemon answered with teams"), "stdout was {stdout:?}");
+    assert!(
+        stdout.contains("the daemon answered with teams"),
+        "stdout was {stdout:?}"
+    );
     Ok(())
 }
