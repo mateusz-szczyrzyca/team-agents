@@ -18,6 +18,7 @@ async fn harness_takeover_follows_a_human_swap() {
                 task: task(1),
                 agent: "claude-2".parse().unwrap(),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap()
@@ -59,6 +60,7 @@ async fn swap_after_run_finished(scenario: &str) -> (super::super::Owner, Result
                 task: task(1),
                 agent: "claude-2".parse().unwrap(),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .expect("a run finishing during a swap must not stop the owner");
@@ -116,6 +118,7 @@ async fn swap_records_who_stopped_the_old_run_in_steps_and_control_history() {
                     task: task(1),
                     agent: "claude-2".parse().unwrap(),
                 },
+                agent_core::decide::control::DecidedBy::Human,
             )
             .await
             .unwrap()
@@ -251,6 +254,7 @@ async fn swap_records_its_stop_cause_in_run_ended() {
                 task: task(1),
                 agent: "claude-2".parse().unwrap(),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap()
@@ -316,6 +320,7 @@ async fn swap_paused_task(owner: &mut Owner) {
                 task: task(1),
                 agent: "claude-2".parse().unwrap(),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap()
@@ -387,7 +392,12 @@ async fn a_task_the_human_paused_stays_paused_after_a_swap() {
     let daemon = account_swap_daemon("claude-other");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let reply = owner
-        .control_request(&Client::Cli, Steer::Pause, &Target::Task(task(1)))
+        .control_request(
+            &Client::Cli,
+            Steer::Pause,
+            &Target::Task(task(1)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();

@@ -42,7 +42,10 @@ fn a_history_row_without_decided_by_reads_as_the_human() {
         HistoryEvent::Controlled { decided_by, .. } => decided_by.clone().unwrap_or(DecidedBy::Human),
         other => panic!("not a decision: {other:?}"),
     };
-    assert_eq!(events.iter().map(by).collect::<Vec<_>>(), [DecidedBy::Human, DecidedBy::Human]);
+    assert_eq!(
+        events.iter().map(by).collect::<Vec<_>>(),
+        [DecidedBy::Human, DecidedBy::Human]
+    );
     let saved = format!("{}\n", serde_json::to_string_pretty(&events).unwrap());
     assert_eq!(saved, BEFORE, "an old human row must save byte for byte as before");
 }
