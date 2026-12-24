@@ -99,7 +99,7 @@ use crate::commands::sandbox_exec::{self, SandboxExecArgs, SandboxExecError};
 use crate::commands::say::{say, text as say_text};
 use crate::commands::status::requests::Source as RequestsSource;
 use crate::commands::status::{
-    Activity, Detail, StatusError, status_accounts, status_devices, status_investigators, status_json,
+    Activity, Detail, DeviceForm, StatusError, status_accounts, status_devices, status_investigators, status_json,
     status_running_shown, status_shown,
 };
 use crate::commands::stop::stop;
@@ -1188,7 +1188,8 @@ async fn execute(environment: &Environment, command: Command, out: &mut impl Wri
             let activity = Activity::new(home.clone(), environment.zone()).with_requests(requests_source(&home).await);
             let detail = if args.task { Detail::Tasks } else { Detail::Short };
             if args.devices {
-                status_devices(&mut connection, args.json, environment.zone(), out).await?;
+                let form = if args.json { DeviceForm::Json } else { DeviceForm::Lines };
+                status_devices(&mut connection, form, environment.zone(), out).await?;
             } else if args.json {
                 status_json(&mut connection, args.target, out).await?;
             } else if args.investigators {
