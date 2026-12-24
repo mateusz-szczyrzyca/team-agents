@@ -1672,6 +1672,8 @@ async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_on
     // told of it once, and a second keep of the same failure tells nothing more.
     let mut stepped = stepped(&rig).await;
     stepped.owner.recover().await.unwrap();
+    let (notices, mut deliveries) = mpsc::channel(64);
+    stepped.owner.parts.notices = notices;
     let kept = stepped
         .owner
         .parts
@@ -1709,7 +1711,7 @@ async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_on
     }
     drop(stepped.owner);
     let mut notes = Vec::new();
-    while let Ok(delivery) = stepped._notices.try_recv() {
+    while let Ok(delivery) = deliveries.try_recv() {
         notes.push(format!("{}\n{}", delivery.notification.title(), delivery.notification.body()));
     }
     crate::daemon::history::close(stepped.writer).await;
