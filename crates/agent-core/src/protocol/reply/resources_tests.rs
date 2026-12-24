@@ -55,7 +55,7 @@ fn a_client_of_protocol_thirteen_gets_no_resources() {
     let Frame::Response(read) = Frame::from_line_negotiated(&line).unwrap() else {
         panic!("the line is an answer");
     };
-    assert!(read.resources.is_empty());
+    assert_eq!(read.resources, Vec::new());
 }
 
 #[test]
@@ -67,5 +67,5 @@ fn a_daemon_of_protocol_thirteen_reads_no_resources() {
         panic!("the line is an answer");
     };
 
-    assert!(response.resources.is_empty());
+    assert_eq!(response.resources, Vec::new());
 }
