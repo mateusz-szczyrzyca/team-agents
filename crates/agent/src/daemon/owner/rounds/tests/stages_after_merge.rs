@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use agent_core::config::StageName;
-use agent_core::ids::TaskId;
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
 use agent_runtime::history::Reader;
@@ -1749,4 +1749,196 @@ async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_on
         .filter(|note| note.contains("Check second-check after the merge of pull request"))
         .collect();
     assert_eq!(told.len(), 1, "{notes:?}");
+}
+
+/// A rules file with one `after_pr_merged` check `name` that runs `script` and starts a follow-up from `fix-pr.md`.
+fn after_merge_follow_up_rules(name: &str, script: &str) -> String {
+    let run = serde_json::to_string(script).unwrap();
+    format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = {name:?}, run = [\"sh\", \"-c\", {run}], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }}]\n"
+    )
+}
+
+/// Writes `fix-pr.md`, the task list of the follow-up checks, into the rules directory of the repository `example`.
+fn write_fix_pr(rig: &Rig) {
+    let rules = rig.home.rules_dir().join("example");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(
+        rules.join("fix-pr.md"),
+        "Repair the merged change.\n1. Fix the build\n[ ] 1.1 Find the broken link\n",
+    )
+    .unwrap();
+}
+
+/// The follow-up teams that `source` started for its merged pull requests.
+fn after_merge_follow_ups(state: &State, source: &TeamId) -> Vec<TeamId> {
+    state
+        .teams()
+        .iter()
+        .filter(|team| team.follow_up_key().is_some_and(|key| key.source == *source))
+        .map(|team| team.id().clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_with_follow_up_starts_a_team_and_keeps_the_round() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let state = rig
+        .state_where("a follow-up team of the merged pull request", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follow = after_merge_follow_ups(&state, &team)[0].clone();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    let source = state.team(&team).unwrap();
+    let round = source.rounds().last().expect("last round");
+    let asked = rig.home.questions_file(&lead, NonZeroU32::MIN).exists();
+    rig.notification_with("started to follow up check publish-check of pull request 1")
+        .await;
+    let notes = rig.notifications();
+    rig.stop().await.unwrap();
+
+    assert!(list.contains("Repair the merged change.\n"), "{list}");
+    assert!(list.contains("pull request 1"), "the brief names the pull request: {list}");
+    assert_eq!(round.ended(), Some(RoundEnd::Merged));
+    assert!(source.acceptance().is_none(), "the source team is not accepted");
+    assert!(!asked, "a follow-up asks nobody");
+    assert!(
+        notes.iter().all(|note| !note.contains("is done")),
+        "the notice of a merged pull request claims no team is done: {notes:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_with_notify_is_as_before() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.notification_with("Check publish-check after the merge of pull request 1")
+        .await;
+    let asked = rig.home.questions_file(&lead, NonZeroU32::MIN).exists();
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert!(!asked, "notify asks nobody");
+    assert!(after_merge_follow_ups(&state, &team).is_empty(), "notify starts no team");
+}
+
+#[tokio::test]
+async fn answering_c_starts_a_follow_up_with_the_humans_text() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    assert!(
+        text.contains("c) Start a follow-up task with your text, answered as `c <text>`."),
+        "{text}"
+    );
+    answer_after_merge(&rig, &lead, 1, "c Repair the site build").await;
+    let state = rig
+        .state_where("a follow-up team of the answer c", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follow = after_merge_follow_ups(&state, &team)[0].clone();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    rig.stop().await.unwrap();
+
+    assert!(list.contains("[ ] 1.1 Repair the site build"), "{list}");
+    assert!(list.contains("pull request 1"), "{list}");
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_of_a_merged_pull_request_asks_the_human_with_the_refusal() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("could not start"), "{text}");
+    assert!(text.contains("fix-pr.md"), "the refusal names the file: {text}");
+    assert!(text.contains("a) Run the failed checks again."), "{text}");
+    assert!(text.contains("c) Start a follow-up task"), "{text}");
+}
+
+#[tokio::test]
+async fn a_restart_before_a_c_follow_up_of_a_merged_pull_request_starts_it_once() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let saved = format!(
+        r#"[{{"number":1,"team":"{team}","publisher":"{lead}","pr":1,"commit":"{commit}","checks":["publish-check"],"state":"follow_up","follow_up_text":"Fix the broken link"}}]"#,
+        commit = records[0].commit,
+    );
+    std::fs::write(rig.home.after_merge_question_file(&lead), saved).unwrap();
+    rig.start().await;
+    let state = rig
+        .state_where("the restart to start the follow-up of the saved c answer", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follows = after_merge_follow_ups(&state, &team);
+    let list = state.team(&follows[0]).unwrap().task_list().text().to_owned();
+    rig.stop().await.unwrap();
+
+    assert_eq!(follows.len(), 1, "one follow-up for the answer");
+    assert!(list.contains("[ ] 1.1 Fix the broken link"), "{list}");
+}
+
+#[tokio::test]
+async fn each_merge_commit_with_a_failed_follow_up_check_starts_its_own_follow_up_once() {
+    let mut rig = two_agent_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
+
+    let state = rig
+        .state_where("two follow-up teams, one per merge commit", |state| {
+            after_merge_follow_ups(state, &team).len() == 2
+        })
+        .await;
+    let mut commits: Vec<String> = after_merge_follow_ups(&state, &team)
+        .iter()
+        .filter_map(|id| state.team(id)?.follow_up_key().map(|key| key.commit.to_string()))
+        .collect();
+    commits.sort();
+    commits.dedup();
+    rig.stop().await.unwrap();
+    assert_eq!(commits.len(), 2, "each follow-up keeps its own merge commit");
+
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert_eq!(
+        after_merge_follow_ups(&state, &team).len(),
+        2,
+        "a restart starts no second follow-up"
+    );
 }
