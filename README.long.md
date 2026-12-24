@@ -889,6 +889,8 @@ does not run yet. A `stages` table under
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
 
+**Agent checks.** A check with `kind = "agent"` names a checklist file in `rules/<repo>/` instead of a command. The daemon reads the checklist at its start, validates it, and passes it to an agent from the pool to run as a verification step. Agent checks may appear only in `before_task_starts` and `before_pr_published` stages. The agent runs the checklist items sequentially and answers with `PASS` if all succeed or `FAIL: <reason>` if any fail. One agent from the pool executes the check; if that agent fails, another provider replaces it. The exit codes recorded are 0 for success, 1 for failure, and 2 for timeout. After a successful agent check, the worker's git worktree checkout is thrown away.
+
 The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, `checklist` without
