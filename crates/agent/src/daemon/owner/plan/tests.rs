@@ -4551,7 +4551,11 @@ async fn accept_done_plan(owner: &mut super::super::Owner, number: u32) {
         panic!("expected answer request");
     };
     owner
-        .answer_request(&agent_core::protocol::Client::Cli, request)
+        .answer_request(
+            &agent_core::protocol::Client::Cli,
+            request,
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -5976,4 +5980,38 @@ pub(in crate::daemon::owner) async fn record_plan_check_not_judged(
     assert_eq!(*level, tracing::Level::WARN);
     assert_eq!(logged_task, &task(1).to_string());
     observed.insert(LogEvent::PlanCheckNotJudged);
+}
+
+#[tokio::test]
+async fn a_lost_step_is_told_with_the_title_its_plan_last_gave_it() {
+    let prompts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let texts =
+        agent_runtime::harness_prompts::HarnessPrompts::load(&prompts_dir, &agent_core::config::Language::default())
+            .await
+            .unwrap();
+    let kept: ItemId = "3.3".parse().unwrap();
+    let forgotten: ItemId = "5.2".parse().unwrap();
+    let reason = PlanReason::LostStep {
+        steps: vec![kept, forgotten],
+    };
+    let lost = [agent_core::state::LostTitle {
+        id: kept,
+        title: "RED+GREEN: `resources_are_refused` — żółć".to_owned(),
+    }];
+
+    let rendered = super::render_correction_with(&texts, None, &reason, &[], &lost).unwrap();
+
+    let base = super::correction(&texts, &reason).unwrap();
+    assert!(rendered.starts_with(&base), "{rendered}");
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line == "- 3.3 RED+GREEN: `resources_are_refused` — żółć"),
+        "{rendered}"
+    );
+    assert!(!rendered.lines().any(|line| line.starts_with("- 5.2")), "{rendered}");
+    assert_eq!(
+        super::render_correction_with(&texts, None, &reason, &[], &[]).unwrap(),
+        base
+    );
 }

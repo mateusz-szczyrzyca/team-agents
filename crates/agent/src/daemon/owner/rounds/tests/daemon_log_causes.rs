@@ -386,6 +386,7 @@ async fn record_gone_client_and_unstarted_team(observed: &mut BTreeSet<LogEvent>
         drop(answer);
         owner
             .handle(Message::Request {
+                authority: agent_core::decide::control::Authority::Legacy,
                 client: Client::Cli,
                 command: Command::Status(StatusRequest { target: None }),
                 reply,
@@ -398,6 +399,7 @@ async fn record_gone_client_and_unstarted_team(observed: &mut BTreeSet<LogEvent>
         let (reply, answer) = tokio::sync::oneshot::channel();
         owner
             .handle(Message::Request {
+                authority: agent_core::decide::control::Authority::Legacy,
                 client: Client::Cli,
                 command: Command::Run(RunRequest {
                     allow_unpushed_base: false,

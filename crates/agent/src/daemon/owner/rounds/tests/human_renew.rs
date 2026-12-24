@@ -110,6 +110,7 @@ async fn a_task_that_waits_for_the_human_is_renewed_and_its_next_run_reads_what_
                     target,
                     by,
                     tasks,
+                    ..
                 } => Some((target, by, tasks)),
                 _ => None,
             },

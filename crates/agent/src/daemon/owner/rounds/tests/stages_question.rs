@@ -332,6 +332,7 @@ async fn an_allowed_stage_question_at_the_limit_merges_multi_item_and_preserves_
                 number: NonZeroU32::MIN,
                 answers: answers(&[(1, "a")]),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -389,6 +390,7 @@ async fn a_stage_question_survives_a_restart_and_keeps_the_security_verdict() {
                 number: NonZeroU32::MIN,
                 answers: answers(&[(1, "a")]),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -493,6 +495,7 @@ async fn a_restart_after_the_answer_was_recorded_settles_the_waiting_question() 
                 number: NonZeroU32::MIN,
                 answers: answers(&[(1, "a")]),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -1422,6 +1425,7 @@ async fn a_waiting_refusal_at_the_size_limit_recovers_without_failing_and_renews
                 number: NonZeroU32::MIN,
                 answers: answers(&[(1, "b")]),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();

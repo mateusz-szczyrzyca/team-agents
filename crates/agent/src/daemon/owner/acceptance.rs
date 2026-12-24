@@ -3,6 +3,7 @@
 //! Accepting cancels a running check job, records that the human accepted the team, closes it as the checks had passed,
 //! and lets the usual closure record the team's end and clean up its merged worktrees.
 
+use agent_core::decide::control::DecidedBy;
 use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{AcceptRequest, Failure, FailureKind, Reply};
@@ -28,6 +29,7 @@ impl Owner {
     pub(super) async fn accept_reply(
         &mut self,
         request: AcceptRequest,
+        _decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, super::OwnerError> {
         let team = request.team;
         let Some(found) = self.parts.state.team(&team) else {

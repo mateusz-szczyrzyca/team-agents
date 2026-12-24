@@ -93,11 +93,13 @@ async fn a_clock_set_back_logs_nothing() {
 #[test]
 fn the_step_of_a_message_is_its_kind() {
     let request = Message::Request {
+        authority: agent_core::decide::control::Authority::Legacy,
         client: Client::Cli,
         command: Command::Status(StatusRequest { target: None }),
         reply: oneshot::channel().0,
     };
     let answer = Message::Answer {
+        authority: agent_core::decide::control::Authority::Legacy,
         client: Client::Cli,
         request: AnswerRequest {
             task: task(1),
@@ -142,6 +144,7 @@ async fn the_loop_logs_its_pass_and_a_slow_request_by_its_command() {
     let handle = tokio::spawn(owner.run(rx));
     let (reply, answer) = oneshot::channel();
     tx.send(Message::Request {
+        authority: agent_core::decide::control::Authority::Legacy,
         client: Client::Cli,
         command: Command::Status(StatusRequest { target: None }),
         reply,

@@ -350,6 +350,7 @@ fn questions_answered_leave_a_question_answered_checkpoint() {
         number: NonZeroU32::MIN,
         text: "## 1. Which?\n**Verdict:** ok".to_owned(),
         via: crate::state::AnsweredVia::Dashboard,
+        by: None,
     };
     assert_cause(&event, Some(CheckpointCause::QuestionAnswered));
 }
@@ -455,6 +456,7 @@ fn the_gate_a_second_opinion_that_ended_a_control_and_a_reminder_leave_no_checkp
                 login: "human@example.com".parse().unwrap(),
             },
             tasks: vec![task()],
+            decided_by: None,
         },
         HistoryEvent::SerenaReminded {
             task: task(),

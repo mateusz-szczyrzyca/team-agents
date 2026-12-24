@@ -6,6 +6,7 @@
 //! person looks: the event, the activity log of each task, with the client that did it.
 
 use agent_core::cli::ActivityEvent;
+use agent_core::decide::control::DecidedBy;
 use agent_core::history::CheckpointCause;
 use agent_core::history::HistoryEvent;
 use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
@@ -57,6 +58,7 @@ impl Owner {
         client: &Client,
         steer: Steer,
         target: &Target,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if steer == Steer::Stop
             && let Target::Task(task) = target
@@ -109,7 +111,14 @@ impl Owner {
         self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
         self.save().await?;
         // The control is recorded before what it causes: a team stopped ends its rounds after it.
-        self.record_controlled(now, client, steer.into(), target, &aimed, &reached);
+        self.record_controlled(
+            now,
+            steer.into(),
+            target,
+            aimed.first().map(|first| &first.team),
+            &reached,
+            (client, &decided_by),
+        );
         for event in events {
             self.publish(now, event);
         }
@@ -138,6 +147,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: ControlRequest,
+        decided_by: DecidedBy,
     ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
         if let Target::Task(task) = &request.target
             && let Some(answer) = self.stop_worker_task(task)
@@ -145,7 +155,7 @@ impl Owner {
             return Ok(answer.map(|(reply, ack)| (reply, Some(ack))));
         }
         Ok(self
-            .control_request(client, Steer::Stop, &request.target)
+            .control_request(client, Steer::Stop, &request.target, decided_by)
             .await?
             .map(|reply| (reply, None)))
     }
@@ -404,24 +414,25 @@ impl Owner {
     fn record_controlled(
         &self,
         at: Timestamp,
-        client: &Client,
         action: ControlAction,
         target: &Target,
-        aimed: &[Aimed],
+        team: Option<&TeamId>,
         reached: &[TaskId],
+        (client, decided_by): (&Client, &DecidedBy),
     ) {
-        let Some(first) = aimed.first() else {
+        let Some(team) = team else {
             return;
         };
         self.record_event_at(
             at,
-            &first.team,
+            team,
             self.rounds_of_tasks(reached),
             HistoryEvent::Controlled {
                 action,
                 target: target.clone(),
                 by: client.clone(),
                 tasks: reached.to_vec(),
+                decided_by: super::history::recorded_decider(decided_by),
             },
         );
     }
@@ -488,6 +499,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: ControlRequest,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let ControlRequest { target } = request;
         let task = match &target {
@@ -515,11 +527,11 @@ impl Owner {
         self.save().await?;
         self.record_controlled(
             now,
-            client,
             ControlAction::Renew,
             &target,
-            &aimed,
+            aimed.first().map(|first| &first.team),
             std::slice::from_ref(&task),
+            (client, &decided_by),
         );
         self.record_control(
             client,
@@ -529,7 +541,7 @@ impl Owner {
             std::slice::from_ref(&task),
         )
         .await?;
-        self.resume_request(client, &target).await
+        self.resume_request(client, &target, decided_by).await
     }
 
     /// Why `task` cannot be renewed now, if it cannot: a run going, the task done, a worker or a reviewer, no run yet, or
@@ -580,13 +592,14 @@ impl Owner {
         &mut self,
         client: &Client,
         target: &Target,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if self.resume_waits(target) > 0 {
             // The resume is for the steps that waited: they are tried at the next look, and no task of the team is
             // started again for it.
             return Ok(Ok(Reply::Applied { tasks: Vec::new() }));
         }
-        let reply = self.control_request(client, Steer::Resume, target).await?;
+        let reply = self.control_request(client, Steer::Resume, target, decided_by).await?;
         let Ok(Reply::Applied { tasks }) = &reply else {
             return Ok(reply);
         };
@@ -645,6 +658,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: SayRequest,
+        decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let SayRequest { target, text } = request;
         let aimed = match self.aim(&target, Reach::Crew) {
@@ -690,6 +704,7 @@ impl Owner {
                     target: target.clone(),
                     by: client.clone(),
                     tasks: hearing.clone(),
+                    decided_by: super::history::recorded_decider(&decided_by),
                 },
             );
         }
