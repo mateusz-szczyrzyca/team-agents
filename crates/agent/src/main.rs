@@ -60,6 +60,9 @@ mod requests_source_tests;
 mod run_command_tests;
 mod split_context;
 #[cfg(test)]
+#[path = "tests/status_devices.rs"]
+mod status_devices_tests;
+#[cfg(test)]
 #[path = "tests/status_json.rs"]
 mod status_json_tests;
 #[cfg(test)]
@@ -98,8 +101,8 @@ use crate::commands::sandbox_exec::{self, SandboxExecArgs, SandboxExecError};
 use crate::commands::say::{say, text as say_text};
 use crate::commands::status::requests::Source as RequestsSource;
 use crate::commands::status::{
-    Activity, Detail, StatusError, status_accounts, status_investigators, status_json, status_running_shown,
-    status_shown,
+    Activity, Detail, DeviceForm, StatusError, status_accounts, status_devices, status_investigators, status_json,
+    status_running_shown, status_shown,
 };
 use crate::commands::stop::stop;
 use crate::commands::swap::swap;
@@ -652,7 +655,7 @@ struct DaemonArgs {
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json, --accounts"
+    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json, --accounts, --devices"
 )]
 struct StatusArgs {
     /// A team (`team-…`), a task (`task-…`) or a round (`round-…`) to show; every team without one.
@@ -677,6 +680,10 @@ struct StatusArgs {
     /// windows, then each agent without an account that has a reading. Reads the files of `AGENTS_HOME`, not the daemon.
     #[arg(long, conflicts_with_all = ["target", "running", "task", "investigators", "json"])]
     accounts: bool,
+    /// Only the shared devices: one line each with its holder and the callers waiting for it, or the path that is
+    /// missing. With `--json` one object `{"resources": [...]}`; `--json` alone keeps the array of teams.
+    #[arg(long, conflicts_with_all = ["target", "running", "task", "investigators", "accounts"])]
+    devices: bool,
 }
 
 /// Why a text is neither a team nor a task.
@@ -1206,7 +1213,10 @@ async fn execute(environment: &Environment, command: Command, out: &mut impl Wri
             let mut connection = Connection::connect(&home.socket_file()).await?;
             let activity = Activity::new(home.clone(), environment.zone()).with_requests(requests_source(&home).await);
             let detail = if args.task { Detail::Tasks } else { Detail::Short };
-            if args.json {
+            if args.devices {
+                let form = if args.json { DeviceForm::Json } else { DeviceForm::Lines };
+                status_devices(&mut connection, form, environment.zone(), out).await?;
+            } else if args.json {
                 status_json(&mut connection, args.target, out).await?;
             } else if args.investigators {
                 status_investigators(&mut connection, &home, environment.zone(), out).await?;

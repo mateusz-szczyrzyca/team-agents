@@ -5,7 +5,9 @@ use time::UtcOffset;
 
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::PlanStepSummary;
-use agent_core::protocol::{Failure, FailureKind, Frame, MemberSummary, Response, TeamSummary};
+use agent_core::protocol::{
+    Failure, FailureKind, Frame, MemberSummary, ResourceHolder, ResourceStatus, Response, TeamSummary,
+};
 
 use super::*;
 use crate::fixtures::{task, team_id, team_state};
@@ -2706,4 +2708,287 @@ async fn running_visibility_omits_a_held_team_with_only_stopped_tasks() {
     }
 
     assert_eq!(visibility_text(team, None).await, "no team has an open round\n");
+}
+
+/// The name of a shared device, as a rules file writes it.
+fn device(text: &str) -> agent_core::config::CheckName {
+    agent_core::config::CheckName::try_from(String::from(text)).unwrap()
+}
+
+#[test]
+fn status_shows_free_held_and_unusable_resources() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let resources = vec![
+        ResourceStatus {
+            name: device("rp2350"),
+            holder: None,
+            waiting: 0,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("scope"),
+            holder: Some(ResourceHolder {
+                task: "task-20261224-120000-0000".parse().unwrap(),
+                what: String::from("flash the board"),
+                since,
+            }),
+            waiting: 2,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("bench"),
+            holder: None,
+            waiting: 0,
+            missing: Some(String::from("/dev/ttyACM1")),
+        },
+    ];
+
+    let text = super::devices::lines(&resources, zone);
+
+    let expected = format!(
+        "resource rp2350: free\nresource scope: held by task-20261224-120000-0000 (flash the board) since {}, 2 waiting\nresource bench: unusable, /dev/ttyACM1 is missing\n",
+        clock_of(since, zone)
+    );
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn status_without_resources_is_unchanged() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+
+    assert_eq!(super::devices::lines(&[], zone), "");
+}
+
+/// The shared devices a daemon of protocol fourteen tells: one free, one held with two callers waiting, one unusable.
+fn shared_devices(since: Timestamp) -> Vec<ResourceStatus> {
+    vec![
+        ResourceStatus {
+            name: device("rp2350"),
+            holder: None,
+            waiting: 0,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("scope"),
+            holder: Some(ResourceHolder {
+                task: "task-20261224-120000-0000".parse().unwrap(),
+                what: String::from("flash the board"),
+                since,
+            }),
+            waiting: 2,
+            missing: None,
+        },
+        ResourceStatus {
+            name: device("bench"),
+            holder: None,
+            waiting: 0,
+            missing: Some(String::from("/dev/ttyACM1")),
+        },
+    ]
+}
+
+/// Answers the status requests of a daemon that speaks up to protocol `supported`, each in the format its request
+/// declares, with `team` and the shared devices `resources`. A request above `supported` is refused and its connection
+/// closed, as an older daemon does. Every connection is served on its own: the probe of the devices is a second one.
+async fn serve_devices(
+    listener: tokio::net::UnixListener,
+    supported: u64,
+    team: TeamSummary,
+    resources: Vec<ResourceStatus>,
+) {
+    use agent_core::protocol::{Failure, FailureKind, Frame, Request, Response};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        let team = team.clone();
+        let resources = resources.clone();
+        tokio::spawn(async move {
+            let (read, mut write) = stream.into_split();
+            let mut reader = tokio::io::BufReader::new(read);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() != 0 {
+                let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if value["protocol"].as_u64().unwrap() > supported {
+                    let refusal = Frame::Response(Response::error(
+                        agent_core::protocol::RequestId(0),
+                        Failure {
+                            kind: FailureKind::Invalid,
+                            message: "unsupported protocol".into(),
+                        },
+                    ))
+                    .to_line()
+                    .unwrap();
+                    write.write_all(refusal.as_bytes()).await.unwrap();
+                    return;
+                }
+                let (request, format) = Request::from_line_negotiated(&line).unwrap();
+                let mut response = Response::ok(
+                    request.id,
+                    Reply::Teams {
+                        teams: vec![team.clone()],
+                    },
+                );
+                response.resources = resources.clone();
+                let answer = Frame::Response(response).to_line_for(format).unwrap();
+                write.write_all(answer.as_bytes()).await.unwrap();
+                line.clear();
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn status_lists_the_shared_devices_of_a_daemon_of_protocol_fourteen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 14, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_shown(&mut connection, None, &no_activity(dir.path()), Detail::Short, &mut out)
+        .await
+        .unwrap();
+    server.abort();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("resource rp2350: free\n"), "{text}");
+    assert!(
+        text.contains("resource scope: held by task-20261224-120000-0000 (flash the board) since "),
+        "{text}"
+    );
+    assert!(text.contains(", 2 waiting\n"), "{text}");
+    assert!(
+        text.contains("resource bench: unusable, /dev/ttyACM1 is missing\n"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn status_of_a_daemon_that_refuses_protocol_fourteen_shows_no_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 13, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_shown(&mut connection, None, &no_activity(dir.path()), Detail::Short, &mut out)
+        .await
+        .unwrap();
+    server.abort();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("resource "), "{text}");
+}
+
+#[test]
+fn devices_text_is_the_device_lines_and_nothing_else() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+
+    let text = render_devices(&shared_devices(since), DeviceForm::Lines, zone).unwrap();
+
+    let expected = format!(
+        "resource rp2350: free\nresource scope: held by task-20261224-120000-0000 (flash the board) since {}, 2 waiting\nresource bench: unusable, /dev/ttyACM1 is missing\n",
+        clock_of(since, zone)
+    );
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn devices_json_is_an_object_whose_only_key_is_the_resources() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let resources = shared_devices(since);
+
+    let text = render_devices(&resources, DeviceForm::Json, zone).unwrap();
+
+    let value: serde_json::Value = serde_json::from_str(&text).expect("the devices as one JSON object");
+    let expected = serde_json::json!({ "resources": serde_json::to_value(&resources).unwrap() });
+    assert_eq!(value, expected);
+}
+
+#[test]
+fn devices_json_without_a_resource_is_an_empty_list_in_the_object() {
+    let zone = Zone::Fixed(UtcOffset::UTC);
+
+    let text = render_devices(&[], DeviceForm::Json, zone).unwrap();
+
+    assert_eq!(text, "{\"resources\":[]}\n");
+}
+
+#[tokio::test]
+async fn devices_of_a_daemon_of_protocol_fourteen_are_written_as_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 14, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_devices(
+        &mut connection,
+        DeviceForm::Lines,
+        Zone::Fixed(UtcOffset::UTC),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    server.abort();
+
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("resource rp2350: free\n"), "{text}");
+    assert!(
+        text.ends_with("resource bench: unusable, /dev/ttyACM1 is missing\n"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn devices_json_of_a_daemon_of_protocol_fourteen_is_an_object_with_the_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 14, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_devices(&mut connection, DeviceForm::Json, Zone::Fixed(UtcOffset::UTC), &mut out)
+        .await
+        .unwrap();
+    server.abort();
+
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value["resources"].as_array().map(Vec::len), Some(3));
+    assert_eq!(value["resources"][0]["name"], "rp2350");
+}
+
+#[tokio::test]
+async fn devices_of_a_daemon_that_refuses_protocol_fourteen_are_an_empty_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let since: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let server = tokio::spawn(serve_devices(listener, 13, sample().remove(0), shared_devices(since)));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+
+    status_devices(
+        &mut connection,
+        DeviceForm::Lines,
+        Zone::Fixed(UtcOffset::UTC),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    server.abort();
+
+    assert_eq!(String::from_utf8(out).unwrap(), "");
 }
