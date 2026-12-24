@@ -643,6 +643,17 @@ impl Stages {
         StageName::ALL.into_iter().map(|stage| (stage, self.checks(stage)))
     }
 
+    /// The checks of `stage` a stage job can run: an agent check is read and validated at start, but it is not run yet,
+    /// so it is left out and the stage settles as if it had not been configured.
+    #[must_use]
+    pub fn command_checks(&self, stage: StageName) -> Vec<StageCheck> {
+        self.checks(stage)
+            .iter()
+            .filter(|check| !check.is_agent())
+            .cloned()
+            .collect()
+    }
+
     /// How often a waiting start and a failed acceptance are tried again.
     #[must_use]
     pub fn retry(&self) -> Minutes {
