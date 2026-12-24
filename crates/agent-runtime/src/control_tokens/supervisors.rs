@@ -1,8 +1,7 @@
-//! Per-supervisor tokens kept on disk for the supervisor container to read, one private directory per configured
-//! supervisor.
+//! Per-supervisor tokens kept on disk for the supervisor container to read, one private directory per supervisor.
 //!
 //! The directory `AGENTS_HOME/supervisors/<name>/` is what the supervisor container mounts, so its `token` file is
-//! replaced atomically and the directories of supervisors no longer configured are removed at the next start.
+//! replaced atomically and the directories of supervisors no longer in the map are removed on the next call.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,7 +31,7 @@ const FILE_MODE: u32 = 0o600;
 ///
 /// Creates `home/supervisors` only when there are configured supervisors; when there are none and the directory is
 /// empty, removes it as well. Existing configured token files are replaced atomically. Call on a blocking thread
-/// while the daemon owns the home lock.
+/// while the caller holds the home lock.
 ///
 /// # Errors
 /// [`TokenError::SupervisorWrite`] when a directory or token file cannot be created, written, synced or renamed;
