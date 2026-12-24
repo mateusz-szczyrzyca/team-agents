@@ -902,6 +902,7 @@ impl Team {
     }
 
     /// The keys of the follow-ups this team started, also those whose teams were removed since.
+    #[must_use]
     pub fn follow_up_started(&self) -> &[FollowUpKey] {
         &self.follow_up_started
     }
