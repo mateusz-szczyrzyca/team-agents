@@ -6103,3 +6103,27 @@ async fn a_stage_job_of_a_round_is_counted_until_the_service_answers_it() {
     assert_eq!(queue.stage_ledger().rounds(), Vec::<RoundId>::new());
     service.abort();
 }
+
+/// A stage job takes the command checks and leaves the agent checks out: an agent check is read and validated, but it
+/// records nothing, so it must not hold a stage.
+#[test]
+fn a_stage_job_takes_command_checks_and_leaves_agent_checks_out() {
+    let command = stage_check("site", "true");
+    let agent: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "judge",
+        "kind": "agent",
+        "checklist": "cl.md",
+    }))
+    .expect("an agent check");
+
+    let command_job = StageCheckJob::from_check(&command).expect("a command check has a job");
+    assert_eq!(command_job.name.as_str(), "site");
+    assert!(
+        StageCheckJob::from_check(&agent).is_none(),
+        "an agent check has no stage job"
+    );
+
+    let jobs: Vec<StageCheckJob> = [command, agent].iter().filter_map(StageCheckJob::from_check).collect();
+    assert_eq!(jobs.len(), 1, "only the command check is queued");
+    assert_eq!(jobs[0].name.as_str(), "site");
+}

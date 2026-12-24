@@ -823,8 +823,8 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 
 ## Configuration
 
-`agents.toml` (the agents and investigators, their CLIs and models, tiers, limits, identity, notifications, the
-repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
+`agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
+notifications, the repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
@@ -855,23 +855,28 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
-list of at most 10 checks, each a command judged by its exit code (0 passes). A `stages` table under
+list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
+names a checklist file an agent will read instead of a command: it is read and validated at the daemon's start and
+does not run yet. A `stages` table under
 `[repos.<repo>]` in `agents.toml` is refused. Each check has:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit; unique within its stage |
-| `run` | array of strings | the command and its arguments, one array element each |
+| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run` and does not run yet |
+| `run` | array of strings | the command and its arguments, one array element each; required in a command check, refused with `kind = "agent"` |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 | `wait` | boolean | only in `before_task_starts`; `false` when absent: `true` holds the team until the check passes instead of refusing `agent run` |
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
+| `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
 
 The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
-checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
+checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, `checklist` without
+`kind = "agent"` or missing from an agent check, `run` in an agent check, a `kind` other than `command` and `agent`, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
+these keys and checks the `follow_up` and `checklist` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
 `before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
 (the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`; for `after_pr_merged` it acts on all three as well
 (`notify` is the default there). The `after_pr_merged` checks act when their items merge, the `before_task_closes` checks when the team finishes. A task file may end with an `## Acceptance` section whose `- <name>: <command>`

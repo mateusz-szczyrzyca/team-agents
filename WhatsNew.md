@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.362.0 — 24.12.2026 — PR #1109
+
+### Configuration
+- [agent-core] new: `[supervisors.NAME]` (default none) — a supervisor: the keys of an investigator plus `permissions` (default `[]`, read only) and `checks` (`"none"` or `"test_changes"`, default `"none"`); requires `[control] require_token = true` and `[sandbox] mode = "full"`.
+
+## agent 0.432.0 · agent-core 0.361.0 · agent-runtime 0.289.0 — 24.12.2026 — PR #1112
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check keys `kind` (`"command"`, default, or `"agent"`) and `checklist` (a file of `rules/<repo>/`) — an agent check is read and validated; it runs with a later version.
+
 ## agent 0.431.0 · agent-core 0.360.0 — 24.12.2026 — PR #1111
 
 ### Enhancements

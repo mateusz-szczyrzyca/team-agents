@@ -38,7 +38,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12 |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112 |
 
 ## Supervisor outside the daemon
 
@@ -79,6 +79,23 @@ the bug fixes, report to the human — without becoming a hole:
 - `agent test <name>`: the daemon runs chosen tests of a run in its own checkout;
 - in the gate queue: one test run at a time on the machine (#781);
 - without the nested sandbox that breaks process tests inside agent runs today.
+
+## Security level `strict`
+
+- one key, `[security] level`: `normal` (the default) is today's harness, for whoever has no time to tune security;
+  `strict` turns on every policy below;
+- deny-first: a run may start only the programs allowed to it, and the kernel (Landlock) refuses every other one,
+  whichever CLI the agent uses and however the command is built (`sh -c`, `xargs`, `find -exec`);
+- agents reach git and cargo only through layers of the harness, which runs fixed verbs with a fixed configuration
+  (no hooks, no `git -c`, no `cargo install`, no `RUSTFLAGS`) and logs every request;
+- a census of the runs' commands (24.12: 4,486 commands, 87 programs) set the first lists.
+
+| Task | What `strict` adds | For | State |
+|---|---|---|---|
+| 1 | programs allowed by name, program folders closed to reading, no removing | coordinators, investigators | task file `task-security-strict-1-readers.md` (4 items, ~1350 lines) |
+| 2 | the git layer: `git` in a run is a shim of the harness | every role | after 1 |
+| 3 | the cargo layer: its own sandbox, the test lock, a warm shared target; reviewers' mutation checks go through it | every role | after 2 and `agent test` |
+| 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |
 
 ## Remaining bugs
 

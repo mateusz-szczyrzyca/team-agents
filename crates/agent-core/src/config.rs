@@ -38,6 +38,10 @@ pub use session::{ContextKey, DEFAULT_MAX_CONTEXT, Session, context_bound};
 use session::{check_context, check_output};
 mod split;
 pub use split::Split;
+mod supervisor;
+pub use supervisor::{
+    ChecksPermission, InvalidChecksPermission, InvalidPermission, Permission, SupervisorConfig, SupervisorName,
+};
 mod control;
 mod prompts;
 mod review_count;
@@ -60,7 +64,7 @@ pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
-pub use stages::{CheckName, OnFail, StageCheck, StageName, Stages};
+pub use stages::{CheckKind, CheckName, OnFail, StageCheck, StageName, Stages};
 pub use verify::{Census, Verify};
 
 use crate::state::RenewalLimit;
@@ -74,7 +78,7 @@ use crate::ids::{AgentName, BranchName, InvestigatorName};
 use crate::kinds::{CliKind, Keyword, Role, Tier, UnknownKeyword};
 use crate::log::LogLevel;
 use crate::repo_path::{PathPatterns, RepoPath};
-use crate::review_response::opinion::Permission;
+use crate::review_response::opinion::Permission as OpinionPermission;
 use crate::serena::RemindAfter;
 
 pub use secrets::{InvalidSecret, MAX_SECRETS_BYTES, Position, Secret, Secrets, SecretsError};
@@ -179,40 +183,40 @@ pub enum ConfigError {
         /// The value the file gives.
         percent: u8,
     },
-    /// An agent's or an investigator's `context` is `0`, so the CLI would be told that the model reads nothing.
+    /// An agent's, investigator's or supervisor's `context` is `0`, so the CLI would be told that the model reads nothing.
     #[error("{} of {name}: `context` is 0 tokens: a model's window is above 0", key.section())]
     AgentContextZero {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that sets the key.
+        /// The agent, investigator or supervisor that sets the key.
         name: String,
     },
-    /// An agent's or an investigator's `output` is `0`, so the CLI would be told that the model writes nothing.
+    /// An agent's, investigator's or supervisor's `output` is `0`, so the CLI would be told that the model writes nothing.
     #[error("{} of {name}: `output` is 0 tokens: what a model writes is above 0", key.section())]
     AgentOutputZero {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that sets the key.
+        /// The agent, investigator or supervisor that sets the key.
         name: String,
     },
-    /// An agent's or an investigator's `output` is above its `context`: a model writes inside its window.
+    /// An agent's, investigator's or supervisor's `output` is above its `context`: a model writes inside its window.
     #[error("{} of {name}: `output` ({output}) is above `context` ({context})", key.section())]
     AgentOutputAboveContext {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that sets the keys.
+        /// The agent, investigator or supervisor that sets the keys.
         name: String,
         /// The configured output limit in tokens.
         output: u64,
         /// The configured window in tokens.
         context: u64,
     },
-    /// An agent's or an investigator's capability does not follow `<namespace>:<value>` syntax or uses an invalid namespace.
+    /// An agent's, investigator's or supervisor's capability does not follow `<namespace>:<value>` syntax or uses an invalid namespace.
     #[error("{} of {name}: capability {capability:?} is invalid: {reason}", key.section())]
     InvalidCapability {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that declares it.
+        /// The agent, investigator or supervisor that declares it.
         name: String,
         /// The invalid capability string.
         capability: String,
@@ -305,6 +309,29 @@ pub enum ConfigError {
         /// The configured agent without investigator membership.
         name: AgentName,
     },
+    /// `[supervisors]` is not empty while `[control] require_token` is not `true`.
+    #[error("[supervisors] requires `[control] require_token = true`")]
+    SupervisorsRequireToken,
+    /// `[supervisors]` is not empty while `[sandbox] mode` or a run's `sandbox` is weaker than `full`.
+    #[error("[supervisors] requires `[sandbox] mode = \"full\"`, but {key} is \"{mode}\"")]
+    SupervisorsRequireFullSandbox {
+        /// The key that sets the weaker sandbox mode.
+        key: String,
+        /// The weaker mode the key sets.
+        mode: SandboxMode,
+    },
+    /// A supervisor has the same name as an agent of `[agents.NAME]`.
+    #[error("supervisor {name} is also an agent: a supervisor name must not be an agent name")]
+    SupervisorNameIsAgent {
+        /// The shared name.
+        name: SupervisorName,
+    },
+    /// A supervisor has the same name as an investigator of `[investigators.NAME]`.
+    #[error("supervisor {name} is also an investigator: a supervisor name must not be an investigator name")]
+    SupervisorNameIsInvestigator {
+        /// The shared name.
+        name: SupervisorName,
+    },
     /// The threat document path is empty.
     #[error("[security] document must not be empty")]
     SecurityDocumentEmpty,
@@ -394,6 +421,10 @@ impl ConfigError {
             | Self::SecurityAgentUnknown { .. }
             | Self::SecurityAgentTwice { .. }
             | Self::SecurityAgentNotInvestigator { .. }
+            | Self::SupervisorsRequireToken
+            | Self::SupervisorsRequireFullSandbox { .. }
+            | Self::SupervisorNameIsAgent { .. }
+            | Self::SupervisorNameIsInvestigator { .. }
             | Self::SecurityDocumentEmpty
             | Self::ReplacementAgentUnknown { .. }
             | Self::ReplacementAgentTwice { .. } => None,
@@ -1100,11 +1131,11 @@ impl Review {
 
     /// Whether a blocker may receive one independent second opinion.
     #[must_use]
-    pub fn second_opinion(&self) -> Permission {
+    pub fn second_opinion(&self) -> OpinionPermission {
         if self.allow_second_opinion_on_blocker {
-            Permission::Enabled
+            OpinionPermission::Enabled
         } else {
-            Permission::Disabled
+            OpinionPermission::Disabled
         }
     }
 
@@ -1572,7 +1603,9 @@ pub struct Web {
 ///
 /// Made only by [`Config::from_toml_str`], so every value is valid and the lists are consistent: each name in
 /// `normal` and `workers` has a `[agents.NAME]` table, no list names an agent twice, no agent is in both lists or
-/// in neither, and no name is both an agent and an investigator. `Config::default()` is what an empty file gives.
+/// in neither, no name is both an agent and an investigator, no supervisor shares a name with an agent or an
+/// investigator, and a non-empty `[supervisors]` requires `[control] require_token = true` and a `full` sandbox
+/// for every run. `Config::default()` is what an empty file gives.
 ///
 /// ```
 /// # fn main() -> Result<(), agent_core::config::ConfigError> {
@@ -1600,6 +1633,8 @@ pub struct Config {
     workers: Vec<AgentName>,
     /// The investigators, by name.
     investigators: BTreeMap<InvestigatorName, InvestigatorConfig>,
+    /// The supervisors, by name; empty in a file without `[supervisors]`.
+    supervisors: BTreeMap<SupervisorName, SupervisorConfig>,
     /// The accounts, by name.
     accounts: BTreeMap<AccountName, Account>,
     /// The programs.
@@ -1753,6 +1788,9 @@ struct RawConfig {
     /// The `[investigators.NAME]` tables.
     #[serde(default)]
     investigators: BTreeMap<InvestigatorName, InvestigatorConfig>,
+    /// The `[supervisors.NAME]` tables.
+    #[serde(default)]
+    supervisors: BTreeMap<SupervisorName, SupervisorConfig>,
     /// The `[accounts.NAME]` tables.
     #[serde(default)]
     accounts: BTreeMap<AccountName, accounts::RawAccount>,
@@ -1863,6 +1901,7 @@ impl RawConfig {
             language,
             agents,
             investigators,
+            supervisors,
             accounts,
             tiers: RawTiers {
                 normal,
@@ -1910,10 +1949,11 @@ impl RawConfig {
         check_list(Tier::Normal, &normal, &agents)?;
         check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
+        supervisor::check(&supervisors, &agents, &investigators, &sandbox, control)?;
         // The key is checked after the lists, so that the first thing a file is refused for is a list that does not
         // fit its agents; no file written before these keys had them, so no existing configuration is refused.
-        check_agent_keys(&agents, &investigators)?;
-        let accounts = accounts::check(accounts, &agents, &investigators)?;
+        check_agent_keys(&agents, &investigators, &supervisors)?;
+        let accounts = accounts::check(accounts, &agents, &investigators, &supervisors)?;
         review.check_roster(investigators.len())?;
         Ok(Config {
             language,
@@ -1921,6 +1961,7 @@ impl RawConfig {
             normal,
             workers: worker_names,
             investigators,
+            supervisors,
             accounts,
             binaries,
             build,
@@ -1997,10 +2038,12 @@ fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<Repo
         .collect()
 }
 
-/// Checks the `context`, `output` and `capabilities` of every agent and investigator, agents first, name by name.
+/// Checks the `context`, `output` and `capabilities` of every agent, investigator and supervisor, in that order,
+/// name by name.
 fn check_agent_keys(
     agents: &BTreeMap<AgentName, AgentConfig>,
     investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+    supervisors: &BTreeMap<SupervisorName, SupervisorConfig>,
 ) -> Result<(), ConfigError> {
     for (name, agent) in agents {
         check_context(ContextKey::Agent, name.as_str(), agent.context)?;
@@ -2016,6 +2059,12 @@ fn check_agent_keys(
             investigator.output,
         )?;
         check_capabilities(ContextKey::Investigator, name.as_str(), &investigator.capabilities)?;
+    }
+    for (name, supervisor) in supervisors {
+        let config = &supervisor.investigator;
+        check_context(ContextKey::Supervisor, name.as_str(), config.context)?;
+        check_output(ContextKey::Supervisor, name.as_str(), config.context, config.output)?;
+        check_capabilities(ContextKey::Supervisor, name.as_str(), &config.capabilities)?;
     }
     Ok(())
 }
@@ -2180,8 +2229,10 @@ impl Config {
     /// valid TOML or not the format of the file; [`ConfigError::UnknownName`], [`ConfigError::DuplicateName`],
     /// [`ConfigError::NameInTwoLists`] and [`ConfigError::AgentInNoList`] for lists that do not fit the agents;
     /// [`ConfigError::PlanRole`] and [`ConfigError::PlanRoleTwice`] for a `[plan] roles` list that names a role
-    /// without a plan or a role twice; [`ConfigError::Account`] for accounts or an agent's `account` that are
-    /// refused (see [`AccountError`]).
+    /// without a plan or a role twice; [`ConfigError::SupervisorNameIsAgent`],
+    /// [`ConfigError::SupervisorNameIsInvestigator`], [`ConfigError::SupervisorsRequireToken`] and
+    /// [`ConfigError::SupervisorsRequireFullSandbox`] for a `[supervisors]` table that breaks the supervisor rules;
+    /// [`ConfigError::Account`] for accounts or an agent's `account` that are refused (see [`AccountError`]).
     pub fn from_toml_str(text: &str) -> Result<Self, ConfigError> {
         if text.len() > MAX_CONFIG_BYTES {
             return Err(ConfigError::TooLarge {
@@ -2252,6 +2303,12 @@ impl Config {
     #[must_use]
     pub fn investigators(&self) -> &BTreeMap<InvestigatorName, InvestigatorConfig> {
         &self.investigators
+    }
+
+    /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.
+    #[must_use]
+    pub fn supervisors(&self) -> &BTreeMap<SupervisorName, SupervisorConfig> {
+        &self.supervisors
     }
 
     /// The accounts of `[accounts.NAME]`, by name; empty in a file that defines none.

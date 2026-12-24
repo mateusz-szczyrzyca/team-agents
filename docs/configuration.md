@@ -5,7 +5,7 @@ The Rust `agent` (see [`architecture.md`](architecture.md)) reads the configurat
 
 | File | Holds | Rules |
 |---|---|---|
-| `agents.toml` | which agents and investigators exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
+| `agents.toml` | which agents, investigators and supervisors exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
 | `rules/<repo>.toml` | optional project keys laid over `[repos.<repo>]` and the project sections of `agents.toml` | one file per configured repository; see [Project rules](#project-rules) |
 | `rules/<repo>/` | optional rules texts named by `[repo.prompts]` in `rules/<repo>.toml` | bare file names; used verbatim and copied to `run-config/rules/<repo>/` |
 | `secrets.toml` | the GitHub token and the environment variables of the processes the harness starts | mode `0600`, never logged, never shown in an error |
@@ -81,7 +81,10 @@ before_task_starts = [{ name = "board", run = ["sh", "tools/board-free.sh"], wai
 before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
 before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
-after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"] }]
+after_pr_merged = [
+  { name = "publish-check", run = ["sh", "tools/after-merge.sh"] },
+  { name = "changelog-reads", kind = "agent", checklist = "changelog-checklist.md" },
+]
 before_task_closes = [{ name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" }]
 ```
 
@@ -89,16 +92,22 @@ The six stage keys are `before_task_starts` (before a task starts), `before_pr_p
 `[repo] gate` passed), `after_pr_published` (right after a pull request is opened or a fix pass is pushed),
 `before_pr_merged` (right before the GitHub merge), `after_pr_merged` (right after the merge) and `before_task_closes`
 (before a task closes). Each is a list of at most 10 checks; each check is a table with `name` (1 to 40 characters of
-`a-z`, `0-9` and `-`, starting with a letter or digit, unique within its stage), `run` (a command line like `[repo]
-gate`, judged by its exit code; 0 passes), `timeout_minutes` (1 to 240, default 10), `wait` (only in
-`before_task_starts`, default `false`), `on_fail` (only in `before_task_closes`, default `ask_human`, and
-`after_pr_merged`, default `notify`: `notify`, `ask_human` or `follow_up_task`) and `follow_up` (required with
-`on_fail = "follow_up_task"`, refused otherwise: a bare file name under `rules/<repo>/`, which must exist and be UTF-8
-when the daemon starts). `retry_minutes` is 1 to 1440 (default 10) and `task_checks` is a boolean (default `true`). An
-unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up` without
-`on_fail = "follow_up_task"` or the reverse, and `retry_minutes` outside 1 to 1440 are refused naming
-`rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The daemon reads these keys and checks the
-`follow_up` files at its start, and acts on `before_task_starts`: `agent run` runs those checks on the tip of the local
+`a-z`, `0-9` and `-`, starting with a letter or digit, unique within its stage), `kind` (`"command"`, the default, or
+`"agent"`), `run` (a command line like `[repo] gate`, judged by its exit code; 0 passes; required in a `"command"`
+check, refused in an `"agent"` one), `timeout_minutes` (1 to 240, default 10), `wait` (only in `before_task_starts`,
+default `false`), `on_fail` (only in `before_task_closes`, default `ask_human`, and `after_pr_merged`, default
+`notify`: `notify`, `ask_human` or `follow_up_task`), `follow_up` (required with `on_fail = "follow_up_task"`, refused
+otherwise: a bare file name under `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts) and
+`checklist` (required with `kind = "agent"`, refused otherwise: a bare file name under `rules/<repo>/`, which must
+exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to
+`run-config`). An `"agent"` check names a checklist an agent will run over the diff instead of a command; it is read
+and validated at the daemon's start and does not run yet. `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
+is a boolean (default `true`). An unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up`
+without `on_fail = "follow_up_task"` or the reverse, `checklist` without `kind = "agent"` or missing from an
+`"agent"` check, `run` in an `"agent"` check, a `kind` other than `"command"` and `"agent"`, and `retry_minutes`
+outside 1 to 1440 are refused naming `rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The
+daemon reads these keys and checks the `follow_up` and `checklist` files at its start, and acts on
+`before_task_starts`: `agent run` runs those checks on the tip of the local
 base branch before creating anything, and a failed or timed-out check refuses the run with its name, outcome, commit
 and last lines of output. A check with `wait = true` holds the team instead: its tasks stay queued, one notification
 names the check, and the failed checks run again every `retry_minutes` on origin's base tip until they pass. It does not
@@ -145,6 +154,7 @@ Top-level key and tables:
 | `language` | `English`, `Polish`, ... (letters, digits, `-`; up to 32 bytes) | `English` | language of what only the human reads: questions and notifications. Commits, pull requests, reviews and code are always English |
 | `[agents.NAME]` | table | none | one normal agent or worker |
 | `[investigators.NAME]` | table | none | one investigator |
+| `[supervisors.NAME]` | table | none | one supervisor ([supervisors](#supervisorsname)) |
 | `[accounts.NAME]` | table | none | one subscription or key an agent can run with ([accounts](#accountsname)) |
 | `[tiers]` | table | empty | which agents are normal and which are workers |
 | `[workers]` | table | `tries = 2`, `seconds = 0`, `wait_seconds = 600` | what the harness does with the result of a worker that served a request |
@@ -196,6 +206,25 @@ branch names, file names and unit names. The two tables have the same keys:
 An agent runs one task at a time: add `claude-2` for more parallel work. The investigators review every pull request
 and may coordinate a team. Every pull request gets `[review] min_first_full_reviews` reviews (default two) from investigators outside the team.
 Configure that many outside each team.
+
+### `[supervisors.NAME]`
+
+A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
+questions and allows what the agents may not decide themselves. It takes no task-list items and leads no team. The
+name is 1 to 40 bytes of `a-z`, `0-9` and `-`, starting with a letter; a supervisor name may not also be an agent or
+investigator name. The table has all keys of an investigator and two of its own:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for; an empty list makes it read only |
+| `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
+
+The daemon reads and validates the table now: it requires `[control] require_token = true` and
+`[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting
+`sandbox` to a weaker mode. Its `account` must be an `[accounts.NAME]` table; unlike an agent's name, a
+supervisor's name need not start with the account's owner. A running supervisor is a roadmap item: a supervisor
+will talk to the daemon only through a socket with a token of its own, in a full sandbox, with no host shell and
+no owner token. See the [Roadmap](../Roadmap.md#supervisor-outside-the-daemon).
 
 ### `[accounts.NAME]`
 
