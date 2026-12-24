@@ -190,7 +190,7 @@ fn a_checks_record_without_allowed_by_loads_and_saves_byte_for_byte() {
     let item: crate::ids::ItemId = "1.1".parse().unwrap();
     let held = record.items.get(&item).unwrap();
     assert!(held.allowed.contains(&crate::decide::checks::Subject::NoTests));
-    assert!(held.allowed_by.is_empty());
+    assert!(held.allowed_by.is_empty(), "{:?}", held.allowed_by);
     assert_eq!(serde_json::to_string_pretty(&record).unwrap(), before);
 }
 
