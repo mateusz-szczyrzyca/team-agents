@@ -4,7 +4,6 @@
 
 use agent_core::config::{CheckName, OnFail, StageName};
 use agent_core::ids::{TaskId, TeamId};
-use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::Reply;
 use agent_core::state::{
@@ -17,6 +16,16 @@ use tokio::sync::oneshot;
 use super::follow_up::{FollowUpCompletion, FollowUpList, MergedStart};
 use super::{AutopilotNotice, Owner, OwnerError, layout_notification};
 
+/// The key of the follow-up of `record`, a failed after-merge check of `source`.
+fn merged_key(source: &TeamId, record: &StageCheckRecord) -> FollowUpKey {
+    FollowUpKey {
+        source: source.clone(),
+        stage: StageName::AfterPrMerged,
+        check: record.check.clone(),
+        commit: record.commit.clone(),
+    }
+}
+
 impl Owner {
     /// Whether `team` is a follow-up team: its own failed checks are asked of the human, never followed up again.
     pub(super) fn is_follow_up_team(&self, team: &TeamId) -> bool {
@@ -24,21 +33,6 @@ impl Owner {
             .state
             .team(team)
             .is_some_and(|found| found.follow_up_of().is_some())
-    }
-
-    /// Whether a team of the state is the follow-up of `source`'s check `check` at `commit` after a merge.
-    fn after_merge_follow_up_exists(&self, source: &TeamId, check: &CheckName, commit: &CommitId) -> bool {
-        let key = FollowUpKey {
-            source: source.clone(),
-            stage: StageName::AfterPrMerged,
-            check: check.clone(),
-            commit: commit.clone(),
-        };
-        self.parts
-            .state
-            .teams()
-            .iter()
-            .any(|team| team.follow_up_key() == Some(&key))
     }
 
     /// Starts the follow-up of the failed `after_pr_merged` check `record` of merged pull request `pr`, published by
@@ -55,13 +49,13 @@ impl Owner {
         record: &StageCheckRecord,
         list: FollowUpList,
     ) -> Result<(), OwnerError> {
-        if self.after_merge_follow_up_exists(team, &record.check, &record.commit) {
-            return Ok(());
-        }
+        let key = merged_key(team, record);
         let pending = (team.clone(), record.check.clone(), record.commit.clone());
-        if self.watch.after_merge_follow_ups_pending.contains_key(&pending) {
+        let exists = self.parts.state.teams().iter().any(|t| t.follow_up_key() == Some(&key));
+        if exists || self.watch.after_merge_follow_ups_pending.contains_key(&pending) {
             return Ok(());
         }
+        // Pending while the request is built: a second start of the same follow-up waits for this one.
         let merged = MergedStart {
             pr,
             publisher: publisher.clone(),
@@ -73,23 +67,12 @@ impl Owner {
             Ok(request) => request,
             Err(refusal) => {
                 self.watch.after_merge_follow_ups_pending.remove(&pending);
+                let checks = std::slice::from_ref(&record.check);
+                let refusal = refusal.to_string();
                 return self
-                    .refuse_after_merge_follow_up(
-                        team,
-                        publisher,
-                        pr,
-                        &record.commit,
-                        std::slice::from_ref(&record.check),
-                        &refusal.to_string(),
-                    )
+                    .refuse_after_merge_follow_up(team, publisher, pr, &record.commit, checks, &refusal)
                     .await;
             }
-        };
-        let key = FollowUpKey {
-            source: team.clone(),
-            stage: StageName::AfterPrMerged,
-            check: record.check.clone(),
-            commit: record.commit.clone(),
         };
         let (reply, answer) = oneshot::channel();
         if let Err(error) = self.run_request_of(request, reply, Some(key)).await {
@@ -121,7 +104,6 @@ impl Owner {
             found.record.commit.clone(),
         );
         let Some(merged) = self.watch.after_merge_follow_ups_pending.remove(&pending) else {
-            tracing::warn!(event = LogEvent::TeamNotStarted.as_str(), team = %found.source, "the answer of an after-merge follow-up start has no pending start");
             return Ok(());
         };
         let refusal = match found.answer {
@@ -136,18 +118,15 @@ impl Owner {
             }
             Ok(Ok(other)) => format!("the follow-up team was not started: the daemon replied {other:?}"),
             Ok(Err(failure)) => failure.message,
-            Err(error) => {
-                let detail = error_chain(&error);
-                tracing::warn!(event = LogEvent::TeamNotStarted.as_str(), team = %found.source, pr = %merged.pr, error = %detail, "the answer of an after-merge follow-up start was lost");
-                format!("the answer of the follow-up start was lost: {detail}")
-            }
+            Err(error) => format!("the answer of the follow-up start was lost: {}", error_chain(&error)),
         };
+        let checks = std::slice::from_ref(&found.record.check);
         self.refuse_after_merge_follow_up(
             &found.source,
             &merged.publisher,
             merged.pr,
             &found.record.commit,
-            std::slice::from_ref(&found.record.check),
+            checks,
             &refusal,
         )
         .await
@@ -169,10 +148,20 @@ impl Owner {
                 && record.outcome != StageCheckOutcome::Passed
                 && question.checks.contains(&record.check)
         });
-        let Some(record) = failed else {
-            let refusal = "the failed check records of the answer cannot be found";
-            return self
-                .refuse_after_merge_follow_up(
+        match failed {
+            Some(record) => {
+                self.start_after_merge_follow_up(
+                    &question.team,
+                    &question.publisher,
+                    question.pr,
+                    &record,
+                    FollowUpList::Answer(text),
+                )
+                .await
+            }
+            None => {
+                let refusal = "the failed check records of the answer cannot be found";
+                self.refuse_after_merge_follow_up(
                     &question.team,
                     &question.publisher,
                     question.pr,
@@ -180,16 +169,9 @@ impl Owner {
                     &question.checks,
                     refusal,
                 )
-                .await;
-        };
-        self.start_after_merge_follow_up(
-            &question.team,
-            &question.publisher,
-            question.pr,
-            &record,
-            FollowUpList::Answer(text),
-        )
-        .await
+                .await
+            }
+        }
     }
 
     /// Starts the automatic follow-ups of the failed `follow_up_task` checks among `records` of merged pull request
@@ -212,31 +194,25 @@ impl Owner {
             return Ok(());
         };
         let configured = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
-        for record in records {
-            if record.stage != StageName::AfterPrMerged
-                || record.commit != *commit
-                || record.outcome == StageCheckOutcome::Passed
-            {
-                continue;
-            }
-            let Some(check) = configured
+        for record in records
+            .iter()
+            .filter(|r| r.commit == *commit && r.outcome != StageCheckOutcome::Passed)
+        {
+            let file = configured
                 .iter()
                 .find(|check| check.name() == &record.check && check.on_fail() == OnFail::FollowUpTask)
-            else {
-                continue;
-            };
-            let Some(file) = check.follow_up().cloned() else {
-                continue;
-            };
-            self.start_after_merge_follow_up(team, publisher, pr, record, FollowUpList::File(file))
-                .await?;
+                .and_then(|check| check.follow_up().cloned());
+            if let Some(file) = file {
+                self.start_after_merge_follow_up(team, publisher, pr, record, FollowUpList::File(file))
+                    .await?;
+            }
         }
         Ok(())
     }
 
-    /// Keeps a refused follow-up start of the failed check `check` at `commit` as a question of the lead: a deferred
-    /// question carries the refusal, a question that replaces a `c` answer is asked again with it, and one whose
-    /// pull request already has an asked or settled question is told by a notice.
+    /// Keeps a refused follow-up start of `checks` at `commit` as a question of the lead: a deferred question carries
+    /// the refusal, a question that replaces a `c` answer is asked again with it, and a pull request whose question is
+    /// already asked or settled gets a notice instead.
     async fn refuse_after_merge_follow_up(
         &mut self,
         team: &TeamId,
@@ -253,10 +229,10 @@ impl Owner {
             .get(&lead.task)
             .cloned()
             .unwrap_or_default();
-        let existing = questions
+        let settled = questions
             .iter()
-            .position(|question| question.pr == pr && question.commit == *commit);
-        let settled = existing.and_then(|index| questions.get(index).map(|question| (index, question.state)));
+            .position(|q| q.pr == pr && q.commit == *commit)
+            .and_then(|index| questions.get(index).map(|q| (index, q.state)));
         match settled {
             None => questions.push(AfterMergeQuestion {
                 number: std::num::NonZeroU32::MIN,
@@ -274,11 +250,12 @@ impl Owner {
                     question.state = AfterMergeQuestionState::Deferred;
                     question.follow_up_text = None;
                     question.refusal = Some(refusal.to_owned());
-                    for check in checks {
-                        if !question.checks.contains(check) {
-                            question.checks.push(check.clone());
-                        }
-                    }
+                    let missing: Vec<CheckName> = checks
+                        .iter()
+                        .filter(|c| !question.checks.contains(c))
+                        .cloned()
+                        .collect();
+                    question.checks.extend(missing);
                 }
             }
             Some(_) => {

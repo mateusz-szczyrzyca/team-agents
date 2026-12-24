@@ -23,15 +23,10 @@ use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 /// The answer of a follow-up start: source team, failed checks, check, task-list source and reply or lost channel.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpCompletion {
-    /// The team whose failed check the follow-up follows up.
     pub(super) source: TeamId,
-    /// The failed records of an acceptance; empty for an after-merge follow-up.
     pub(super) failed: Vec<StageCheckRecord>,
-    /// The failed check record the follow-up is started for.
     pub(super) record: StageCheckRecord,
-    /// The task list the follow-up starts with.
     pub(super) list: FollowUpList,
-    /// The daemon's reply to the start, or the lost channel of the reply.
     pub(super) answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
 }
 
@@ -489,12 +484,8 @@ impl Owner {
             .map_err(|e| FollowUpRefusal::LogUnreadable(record.check.clone(), error_chain(&e)))?;
         let lines: Vec<&str> = output.lines().collect();
         let (check, outcome, commit) = (record.check.as_str(), record.outcome.as_str(), record.commit.as_str());
-        let header = match pr {
-            Some(pr) => format!(
-                "Follow-up of team {source}: check {check} {outcome} on {commit}, after the merge of pull request {pr}. Its output:"
-            ),
-            None => format!("Follow-up of team {source}: check {check} {outcome} on {commit}. Its output:"),
-        };
+        let merged = pr.map_or_else(String::new, |pr| format!(", after the merge of pull request {pr}"));
+        let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}{merged}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
         let task_list =
             TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;
