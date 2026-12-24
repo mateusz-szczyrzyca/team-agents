@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.429.0 — 24.12.2026 — PR #1107
+
+### Bug fixes
+- [agent] A restart right after a team finished no longer marks that team's lead as failed with a false "failed while it ran" notice when the daemon runs the missing after-merge checks.
+
 ## agent 0.428.0 · agent-core 0.358.0 — 24.12.2026 — PR #1104
 
 ### New features
