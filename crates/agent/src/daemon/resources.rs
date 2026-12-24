@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use agent_core::config::{CheckName, Resources};
-use agent_core::decide::resources::{Limits, Lock, Use};
+use agent_core::decide::resources::{Acquisition, Caller, Limits, Lock, UnknownResource, Use};
 use agent_core::log::LogEvent;
 use agent_core::protocol::{ResourceHolder, ResourceStatus};
 
@@ -23,6 +23,26 @@ pub(crate) struct Board {
     missing: BTreeMap<CheckName, String>,
 }
 
+/// Why the board refuses a use of a resource before it touches the lock.
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the owner asks for the lock from agent resource run, item 2.3")
+)]
+pub(crate) enum Refusal {
+    /// The device of the resource cannot be read at start: the caller is refused with the path, and no caller queues.
+    #[error("resource {name} is unusable: {path} cannot be read")]
+    Unusable {
+        /// The resource the caller asked for.
+        name: CheckName,
+        /// The first device path of the resource that cannot be read.
+        path: String,
+    },
+    /// No rules file declares the resource.
+    #[error(transparent)]
+    Undeclared(#[from] UnknownResource),
+}
+
 impl Board {
     /// The board for resources with `limits`, where each name in `missing` is unusable because of the path it names.
     pub(crate) fn new(limits: BTreeMap<CheckName, Limits>, missing: BTreeMap<CheckName, String>) -> Self {
@@ -32,6 +52,23 @@ impl Board {
             names,
             missing,
         }
+    }
+
+    /// Asks for the lock of `name` for `caller`. An unusable resource is refused with its missing path before the lock
+    /// changes, so no caller queues behind a device that cannot be used.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the owner asks for the lock from agent resource run, item 2.3")
+    )]
+    pub(crate) fn acquire(&self, name: &CheckName, caller: Caller) -> Result<Acquisition, Refusal> {
+        if let Some(path) = self.missing.get(name) {
+            return Err(Refusal::Unusable {
+                name: name.clone(),
+                path: path.clone(),
+            });
+        }
+        let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(lock.acquire(name, caller)?)
     }
 
     /// The state of each resource, in name order: its holder and waiting callers, and the missing path when unusable.
