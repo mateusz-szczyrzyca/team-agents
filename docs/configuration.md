@@ -5,7 +5,7 @@ The Rust `agent` (see [`architecture.md`](architecture.md)) reads the configurat
 
 | File | Holds | Rules |
 |---|---|---|
-| `agents.toml` | which agents and investigators exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
+| `agents.toml` | which agents, investigators and supervisors exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
 | `rules/<repo>.toml` | optional project keys laid over `[repos.<repo>]` and the project sections of `agents.toml` | one file per configured repository; see [Project rules](#project-rules) |
 | `rules/<repo>/` | optional rules texts named by `[repo.prompts]` in `rules/<repo>.toml` | bare file names; used verbatim and copied to `run-config/rules/<repo>/` |
 | `secrets.toml` | the GitHub token and the environment variables of the processes the harness starts | mode `0600`, never logged, never shown in an error |
@@ -145,6 +145,7 @@ Top-level key and tables:
 | `language` | `English`, `Polish`, ... (letters, digits, `-`; up to 32 bytes) | `English` | language of what only the human reads: questions and notifications. Commits, pull requests, reviews and code are always English |
 | `[agents.NAME]` | table | none | one normal agent or worker |
 | `[investigators.NAME]` | table | none | one investigator |
+| `[supervisors.NAME]` | table | none | one supervisor ([supervisors](#supervisorsname)) |
 | `[accounts.NAME]` | table | none | one subscription or key an agent can run with ([accounts](#accountsname)) |
 | `[tiers]` | table | empty | which agents are normal and which are workers |
 | `[workers]` | table | `tries = 2`, `seconds = 0`, `wait_seconds = 600` | what the harness does with the result of a worker that served a request |
@@ -196,6 +197,22 @@ branch names, file names and unit names. The two tables have the same keys:
 An agent runs one task at a time: add `claude-2` for more parallel work. The investigators review every pull request
 and may coordinate a team. Every pull request gets `[review] min_first_full_reviews` reviews (default two) from investigators outside the team.
 Configure that many outside each team.
+
+### `[supervisors.NAME]`
+
+A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
+questions and allows what the agents may not decide themselves. It takes no task-list items and leads no team. The
+name follows the rules of an agent name (see [`[agents.NAME]` and `[investigators.NAME]`](#agentsname-and-investigatorsname)).
+The table has all keys of an investigator and two of its own:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `permissions` | array of permission keys (no whitespace) | `[]` | the daemon commands this supervisor may ask for; an empty list makes it read only |
+| `checks` | `"none"` or `"test_changes"` | `"none"` | whether the supervisor is asked the `[checks:v1]` questions of the precheck — a change of an existing test that needs an allowance; `"none"` is never asked |
+
+A `[supervisors.NAME]` table requires `[control] require_token = true` and `[sandbox] mode = "full"`: the supervisor
+talks to the daemon only through a socket with a token of its own, in a full sandbox, with no host shell and no owner
+token. See the Roadmap, "Supervisor outside the daemon".
 
 ### `[accounts.NAME]`
 
