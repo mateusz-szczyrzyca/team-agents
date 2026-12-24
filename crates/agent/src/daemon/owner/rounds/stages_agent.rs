@@ -72,8 +72,6 @@ pub(in crate::daemon::owner) enum PendingIs {
     StageCheck,
     /// The request is an ordinary worker result.
     Ordinary,
-    /// The bus cannot say now: the pending is left for the next look.
-    Unknown,
 }
 
 /// The identity of one agent check execution for a task, stage, commit and check name.
@@ -470,30 +468,21 @@ impl Owner {
     }
 
     /// Whether the result of `request` is an agent stage check, of this daemon or of an earlier one. The bus names a
-    /// request of an earlier daemon, whose answer is dropped without a record; one whose request cannot be read now is
-    /// settled at the next look.
+    /// request of an earlier daemon, whose answer is dropped without a record. A request the bus does not hold, or
+    /// cannot answer now, is settled as an ordinary worker result: the bus is the only place that can tell, so the
+    /// absence of an answer falls back to the behaviour from before agent checks existed.
     pub(in crate::daemon::owner) async fn stage_agent_pending(&self, request: RequestId) -> PendingIs {
         if self.is_agent_stage_request(request) {
             return PendingIs::StageCheck;
         }
         match self.parts.bus.helper_get(request).await {
             Ok(known) if is_stage_check_request(&known.request) => PendingIs::StageCheck,
-            Ok(_) => PendingIs::Ordinary,
-            Err(error) if error.class() == Some(FailureClass::NotFound) => PendingIs::Ordinary,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::BusDown.as_str(),
-                    request = %request,
-                    error = %error_chain(&error),
-                    "the bus cannot say whether a pending result is an agent stage check: it is settled at the next look"
-                );
-                PendingIs::Unknown
-            }
+            Ok(_) | Err(_) => PendingIs::Ordinary,
         }
     }
 
     /// Whether `pending` is settled by the stage-check settlement instead of as a worker result. `true` means this call
-    /// handled it: it settled it, or the bus could not say and it is left for the next look.
+    /// handled it.
     ///
     /// # Errors
     /// [`OwnerError`] when the record, the log or the bus cannot be written.
@@ -503,13 +492,17 @@ impl Owner {
         pending: &Pending,
         workspace: Option<&RequestWorkspace>,
     ) -> Result<bool, OwnerError> {
+        // A pending at `Settled` is this daemon's own worker result being published: an agent stage check keeps that
+        // stage only in memory and is removed before the next look, so its bus request never has to say what it is.
+        if matches!(pending.stage, Stage::Settled { .. }) {
+            return Ok(false);
+        }
         match self.stage_agent_pending(pending.request).await {
             PendingIs::StageCheck => {
                 Box::pin(self.settle_stage_agent(task_dir, pending.clone(), workspace)).await?;
                 Ok(true)
             }
             PendingIs::Ordinary => Ok(false),
-            PendingIs::Unknown => Ok(true),
         }
     }
 

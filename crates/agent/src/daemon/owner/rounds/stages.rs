@@ -418,7 +418,10 @@ impl Owner {
     }
 
     /// Records the `before_task_closes` result: a pass closes the team, a failure tells the human once per check.
-    async fn acceptance_done(&mut self, team: &TeamId, tip: &CommitId) -> OwnerResult<()> {
+    ///
+    /// `done` holds the records of the gate's answer; the store holds every record of the commit, including the agent
+    /// checks the owner asks. Both are read so a stage with either kind of check settles.
+    async fn acceptance_done(&mut self, team: &TeamId, tip: &CommitId, done: &[StageCheckRecord]) -> OwnerResult<()> {
         let Some(found) = self.parts.state.team(team) else {
             return Ok(());
         };
@@ -430,12 +433,12 @@ impl Owner {
         let listed = self.closing_checks(team, &repo);
         let checks: Vec<CheckName> = listed.iter().map(|c| c.name().clone()).collect();
         let lead = self.lead_of(team)?;
-        // The records are read from the store, not from the gate's answer: an agent check of the stage is recorded by
-        // the owner, so only the store holds every check of the commit.
+        // The gate's answer holds the command checks; the store also holds the agent checks the owner records, so both
+        // are read, the answer's records first.
         let stored = self.parts.store.load_stage_records(&lead.task).await?;
+        let all: Vec<StageCheckRecord> = done.iter().cloned().chain(stored).collect();
         let record = |name: &CheckName| {
-            stored
-                .iter()
+            all.iter()
                 .find(|r| r.stage == stage && r.commit == *tip && &r.check == name)
         };
         let recorded: Vec<StageCheckRecord> = checks.iter().filter_map(&record).cloned().collect();
@@ -554,7 +557,7 @@ impl Owner {
             return Ok(());
         }
         match stage {
-            StageName::BeforeTaskCloses => self.acceptance_done(team, commit).await,
+            StageName::BeforeTaskCloses => self.acceptance_done(team, commit, &of_commit).await,
             StageName::AfterPrMerged => {
                 if let Some(pr) = pr {
                     self.after_merge_failures(team, task, pr, commit, &of_commit).await
@@ -1258,29 +1261,32 @@ impl Owner {
             result,
         } = answer;
         self.watch.stage_runs.remove(&(task.clone(), stage, commit.clone()));
-        if let Err(error) = result {
-            tracing::warn!(
-                event = LogEvent::GateCannotStart.as_str(),
-                team = %team,
-                task = %task,
-                pr = %pr.map_or_else(|| "-".to_owned(), |pr| pr.to_string()),
-                error = %error.message,
-                "a stage job did not finish"
-            );
-            if stage == StageName::BeforeTaskCloses
-                && !self
-                    .parts
-                    .state
-                    .team(&team)
-                    .and_then(Team::acceptance)
-                    .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
-            {
-                self.defer_acceptance(&team).await?;
+        let records = match result {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GateCannotStart.as_str(),
+                    team = %team,
+                    task = %task,
+                    pr = %pr.map_or_else(|| "-".to_owned(), |pr| pr.to_string()),
+                    error = %error.message,
+                    "a stage job did not finish"
+                );
+                if stage == StageName::BeforeTaskCloses
+                    && !self
+                        .parts
+                        .state
+                        .team(&team)
+                        .and_then(Team::acceptance)
+                        .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+                {
+                    self.defer_acceptance(&team).await?;
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
+        };
         if stage == StageName::BeforeTaskCloses {
-            return self.acceptance_done(&team, &commit).await;
+            return self.acceptance_done(&team, &commit, &records).await;
         }
         if stage == StageName::AfterPrMerged {
             // The stage may also hold agent checks: it settles only when every check of the commit has its record.
