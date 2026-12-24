@@ -57,6 +57,28 @@ pub struct SubjectDecidedBy {
     pub by: DecidedBy,
 }
 
+impl ItemChecks {
+    /// Records `subjects` as allowed by `by` in the allowance bookkeeping: a human allowance removes the name of an
+    /// earlier non-human decider, and a non-human allowance replaces any earlier decider of the same subject.
+    fn record_allowed_by(&mut self, subjects: &[Subject], by: &DecidedBy) {
+        for subject in subjects {
+            match by {
+                DecidedBy::Human => self.allowed_by.retain(|entry| entry.subject != *subject),
+                DecidedBy::Supervisor { .. } | DecidedBy::Run { .. } => {
+                    if let Some(entry) = self.allowed_by.iter_mut().find(|entry| entry.subject == *subject) {
+                        entry.by = by.clone();
+                    } else {
+                        self.allowed_by.push(SubjectDecidedBy {
+                            subject: subject.clone(),
+                            by: by.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What a question of the checks covers of the issues the checks found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -294,19 +316,17 @@ impl ChecksRecord {
         }
     }
 
-    /// Records that the human allowed `subjects` for every one of `items`.
-    pub fn allow(&mut self, items: &[ItemId], subjects: &[Subject], _by: DecidedBy) {
+    /// Records that `by` allowed `subjects` for every one of `items`.
+    pub fn allow(&mut self, items: &[ItemId], subjects: &[Subject], by: DecidedBy) {
         for item in items {
-            self.items
-                .entry(*item)
-                .or_default()
-                .allowed
-                .extend(subjects.iter().cloned());
+            let held = self.items.entry(*item).or_default();
+            held.allowed.extend(subjects.iter().cloned());
+            held.record_allowed_by(subjects, &by);
         }
     }
 
-    /// Records that the human allowed `subjects` for every one of `items` in answer to a question of `basis`.
-    pub fn allow_on(&mut self, items: &[ItemId], subjects: &[Subject], basis: &Basis, _by: DecidedBy) {
+    /// Records that `by` allowed `subjects` for every one of `items` in answer to a question of `basis`.
+    pub fn allow_on(&mut self, items: &[ItemId], subjects: &[Subject], basis: &Basis, by: DecidedBy) {
         for item in items {
             let held = self.items.entry(*item).or_default();
             match basis.covers {
@@ -325,6 +345,7 @@ impl ChecksRecord {
                 }
             }
             held.allowed.extend(subjects.iter().cloned());
+            held.record_allowed_by(subjects, &by);
             held.allowed_at
                 .extend(subjects.iter().filter_map(|subject| match subject {
                     Subject::Path(path) => Some((path.clone(), basis.head.clone())),
@@ -373,6 +394,7 @@ impl ChecksRecord {
                 }
                 held.allowed.remove(subject);
                 held.human_only.remove(subject);
+                held.allowed_by.retain(|entry| entry.subject != *subject);
                 if let Subject::Path(path) = subject {
                     held.allowed_at.remove(path);
                 }
