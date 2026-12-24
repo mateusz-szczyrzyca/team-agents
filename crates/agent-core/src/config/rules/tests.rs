@@ -745,25 +745,37 @@ fn the_four_stages_are_read_with_their_checks_in_order() {
     let before_published = stages.checks(StageName::BeforePrPublished);
     assert_eq!(before_published.len(), 1);
     assert_eq!(before_published[0].name().as_str(), "spell");
-    assert_eq!(before_published[0].run(), &command(&["sh", "tools/spell.sh"]));
+    assert_eq!(
+        before_published[0].run().expect("a command check"),
+        &command(&["sh", "tools/spell.sh"])
+    );
     assert_eq!(before_published[0].timeout().as_duration(), minutes(5));
 
     let after_published = stages.checks(StageName::AfterPrPublished);
     assert_eq!(after_published.len(), 1);
     assert_eq!(after_published[0].name().as_str(), "links");
-    assert_eq!(after_published[0].run(), &command(&["sh", "tools/links.sh"]));
+    assert_eq!(
+        after_published[0].run().expect("a command check"),
+        &command(&["sh", "tools/links.sh"])
+    );
     assert_eq!(after_published[0].timeout().as_duration(), minutes(10));
 
     let before_merged = stages.checks(StageName::BeforePrMerged);
     assert_eq!(before_merged.len(), 1);
     assert_eq!(before_merged[0].name().as_str(), "build-pdf");
-    assert_eq!(before_merged[0].run(), &command(&["make", "pdf"]));
+    assert_eq!(
+        before_merged[0].run().expect("a command check"),
+        &command(&["make", "pdf"])
+    );
     assert_eq!(before_merged[0].timeout().as_duration(), minutes(20));
 
     let after_merged = stages.checks(StageName::AfterPrMerged);
     assert_eq!(after_merged.len(), 1);
     assert_eq!(after_merged[0].name().as_str(), "publish-check");
-    assert_eq!(after_merged[0].run(), &command(&["sh", "tools/after-merge.sh"]));
+    assert_eq!(
+        after_merged[0].run().expect("a command check"),
+        &command(&["sh", "tools/after-merge.sh"])
+    );
     assert_eq!(after_merged[0].timeout().as_duration(), minutes(10));
 
     assert_eq!(
@@ -1111,7 +1123,10 @@ fn the_six_stages_are_read_with_their_checks_in_order() {
     let starts = stages.checks(StageName::BeforeTaskStarts);
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].name().as_str(), "board");
-    assert_eq!(starts[0].run(), &command(&["sh", "tools/board-free.sh"]));
+    assert_eq!(
+        starts[0].run().expect("a command check"),
+        &command(&["sh", "tools/board-free.sh"])
+    );
     assert_eq!(starts[0].timeout().as_duration(), minutes(10));
     assert!(starts[0].wait());
     assert_eq!(starts[0].on_fail(), OnFail::Notify);
