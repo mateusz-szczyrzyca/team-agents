@@ -71,3 +71,23 @@ fn a_use_of_an_unusable_resource_is_refused_with_its_missing_path_and_queues_nob
     assert_eq!(board.statuses()[0].holder, None);
     assert_eq!(board.statuses()[0].waiting, 0);
 }
+
+#[test]
+fn a_use_of_an_undeclared_resource_is_refused_and_changes_no_state() {
+    let limits = BTreeMap::from([(
+        name("rp2350"),
+        Limits::new(Duration::from_mins(30), Duration::from_mins(60)),
+    )]);
+    let board = Board::new(limits, BTreeMap::new());
+    let caller = Caller {
+        task: "task-20261224-010000-0000".parse().unwrap(),
+        what: Use::Command(String::from("scope --capture")),
+        at: "2026-12-24T10:00:00Z".parse().unwrap(),
+    };
+
+    let refused = board.acquire(&name("scope"), caller);
+
+    assert!(matches!(refused, Err(Refusal::Undeclared(_))));
+    assert_eq!(board.statuses()[0].holder, None);
+    assert_eq!(board.statuses()[0].waiting, 0);
+}
