@@ -439,6 +439,16 @@ pub enum LogEvent {
     /// A stage check finished and its result was recorded. Fields: `team`, `task`, `stage`, `check`, `commit`,
     /// `outcome`, `exit_code` (when failed), `log`. Emitted at info for `passed` and warn otherwise.
     StageCheckFinished,
+    /// A device of a `[resources.NAME]` rules entry is missing at the daemon's start; the resource is unusable until
+    /// the path exists. Fields: `resource`, `path`.
+    ResourceDeviceMissing,
+    /// A caller got a shared resource's lock and its command started. Fields: `resource`, `task`, `command`.
+    ResourceAcquired,
+    /// A shared resource's lock was freed when its command ended. Fields: `resource`, `task`, `exit_code`.
+    ResourceReleased,
+    /// A caller waited for a shared resource's lock longer than its `wait_minutes` and was refused. Fields:
+    /// `resource`, `task`, `wait_minutes`.
+    ResourceWaitRefused,
 }
 
 impl Keyword for LogEvent {
@@ -530,7 +540,10 @@ impl LogEvent {
             | Self::RunLimitsNotApplied
             | Self::RunCgroupFailed
             | Self::RulesEntryIgnored
-            | Self::StageCheckFinished => LogLevel::Warn,
+            | Self::StageCheckFinished
+            | Self::ResourceDeviceMissing
+            | Self::ResourceWaitRefused => LogLevel::Warn,
+            Self::ResourceAcquired | Self::ResourceReleased => LogLevel::Info,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
