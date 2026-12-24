@@ -78,6 +78,7 @@ use crate::commands::accept::accept;
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
+use crate::commands::restart_check;
 
 use crate::commands::bus_relay::{self, BusRelayArgs};
 use crate::commands::control::ControlError;
@@ -168,6 +169,12 @@ const BOARD_DONE_CHECK: &str = "_board_done_check";
 const BOARD_DONE_CHECK_ABOUT: &str =
     "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
 
+/// The name of the command that says what a restart of the daemon would cut now.
+const RESTART_CHECK: &str = "restart-check";
+
+/// What `agent restart-check` is for, as the help says.
+const RESTART_CHECK_ABOUT: &str = "Lists what a restart of the daemon would cut now: runs, pool workers, gates and merges the harness owes; exits 0 when nothing";
+
 /// Hidden stdio relay command for a daemon-owned bus socket.
 const BUS_RELAY: &str = "_bus-relay";
 
@@ -243,6 +250,7 @@ fn command() -> clap::Command {
                 .about(BOARD_DONE_CHECK_ABOUT)
                 .hide(true),
         )
+        .subcommand(clap::Command::new(RESTART_CHECK).about(RESTART_CHECK_ABOUT))
         .subcommand(BusRelayArgs::augment_args(clap::Command::new(BUS_RELAY)).hide(true))
         .subcommand(bus_identity::HeadArgs::augment_args(clap::Command::new(BUS_HEAD)).hide(true))
         .subcommand(
@@ -286,6 +294,8 @@ enum Invocation {
     DelegationCheck(DelegationCheckArgs),
     /// `_board_done_check`.
     BoardDoneCheck(BoardDoneCheckArgs),
+    /// `restart-check`: what a restart of the daemon would cut now.
+    RestartCheck,
     /// `sandbox-exec`.
     SandboxExec(SandboxExecArgs),
     /// `_bus-relay`.
@@ -328,6 +338,9 @@ where
     }
     if let Some((BOARD_DONE_CHECK, check)) = matches.subcommand() {
         return Ok(Invocation::BoardDoneCheck(BoardDoneCheckArgs::from_arg_matches(check)?));
+    }
+    if matches.subcommand_name() == Some(RESTART_CHECK) {
+        return Ok(Invocation::RestartCheck);
     }
     if let Some((BUS_HEAD, head)) = matches.subcommand() {
         return Ok(Invocation::BusHead(bus_identity::HeadArgs::from_arg_matches(head)?));
@@ -920,6 +933,10 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
+        Ok(Invocation::RestartCheck) => match execute_restart_check(environment, out) {
+            Ok(code) => code,
+            Err(error) => finish(Err(error), err)?,
+        },
         Ok(Invocation::BusHead(args)) => finish(execute_bus_head(environment, &args, out), err)?,
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -1035,6 +1052,24 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
             }
             Work::Debug(args) => execute_debug_cmd(environment, args, out).await,
         }
+    })
+}
+
+/// Carries out `agent restart-check` on a runtime of its own; its exit status tells whether a restart would cut anything.
+///
+/// # Errors
+/// [`CommandError::Runtime`] when the runtime cannot be built, [`CommandError::Environment`] when there is no home,
+/// [`CommandError::Client`] when the daemon cannot be asked and [`CommandError::Control`] when it answers badly.
+fn execute_restart_check(environment: &Environment, out: &mut impl Write) -> Result<ExitCode, CommandError> {
+    let home = environment.home()?;
+    let socket = home.socket_file();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CommandError::Runtime)?;
+    runtime.block_on(async {
+        let mut connection = Connection::connect(&socket).await?;
+        Ok(restart_check::restart_check(&mut connection, out).await?)
     })
 }
 
