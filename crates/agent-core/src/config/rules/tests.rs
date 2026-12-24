@@ -1396,6 +1396,15 @@ fn an_agent_check_with_run_is_refused() {
 }
 
 #[test]
+fn an_agent_check_with_wait_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"changelog-reads\", kind = \"agent\", checklist = \"c.md\", wait = true }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "changelog-reads", "after_pr_merged", &["wait"]);
+}
+
+#[test]
 fn an_agent_check_before_task_starts_or_before_pr_published_is_refused() {
     for (stage, text) in [
         (
