@@ -2,8 +2,8 @@
 //! human's `c <text>` answer. The source team and its merged round are not changed; a refused start becomes a question.
 
 use agent_core::config::{CheckName, OnFail, StageName};
-use agent_core::log::LogEvent;
 use agent_core::ids::{TaskId, TeamId};
+use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::Reply;
 use agent_core::state::{
@@ -131,7 +131,14 @@ impl Owner {
                 };
                 self.keep_started_after_merge(&lead, &found.source, merged.pr, &found.record.commit)
                     .await?;
-                self.tell_after_merge_follow_up_started(&lead, &found.source, &team, &found.record, &found.list, merged.pr);
+                self.tell_after_merge_follow_up_started(
+                    &lead,
+                    &found.source,
+                    &team,
+                    &found.record,
+                    &found.list,
+                    merged.pr,
+                );
                 return Ok(());
             }
             Ok(Ok(other)) => format!("the follow-up team was not started: the daemon replied {other:?}"),
