@@ -26,7 +26,7 @@ use agent_core::config::{
     AbsolutePath, Build, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, StageName, Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
-use agent_core::ids::{TaskId, TeamId};
+use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
@@ -217,13 +217,13 @@ pub(in crate::daemon) struct StageLedger {
 
 impl StageLedger {
     /// Counts one more stage job of `task`.
-    pub(super) fn add(&self, task: &TaskId) {
+    pub(super) fn add(&self, task: &TaskId, _round: Option<&RoundId>) {
         let mut counts = self.lock();
         *counts.entry(task.clone()).or_insert(0) += 1;
     }
 
     /// Takes one stage job of `task` off the count; a task whose count reaches zero leaves the ledger.
-    pub(super) fn done(&self, task: &TaskId) {
+    pub(super) fn done(&self, task: &TaskId, _round: Option<&RoundId>) {
         let mut counts = self.lock();
         if let Some(count) = counts.get_mut(task) {
             *count -= 1;
@@ -236,6 +236,11 @@ impl StageLedger {
     /// The tasks that have a stage job queued or running, in order.
     pub(in crate::daemon) fn tasks(&self) -> Vec<TaskId> {
         self.lock().keys().cloned().collect()
+    }
+
+    /// The rounds that have a stage job queued or running, in order.
+    pub(in crate::daemon) fn rounds(&self) -> Vec<RoundId> {
+        Vec::new()
     }
 
     /// The counts, locked. A poisoned lock still holds consistent counts, because each change is one step, so its data
@@ -270,6 +275,8 @@ pub(super) struct StageJob {
     pub(super) reply: oneshot::Sender<Result<Vec<StageCheckRecord>, Failure>>,
     /// The ledger that counts this job from its queueing until it is answered.
     pub(super) ledger: Arc<StageLedger>,
+    /// The round the stage belongs to; `None` for a stage before the task of its round starts.
+    pub(super) round: Option<RoundId>,
 }
 
 /// Why a stage job could not be queued.
@@ -387,10 +394,10 @@ impl GateQueue {
             return Err(StageNotQueued::Unavailable);
         };
         // Counted before the send: the service may answer the job before this function returns.
-        job.ledger.add(&job.task);
-        let (ledger, task) = (Arc::clone(&job.ledger), job.task.clone());
+        job.ledger.add(&job.task, job.round.as_ref());
+        let (ledger, task, round) = (Arc::clone(&job.ledger), job.task.clone(), job.round.clone());
         stage.try_send(job).map_err(|refused| {
-            ledger.done(&task);
+            ledger.done(&task, round.as_ref());
             match refused {
                 mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
                 mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
@@ -1192,9 +1199,10 @@ impl Service {
             team,
             reply,
             ledger,
+            round,
             ..
         } = job;
-        ledger.done(&task);
+        ledger.done(&task, round.as_ref());
         let answer = match outcome {
             Ok(records) => Ok(records),
             Err(error) => {

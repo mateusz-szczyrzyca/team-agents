@@ -675,6 +675,7 @@ impl Owner {
             again,
             cancel: self.gate_cancel(&lead.task),
             reply,
+            round: None,
             ledger: queue.stage_ledger(),
         };
         if let Err(refused) = queue.enqueue_stage(job) {

@@ -5264,6 +5264,7 @@ fn stage_job(
         again: RunAgain::Never,
         cancel: rig.shutdown.child_token(),
         reply,
+        round: None,
         ledger: Arc::new(StageLedger::default()),
     };
     (job, answer)
@@ -5978,6 +5979,7 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
             again: RunAgain::Never,
             cancel: rig.shutdown.child_token(),
             reply,
+            round: None,
             ledger: Arc::new(StageLedger::default()),
         })
         .unwrap();
@@ -6012,4 +6014,18 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
     assert_eq!(saved[0].commit, first_commit);
     assert_eq!(saved[1].commit, second_commit);
     service.abort();
+}
+
+#[test]
+fn a_stage_job_is_counted_under_its_round_until_it_is_answered() {
+    let ledger = StageLedger::default();
+    let round: agent_core::ids::RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let lead_task = task(1);
+    ledger.add(&lead_task, Some(&round));
+    ledger.add(&task(2), None);
+
+    assert_eq!(ledger.rounds(), vec![round.clone()]);
+
+    ledger.done(&lead_task, Some(&round));
+    assert_eq!(ledger.rounds(), Vec::<agent_core::ids::RoundId>::new());
 }
