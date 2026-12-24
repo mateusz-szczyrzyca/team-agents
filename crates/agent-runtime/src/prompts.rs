@@ -126,6 +126,8 @@ enum PromptTextKey {
     DeveloperRules(RepoName),
     /// The named reviewer rules text of a repository, used verbatim.
     ReviewerRules(RepoName),
+    /// The named checklist text of an agent stage check, used verbatim.
+    Checklist(RepoName, RulesFileName),
 }
 
 /// The checked texts of the catalog and the named rules texts of the repositories.
@@ -366,8 +368,23 @@ impl PromptLoader {
                 self.texts
                     .insert(PromptTextKey::ReviewerRules(repo.clone()), entry.text.clone());
             }
+            for entry in &texts.checklists {
+                self.texts.insert(
+                    PromptTextKey::Checklist(repo.clone(), entry.name.clone()),
+                    entry.text.clone(),
+                );
+            }
         }
         self
+    }
+
+    /// The text of the checklist `name` of `repo`, as it was read and checked at start; `None` when the repository
+    /// names no such checklist. It is used verbatim, not rendered as a template.
+    #[must_use]
+    pub fn checklist(&self, repo: &RepoName, name: &RulesFileName) -> Option<&str> {
+        self.texts
+            .get(&PromptTextKey::Checklist(repo.clone(), name.clone()))
+            .map(String::as_str)
     }
 
     /// Renders the rule prompt `id` of `repo`: the text its repository names verbatim, else the catalog text rendered
@@ -765,6 +782,38 @@ mod tests {
                 })
             ),
             "{result:?}"
+        );
+    }
+
+    // Rule: the checklist text a repository names for an agent stage check is held by the loader and returned verbatim,
+    // without a second read of the disk.
+    #[tokio::test]
+    async fn a_checklist_text_of_a_repository_is_held_and_returned_verbatim() {
+        let dir = catalog_dir();
+        let loader = PromptLoader::load(dir.path(), &english()).await.unwrap();
+        let repo = RepoName::from_str("example").unwrap();
+        let name = RulesFileName::from_str("changelog.md").unwrap();
+        let files = ProjectRuleFiles {
+            rules: BTreeMap::from([(
+                repo.clone(),
+                RepoRuleTexts {
+                    developer: None,
+                    reviewer: None,
+                    follow_ups: Vec::new(),
+                    checklists: vec![NamedRuleText {
+                        name: name.clone(),
+                        text: "does the changelog read?\n".to_owned(),
+                    }],
+                },
+            )]),
+        };
+
+        let loader = loader.with_project_rules(&files);
+
+        assert_eq!(loader.checklist(&repo, &name), Some("does the changelog read?\n"));
+        assert_eq!(
+            loader.checklist(&repo, &RulesFileName::from_str("other.md").unwrap()),
+            None
         );
     }
 
