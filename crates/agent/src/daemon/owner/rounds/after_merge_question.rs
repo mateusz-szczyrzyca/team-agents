@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU32;
 
-use agent_core::config::{CheckName, OnFail, StageName};
+use agent_core::config::{CheckName, OnFail, StageCheck, StageName};
 use agent_core::decide::acceptance::{AcceptanceAnswer, acceptance_answer};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogEvent;
@@ -20,6 +20,12 @@ use super::{Owner, OwnerError};
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
+
+/// Whether the after-merge check `check` asks the human when it fails: an `ask_human` check does, and so does a
+/// `follow_up_task` check of a follow-up team, which starts no team of its own (never a chain of follow-ups).
+pub(super) fn asks_human(check: &StageCheck, follow_up_team: bool) -> bool {
+    check.on_fail() == OnFail::AskHuman || (follow_up_team && check.on_fail() == OnFail::FollowUpTask)
+}
 
 impl Owner {
     /// The after-merge question `number` of `task` that waits for the human's answer.
@@ -79,6 +85,8 @@ impl Owner {
                 commit: commit.clone(),
                 checks,
                 state: AfterMergeQuestionState::Deferred,
+                follow_up_text: None,
+                refusal: None,
             }),
         }
         if changed {
@@ -117,13 +125,18 @@ impl Owner {
     }
 
     /// Whether `team` must stay open for an after-merge question: one waits for the human's answer, or an
-    /// `ask_human` after-merge check is still running and may ask one. The lead of such a team is the one that answers,
+    /// `ask_human` after-merge check, or a `follow_up_task` check whose refusal would ask one, is still running. The lead
+    /// of such a team is the one that answers,
     /// so the team is not closed under it. A team without such a check closes as before.
     pub(in crate::daemon::owner) fn after_merge_question_open(&self, team: &TeamId) -> bool {
         let asked = self.watch.after_merge_questions.values().any(|questions| {
-            questions
-                .iter()
-                .any(|question| question.team == *team && question.state != AfterMergeQuestionState::Dismissed)
+            questions.iter().any(|question| {
+                question.team == *team
+                    && !matches!(
+                        question.state,
+                        AfterMergeQuestionState::Dismissed | AfterMergeQuestionState::FollowUp
+                    )
+            })
         });
         if asked {
             return true;
@@ -151,11 +164,12 @@ impl Owner {
             .stage_runs
             .iter()
             .any(|(task, stage, _)| tasks.contains(task) && *stage == StageName::AfterPrMerged);
+        let follow_up_team = self.is_follow_up_team(team);
         running
             && self
                 .stage_checks(team, &lead.repo, StageName::AfterPrMerged)
                 .iter()
-                .any(|check| check.on_fail() == OnFail::AskHuman)
+                .any(|check| asks_human(check, follow_up_team) || check.on_fail() == OnFail::FollowUpTask)
     }
 
     /// Asks the first deferred after-merge question of `task` when the lead is at rest and has no other question
@@ -205,6 +219,11 @@ impl Owner {
             lines.join("\n")
         } else {
             self.acceptance_checks_text(&failed).await
+        };
+        // A follow-up that could not start is told in the question, with its refusal, under the failed checks.
+        let checks_text = match &question.refusal {
+            Some(refusal) => format!("{checks_text}\n\nThe follow-up task could not start: {refusal}"),
+            None => checks_text,
         };
         let values = Variables::new()
             .with("task", task.as_str())?
@@ -325,7 +344,16 @@ impl Owner {
                 self.apply_after_merge_rerun(question).await
             }
             Some(AcceptanceAnswer::Accept) => self.dismiss_after_merge(task, &question).await,
-            Some(AcceptanceAnswer::Comment(_)) | None => Ok(()),
+            Some(AcceptanceAnswer::Comment(text)) => {
+                let question = AfterMergeQuestion {
+                    state: AfterMergeQuestionState::FollowUp,
+                    follow_up_text: Some(text),
+                    ..question
+                };
+                self.replace_after_merge(task, question.clone()).await?;
+                self.start_after_merge_answer(&question).await
+            }
+            None => Ok(()),
         }
     }
 
@@ -429,6 +457,7 @@ impl Owner {
             return Ok(());
         };
         let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
+        let follow_up_team = self.is_follow_up_team(team);
         let names: Vec<CheckName> = records
             .iter()
             .filter(|record| {
@@ -437,7 +466,7 @@ impl Owner {
                     && record.outcome != StageCheckOutcome::Passed
                     && checks
                         .iter()
-                        .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
+                        .any(|check| check.name() == &record.check && asks_human(check, follow_up_team))
             })
             .map(|record| record.check.clone())
             .collect();
@@ -460,7 +489,7 @@ impl Owner {
     }
 
     /// Writes `questions` as the sidecar of `task` and keeps them in the watch; an empty list removes the sidecar.
-    async fn put_after_merge_questions(
+    pub(super) async fn put_after_merge_questions(
         &mut self,
         task: &TaskId,
         questions: Vec<AfterMergeQuestion>,
@@ -503,6 +532,7 @@ impl Owner {
                     AfterMergeQuestionState::Deferred | AfterMergeQuestionState::Dismissed => {}
                     AfterMergeQuestionState::Waiting => self.reconcile_waiting_after_merge(&task, question).await?,
                     AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(question).await?,
+                    AfterMergeQuestionState::FollowUp => self.start_after_merge_answer(&question).await?,
                 }
             }
             self.ask_deferred_after_merge(&task).await?;

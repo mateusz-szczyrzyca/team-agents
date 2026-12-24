@@ -4,6 +4,7 @@
 
 use super::super::removal::checkout_of;
 use super::super::stage_output::read_log_tail;
+use super::after_merge_question::asks_human;
 use super::follow_up::FollowUpList;
 use super::publish::Site;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
@@ -189,6 +190,8 @@ impl Owner {
                     }
                     continue;
                 }
+                self.start_after_merge_follow_ups(&team_id, &lead.task, pull.number, &commit, &records)
+                    .await?;
                 self.reconcile_after_merge_failures(&team_id, &lead.task, pull.number, &commit, &records)
                     .await?;
             }
@@ -1105,8 +1108,8 @@ impl Owner {
     }
 
     /// Handles the failed `after_pr_merged` checks in `records`: a check with `on_fail = "ask_human"` is kept as a
-    /// question of the lead, the others tell the human once, as `notify` does. `follow_up_task` tells the human as
-    /// `notify` until its part is delivered.
+    /// question of the lead, a `follow_up_task` check starts its follow-up team, and the others tell the human once,
+    /// as `notify` does.
     ///
     /// # Errors
     /// [`OwnerError`] when the question cannot be kept or asked.
@@ -1124,20 +1127,26 @@ impl Owner {
         };
         self.finish_after_merge_rerun(&lead.task, pr, commit).await?;
         let checks = self.stage_checks(team, &lead.repo, StageName::AfterPrMerged);
+        let follow_up_team = self.is_follow_up_team(team);
         let told: Vec<StageCheckRecord> = records
             .iter()
             .filter(|record| record.outcome != StageCheckOutcome::Passed)
             .filter(|record| {
-                !checks
-                    .iter()
-                    .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
+                !checks.iter().any(|check| {
+                    check.name() == &record.check
+                        && (asks_human(check, follow_up_team) || check.on_fail() == OnFail::FollowUpTask)
+                })
             })
             .cloned()
             .collect();
         self.notify_stage_failures(team, task, pr, &told)?;
+        if !follow_up_team {
+            self.start_after_merge_follow_ups(team, task, pr, commit, records)
+                .await?;
+        }
         // A failure of an `ask_human` check may come from an earlier job, before a restart: the stored records are
         // read whenever such a check is configured, not only when this job's own failures include one.
-        if !checks.iter().any(|check| check.on_fail() == OnFail::AskHuman) {
+        if !checks.iter().any(|check| asks_human(check, follow_up_team)) {
             return Ok(());
         }
         // The question takes every failed check of the commit on record, not only this job's: a failure recorded
