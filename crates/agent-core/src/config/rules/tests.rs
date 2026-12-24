@@ -1423,6 +1423,15 @@ fn an_unknown_check_kind_is_refused() {
 }
 
 #[test]
+fn a_command_check_without_run_is_refused() {
+    let text = "[repo.stages]\n\
+        after_pr_merged = [{ name = \"spell\" }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert_refused_check(&error, "spell", "after_pr_merged", &["run"]);
+}
+
+#[test]
 fn a_rules_file_without_kind_reads_as_before() {
     let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
     let stages = configs
