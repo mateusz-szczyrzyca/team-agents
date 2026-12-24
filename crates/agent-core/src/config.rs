@@ -183,26 +183,26 @@ pub enum ConfigError {
         /// The value the file gives.
         percent: u8,
     },
-    /// An agent's or an investigator's `context` is `0`, so the CLI would be told that the model reads nothing.
+    /// An agent's, investigator's or supervisor's `context` is `0`, so the CLI would be told that the model reads nothing.
     #[error("{} of {name}: `context` is 0 tokens: a model's window is above 0", key.section())]
     AgentContextZero {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
         /// The agent or investigator that sets the key.
         name: String,
     },
-    /// An agent's or an investigator's `output` is `0`, so the CLI would be told that the model writes nothing.
+    /// An agent's, investigator's or supervisor's `output` is `0`, so the CLI would be told that the model writes nothing.
     #[error("{} of {name}: `output` is 0 tokens: what a model writes is above 0", key.section())]
     AgentOutputZero {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
         /// The agent or investigator that sets the key.
         name: String,
     },
-    /// An agent's or an investigator's `output` is above its `context`: a model writes inside its window.
+    /// An agent's, investigator's or supervisor's `output` is above its `context`: a model writes inside its window.
     #[error("{} of {name}: `output` ({output}) is above `context` ({context})", key.section())]
     AgentOutputAboveContext {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
         /// The agent or investigator that sets the keys.
         name: String,
@@ -211,10 +211,10 @@ pub enum ConfigError {
         /// The configured window in tokens.
         context: u64,
     },
-    /// An agent's or an investigator's capability does not follow `<namespace>:<value>` syntax or uses an invalid namespace.
+    /// An agent's, investigator's or supervisor's capability does not follow `<namespace>:<value>` syntax or uses an invalid namespace.
     #[error("{} of {name}: capability {capability:?} is invalid: {reason}", key.section())]
     InvalidCapability {
-        /// The section the agent is in: `agents` or `investigators`.
+        /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
         /// The agent or investigator that declares it.
         name: String,

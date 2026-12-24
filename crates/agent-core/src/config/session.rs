@@ -57,7 +57,7 @@ impl ContextKey {
     }
 }
 
-/// Checks the `context` window `context` of the agent or investigator `name` of `key`. `0` is refused: it would tell the
+/// Checks the `context` window `context` of the agent, investigator or supervisor `name` of `key`. `0` is refused: it would tell the
 /// CLI that the model reads nothing, and no message fits a window of none. Any other window is accepted, also one below
 /// the bound of the session: that is a window at which the CLI compacts a session before the harness replaces it.
 ///
@@ -73,7 +73,7 @@ pub(super) fn check_context(key: ContextKey, name: &str, context: Option<u64>) -
     }
 }
 
-/// Checks the `output` limit `output` of the agent or investigator `name` of `key` against its `context`. `0` is refused
+/// Checks the `output` limit `output` of the agent, investigator or supervisor `name` of `key` against its `context`. `0` is refused
 /// for the reason `context` of `0` is; an `output` above the window is refused, because a model writes inside its
 /// window. An `output` without a `context` is accepted: nothing is written for it, and the other key may come later.
 ///
