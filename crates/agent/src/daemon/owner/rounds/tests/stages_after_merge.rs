@@ -1657,3 +1657,63 @@ async fn an_answer_a_whose_checks_are_no_longer_configured_drops_the_question_at
         "a rerun with no configured check is dropped, so it holds no team: {kept:?}"
     );
 }
+
+#[tokio::test]
+async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_once() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A second `ask_human` check fails after the question was asked: its text does not name it, so the human is
+    // told of it once, and a second keep of the same failure tells nothing more.
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.recover().await.unwrap();
+    let kept = stepped
+        .owner
+        .parts
+        .store
+        .load_after_merge_questions(&lead)
+        .await
+        .unwrap();
+    let first = kept[0].clone();
+    let second = agent_core::config::CheckName::from_str("second-check").unwrap();
+    let mut records = stepped.owner.parts.store.load_stage_records(&lead).await.unwrap();
+    let failed = StageCheckRecord::new(
+        StageName::AfterPrMerged,
+        second.clone(),
+        first.commit.clone(),
+        StageCheckResult::Failed {
+            exit_code: std::num::NonZeroI32::new(3).unwrap(),
+        },
+        records[0].log.clone(),
+        crate::fixtures::at(21),
+    );
+    records.push(failed);
+    stepped
+        .owner
+        .parts
+        .store
+        .save_stage_records(&lead, &records)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        stepped
+            .owner
+            .keep_after_merge_question(&lead, &team, &lead, first.pr, &first.commit, vec![second.clone()])
+            .await
+            .unwrap();
+    }
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    let told: Vec<String> = rig
+        .notifications()
+        .into_iter()
+        .filter(|note| note.contains("Check second-check after the merge of pull request"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+}
