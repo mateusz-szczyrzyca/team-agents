@@ -62,7 +62,7 @@ impl ContextKey {
 /// the bound of the session: that is a window at which the CLI compacts a session before the harness replaces it.
 ///
 /// # Errors
-/// [`ConfigError::AgentContextZero`] for `0`, naming the section, the agent and the key.
+/// [`ConfigError::AgentContextZero`] for `0`, naming the section, the agent, investigator or supervisor and the key.
 pub(super) fn check_context(key: ContextKey, name: &str, context: Option<u64>) -> Result<(), ConfigError> {
     match context {
         Some(0) => Err(ConfigError::AgentContextZero {
@@ -79,7 +79,7 @@ pub(super) fn check_context(key: ContextKey, name: &str, context: Option<u64>) -
 ///
 /// # Errors
 /// [`ConfigError::AgentOutputZero`] for `0`, [`ConfigError::AgentOutputAboveContext`] above the window, each naming the
-/// section, the agent and the keys.
+/// section, the agent, investigator or supervisor and the keys.
 pub(super) fn check_output(
     key: ContextKey,
     name: &str,

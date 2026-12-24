@@ -188,7 +188,7 @@ pub enum ConfigError {
     AgentContextZero {
         /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that sets the key.
+        /// The agent, investigator or supervisor that sets the key.
         name: String,
     },
     /// An agent's, investigator's or supervisor's `output` is `0`, so the CLI would be told that the model writes nothing.
@@ -196,7 +196,7 @@ pub enum ConfigError {
     AgentOutputZero {
         /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that sets the key.
+        /// The agent, investigator or supervisor that sets the key.
         name: String,
     },
     /// An agent's, investigator's or supervisor's `output` is above its `context`: a model writes inside its window.
@@ -204,7 +204,7 @@ pub enum ConfigError {
     AgentOutputAboveContext {
         /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that sets the keys.
+        /// The agent, investigator or supervisor that sets the keys.
         name: String,
         /// The configured output limit in tokens.
         output: u64,
@@ -216,7 +216,7 @@ pub enum ConfigError {
     InvalidCapability {
         /// The section the agent is in: `agents`, `investigators` or `supervisors`.
         key: ContextKey,
-        /// The agent or investigator that declares it.
+        /// The agent, investigator or supervisor that declares it.
         name: String,
         /// The invalid capability string.
         capability: String,
