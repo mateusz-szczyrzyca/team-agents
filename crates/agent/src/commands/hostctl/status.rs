@@ -39,18 +39,23 @@ struct DaemonReport {
 /// How long the daemon may take to answer before it counts as not answering.
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Asks the daemon at `socket` for its report: whether it answers, and the text of the report. A daemon that does not
-/// answer in time is an answer too, and its text says why.
-pub(crate) async fn answer(socket: &Path) -> (bool, String) {
+/// What the service tells of the daemon when it is asked for its report.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The daemon answered; the text is its report, with each line ended by a newline.
+    Answering(String),
+    /// The daemon did not answer in time or at all; the text names its socket and the reason.
+    Silent(String),
+}
+
+/// Asks the daemon at `socket` for its report. A daemon that does not answer in [`DAEMON_TIMEOUT`] is an answer too.
+pub(crate) async fn answer(socket: &Path) -> Answer {
     let reason = match tokio::time::timeout(DAEMON_TIMEOUT, query(socket)).await {
-        Ok(Ok(report)) => return (true, report_text(&report)),
+        Ok(Ok(report)) => return Answer::Answering(report_text(&report)),
         Ok(Err(error)) => agent_runtime::process::error_chain(&error),
         Err(_elapsed) => format!("no answer within {DAEMON_TIMEOUT:?}"),
     };
-    (
-        false,
-        format!("daemon does not answer at {}: {reason}\n", socket.display()),
-    )
+    Answer::Silent(format!("daemon does not answer at {}: {reason}\n", socket.display()))
 }
 
 /// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
@@ -59,14 +64,13 @@ pub(crate) async fn answer(socket: &Path) -> (bool, String) {
 /// # Errors
 /// [`HostctlError::Output`] when the report cannot be written.
 pub(crate) async fn report(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
-    let (answering, text) = answer(socket).await;
+    let (exit, text) = match answer(socket).await {
+        Answer::Answering(text) => (ExitCode::SUCCESS, text),
+        Answer::Silent(text) => (ExitCode::FAILURE, text),
+    };
     out.write_all(text.as_bytes()).map_err(HostctlError::Output)?;
     out.flush().map_err(HostctlError::Output)?;
-    Ok(if answering {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(exit)
 }
 
 /// The lines of the report of a daemon that answers, each ended by a newline.

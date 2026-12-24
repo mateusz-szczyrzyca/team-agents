@@ -283,17 +283,16 @@ async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
         }
     };
     match request {
-        HostRequest::Status { .. } => {
-            let (answering, text) = status::answer(&service.daemon_socket).await;
-            HostReply {
-                outcome: if answering {
-                    HostOutcome::Done
-                } else {
-                    HostOutcome::Failed
-                },
+        HostRequest::Status { .. } => match status::answer(&service.daemon_socket).await {
+            status::Answer::Answering(text) => HostReply {
+                outcome: HostOutcome::Done,
                 text,
-            }
-        }
+            },
+            status::Answer::Silent(text) => HostReply {
+                outcome: HostOutcome::Failed,
+                text,
+            },
+        },
         HostRequest::Notify { .. } => HostReply {
             outcome: HostOutcome::Failed,
             text: "the verb notify is not served by this build".to_owned(),
