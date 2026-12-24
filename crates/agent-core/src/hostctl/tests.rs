@@ -37,11 +37,11 @@ fn the_design_configuration_is_read_with_the_runtime_directory_expanded() {
     let config = HostConfig::from_toml_str(DESIGN, Some(Path::new("/run/user/1000"))).expect("the design");
 
     assert_eq!(
-        config.socket,
+        config.socket(),
         Path::new("/run/user/1000/team-agents-hostctl/hostctl.sock")
     );
-    assert_eq!(config.restarts_per_hour, 4);
-    assert_eq!(config.wait_minutes, 240);
+    assert_eq!(config.restarts_per_hour(), 4);
+    assert_eq!(config.wait_minutes(), 240);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn the_example_configuration_of_the_repository_is_read() {
 
     let config = HostConfig::from_toml_str(text, Some(Path::new("/run/user/1000"))).expect("the shipped example");
 
-    assert_eq!(config.restarts_per_hour, 4);
+    assert_eq!(config.restarts_per_hour(), 4);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn a_socket_path_without_the_runtime_placeholder_is_taken_as_it_is() {
 
     let config = HostConfig::from_toml_str(&text, None).expect("an absolute socket path needs no runtime directory");
 
-    assert_eq!(config.socket, Path::new("/run/hostctl.sock"));
+    assert_eq!(config.socket(), Path::new("/run/hostctl.sock"));
 }
 
 #[test]
