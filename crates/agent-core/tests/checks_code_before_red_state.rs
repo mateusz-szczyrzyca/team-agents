@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod checks_code_before_red_state {
     use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
     use agent_core::ids::ItemId;
     use agent_core::state::ChecksRecord;
 
@@ -26,7 +27,7 @@ mod checks_code_before_red_state {
     #[test]
     fn a_record_with_code_before_red_allowed_and_refused_round_trips() {
         let mut record: ChecksRecord = serde_json::from_str(BEFORE).unwrap();
-        record.allow(&[item()], &[Subject::CodeBeforeRed]);
+        record.allow(&[item()], &[Subject::CodeBeforeRed], DecidedBy::Human);
 
         let json = serde_json::to_string(&record).unwrap();
         let back: ChecksRecord = serde_json::from_str(&json).unwrap();

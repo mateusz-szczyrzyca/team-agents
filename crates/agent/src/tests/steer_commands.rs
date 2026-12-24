@@ -535,7 +535,7 @@ async fn answers_the_daemon_took_from_the_saved_file_while_the_editor_was_open_a
         let mut next = state.clone();
         let (_, mut member) = next.find_task_mut(&task(1)).unwrap();
         member
-            .answer_question(nz(1), at(10), agent_core::state::AnsweredVia::SavedFile)
+            .answer_question(nz(1), at(10), agent_core::state::AnsweredVia::SavedFile, None)
             .unwrap();
         member.transition(TaskStatus::Queued).unwrap();
         next
@@ -563,7 +563,7 @@ async fn answers_the_daemon_took_from_the_saved_file_just_before_ours_are_not_an
         let mut next = state.clone();
         let (_, mut member) = next.find_task_mut(&task(1)).unwrap();
         member
-            .answer_question(nz(1), at(10), agent_core::state::AnsweredVia::SavedFile)
+            .answer_question(nz(1), at(10), agent_core::state::AnsweredVia::SavedFile, None)
             .unwrap();
         member.transition(TaskStatus::Queued).unwrap();
         next

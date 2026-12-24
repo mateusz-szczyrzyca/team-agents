@@ -13,7 +13,7 @@ use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, Ite
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{
-    GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, Rejection, ReviewOutcome, Run, RunEnd,
+    GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, Rejection, ReviewOutcome, Round, Run, RunEnd,
     RunState, Team, Timestamp,
 };
 use agent_core::status::{RunOutcome, TaskStatus};
@@ -348,6 +348,34 @@ pub(super) fn publisher_of_pr(team: &Team, pr: &PullRequest) -> Option<TaskId> {
         .filter(|task| agent_core::decide::assign::dispatch::names_task(&pr.branch, task))
         .max_by_key(|task| task.as_str().len())
         .cloned()
+}
+
+/// The task whose record holds the checks of the round `round` of `team` before the pull request is recorded in the state.
+///
+/// In the integration mode this is the lead's task, as for a pull request. In the per-item mode it is the task of the
+/// holder of the round's item while the item is in progress or being fixed; a round without such a holder, or of an item
+/// in another phase, has the lead's task.
+pub(super) fn publisher_of_round(team: &Team, round: &Round) -> Option<TaskId> {
+    let roster = team.crew().roster();
+    let (role, lead) = roster.first()?;
+    if !is_per_item(team, *role) {
+        return Some(lead.task().clone());
+    }
+    let assignee = round
+        .item()
+        .and_then(|id| team.item(id))
+        .and_then(|item| match item.phase() {
+            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => Some(assignee),
+            ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => {
+                None
+            }
+        });
+    let Some(assignee) = assignee else {
+        return Some(lead.task().clone());
+    };
+    holder_of(&roster, assignee)
+        .map(|member| member.task().clone())
+        .or_else(|| Some(lead.task().clone()))
 }
 
 /// Whether an observed closed claim requires independent publication of this item's replacement round.

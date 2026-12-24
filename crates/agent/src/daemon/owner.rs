@@ -5051,9 +5051,9 @@ impl Owner {
                     .pr
                     .as_ref()
                     .and_then(|pr| crate::daemon::pr::publisher_of_pr(team, pr))
-                    .or_else(|| team.crew().roster().first().map(|(_, lead)| lead.task().clone()));
-                if let Some(task) = stage_task {
-                    let records = match self.parts.store.load_stage_records(&task).await {
+                    .or_else(|| crate::daemon::pr::publisher_of_round(team, found));
+                if let Some(task) = &stage_task {
+                    let records = match self.parts.store.load_stage_records(task).await {
                         Ok(records) => records,
                         Err(error) => {
                             tracing::warn!(
@@ -5070,6 +5070,25 @@ impl Owner {
                         }
                     };
                     detail = detail.with_stages(&records);
+                    let checks = match self.parts.store.load_checks_record(task).await {
+                        Ok(checks) => checks,
+                        Err(error) => {
+                            tracing::warn!(
+                                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                                team = %team.id(),
+                                task = %task,
+                                error = %error_chain(&error),
+                                "the checks record of the round cannot be read"
+                            );
+                            return Err(Failure {
+                                kind: FailureKind::Internal,
+                                message: format!("the checks record of round {round} cannot be read"),
+                            });
+                        }
+                    };
+                    if let Some(checks) = checks {
+                        detail = detail.with_allowed_by(&checks);
+                    }
                 }
                 // The status of each task of the round, so a client can drop the wait line when the listing it also
                 // asks disagrees: the two replies are made at different moments.

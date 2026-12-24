@@ -475,7 +475,7 @@ fn lead_with_question(asked: u32, answered: Option<u32>) -> Team {
     lead.ask_question(Question::new(NonZeroU32::MIN, file, at(asked)))
         .unwrap();
     if let Some(answered) = answered {
-        lead.answer_question(NonZeroU32::MIN, at(answered), AnsweredVia::Command)
+        lead.answer_question(NonZeroU32::MIN, at(answered), AnsweredVia::Command, None)
             .unwrap();
     }
     team

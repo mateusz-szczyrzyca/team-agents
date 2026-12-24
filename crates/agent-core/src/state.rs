@@ -84,7 +84,7 @@ mod wake_delivery;
 pub use account_pause::AccountPause;
 pub use base::UnpushedBase;
 pub use checked::CheckedMut;
-pub use checks::{Asked, Basis, ChecksRecord, Covers, ItemChecks, Sent};
+pub use checks::{Asked, Basis, ChecksRecord, Covers, ItemChecks, Sent, SubjectDecidedBy};
 pub use escalations::{Escalations, MergeRefusals};
 pub use findings::{
     Decision, Disputes, Explanation, ExplanationStatus, FindingNumbersExhausted, FindingStatus, Findings,

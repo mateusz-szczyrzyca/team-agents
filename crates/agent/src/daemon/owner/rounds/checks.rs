@@ -22,6 +22,7 @@ use agent_core::decide::checks::{
     allowance_holds, allowance_kept, assess_pushed, markers,
 };
 use agent_core::decide::checks::{removed_test_issues, versions};
+use agent_core::decide::control::DecidedBy;
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::release_commits::pending_release;
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
@@ -85,8 +86,13 @@ pub(super) enum Held {
 enum Asking {
     /// The human has not answered.
     Open,
-    /// The human answered; the questions file is here.
-    Answered(PathBuf),
+    /// The question was answered; the questions file is here, and `by` is who answered.
+    Answered {
+        /// The questions file.
+        file: PathBuf,
+        /// Who answered.
+        by: DecidedBy,
+    },
     /// The lead has not put the question yet; `ran` is whether it ran since the question was written.
     NotYet {
         /// Whether the lead started a run since.
@@ -150,8 +156,9 @@ impl Owner {
                     self.parts.store.save_checks_record(&lead.task, &record).await?;
                     return Ok(Some(Held::WakeLead));
                 }
-                Asking::Answered(file) => {
-                    self.take_answer(site, reviewing, &mut record, &asked, &file).await?;
+                Asking::Answered { file, by } => {
+                    self.take_answer(site, reviewing, &mut record, &asked, &file, by)
+                        .await?;
                 }
             }
         }
@@ -300,8 +307,7 @@ impl Owner {
         Ok(Some(Held::WakeLead))
     }
 
-    /// Takes the human's answer to the questions of the checks: what they allowed and what they refused is kept for the
-    /// items.
+    /// Takes the answer to the questions of the checks: what `by` allowed and what they refused is kept for the items.
     async fn take_answer(
         &mut self,
         site: Site<'_>,
@@ -309,11 +315,12 @@ impl Owner {
         record: &mut ChecksRecord,
         asked: &Asked,
         file: &std::path::Path,
+        by: DecidedBy,
     ) -> Result<(), PublishError> {
         let Site { pulls, team, lead } = site;
         let loaded = questions::read(file).await?;
         let decided = grouped_decisions(&asked.subjects, &loaded.file)?;
-        record.answered(&asked.items, &decided.allowed, &decided.refused);
+        record.answered(&asked.items, &decided.allowed, &decided.refused, by);
         self.parts.store.save_checks_record(&lead.task, record).await?;
         tracing::info!(
             event = agent_core::log::LogEvent::ChecksDecided.as_str(),
@@ -785,8 +792,13 @@ impl Owner {
                 .iter()
                 .find(|question| question.number() == asked.number)
             {
-                Some(question) if question.is_open() => Asking::Open,
-                Some(question) => Asking::Answered(question.file().as_path().to_path_buf()),
+                Some(question) => match question.state() {
+                    agent_core::state::QuestionState::Open => Asking::Open,
+                    agent_core::state::QuestionState::Answered { by, .. } => Asking::Answered {
+                        file: question.file().as_path().to_path_buf(),
+                        by: by.clone().unwrap_or(DecidedBy::Human),
+                    },
+                },
                 None => Asking::NotYet {
                     ran: found
                         .member
@@ -1118,7 +1130,7 @@ fn migrate(record: &mut ChecksRecord, items: &[ItemId], assessed: &Assessed) -> 
     if allowed.is_empty() && refused.is_empty() {
         return false;
     }
-    record.allow(items, allowed);
+    record.allow(items, allowed, DecidedBy::Human);
     record.keep_refused(items, refused);
     true
 }
