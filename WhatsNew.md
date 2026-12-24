@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.427.0 · agent-core 0.357.0 · agent-runtime 0.288.0 — 24.12.2026 — PR #1103
+
+### New features
+- [agent] [agent-core] [agent-runtime] A failed `after_pr_merged` check can now ask you (`on_fail = "ask_human"`): the lead's questions offer `a)` to run the failed checks again and `b)` to do nothing. Until `c <text>` is added, `follow_up_task` acts as `notify`.
+
 ## agent 0.426.0 · agent-core 0.356.0 — 23.12.2026 — PR #1099
 
 ### New features
