@@ -1015,8 +1015,18 @@ pub(crate) async fn status_devices(
 ///
 /// # Errors
 /// [`StatusError::Json`] when the devices cannot be written as JSON.
-pub(crate) fn render_devices(_resources: &[ResourceStatus], _json: bool, _zone: Zone) -> Result<String, StatusError> {
-    Ok(String::new())
+pub(crate) fn render_devices(resources: &[ResourceStatus], json: bool, zone: Zone) -> Result<String, StatusError> {
+    if !json {
+        return Ok(devices::lines(resources, zone));
+    }
+    let mut object = serde_json::Map::new();
+    object.insert(
+        String::from("resources"),
+        serde_json::to_value(resources).map_err(StatusError::Json)?,
+    );
+    let mut text = serde_json::to_string(&object).map_err(StatusError::Json)?;
+    text.push('\n');
+    Ok(text)
 }
 
 /// The teams as one JSON array and a newline.
