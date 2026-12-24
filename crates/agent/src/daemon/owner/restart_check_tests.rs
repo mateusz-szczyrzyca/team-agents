@@ -6,8 +6,8 @@ use agent_core::decide::restart::RestartBlocker;
 use agent_core::protocol::Reply;
 use agent_runtime::agentbus::RequestId;
 
-use super::teams::Served;
 use super::fixture::{Daemon, pair_state};
+use super::teams::Served;
 use crate::fixtures::{at, task, team_id};
 
 #[tokio::test]
