@@ -10,10 +10,7 @@ fn rp2350() -> CheckName {
 
 /// A lock for the resource of the tests, with a hold of 30 minutes and a wait of 60.
 fn lock() -> Lock {
-    let limits = BTreeMap::from([(
-        rp2350(),
-        Limits::new(Duration::from_secs(30 * 60), Duration::from_secs(60 * 60)),
-    )]);
+    let limits = BTreeMap::from([(rp2350(), Limits::new(Duration::from_mins(30), Duration::from_mins(60)))]);
     Lock::new(limits)
 }
 
@@ -61,7 +58,7 @@ fn a_release_hands_the_device_to_the_next_in_line() {
 
     let first = lock.release(&rp2350(), &caller(1, 0).task, at(5)).expect("declared");
     let released = Release::Released {
-        held_for: Duration::from_secs(5 * 60),
+        held_for: Duration::from_mins(5),
         next: Some(caller(2, 1)),
     };
 
