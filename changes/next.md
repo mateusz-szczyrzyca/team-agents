@@ -1,2 +1,2 @@
 ### New features
-- [agent-runtime] A configured supervisor's token is written to its private directory under `AGENTS_HOME/supervisors/` at each daemon start, and the directory of a supervisor no longer configured is removed.
+- [agent-runtime] Supervisor token storage: a configured supervisor's token lives in its own private directory under `AGENTS_HOME/supervisors/`, each token file is replaced atomically, and the directory of a supervisor no longer configured is removed. Daemon startup wiring follows in part 3.1b.
