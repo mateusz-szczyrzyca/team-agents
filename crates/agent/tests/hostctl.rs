@@ -483,3 +483,60 @@ async fn hostctl_log_records_each_request() -> Result<(), TestError> {
     );
     Ok(())
 }
+
+/// Starts `agent hostctl serve` like [`start_service`], with its stderr piped to the caller.
+async fn start_service_piped(root: &Path, agents_home: &Path) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, agents_home))?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while UnixStream::connect(&socket).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+#[tokio::test]
+async fn serve_writes_each_request_to_its_stderr() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let fake = tokio::spawn(serve(UnixListener::bind(home.join("agent.sock"))?, vec![]));
+    let mut started = start_service_piped(&root, &home).await;
+    let outcome = match &mut started {
+        Ok((child, socket)) => {
+            let stderr = child.stderr.take();
+            let read = async {
+                let mut lines = BufReader::new(stderr.ok_or("the service has no stderr pipe")?).lines();
+                loop {
+                    let line = lines.next_line().await?.ok_or("the service closed its stderr")?;
+                    if line.contains("hostctl request") {
+                        return Ok::<String, TestError>(line);
+                    }
+                }
+            };
+            let asked = ask(socket, STATUS).await;
+            let line = tokio::time::timeout(IO_TIMEOUT, read).await;
+            asked.and_then(|_| line?)
+        }
+        Err(error) => Err(error.to_string().into()),
+    };
+    stop(fake).await?;
+    let line = outcome?;
+    assert!(line.contains("verb=\"status\""), "{line}");
+    assert!(line.contains("outcome=\"done\""), "{line}");
+    Ok(())
+}
