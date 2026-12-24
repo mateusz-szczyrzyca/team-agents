@@ -2565,6 +2565,13 @@ status: a reviewer is listed after its review as it is while it works,
 with when its review finished, or how it stopped or failed. `--task` lists every task, and under each its plan
 (`[x] 1.1 …`), and the parts of a split.
 
+`agent status <task>` adds to the task line, for each question someone other than the human answered, `, question 1
+answered by supervisor alpha at 19:20`; a human's answer adds nothing. `agent status <round>` lists each allowance of
+the round's item that someone other than the human gave as `allowed by supervisor alpha:` followed by the subject
+(`tests/a.rs`); a human's allowance adds nothing. The status reply carries the optional `answered` and `allowed_by`
+lists for this, absent when there is none and from older daemons; states and checks records without a decider read as
+the human's.
+
 After a split part merges, the next part uses an available, qualified previous holder, then the configured
 `[replacement]` policy: an eligible replacement in configured order, or the lead. Stopped and failed tasks are
 excluded. If no fitting participant is allowed, the human gets one capability question; a busy fitting participant

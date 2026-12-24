@@ -37,6 +37,7 @@ fn member_summary(idle: Option<IdleCause>) -> Result<MemberSummary, Box<dyn std:
         waits_for: None,
         failed_reason: None,
         idle,
+        answered: Vec::new(),
     })
 }
 

@@ -581,6 +581,7 @@ async fn a_gate_job_carries_the_newest_answered_question_timestamp() {
             std::num::NonZeroU32::new(1).unwrap(),
             answer_time,
             agent_core::state::AnsweredVia::Command,
+            None,
         )
         .unwrap();
     let daemon = Daemon::new(&state, None);

@@ -9,6 +9,8 @@ use std::time::SystemTime;
 use std::num::NonZeroUsize;
 
 use agent_core::cli::RunUsage;
+use agent_core::decide::checks::Subject;
+use agent_core::decide::control::DecidedBy;
 use agent_core::history::HistoryHealth;
 use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
@@ -1385,6 +1387,17 @@ fn short_commit(commit: &agent_core::state::CommitId) -> String {
     commit.as_str().chars().take(7).collect()
 }
 
+/// What a checks subject is called on a status line.
+fn subject_text(subject: &Subject) -> String {
+    match subject {
+        Subject::Path(path) => format!("`{path}`"),
+        Subject::RemovedTest { name } => format!("the test `{name}`"),
+        Subject::NoTests => "no tests for the code the round changes".to_owned(),
+        Subject::CodeBeforeRed => "code before the `RED:` commit with its test".to_owned(),
+        Subject::Commit { commit, path } => format!("commit {} in `{path}`", short_commit(commit)),
+    }
+}
+
 /// What the line of an accepting team says after its counts, or nothing for a team that is not accepting.
 fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
     match acceptance {
@@ -1813,8 +1826,8 @@ pub(crate) fn render_round(detail: &RoundDetail) -> String {
     render_round_in(detail, Zone::Fixed(UtcOffset::UTC))
 }
 
-/// A round in full as text: its line, the item, the pull request, the review passes, and the tasks that worked for it
-/// with where they work and their runs, its times in `zone`.
+/// A round in full as text: its line, the item and the allowances someone other than the human gave, the pull request,
+/// the review passes, and the tasks that worked for it with where they work and their runs, its times in `zone`.
 #[cfg(test)]
 pub(crate) fn render_round_in(detail: &RoundDetail, zone: Zone) -> String {
     render_round_with_accounts(detail, zone, &BTreeMap::new())
@@ -1832,6 +1845,17 @@ pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accou
     }
     if let Some(item) = &detail.item {
         lines.push(format!("  item {}: {} ({})", item.id, item.title, item.status));
+    }
+    for allowance in detail
+        .allowed_by
+        .iter()
+        .filter(|entry| !matches!(entry.by, DecidedBy::Human))
+    {
+        lines.push(format!(
+            "  allowed by {}: {}",
+            allowance.by,
+            subject_text(&allowance.subject)
+        ));
     }
     if let Some(pr) = &detail.pr {
         lines.push(format!("  pull request #{} on {}", pr.number, pr.branch));
@@ -2006,3 +2030,7 @@ mod shift_status_tests;
 #[cfg(test)]
 #[path = "status/tests/rules_shifts.rs"]
 mod rules_shifts_tests;
+
+#[cfg(test)]
+#[path = "status/tests/deciders.rs"]
+mod deciders_tests;

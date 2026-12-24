@@ -30,6 +30,7 @@ fn member(agent: &str, task_name: &str, status: TaskStatus) -> MemberSummary {
         waits_for: None,
         failed_reason: None,
         idle: None,
+        answered: Vec::new(),
     }
 }
 

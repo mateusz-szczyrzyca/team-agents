@@ -8,6 +8,7 @@ mod checks_files {
 
     use agent_core::config::AbsolutePath;
     use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
     use agent_core::ids::TaskId;
     use agent_core::state::{Asked, ChecksRecord};
     use agent_runtime::store::{Home, StateStore, StoreError, load_checks_record};
@@ -19,7 +20,7 @@ mod checks_files {
     fn record(passes: u32) -> ChecksRecord {
         let mut record = ChecksRecord::default();
         record.set_passes(&["1.1".parse().unwrap()], passes);
-        record.allow(&["1.1".parse().unwrap()], &[Subject::NoTests]);
+        record.allow(&["1.1".parse().unwrap()], &[Subject::NoTests], DecidedBy::Human);
         record.asked = Some(Asked {
             number: NonZeroU32::new(1).unwrap(),
             at: "2026-11-13T09:30:00Z".parse().unwrap(),

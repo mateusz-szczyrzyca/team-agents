@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::fixtures::{agent, task, team_id};
-use super::{DeliveryNotice, PendingInvestigationDelivery, State};
+use super::{ChecksRecord, DeliveryNotice, PendingInvestigationDelivery, State};
 use super::{StageCheckOutcome, StartHold};
 
 /// A delivery of the answer of an investigation.
@@ -164,6 +164,53 @@ fn a_state_without_acceptance_loads_and_saves_byte_for_byte() {
     let team: crate::ids::TeamId = "team-20261111-153000-a1b2".parse().unwrap();
     assert!(state.team(&team).is_some(), "the team in the fixture loads");
     assert_eq!(state.to_json().unwrap(), before);
+}
+
+#[test]
+fn a_state_without_decided_by_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-before-decided-by.json");
+    let state = State::from_json(before).unwrap();
+    let task: crate::ids::TaskId = "task-20261111-153001-k3x9".parse().unwrap();
+    let found = state.find_task(&task).unwrap();
+    assert_eq!(
+        found.member.questions()[0].state(),
+        &super::QuestionState::Answered {
+            at: "2026-11-11T15:32:00Z".parse().unwrap(),
+            via: super::AnsweredVia::SavedFile,
+            by: None,
+        }
+    );
+    assert_eq!(state.to_json().unwrap(), before);
+}
+
+#[test]
+fn a_state_with_a_supervisor_decider_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-decided-by.json");
+    let state = State::from_json(before).unwrap();
+    let task: crate::ids::TaskId = "task-20261111-153001-k3x9".parse().unwrap();
+    let found = state.find_task(&task).unwrap();
+    assert_eq!(
+        found.member.questions()[0].state(),
+        &super::QuestionState::Answered {
+            at: "2026-11-11T15:32:00Z".parse().unwrap(),
+            via: super::AnsweredVia::SavedFile,
+            by: Some(crate::decide::control::DecidedBy::Supervisor {
+                name: "alpha".parse().unwrap(),
+            }),
+        }
+    );
+    assert_eq!(state.to_json().unwrap(), before);
+}
+
+#[test]
+fn a_checks_record_without_allowed_by_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/checks-before-decided-by.json");
+    let record: ChecksRecord = serde_json::from_str(before).unwrap();
+    let item: crate::ids::ItemId = "1.1".parse().unwrap();
+    let held = record.items.get(&item).unwrap();
+    assert!(held.allowed.contains(&crate::decide::checks::Subject::NoTests));
+    assert!(held.allowed_by.is_empty(), "{:?}", held.allowed_by);
+    assert_eq!(serde_json::to_string_pretty(&record).unwrap(), before);
 }
 
 #[test]

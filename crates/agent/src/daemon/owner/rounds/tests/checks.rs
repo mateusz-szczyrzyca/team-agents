@@ -3,17 +3,36 @@
 //! `origin` and stand-ins for the model CLIs that do what a script says.
 
 use std::num::NonZeroU32;
+use std::path::Path;
+use std::str::FromStr;
+use std::sync::Arc;
 
 use agent_core::decide::checks::Subject;
+use agent_core::decide::control::DecidedBy;
 use agent_core::ids::TaskId;
-use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
+use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply, ShowRequest, Target};
 use agent_core::questions::{QuestionsFile, Verdict};
-use agent_core::state::{ChecksRecord, ItemPhase, MergeMode, PhaseKind};
+use agent_core::state::{ChecksRecord, ItemPhase, MergeMode, PhaseKind, SubjectDecidedBy};
 use agent_core::status::TaskStatus;
+use agent_runtime::agentbus::AgentBus;
+use agent_runtime::autopilot_prompts::AutopilotPrompts;
+use agent_runtime::checks_prompts::ChecksPrompts;
+use agent_runtime::harness_prompts::HarnessPrompts;
+use agent_runtime::history::Writer;
+use agent_runtime::process::Supervisor;
+use agent_runtime::prompts::PromptLoader;
+use agent_runtime::questions_prompts::QuestionsPrompts;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+use agent_runtime::settings::Settings;
 use agent_runtime::store::load_checks_record;
+use agent_runtime::team_prompts::TeamPrompts;
+use rand::{SeedableRng, rngs::StdRng};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use super::fake_github::SLUG;
-use super::rig::{ONE, Rig, git, investigator, normal};
+use super::rig::{ONE, Rig, git, investigator, normal, open_store};
+use crate::daemon::owner::{MAX_RUNS, Owner, OwnerParts, Pulls};
 
 /// Reviewers that never give a verdict: they end their turn and wait.
 const SILENT: &str = "sleep";
@@ -157,6 +176,102 @@ async fn record(rig: &Rig, task: &TaskId) -> ChecksRecord {
     load_checks_record(&rig.home, task).await.unwrap().unwrap_or_default()
 }
 
+/// Holds the channel consumers of a stepped owner, so that the owner's sends do not fail.
+struct Stepped {
+    /// The production owner, driven method by method: no scheduling loop runs.
+    owner: Owner,
+    /// The history writer to close before the test ends.
+    writer: Option<Writer>,
+    /// Notices are retained for the whole test.
+    _notices: mpsc::Receiver<crate::daemon::notifier::Delivery>,
+    /// Events are retained for the whole test.
+    _events: broadcast::Receiver<agent_core::protocol::Event>,
+}
+
+/// Opens a production owner over the stopped rig's home, without its scheduling loop.
+async fn stepped(rig: &Rig) -> Stepped {
+    let store = open_store(rig).await;
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, language).await.unwrap());
+    let opened = crate::daemon::history::open(&settings, &rig.home).await;
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: rig.history_test_clock(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: std::time::Duration::from_millis(20),
+            hang: std::time::Duration::from_secs(20),
+            stop_grace: std::time::Duration::from_secs(5),
+        },
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+    })
+    .with_history(opened.history.clone());
+    let (notices, deliveries) = mpsc::channel(64);
+    let (events, kept) = broadcast::channel(64);
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: rig.history_test_clock(),
+        rng: StdRng::seed_from_u64(88),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: std::time::Duration::from_millis(25),
+        store,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(rig.free_space.clone()),
+        settings,
+        texts,
+    };
+    Stepped {
+        owner: Owner::new(parts, CancellationToken::new())
+            .with_history(opened.history)
+            .with_pulls(pulls),
+        writer: opened.writer,
+        _notices: deliveries,
+        _events: kept,
+    }
+}
+
+/// The answer `allow` to question 1 of `task`.
+fn allow_answer(task: &TaskId) -> AnswerRequest {
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("allow").unwrap().unwrap(),
+    }])
+    .unwrap();
+    AnswerRequest {
+        task: task.clone(),
+        number: NonZeroU32::MIN,
+        answers,
+    }
+}
+
 /// The phase of item `1.1` of the only team.
 fn phase(rig: &Rig) -> ItemPhase {
     rig.state().teams()[0]
@@ -280,6 +395,155 @@ async fn a_round_that_changes_a_protected_file_waits_for_the_human() {
         "{}",
         file.entries()[0].body()
     );
+}
+
+#[tokio::test]
+async fn a_checks_answer_with_a_non_human_authority_records_the_decider_in_allowed_by() {
+    let mut rig = checking_rig("script:protected,questions,done", 2, SILENT, SILENT).await;
+    scripts(&rig);
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let reply = stepped
+        .owner
+        .answer_request(&Client::Cli, allow_answer(&tasks[0]), decider.clone())
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    rig.start().await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+    let kept = record(&rig, &tasks[0]).await;
+
+    assert_eq!(
+        kept.items.get(&"1.1".parse().unwrap()).unwrap().allowed_by,
+        [SubjectDecidedBy {
+            subject: Subject::Path("ci/gate.sh".parse().unwrap()),
+            by: decider,
+        }]
+    );
+}
+
+/// A per-item team with checks, an asleep coordinator and a member that changes the gate and adds code without a test.
+async fn per_item_checking_rig() -> Rig {
+    let rig = Rig::new(
+        &[
+            investigator("inv-lead", SILENT),
+            normal("claude-1", "script:protected-and-code,questions,done,hold"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!(
+            "{config}publication = \"per-item\"\n[repos.example.checks]\ntest_paths = [\"tests/\"]\ncode_paths = [\"src/\"]\nprotected_paths = [\"ci/\"]\n"
+        ),
+    )
+    .unwrap();
+    for (name, text) in [
+        ("tests/existing.txt", "a\nb\nc\n"),
+        ("src/code.txt", "code\n"),
+        ("ci/gate.sh", "true\n"),
+    ] {
+        let file = rig.repo.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    git(&rig.repo, &["add", "-A"]);
+    git(
+        &rig.repo,
+        &["commit", "-q", "-m", "Seed the tests, the code and the gate"],
+    );
+    git(&rig.repo, &["push", "-q", "origin", "main"]);
+    script(
+        &rig,
+        "protected-and-code",
+        "echo 'exit 0' >> ci/gate.sh\necho 'fn a() {}' > src/a.txt\ngit add ci/gate.sh src/a.txt\ncommit -m 'Change the gate and add code'\n",
+    );
+    rig
+}
+
+#[tokio::test]
+async fn a_per_item_round_status_before_the_pr_reads_the_holders_checks_record() {
+    let mut rig = per_item_checking_rig().await;
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
+        .await;
+    let holder = tasks[1].clone();
+    rig.status_is(&holder, TaskStatus::Questions).await;
+    let round = rig.state().team(&team).unwrap().rounds().last().unwrap().id().clone();
+    rig.stop().await.unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let reply = stepped
+        .owner
+        .answer_request(&Client::Cli, allow_answer(&holder), decider.clone())
+        .await
+        .unwrap();
+    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+
+    rig.start().await;
+    let item: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    rig.wait_for("the holder's checks record to name the supervisor", || {
+        std::fs::read_to_string(rig.home.checks_file(&holder))
+            .ok()
+            .and_then(|text| serde_json::from_str::<ChecksRecord>(&text).ok())
+            .and_then(|record| record.items.get(&item).map(|held| held.allowed_by.clone()))
+            .is_some_and(|allowed_by| !allowed_by.is_empty())
+    })
+    .await;
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Show(ShowRequest {
+                target: Target::Round(round),
+            }),
+        )
+        .await
+        .unwrap();
+    let detail = match reply {
+        Reply::Round { round } => *round,
+        other => panic!("expected the detail of the round: {other:?}"),
+    };
+    let kept = record(&rig, &holder).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert!(detail.pr.is_none(), "the pull request is not recorded yet");
+    assert_eq!(
+        detail.allowed_by,
+        [SubjectDecidedBy {
+            subject: Subject::Path("ci/gate.sh".parse().unwrap()),
+            by: decider,
+        }]
+    );
+    assert_eq!(kept.items.get(&item).unwrap().allowed_by, detail.allowed_by);
+    assert!(matches!(
+        state.teams()[0].item(item).unwrap().phase(),
+        ItemPhase::InProgress { .. }
+    ));
 }
 
 // ---- what the team can fix ------------------------------------------------------------------------------------------
