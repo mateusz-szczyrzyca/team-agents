@@ -78,7 +78,6 @@ use crate::commands::accept::accept;
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
-use crate::commands::hostctl::{self, HostctlCommand};
 use crate::commands::restart_check;
 
 use crate::commands::bus_relay::{self, BusRelayArgs};
@@ -174,12 +173,6 @@ const BOARD_DONE_CHECK_ABOUT: &str =
 const RESTART_CHECK: &str = "restart-check";
 
 /// What `agent restart-check` is for, as the help says.
-const HOSTCTL: &str = "hostctl";
-
-/// The help of `hostctl`.
-const HOSTCTL_ABOUT: &str =
-    "The host service of a sandboxed supervisor: `serve` runs it, `status` and `notify` ask it for a verb";
-
 const RESTART_CHECK_ABOUT: &str = "Lists what a restart of the daemon would cut now: runs, pool workers, gates and merges the harness owes; exits 0 when nothing";
 
 /// Hidden stdio relay command for a daemon-owned bus socket.
@@ -258,7 +251,6 @@ fn command() -> clap::Command {
                 .hide(true),
         )
         .subcommand(clap::Command::new(RESTART_CHECK).about(RESTART_CHECK_ABOUT))
-        .subcommand(HostctlCommand::augment_subcommands(clap::Command::new(HOSTCTL)).about(HOSTCTL_ABOUT))
         .subcommand(BusRelayArgs::augment_args(clap::Command::new(BUS_RELAY)).hide(true))
         .subcommand(bus_identity::HeadArgs::augment_args(clap::Command::new(BUS_HEAD)).hide(true))
         .subcommand(
@@ -304,8 +296,6 @@ enum Invocation {
     BoardDoneCheck(BoardDoneCheckArgs),
     /// `restart-check`: what a restart of the daemon would cut now.
     RestartCheck,
-    /// `hostctl`: the host service and its client.
-    Hostctl(HostctlCommand),
     /// `sandbox-exec`.
     SandboxExec(SandboxExecArgs),
     /// `_bus-relay`.
@@ -351,9 +341,6 @@ where
     }
     if matches.subcommand_name() == Some(RESTART_CHECK) {
         return Ok(Invocation::RestartCheck);
-    }
-    if let Some((HOSTCTL, hostctl)) = matches.subcommand() {
-        return Ok(Invocation::Hostctl(HostctlCommand::from_arg_matches(hostctl)?));
     }
     if let Some((BUS_HEAD, head)) = matches.subcommand() {
         return Ok(Invocation::BusHead(bus_identity::HeadArgs::from_arg_matches(head)?));
@@ -840,9 +827,6 @@ enum CommandError {
     /// `agent gate` failed.
     #[error(transparent)]
     Gate(#[from] GateError),
-    /// `hostctl`: the host service or its client failed.
-    #[error(transparent)]
-    Hostctl(#[from] hostctl::HostctlError),
     /// `agent guard-commit` refused the commit or cannot write its answer.
     #[error(transparent)]
     GuardCommit(#[from] GuardCommitError),
@@ -953,10 +937,6 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
-        Ok(Invocation::Hostctl(command)) => match execute_hostctl(command, out) {
-            Ok(code) => code,
-            Err(error) => finish(Err(error), err)?,
-        },
         Ok(Invocation::BusHead(args)) => finish(execute_bus_head(environment, &args, out), err)?,
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -1026,7 +1006,6 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Words(_)
                 | CommandError::Answer(_)
                 | CommandError::Gate(_)
-                | CommandError::Hostctl(_)
                 | CommandError::GuardCommit(GuardCommitError::Output(_))
                 | CommandError::Editor(_)
                 | CommandError::Runtime(_)
@@ -1081,18 +1060,6 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
 /// # Errors
 /// [`CommandError::Runtime`] when the runtime cannot be built, [`CommandError::Environment`] when there is no home,
 /// [`CommandError::Client`] when the daemon cannot be asked and [`CommandError::Control`] when it answers badly.
-/// Carries out `agent hostctl` on a runtime of its own; the service's exit status is the one of the request.
-///
-/// # Errors
-/// [`CommandError::Hostctl`] when the service cannot run or the client cannot reach it.
-fn execute_hostctl(command: HostctlCommand, out: &mut impl Write) -> Result<ExitCode, CommandError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(CommandError::Runtime)?;
-    Ok(runtime.block_on(hostctl::run(command, out))?)
-}
-
 fn execute_restart_check(environment: &Environment, out: &mut impl Write) -> Result<ExitCode, CommandError> {
     let home = environment.home()?;
     let socket = home.socket_file();
