@@ -4886,6 +4886,10 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a gate is queued by the owner, not answered from the state".to_owned(),
             }),
+            Command::ResourceRun(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "a resource run is answered by its own job, not from the state".to_owned(),
+            }),
             Command::Subscribe(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a subscription is made by the connection, not asked of the owner".to_owned(),

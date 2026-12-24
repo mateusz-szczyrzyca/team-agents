@@ -128,5 +128,6 @@ pub(in crate::daemon) const fn command_name(command: &Command) -> &'static str {
         Command::Accept(_) => "accept",
         Command::RestartCheck => "restart_check",
         Command::Gate(_) => "gate",
+        Command::ResourceRun(_) => "resource_run",
     }
 }

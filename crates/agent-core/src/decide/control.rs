@@ -135,7 +135,7 @@ pub fn authorize(
             Client::Cli | Client::Dashboard { .. } => true,
             Client::Run { task } => task == live.task,
         };
-        if matches_identity && asks_own_gate(&request.command, live.task) {
+        if matches_identity && asks_own_task_command(&request.command, live.task) {
             return Ok(Authority::Run {
                 task: live.task.clone(),
                 run: live.run.clone(),
@@ -153,9 +153,10 @@ pub fn authorize(
 }
 
 /// Keeps newly added commands subject to an explicit authorization decision.
-fn asks_own_gate(command: &Command, task: &TaskId) -> bool {
+fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
     match command {
         Command::Gate(gate) => &gate.task == task,
+        Command::ResourceRun(request) => &request.task == task,
         Command::Run(_)
         | Command::Status(_)
         | Command::Show(_)
