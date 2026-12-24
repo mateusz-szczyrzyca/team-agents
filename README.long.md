@@ -48,6 +48,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 - [Installation](#installation)
 - [Configuration](#configuration)
   - [Rules of a project](#rules-of-a-project)
+- [Shared devices](#shared-devices)
 - [Usage](#usage)
 - [The dashboard](#the-dashboard)
 - [What the daemon does](#what-the-daemon-does)
@@ -882,7 +883,7 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `..`), `hold_minutes` (1 to 240, default 30) and `wait_minutes` (1 to 1440, default 60) are described in
 [`docs/configuration.md`](docs/configuration.md#project-rules). Rules files that declare a name with other `devices`
 stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
-starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
+starts anyway. The commands that use the locks are described in [Shared devices](#shared-devices).
 
 **Status of the shared devices.** `agent status` (the list, not a targeted view) adds one line per declared resource, after the
 teams: `resource rp2350: free`, `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
@@ -1039,6 +1040,34 @@ have passed on it) and on the approved head of an integration team. The merge wa
 record at that commit; a failed or timed-out check stops the merge and sends the items back to a fix pass with the
 checks' output as the finding, and at the fix-pass limit the lead asks you the same stage question as for
 `after_pr_published`, and without an answer the merge waits.
+
+## Shared devices
+
+`[resources.NAME]` of a rules file declares a shared device that only the harness reaches: `devices` (1 to 8 absolute
+paths, no `..`), `hold_minutes` (1 to 240, default 30, the longest a single holder keeps the device before the daemon
+stops its command) and `wait_minutes` (1 to 1440, default 60, the longest a caller waits in line before it is
+refused); the key reference is in [`docs/configuration.md`](docs/configuration.md#project-rules). A device path that
+cannot be read when the daemon starts is logged as `resource_device_missing`, and the resource is unusable until the
+path exists. The lock of a resource lives in the daemon's memory, one holder at a time and the other callers in line
+in the order they asked; a restart of the daemon frees every lock.
+
+`agent resource run <name> -- <command…>` runs a command with the device of `<name>` held for the caller's task. The
+daemon gives the lock when the resource is free and queues the caller behind the holder and the callers before it
+otherwise; the command runs with the device writable, `agent resource run` shows its output and ends with the
+command's exit code, and the daemon releases the lock when the command ends, to the first caller in line. A caller
+that waits longer than `wait_minutes` is refused, and a resource that no rules file declares or whose device is
+missing refuses the call before the lock, without a queue. A `[repo.stages]` check that sets `needs = "<name>"`
+runs under the lock of the resource it names, like a command, so stage checks and `agent resource run` take a shared
+device one at a time.
+
+`agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
+`resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
+`resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
+(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Every call for a lock is an event of the
+daemon history ([`docs/log.md`](docs/log.md)): `resource_acquired` (`info`; a task got the lock and runs its
+command or stage check with it — `resource`, `task`, `what`), `resource_released` (`info`; a task released the lock
+after holding it — `resource`, `task`, `held_seconds`) and `resource_wait_refused` (`warn`; a caller waited longer
+than `wait_minutes` and is refused — `resource`, `task`, `wait_seconds`).
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
