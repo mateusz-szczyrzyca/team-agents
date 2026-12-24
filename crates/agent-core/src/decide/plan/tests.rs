@@ -964,3 +964,60 @@ fn an_accepted_plan_is_sent_back_again_although_its_stored_count_reached_the_lim
     assert_eq!(sent, PlanVerdict::SendBack(PlanReason::Missing));
     assert_eq!(asked, PlanVerdict::AskHuman(PlanReason::Missing));
 }
+
+#[test]
+fn a_lost_step_keeps_the_title_the_last_version_that_had_it_gave_it() {
+    let first = plan("1. Work\n[x] 1.1 Write it\n[ ] 1.2 Check it\n[ ] 1.3 Polish it\n");
+    let second = plan("1. Work\n[x] 1.1 Write it\n[>] 1.2 Check it again — zażółć\n");
+    let reason = PlanReason::LostStep {
+        steps: vec![item("1.3"), item("1.2"), item("1.9")],
+    };
+
+    assert_eq!(
+        lost_titles(&[first, second], &reason),
+        vec![
+            LostTitle {
+                id: item("1.3"),
+                title: "Polish it".to_owned(),
+            },
+            LostTitle {
+                id: item("1.2"),
+                title: "Check it again — zażółć".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_lost_step_beside_a_failed_check_keeps_its_title_and_another_reason_keeps_none() {
+    let earlier = [plan("1. Work\n[x] 1.1 Write it\n[ ] 1.2 Check it\n")];
+    let lost = PlanReason::FaultAndMismatch {
+        fault: PlanFault::LostStep {
+            steps: vec![item("1.2")],
+        },
+        mismatch: StepMismatch {
+            step: item("1.1"),
+            title: "Write it".to_owned(),
+            check: Some("false".to_owned()),
+            reason: None,
+            tail: String::new(),
+        },
+    };
+
+    assert_eq!(
+        lost_titles(&earlier, &lost),
+        vec![LostTitle {
+            id: item("1.2"),
+            title: "Check it".to_owned(),
+        }]
+    );
+    assert_eq!(
+        lost_titles(
+            &earlier,
+            &PlanReason::Unfinished {
+                steps: vec![item("1.2")]
+            }
+        ),
+        vec![]
+    );
+}
