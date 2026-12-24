@@ -1002,8 +1002,7 @@ pub(crate) enum DeviceForm {
     Json,
 }
 
-/// Asks the daemon for the shared devices and writes to `out` what `agent status --devices` shows in `form`. The devices
-/// belong to the whole installation, so no team is asked for.
+/// Asks the daemon for the shared devices, which belong to no team, and writes them in `form` to `out`.
 ///
 /// # Errors
 /// [`StatusError`]: the daemon cannot be asked, the devices cannot be written as JSON, or `out` cannot be written.
@@ -1019,8 +1018,7 @@ pub(crate) async fn status_devices(
     out.flush().map_err(StatusError::Output)
 }
 
-/// What `agent status --devices` writes for `resources` in `form`: one line per device in `zone`'s time, or the object
-/// `{"resources": [...]}` and a newline.
+/// What `agent status --devices` writes for `resources` in `form`: the device lines, or the JSON object.
 ///
 /// # Errors
 /// [`StatusError::Json`] when the devices cannot be written as JSON.
