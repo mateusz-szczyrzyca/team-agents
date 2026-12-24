@@ -52,19 +52,22 @@ impl Owner {
         checks: Vec<CheckName>,
     ) -> Result<(), OwnerError> {
         let mut questions = self.watch.after_merge_questions.get(task).cloned().unwrap_or_default();
+        let mut unseen = Vec::new();
         let mut changed = true;
         match questions
             .iter_mut()
             .find(|question| question.pr == pr && question.commit == *commit)
         {
-            // A failure of another check at the same commit joins the question. A dismissed question stays
-            // dismissed: the human has decided about it.
-            Some(existing) if existing.state == AfterMergeQuestionState::Dismissed => changed = false,
             Some(existing) => {
-                for check in checks {
-                    if !existing.checks.contains(&check) {
-                        existing.checks.push(check);
-                    }
+                let added: Vec<CheckName> = checks
+                    .into_iter()
+                    .filter(|check| !existing.checks.contains(check))
+                    .collect();
+                changed = !added.is_empty();
+                existing.checks.extend(added.iter().cloned());
+                // A deferred question is written later and names the check; any other state has its text out.
+                if existing.state != AfterMergeQuestionState::Deferred {
+                    unseen = added;
                 }
             }
             None => questions.push(AfterMergeQuestion {
@@ -78,9 +81,38 @@ impl Owner {
             }),
         }
         if changed {
+            // Told before the entry is written: a crash in between tells again after the restart, never nobody.
+            self.tell_unseen_after_merge_failures(team, publisher, pr, commit, &unseen)
+                .await?;
             self.put_after_merge_questions(task, questions).await?;
         }
         self.ask_deferred_after_merge(task).await
+    }
+
+    /// Tells the human, as a `notify` check's failure is told, of the failures of the checks `unseen` of `publisher` at
+    /// `commit`: they joined a question whose text does not name them.
+    async fn tell_unseen_after_merge_failures(
+        &mut self,
+        team: &TeamId,
+        publisher: &TaskId,
+        pr: PrNumber,
+        commit: &CommitId,
+        unseen: &[CheckName],
+    ) -> Result<(), OwnerError> {
+        if unseen.is_empty() {
+            return Ok(());
+        }
+        let records: Vec<StageCheckRecord> = self
+            .parts
+            .store
+            .load_stage_records(publisher)
+            .await?
+            .into_iter()
+            .filter(|record| {
+                record.stage == StageName::AfterPrMerged && record.commit == *commit && unseen.contains(&record.check)
+            })
+            .collect();
+        self.notify_stage_failures(team, publisher, pr, &records)
     }
 
     /// Whether `team` must stay open for an after-merge question: one waits for the human's answer, or an
