@@ -1176,6 +1176,8 @@ agent log --models [--days N]         per agent and role: delivery, time per ite
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
 agent log --stats                     the size and the tables of the history
 agent debug --team T | --round R | --task K   a diagnostic bundle with a summary that names what is wrong
+agent restart-check                   what a restart of the daemon would cut now: runs, pool workers,
+                                      gates and merges the harness owes; exit 1 when something, 0 when nothing
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2264,6 +2266,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round with its tasks and the newest stage check results (`stages: <stage> <check> <outcome> at <short commit>, …`); with `--json` a round keeps the teams array and adds the round's stage results to its round entry |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
 | `agent status --accounts` | only the lines of the paused accounts and of the limit readings: each configured account with its `5h` and `7d` windows (`—` for a window without a live reading), then each agent without an account that has a reading; `no account or limit reading` when there is none. Reads `agents.toml` and `state.json`, not the daemon; conflicts with a target, `--running`, `--task`, `--investigators` and `--json` |
+| `agent restart-check` | lists what a restart of the daemon would cut now — runs, pool workers, gates and merges the harness owes — and exits `1` when it lists something, `0` when nothing would be cut |
 
 A control that changes nothing to a task is refused with the reason: a done task says `task <task> is done: it has
 nothing left to do`, and a team or round lists one such line per task.
