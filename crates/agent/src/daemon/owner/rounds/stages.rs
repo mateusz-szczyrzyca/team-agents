@@ -190,7 +190,7 @@ impl Owner {
                     }
                     continue;
                 }
-                self.start_after_merge_follow_ups(&team_id, &lead.task, pull.number, &commit, &records)
+                Box::pin(self.start_after_merge_follow_ups(&team_id, &lead.task, pull.number, &commit, &records))
                     .await?;
                 self.reconcile_after_merge_failures(&team_id, &lead.task, pull.number, &commit, &records)
                     .await?;
@@ -1141,8 +1141,7 @@ impl Owner {
             .collect();
         self.notify_stage_failures(team, task, pr, &told)?;
         if !follow_up_team {
-            self.start_after_merge_follow_ups(team, task, pr, commit, records)
-                .await?;
+            Box::pin(self.start_after_merge_follow_ups(team, task, pr, commit, records)).await?;
         }
         // A failure of an `ask_human` check may come from an earlier job, before a restart: the stored records are
         // read whenever such a check is configured, not only when this job's own failures include one.

@@ -326,7 +326,7 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
         if found.record.stage == StageName::AfterPrMerged {
-            return self.after_merge_follow_up_done(found).await;
+            return Box::pin(self.after_merge_follow_up_done(found)).await;
         }
         let (source, failed) = (found.source, found.failed);
         let (record, list, answer) = (found.record, found.list, found.answer);

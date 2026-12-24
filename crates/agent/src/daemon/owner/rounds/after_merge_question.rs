@@ -351,7 +351,7 @@ impl Owner {
                     ..question
                 };
                 self.replace_after_merge(task, question.clone()).await?;
-                self.start_after_merge_answer(&question).await
+                Box::pin(self.start_after_merge_answer(&question)).await
             }
             None => Ok(()),
         }
@@ -532,7 +532,7 @@ impl Owner {
                     AfterMergeQuestionState::Deferred | AfterMergeQuestionState::Dismissed => {}
                     AfterMergeQuestionState::Waiting => self.reconcile_waiting_after_merge(&task, question).await?,
                     AfterMergeQuestionState::RunAgain => self.apply_after_merge_rerun(question).await?,
-                    AfterMergeQuestionState::FollowUp => self.start_after_merge_answer(&question).await?,
+                    AfterMergeQuestionState::FollowUp => Box::pin(self.start_after_merge_answer(&question)).await?,
                 }
             }
             self.ask_deferred_after_merge(&task).await?;
