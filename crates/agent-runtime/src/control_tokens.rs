@@ -10,6 +10,7 @@ mod lock;
 mod runs;
 mod scrub;
 mod stored;
+mod supervisors;
 pub use lock::{RunTokenLock, acquire_run_token_lock};
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
 pub use scrub::{ScrubError, scrub_file};
@@ -18,6 +19,7 @@ pub use stored::{
     RUN_TOKENS_DIR, RecoveredRunToken, RunTokenRecovery, StoredRunToken, recover_run_tokens, remove_run_token,
     run_token_dir, stored_run_tokens, write_run_token,
 };
+pub use supervisors::{SUPERVISOR_TOKEN_FILE, SUPERVISORS_DIR, write_supervisor_tokens};
 
 /// Owner credentials may be read and written only by their owner.
 const OWNER_MODE: u32 = 0o600;
@@ -74,6 +76,30 @@ pub enum TokenError {
     #[error("cannot read run token {path:?}")]
     Read {
         /// Token file that was being read.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Creating or replacing a supervisor's token directory or file failed.
+    #[error("cannot write supervisor credential {path:?}")]
+    SupervisorWrite {
+        /// Supervisor credential directory or file that was being written.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Removing a stale supervisor's token directory failed.
+    #[error("cannot remove supervisor credential {path:?}")]
+    SupervisorRemove {
+        /// Stale supervisor directory that was being removed.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Listing the directory of the supervisor tokens failed.
+    #[error("cannot list supervisor credentials in {path:?}")]
+    SupervisorList {
+        /// Directory that was being listed.
         path: PathBuf,
         /// Filesystem failure.
         source: io::Error,

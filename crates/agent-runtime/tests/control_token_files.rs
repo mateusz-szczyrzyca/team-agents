@@ -1,11 +1,13 @@
 //! Atomic private owner-file rotation and cleanup in an isolated home.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 
+use agent_core::ids::SupervisorName;
 use agent_core::protocol::ControlToken;
-use agent_runtime::control_tokens::{TokenError, remove_owner, write_owner};
+use agent_runtime::control_tokens::{TokenError, remove_owner, write_owner, write_supervisor_tokens};
 
 #[test]
 fn owner_file_is_private_rotates_atomically_and_is_removed() {
@@ -47,4 +49,91 @@ fn owner_file_errors_keep_the_destination_and_filesystem_cause() {
     let error = remove_owner(home.path()).unwrap_err();
     assert!(matches!(error, TokenError::Remove { path, .. } if path == home.path().join("control.token")));
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+}
+
+fn supervisor_name(text: &str) -> SupervisorName {
+    text.parse().unwrap()
+}
+
+fn supervisor_tokens(entries: &[(&str, &str)]) -> BTreeMap<SupervisorName, ControlToken> {
+    entries
+        .iter()
+        .map(|(name, token)| (supervisor_name(name), ControlToken::new((*token).to_owned())))
+        .collect()
+}
+
+fn mode(path: &std::path::Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn supervisor_tokens_are_private_rotated_atomically_and_stale_directories_are_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("supervisors");
+    let alpha_dir = root.join("alpha");
+    let beta_dir = root.join("beta");
+    let alpha_file = alpha_dir.join("token");
+    let beta_file = beta_dir.join("token");
+
+    let first = supervisor_tokens(&[("alpha", "aa"), ("beta", "bb")]);
+    write_supervisor_tokens(home.path(), &first).unwrap();
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(&alpha_dir), 0o700);
+    assert_eq!(mode(&beta_dir), 0o700);
+    assert_eq!(mode(&alpha_file), 0o600);
+    assert_eq!(mode(&beta_file), 0o600);
+    assert_eq!(fs::read_to_string(&alpha_file).unwrap(), "aa");
+    assert_eq!(fs::read_to_string(&beta_file).unwrap(), "bb");
+
+    let old = fs::File::open(&alpha_file).unwrap();
+    fs::set_permissions(&alpha_file, fs::Permissions::from_mode(0o644)).unwrap();
+    let rotated = supervisor_tokens(&[("alpha", "cc")]);
+    write_supervisor_tokens(home.path(), &rotated).unwrap();
+    assert_eq!(fs::read_to_string(&alpha_file).unwrap(), "cc");
+    assert_eq!(
+        fs::read_to_string(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&old))).unwrap(),
+        "aa"
+    );
+    assert_eq!(mode(&alpha_file), 0o600);
+    assert!(
+        !beta_dir.try_exists().unwrap(),
+        "a removed supervisor loses its directory"
+    );
+
+    let none = BTreeMap::new();
+    write_supervisor_tokens(home.path(), &none).unwrap();
+    assert!(
+        !root.try_exists().unwrap(),
+        "without supervisors no token directory remains"
+    );
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn supervisor_token_errors_keep_the_destination_and_filesystem_cause() {
+    let home = tempfile::tempdir().unwrap();
+    let tokens = supervisor_tokens(&[("alpha", "aa")]);
+    let missing = home.path().join("missing");
+    let error = write_supervisor_tokens(&missing, &tokens).unwrap_err();
+    assert!(matches!(
+        error,
+        TokenError::SupervisorWrite { path, source }
+            if path == missing.join("supervisors") && source.kind() == io::ErrorKind::NotFound
+    ));
+
+    let root = home.path().join("supervisors");
+    fs::write(&root, "not a directory").unwrap();
+    let error = write_supervisor_tokens(home.path(), &tokens).unwrap_err();
+    assert!(matches!(
+        error,
+        TokenError::SupervisorWrite { path, .. } if path == root
+    ));
+    fs::remove_file(&root).unwrap();
+
+    fs::create_dir_all(root.join("alpha").join("token")).unwrap();
+    let error = write_supervisor_tokens(home.path(), &tokens).unwrap_err();
+    assert!(matches!(
+        error,
+        TokenError::SupervisorWrite { path, .. } if path == root.join("alpha").join("token")
+    ));
 }
