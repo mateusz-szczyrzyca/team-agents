@@ -38,7 +38,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112, item 2.1 (`[resources.NAME]` read and validated) in PR #1114, item 1.2 (a worker's checklist verdict read) in PR #1122 |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112, item 2.1 (`[resources.NAME]` read and validated) in PR #1114, item 1.2 (a worker's checklist verdict read) in PR #1122, item 2.2 (`agent status` shows the shared devices, `--devices`) in PR #1128 |
 
 ## Supervisor outside the daemon
 
@@ -61,8 +61,8 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 1 | who decided, supervisor tokens, `supervisor.sock`, the permission table | team 0mvy, started 24.12; items 1.1 (who decided, PR #1111), 1.2 (`agent status` names who answered, PR #1119) and 2.1 (`[supervisors.NAME]`, PR #1109) merged |
-| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110, part 2.1a (`hostctl.toml`) in PR #1127 |
+| 1 | who decided, supervisor tokens, `supervisor.sock`, the permission table | team 0mvy, started 24.12; items 1.1 (who decided, PR #1111), 1.2 (`agent status` names who answered, PR #1119) and 2.1 (`[supervisors.NAME]`, PR #1109) merged; part 3.1a (supervisor token files under `AGENTS_HOME/supervisors/`) in PR #1130 |
+| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110, part 2.1a (`hostctl.toml`) in PR #1127, part 2.1b (`agent hostctl status`) in PR #1131 |
 | 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 1 and 2 |
 
 # Planned
