@@ -19,7 +19,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, OpenQuestions, RepoName};
+use agent_core::config::{AbsolutePath, Config, OpenQuestions, RepoName};
 use agent_core::decide::control::TokenRequirement;
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -1062,6 +1062,9 @@ fn log_start(home: &Home, dispatch: &tracing::Dispatch) {
         );
     });
 }
+
+/// Stub: the agent stage checks of `config` are not logged yet.
+fn warn_agent_stage_checks(_config: &Config, _dispatch: &tracing::Dispatch) {}
 
 /// Logs under `dispatch` how the daemon stops: the error that ended its owner, if one did, and then `daemon_stopped` with
 /// its outcome, the last record of the history. The errors are returned all the same, for the exit status.
