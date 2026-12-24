@@ -192,3 +192,8 @@ session = "new"
 #   { name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20, on_fail = "ask_human" },
 #   { name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" },
 # ]
+
+# A device only the harness reaches, held one caller at a time (rules files only). devices: 1 to 8 absolute paths;
+# hold_minutes: 1 to 240, default 30; wait_minutes: 1 to 1440, default 60.
+# [resources.rp2350]
+# devices = ["/dev/ttyACM0"]

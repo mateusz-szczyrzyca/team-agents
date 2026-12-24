@@ -4,11 +4,16 @@
 //! configuration gets every rules file's `[repo]` over its `[repos.<repo>]` entry.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::time::Duration;
 
 use serde::de::Error as _;
 use toml::{Table, Value};
 
-use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName, Stages};
+use super::{
+    CheckName, Config, ConfigError, DevicePath, MAX_CONFIG_BYTES, MAX_DEVICES, RawConfig, RepoName, Resource,
+    Resources, Stages,
+};
 
 /// The single table of sections and keys a rules file may set, as `(section, project keys, machine-wide keys)`;
 /// everything else stays machine-wide or is unknown.
@@ -51,7 +56,7 @@ const SECTION_RULES: &[(&str, &str, &str)] = &[
     ("investigations", "answer_minutes", ""),
 ];
 /// Top-level sections of `agents.toml` that stay machine-wide as a whole.
-const MACHINE_WIDE: &str = "language,agents,investigators,accounts,tiers,binaries,build,watchdog,disk,snapshot,git,github,notifications,questions,history,log,web,sandbox,verify,control,repos";
+const MACHINE_WIDE: &str = "language,agents,investigators,supervisors,accounts,tiers,binaries,build,watchdog,disk,snapshot,git,github,notifications,questions,history,log,web,sandbox,verify,control,repos";
 /// Keys of `[repo.checks]` a rules file may set: every key of `[repos.<repo>.checks]`.
 const REPO_CHECKS_KEYS: &str =
     "test_paths,code_paths,protected_paths,commit_guard,versioned_dirs,worker_paths,worker_checklist";
@@ -66,6 +71,16 @@ const STAGE_LIST_KEYS: &str =
     "before_task_starts,before_pr_published,after_pr_published,before_pr_merged,after_pr_merged,before_task_closes";
 /// Keys of one check in `[repo.stages]`: its name and kind, the command or the checklist, and the shared bounds.
 const STAGE_CHECK_KEYS: &str = "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up";
+/// Keys of one `[resources.NAME]` table.
+const RESOURCE_KEYS: &str = "devices,hold_minutes,wait_minutes";
+/// Default `hold_minutes` of a resource: the longest one holder keeps its device.
+const DEFAULT_HOLD_MINUTES: u64 = 30;
+/// Bounds of `hold_minutes`, in minutes.
+const HOLD_MINUTES: RangeInclusive<u64> = 1..=240;
+/// Default `wait_minutes` of a resource: the longest a caller waits in line.
+const DEFAULT_WAIT_MINUTES: u64 = 60;
+/// Bounds of `wait_minutes`, in minutes.
+const WAIT_MINUTES: RangeInclusive<u64> = 1..=1440;
 
 /// A validated rules file: the project sections and the `[repo]` table separated from each other.
 #[derive(Debug)]
@@ -74,6 +89,8 @@ struct ValidatedRules {
     project: Table,
     /// The `[repo]` table laid over `[repos.<repo>]`.
     repo: Option<Table>,
+    /// The `[resources.NAME]` tables of the file, each checked.
+    resources: BTreeMap<CheckName, Resource>,
 }
 
 /// The global configuration and one effective configuration for every repository with a rules file.
@@ -83,9 +100,17 @@ pub struct RepoConfigs {
     global: Config,
     /// The effective configuration of each repository that has a rules file.
     effective: BTreeMap<RepoName, Config>,
+    /// The `[resources.NAME]` of every rules file, merged by name.
+    resources: Resources,
 }
 
 impl RepoConfigs {
+    /// The `[resources.NAME]` of every rules file, merged by name; empty when no rules file declares one.
+    #[must_use]
+    pub const fn resources(&self) -> &Resources {
+        &self.resources
+    }
+
     /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]`.
     #[must_use]
     pub const fn global(&self) -> &Config {
@@ -118,6 +143,7 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
         return Ok(RepoConfigs {
             global: Config::from_toml_str(text)?,
             effective: BTreeMap::new(),
+            resources: Resources::default(),
         });
     }
     if text.len() > MAX_CONFIG_BYTES {
@@ -128,6 +154,7 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
     }
     let base_table: Table = text.parse().map_err(ConfigError::Parse)?;
     super::refuse_repo_stages(&base_table)?;
+    refuse_resources(&base_table)?;
     let mut parsed = Vec::with_capacity(rules.len());
     for (repo, text) in rules {
         let Some(base_repo) = base_repo_table(&base_table, repo) else {
@@ -140,6 +167,7 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
         parsed.push((repo.clone(), validated));
     }
     validate_base(&base_table, &parsed)?;
+    let resources = merge_resources(&parsed)?;
     let mut global_table = base_table;
     for (repo, validated) in &parsed {
         if let Some(section) = &validated.repo {
@@ -153,7 +181,50 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
         overlay(&mut table, &validated.project);
         effective.insert(repo.clone(), parse_rules_table(repo, table)?);
     }
-    Ok(RepoConfigs { global, effective })
+    Ok(RepoConfigs {
+        global,
+        effective,
+        resources: Resources::from_merged(resources),
+    })
+}
+
+/// Refuses a `resources` table in `agents.toml`: the resources are set only in the rules files.
+fn refuse_resources(table: &Table) -> Result<(), ConfigError> {
+    if table.contains_key("resources") {
+        return Err(ConfigError::Parse(toml::de::Error::custom(
+            "the resources are set only in rules/<repo>.toml",
+        )));
+    }
+    Ok(())
+}
+
+/// Merges the resources of every rules file by name. A name is one lock, so a name that another rules file declares
+/// with other devices stops the start, naming both files; the limits may differ, and the lock keeps the longest.
+fn merge_resources(parsed: &[(RepoName, ValidatedRules)]) -> Result<BTreeMap<CheckName, Resource>, ConfigError> {
+    let mut merged: BTreeMap<CheckName, (RepoName, Resource)> = BTreeMap::new();
+    for (repo, validated) in parsed {
+        for (name, resource) in &validated.resources {
+            match merged.get_mut(name) {
+                Some((first, existing)) => {
+                    if existing.devices() != resource.devices() {
+                        return Err(ConfigError::ResourcesDiffer {
+                            name: name.clone(),
+                            first: first.clone(),
+                            second: repo.clone(),
+                        });
+                    }
+                    *existing = existing.with_longest_limits(resource);
+                }
+                None => {
+                    merged.insert(name.clone(), (repo.clone(), resource.clone()));
+                }
+            }
+        }
+    }
+    Ok(merged
+        .into_iter()
+        .map(|(name, (_, resource))| (name, resource))
+        .collect())
 }
 
 /// Validates `agents.toml` with placeholders for every required `[repo]` key the rules files supply, then validates
@@ -201,6 +272,11 @@ fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigE
         });
     }
     let mut table: Table = text.parse().map_err(|source| rules_error(repo, source))?;
+    let resources = match table.remove("resources") {
+        Some(Value::Table(section)) => parse_resources(repo, &section)?,
+        Some(_) => return Err(rules_parse(repo, "`resources` must be a table".to_owned())),
+        None => BTreeMap::new(),
+    };
     validate_sections(repo, &table)?;
     let repo_section = match table.remove("repo") {
         Some(Value::Table(section)) => Some(section),
@@ -210,7 +286,86 @@ fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigE
     Ok(ValidatedRules {
         project: table,
         repo: repo_section,
+        resources,
     })
+}
+/// Reads the `[resources.NAME]` tables of a rules file, each with its name checked as a [`CheckName`].
+fn parse_resources(repo: &RepoName, section: &Table) -> Result<BTreeMap<CheckName, Resource>, ConfigError> {
+    let mut resources = BTreeMap::new();
+    for (name, value) in section {
+        let check_name = name
+            .parse::<CheckName>()
+            .map_err(|error| rules_parse(repo, format!("invalid resource name `{name}`: {error}")))?;
+        let Some(table) = value.as_table() else {
+            return Err(rules_parse(repo, format!("`[resources.{name}]` must be a table")));
+        };
+        resources.insert(check_name, parse_resource(repo, name, table)?);
+    }
+    Ok(resources)
+}
+/// Reads one `[resources.NAME]` table: `devices` with one to eight absolute paths, and the minutes with their defaults.
+fn parse_resource(repo: &RepoName, name: &str, table: &Table) -> Result<Resource, ConfigError> {
+    for key in table.keys() {
+        if !listed(RESOURCE_KEYS, key) {
+            return Err(rules_parse(
+                repo,
+                format!("unknown key `{key}` in `[resources.{name}]`"),
+            ));
+        }
+    }
+    let devices = devices_in(repo, name, table)?;
+    let hold = minutes_in(repo, name, table, "hold_minutes", DEFAULT_HOLD_MINUTES, HOLD_MINUTES)?;
+    let wait = minutes_in(repo, name, table, "wait_minutes", DEFAULT_WAIT_MINUTES, WAIT_MINUTES)?;
+    Ok(Resource::new(devices, hold, wait))
+}
+/// Reads `devices` of `[resources.NAME]`: a list of one to [`MAX_DEVICES`] absolute device paths, each checked.
+fn devices_in(repo: &RepoName, name: &str, table: &Table) -> Result<Vec<DevicePath>, ConfigError> {
+    let shape = || {
+        rules_parse(
+            repo,
+            format!("`devices` of `[resources.{name}]` must be 1 to {MAX_DEVICES} paths"),
+        )
+    };
+    let paths = table.get("devices").and_then(Value::as_array).ok_or_else(shape)?;
+    if paths.is_empty() || paths.len() > MAX_DEVICES {
+        return Err(shape());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let text = path.as_str().ok_or_else(shape)?;
+            DevicePath::try_from(text)
+                .map_err(|error| rules_parse(repo, format!("`devices` of `[resources.{name}]`: {error}")))
+        })
+        .collect()
+}
+/// Reads a whole number of minutes of `[resources.NAME]` from `table`, or `default` when the key is absent.
+fn minutes_in(
+    repo: &RepoName,
+    name: &str,
+    table: &Table,
+    key: &str,
+    default: u64,
+    bounds: RangeInclusive<u64>,
+) -> Result<Duration, ConfigError> {
+    let count = match table.get(key) {
+        None => default,
+        Some(value) => value
+            .as_integer()
+            .and_then(|count| u64::try_from(count).ok())
+            .filter(|count| bounds.contains(count))
+            .ok_or_else(|| {
+                rules_parse(
+                    repo,
+                    format!(
+                        "`{key}` of `[resources.{name}]` must be a whole number of minutes from {} to {}",
+                        bounds.start(),
+                        bounds.end()
+                    ),
+                )
+            })?,
+    };
+    Ok(Duration::from_secs(count.saturating_mul(60)))
 }
 /// Checks every top-level section and key of a rules file against [`SECTION_RULES`] and [`MACHINE_WIDE`].
 fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> {

@@ -70,6 +70,7 @@ mod owner;
 mod pr;
 mod questions;
 mod recovery;
+mod resources;
 mod review;
 #[cfg(test)]
 #[path = "tests/round_fixture.rs"]
@@ -615,7 +616,7 @@ async fn run_with_rng_and_log_layer(
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
-    let (loaded, config_text, rules) = Settings::load_with_config_and_rules_text(&setup.home).await?;
+    let (loaded, config_text, rules, resources) = Settings::load_with_config_and_rules_text(&setup.home).await?;
     let project_rules = read_project_rule_files(&setup.home.rules_dir(), &loaded.config).await?;
     write_run_config_copy(&setup.home, &config_text).await?;
     write_run_config_rules(&setup.home, &rules).await?;
@@ -662,6 +663,8 @@ async fn run_with_rng_and_log_layer(
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
+    // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
+    let _unusable_resources = resources::check_devices(&resources, &dispatch).await;
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
