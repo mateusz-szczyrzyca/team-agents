@@ -167,6 +167,7 @@ impl Owner {
                     target: Target::Task(request.task.clone()),
                     by: client.clone(),
                     tasks: vec![request.task.clone()],
+                    decided_by: None,
                 },
             );
             self.stop_causes.insert(request.task.clone(), StopCause::Swap);

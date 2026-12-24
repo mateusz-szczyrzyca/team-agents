@@ -422,6 +422,7 @@ impl Owner {
                 target: target.clone(),
                 by: client.clone(),
                 tasks: reached.to_vec(),
+                decided_by: None,
             },
         );
     }
@@ -690,6 +691,7 @@ impl Owner {
                     target: target.clone(),
                     by: client.clone(),
                     tasks: hearing.clone(),
+                    decided_by: None,
                 },
             );
         }

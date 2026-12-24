@@ -933,6 +933,7 @@ impl Owner {
                     number: open.number,
                     text,
                     via,
+                    by: None,
                 },
             );
         }

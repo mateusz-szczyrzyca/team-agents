@@ -901,6 +901,7 @@ fn all_event_kinds(world: &World, text: &str) -> Vec<HistoryEvent> {
             number: num,
             text: text.to_owned(),
             via: AnsweredVia::Command,
+            by: None,
         },
         HistoryEvent::Controlled {
             action: ControlAction::Pause,
@@ -909,6 +910,7 @@ fn all_event_kinds(world: &World, text: &str) -> Vec<HistoryEvent> {
                 login: "human@example.com".parse::<TailscaleLogin>().unwrap(),
             },
             tasks: vec![task.clone()],
+            decided_by: None,
         },
         HistoryEvent::SerenaReminded {
             task: task.clone(),

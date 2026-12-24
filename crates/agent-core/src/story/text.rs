@@ -900,6 +900,7 @@ fn event_block(page: &mut Page, stored: &SequencedRecord, record: &EventRecord) 
             target,
             by,
             tasks,
+            ..
         } => controlled(page, at, *action, target, by, tasks),
         HistoryEvent::SerenaReminded { run, searches, cli, .. } => {
             let name = cli.as_str();
@@ -933,6 +934,7 @@ fn event_block(page: &mut Page, stored: &SequencedRecord, record: &EventRecord) 
             number,
             text,
             via,
+            ..
         } => {
             let via = channel(*via);
             entry(

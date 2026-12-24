@@ -11,6 +11,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray, VariantNames};
 
+use crate::decide::control::DecidedBy;
 use crate::decide::round::AskReason;
 use crate::ids::{AgentName, BranchName, InvestigatorName, ItemId, RoundId, RunId, TaskId, TeamId};
 use crate::kinds::{CliKind, Keyword, Tier, UnknownKeyword};
@@ -570,6 +571,8 @@ pub enum HistoryEvent {
         text: String,
         /// The channel the answer came through.
         via: AnsweredVia,
+        /// Who answered; absent means the human.
+        by: Option<DecidedBy>,
     },
     /// The human controlled a task or a team.
     Controlled {
@@ -581,6 +584,8 @@ pub enum HistoryEvent {
         by: Client,
         /// The tasks it reached.
         tasks: Vec<TaskId>,
+        /// Who decided the control; absent means the human.
+        decided_by: Option<DecidedBy>,
     },
     /// A run with Serena was told, once in its session, to find code with Serena.
     SerenaReminded {

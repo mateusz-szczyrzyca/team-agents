@@ -239,6 +239,7 @@ mod history_events {
                 number: number(2),
                 text: "## 1. Which?\n**Verdict:** ok".to_owned(),
                 via: AnsweredVia::Dashboard,
+                by: None,
             },
             HistoryEvent::Controlled {
                 action: ControlAction::Stop,
@@ -247,6 +248,7 @@ mod history_events {
                     login: TailscaleLogin::from_str("human@example.com").unwrap(),
                 },
                 tasks: vec![world::task(1), world::task(2)],
+                decided_by: None,
             },
             HistoryEvent::SerenaReminded {
                 task: world::task(1),
@@ -401,6 +403,7 @@ mod history_events {
                 number: number(n),
                 text: String::new(),
                 via: AnsweredVia::Command,
+                by: None,
             }
             .key()
         };

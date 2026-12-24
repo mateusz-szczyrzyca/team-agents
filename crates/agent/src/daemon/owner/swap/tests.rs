@@ -152,6 +152,7 @@ async fn swap_records_who_stopped_the_old_run_in_steps_and_control_history() {
                 target: Target::Task(task(1)),
                 by: client,
                 tasks: vec![task(1)],
+                decided_by: None,
             }]
         );
     }
