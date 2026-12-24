@@ -83,7 +83,12 @@ fn asks(state: &mut State, team: &TeamId, number: u32) {
 /// Sends the human's `steer` of the task `number` to `owner`, which applies it.
 async fn control(owner: &mut Owner, steer: Steer, number: u32) {
     owner
-        .control_request(&Client::Cli, steer, &Target::Task(task(number)))
+        .control_request(
+            &Client::Cli,
+            steer,
+            &Target::Task(task(number)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap()
         .unwrap();

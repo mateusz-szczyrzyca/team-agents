@@ -267,6 +267,7 @@ async fn owner_refusals_are_emitted_inside_a_request_span() {
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(scopes.clone()));
     let (reply, answer) = tokio::sync::oneshot::channel();
     let message = Message::Request {
+        authority: agent_core::decide::control::Authority::Legacy,
         client: Client::Cli,
         command: Command::Status(StatusRequest {
             target: Some(Target::Task("task-20261115-090000-none".parse().unwrap())),
@@ -1225,6 +1226,7 @@ async fn send_task_control(owner: &mut crate::daemon::owner::Owner, unpause: boo
     let (reply, _rx) = tokio::sync::oneshot::channel();
     owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command,
             reply,
@@ -1286,6 +1288,7 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
     let (reply, answer) = tokio::sync::oneshot::channel();
     pair_owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command: Command::Status(StatusRequest {
                 target: Some(Target::Task("task-20261115-090000-none".parse().unwrap())),
@@ -1703,7 +1706,10 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::merged_on_github_tests::record_publish_skipped(&mut observed).await;
     super::per_item_merge_up_to_date::record_per_item_merge_events(&mut observed).await;
     super::per_item_release::record_per_item_release_events(&mut observed).await;
-    crate::daemon::owner::gate::triage::tests::record_gate_triage_events(&mut observed).await;
+    Box::pin(crate::daemon::owner::gate::triage::tests::record_gate_triage_events(
+        &mut observed,
+    ))
+    .await;
     super::worker_checklist_tests::record_review_checklist_events(&mut observed).await;
 
     let dir = tempfile::tempdir().unwrap();

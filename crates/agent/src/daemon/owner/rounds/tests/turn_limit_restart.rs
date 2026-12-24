@@ -128,6 +128,7 @@ async fn restart_after_the_saved_turn_limit_resumes_once_and_keeps_the_budget() 
         let (reply, receive) = oneshot::channel();
         step.owner
             .handle(Message::Request {
+                authority: agent_core::decide::control::Authority::Legacy,
                 client: Client::Cli,
                 command: Command::Run(RunRequest {
                     allow_unpushed_base: false,
@@ -198,6 +199,7 @@ async fn turn_limit_without_a_session_fails_with_its_own_notice() {
     let (reply, receive) = oneshot::channel();
     step.owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command: Command::Run(RunRequest {
                 allow_unpushed_base: false,
@@ -1155,6 +1157,7 @@ async fn cut_a_run(rig: &Rig) -> (agent_core::ids::TeamId, agent_core::ids::Task
     let (reply, receive) = oneshot::channel();
     step.owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command: Command::Run(RunRequest {
                 allow_unpushed_base: false,

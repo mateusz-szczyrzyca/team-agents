@@ -226,6 +226,7 @@ mod story_text {
                 number: number(1),
                 text: "## 1. Which?\n**Verdict:** a".to_owned(),
                 via: AnsweredVia::SavedFile,
+                by: None,
             },
         );
         written.event(
@@ -237,6 +238,7 @@ mod story_text {
                 target: Target::Task(task(1)),
                 by: Client::Cli,
                 tasks: vec![task(1)],
+                decided_by: None,
             },
         );
         written.event(

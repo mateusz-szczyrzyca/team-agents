@@ -650,6 +650,7 @@ async fn the_controls_of_the_human_are_recorded_with_what_they_aimed_at_who_used
                 target,
                 by,
                 tasks,
+                ..
             } => Some((*action, target.clone(), by.clone(), tasks.clone())),
             _ => None,
         })

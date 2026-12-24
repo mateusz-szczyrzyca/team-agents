@@ -976,6 +976,9 @@ wrong and what to do — and carries no internals.
 | `gate_finished` | `task`, `outcome` |
 | `controlled` | `task?` (absent: the whole team), `action` (`stop`, `pause`, `unpause`, `resume`, `say`, `renew`), `by` (the client) |
 
+History records carry the optional decider of an answer and a control (`by` and `decided_by`, absent for the human) as
+described in [`history.md`](history.md#who-decided-the-decidedby-type); the protocol events above do not change.
+
 The lines of version 3 are pinned by [`protocol-v3-requests.jsonl`](../crates/agent-core/tests/fixtures/protocol-v3-requests.jsonl)
 and [`protocol-v3-frames.jsonl`](../crates/agent-core/tests/fixtures/protocol-v3-frames.jsonl), and the lines about rounds by
 [`protocol-v3-round-requests.jsonl`](../crates/agent-core/tests/fixtures/protocol-v3-round-requests.jsonl) and
