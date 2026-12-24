@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 
 use super::HostctlError;
 use super::notify;
+use super::status;
 
 /// The most bytes a request line may have: a text of the largest size, with every byte escaped, and its title.
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
@@ -150,7 +151,21 @@ impl Context {
     /// Carries out a request and says what came of it.
     async fn answer(&self, request: HostRequest) -> HostReply {
         match request {
+            HostRequest::Status { .. } => self.status().await,
             HostRequest::Notify { title, text, .. } => self.notify(&title, &text).await,
+        }
+    }
+
+    /// Says what the daemon is and what a restart would cut now; it takes the request slot, so it is not asked while
+    /// another request runs.
+    async fn status(&self) -> HostReply {
+        let _busy = match self.acquire(HostVerb::Status) {
+            Ok(busy) => busy,
+            Err(running) => return refused(format!("{} is running; ask again when it is done", running.name())),
+        };
+        match status::report(&self.config.agents_home).await {
+            Ok(text) => done(text),
+            Err(error) => failed(describe(&error)),
         }
     }
 

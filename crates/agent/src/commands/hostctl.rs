@@ -4,6 +4,7 @@
 mod client;
 mod notify;
 mod serve;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,8 @@ pub(crate) const FAILED: u8 = 1;
 pub(crate) enum HostctlCommand {
     /// Runs the service on the socket of its configuration; it answers its clients one request at a time.
     Serve(ServeArgs),
+    /// Asks the service what the daemon is and what a restart would cut now.
+    Status(StatusArgs),
     /// Asks the service to notify the human: the title and the text go to a file, whose path the notify command gets.
     Notify(NotifyArgs),
 }
@@ -50,6 +53,14 @@ pub(crate) struct Target {
     /// Who asks, as free text; the service logs it.
     #[arg(long, value_name = "TEXT", default_value = "")]
     from: String,
+}
+
+/// The arguments of `agent hostctl status`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct StatusArgs {
+    /// Where the service is.
+    #[command(flatten)]
+    target: Target,
 }
 
 /// The arguments of `agent hostctl notify`.
@@ -174,6 +185,21 @@ pub(crate) enum HostctlError {
         #[source]
         source: serde_json::Error,
     },
+    /// The daemon answers, but the request for its blockers fails.
+    #[error("the daemon on {path:?} did not answer the restart check")]
+    Daemon {
+        /// The daemon's socket.
+        path: PathBuf,
+        /// The reason the request failed.
+        #[source]
+        source: crate::client::ClientError,
+    },
+    /// The daemon answers the restart check with a reply of another kind.
+    #[error("the daemon on {path:?} answered the restart check with another reply")]
+    UnexpectedReply {
+        /// The daemon's socket.
+        path: PathBuf,
+    },
     /// The clock is before the Unix epoch, so a file cannot be named after it.
     #[error("the system clock is before the Unix epoch")]
     Clock {
@@ -236,21 +262,32 @@ pub(crate) async fn run(command: HostctlCommand, out: &mut impl io::Write) -> Re
             serve::serve(&args.config).await?;
             Ok(ExitCode::SUCCESS)
         }
+        HostctlCommand::Status(args) => {
+            let request = HostRequest::Status {
+                from: args.target.from.clone(),
+            };
+            exchange(&args.target, &request, out).await
+        }
         HostctlCommand::Notify(args) => {
-            let socket = socket_of(&args.target)?;
             let request = HostRequest::Notify {
                 title: args.title,
                 text: args.text,
-                from: args.target.from,
+                from: args.target.from.clone(),
             };
-            let reply = client::send(&socket, &request).await?;
-            writeln!(out, "{}", reply.text).map_err(|source| HostctlError::Exchange {
-                path: socket.clone(),
-                source,
-            })?;
-            Ok(exit_code_of(reply.outcome))
+            exchange(&args.target, &request, out).await
         }
     }
+}
+
+/// Sends `request` to the service that `target` names, prints its answer and gives the exit status of the answer.
+async fn exchange(target: &Target, request: &HostRequest, out: &mut impl io::Write) -> Result<ExitCode, HostctlError> {
+    let socket = socket_of(target)?;
+    let reply = client::send(&socket, request).await?;
+    writeln!(out, "{}", reply.text).map_err(|source| HostctlError::Exchange {
+        path: socket.clone(),
+        source,
+    })?;
+    Ok(exit_code_of(reply.outcome))
 }
 
 /// The exit status of a reply: 0 when carried out, [`REFUSED`] when refused for now, [`FAILED`] when it failed.

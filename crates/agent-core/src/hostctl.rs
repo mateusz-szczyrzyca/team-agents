@@ -232,6 +232,8 @@ impl RateLimit {
 /// The verbs of `agent hostctl` that the service carries out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostVerb {
+    /// Asks the daemon what it is and what a restart would cut now.
+    Status,
     /// Notifies the human: a file with the title and the text is given to the notify command.
     Notify,
 }
@@ -241,6 +243,7 @@ impl HostVerb {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Self::Status => "status",
             Self::Notify => "notify",
         }
     }
@@ -250,6 +253,12 @@ impl HostVerb {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostRequest {
+    /// Asks what the daemon is and what a restart would cut now; it changes nothing.
+    Status {
+        /// Who asks, as free text: the service logs it and does nothing else with it.
+        #[serde(default)]
+        from: String,
+    },
     /// Notifies the human; the title and the text are checked against their bounds first.
     Notify {
         /// The title, one line of at most [`TITLE_MAX_CHARS`] characters.
@@ -267,6 +276,7 @@ impl HostRequest {
     #[must_use]
     pub fn verb(&self) -> HostVerb {
         match self {
+            Self::Status { .. } => HostVerb::Status,
             Self::Notify { .. } => HostVerb::Notify,
         }
     }
@@ -275,7 +285,7 @@ impl HostRequest {
     #[must_use]
     pub fn from(&self) -> &str {
         match self {
-            Self::Notify { from, .. } => from,
+            Self::Status { from } | Self::Notify { from, .. } => from,
         }
     }
 }
