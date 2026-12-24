@@ -311,3 +311,6 @@ pub struct HostReply {
     /// What the client prints: the result, or the reason for a refusal or a failure.
     pub text: String,
 }
+
+#[cfg(test)]
+mod tests;
