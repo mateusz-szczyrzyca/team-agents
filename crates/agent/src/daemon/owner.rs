@@ -1488,6 +1488,8 @@ impl Owner {
         // A follow-up start still waiting for its answer is left for recovery after the next start.
         self.watch.follow_up_pending.clear();
         self.watch.follow_up_answers.abort_all();
+        // An after-merge follow-up start still waiting for its answer is started again by the recovery after the restart.
+        self.watch.after_merge_follow_ups_pending.clear();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;

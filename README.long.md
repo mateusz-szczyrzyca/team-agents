@@ -873,8 +873,8 @@ checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
 these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
 `before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
-(the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`, and does not act on `after_pr_merged`'s `on_fail`
-yet; it takes effect when its items merge. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
+(the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`; for `after_pr_merged` it acts on all three as well
+(`notify` is the default there). The `after_pr_merged` checks act when their items merge, the `before_task_closes` checks when the team finishes. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
 lines are `before_task_closes` checks of that team alone, run with `sh -c "<command>"` after the rules file's checks
 and with `on_fail = "ask_human"`; they are frozen at `agent run`, and a section is refused when the rules file sets
 `task_checks = false` or when a check name is already used by the rules file's `before_task_closes`. A team formed with
@@ -981,10 +981,10 @@ commit it judged, its outcome, its exit code and its log file, so `agent log` an
 timed-out check is told to the human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
 is undone. A check with `on_fail = "ask_human"` asks instead: the lead gets a question in its questions file, with the
 failed checks, the pull request and the commit, and the answers are `a)` run the failed checks again, `b)` nothing to
-do. A rerun replaces the failed record when it passes, and the question is then gone; `b)` drops the question. While the
+do, `c) <text>` (answered `c <text>`) starts a follow-up team whose task list is the text. A rerun replaces the failed record when it passes, and the question is then gone; `b)` drops the question. While the
 lead is busy, or another question of the lead is open, the failure waits in `after-merge-questions.json` (see
 [`docs/state.md`](docs/state.md)) and is asked when the lead rests, so that failures of several merges are all kept, also
-across a restart. A `follow_up_task` check acts as `notify` for now. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
+across a restart. A `follow_up_task` check starts a follow-up team at once, with the file named by its `follow_up` key as the task list, the pull request and the last 30 lines of the check's output in the brief, and the same agents as the team that merged the pull request. The merged round and that team are not changed; the human is told once that the follow-up started. One follow-up starts per team, check and merge commit, also after a restart and after its team is removed. A follow-up that cannot start (the file cannot be read, its list is invalid) becomes a question of the lead, with the refusal written in it, and is asked when the lead rests. A refusal that meets a question already asked is told to the human at once and again with the answer (`a`, `b` or `c`); one that meets an answered question is told as settled: that question is not asked again, and the refusal is kept with it. The follow-up team's own `follow_up_task` checks ask the lead instead of starting another team. The answer `c <text>` to the after-merge question starts a follow-up team whose task list is the text (one item `1.1` when the text has no items), with the same brief; a restart before the team is created starts it again, and a restart after it starts none. The source team keeps the key of each follow-up it started, so that also a removed follow-up team is not started again. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
 on each pushed tip, the merge waits for them at the approved tip, and a failed check sends the round to a fix pass.
 At the fix-pass limit the lead asks you a stage question in its questions file: `a` allows the merge for all items of the
 pull request, any other answer refuses it, which renews the fix-pass limit once and sends the items back with the checks' output. The question

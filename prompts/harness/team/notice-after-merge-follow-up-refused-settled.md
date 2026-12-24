@@ -1,0 +1,1 @@
+Check {{check}} of pull request {{pr}} failed on {{commit}}, and its follow-up task could not start: {{refusal}} The question about this failure was already answered, so it is not asked again; its refusal is kept with it. Team {{team}} is not changed.

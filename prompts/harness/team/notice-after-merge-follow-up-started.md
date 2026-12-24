@@ -1,0 +1,1 @@
+Team {{team}} started to follow up check {{check}} of pull request {{pr}}, which team {{source}} merged on {{commit}}: its task list is {{list}}, with the check's output. Team {{source}} is not changed; its merged work stays as it is.

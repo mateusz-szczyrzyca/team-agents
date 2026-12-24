@@ -177,8 +177,18 @@ pub enum TeamPrompt {
     NoticeFollowUpStarted,
     /// The question to the lead's human about failed `before_task_closes` checks: run them again or accept the team.
     NoticeAcceptanceQuestion,
-    /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again or do nothing.
+    /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again,
+    /// do nothing, or start a follow-up team with the text written after `c)`.
     NoticeAfterMergeQuestion,
+    /// The notification that a failed `after_pr_merged` check with `on_fail = "follow_up_task"` started a follow-up team
+    /// for a merged pull request; the source team is not changed.
+    NoticeAfterMergeFollowUpStarted,
+    /// The notification that a failed `after_pr_merged` check could not start its follow-up team while its question is
+    /// still open: the refusal is told again with the answer.
+    NoticeAfterMergeFollowUpRefused,
+    /// The notification that a failed `after_pr_merged` check could not start its follow-up team and its question was
+    /// already answered, so it is not asked again: the refusal is kept with that question.
+    NoticeAfterMergeFollowUpRefusedSettled,
     /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,
     /// The message to a member that it is given a share of an item's work to answer, in a file it writes.
@@ -297,6 +307,9 @@ impl TeamPrompt {
         Self::NoticeFollowUpStarted,
         Self::NoticeAcceptanceQuestion,
         Self::NoticeAfterMergeQuestion,
+        Self::NoticeAfterMergeFollowUpStarted,
+        Self::NoticeAfterMergeFollowUpRefused,
+        Self::NoticeAfterMergeFollowUpRefusedSettled,
         Self::SoloBecameTeam,
         Self::ShareGiven,
         Self::ShareTaken,
@@ -572,6 +585,21 @@ impl TeamPrompt {
                 "harness/team/after-merge-question.md",
                 Audience::Human,
                 &["task", "team", "pr", "commit", "checks"],
+            ),
+            Self::NoticeAfterMergeFollowUpStarted => PromptSpec::new(
+                "harness/team/notice-after-merge-follow-up-started.md",
+                Audience::Human,
+                &["team", "check", "source", "pr", "commit", "list"],
+            ),
+            Self::NoticeAfterMergeFollowUpRefused => PromptSpec::new(
+                "harness/team/notice-after-merge-follow-up-refused.md",
+                Audience::Human,
+                &["team", "check", "pr", "commit", "refusal"],
+            ),
+            Self::NoticeAfterMergeFollowUpRefusedSettled => PromptSpec::new(
+                "harness/team/notice-after-merge-follow-up-refused-settled.md",
+                Audience::Human,
+                &["team", "check", "pr", "commit", "refusal"],
             ),
             Self::SoloBecameTeam => PromptSpec::new(
                 "harness/team/bus-solo-became-team.md",

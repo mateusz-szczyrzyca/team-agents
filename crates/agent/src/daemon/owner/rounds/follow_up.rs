@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 
 use agent_core::config::{CheckName, OnFail, RepoName, RulesFileName, StageName};
-use agent_core::ids::{AgentName, TeamId};
+use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AgentList, AgentListError, Failure, Reply, RunRequest};
 use agent_core::state::{
-    Acceptance, AcceptanceBy, AcceptanceQuestionState, CommitId, FollowUpKey, StageCheckOutcome, StageCheckRecord,
-    TaskListText, Team, Timestamp,
+    Acceptance, AcceptanceBy, AcceptanceQuestionState, CommitId, FollowUpKey, PrNumber, StageCheckOutcome,
+    StageCheckRecord, TaskListText, Team, Timestamp,
 };
 use agent_core::task_list::{TaskListError, WorkerStepsError, suspect_item_lines};
 use agent_runtime::process::error_chain;
@@ -23,11 +23,26 @@ use super::{AutopilotNotice, Lead, Owner, OwnerError, layout_notification};
 /// The answer of a follow-up start: source team, failed checks, check, task-list source and reply or lost channel.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct FollowUpCompletion {
-    source: TeamId,
-    failed: Vec<StageCheckRecord>,
-    record: StageCheckRecord,
-    list: FollowUpList,
-    answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
+    /// The team whose failed check the follow-up is for.
+    pub(super) source: TeamId,
+    /// The other failed records of the same job, carried for the brief; empty for an after-merge start.
+    pub(super) failed: Vec<StageCheckRecord>,
+    /// The failed check record the follow-up is for.
+    pub(super) record: StageCheckRecord,
+    /// The task list the follow-up team is started with.
+    pub(super) list: FollowUpList,
+    /// The daemon's answer to the start; `Err` when the owner dropped the request before it answered.
+    pub(super) answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
+}
+
+/// The merged pull request an after-merge follow-up starts for, and the task that published it; kept by the owner
+/// from the start until the answer of the start arrives.
+#[derive(Debug, Clone)]
+pub(in crate::daemon::owner) struct MergedStart {
+    /// The merged pull request whose check failed; the brief names it.
+    pub(super) pr: PrNumber,
+    /// The task that published the pull request: its stage records hold the failed check.
+    pub(super) publisher: TaskId,
 }
 
 /// The task list of a follow-up: a check's file or the text the human wrote after `c`.
@@ -315,6 +330,9 @@ impl Owner {
         joined: Result<(tokio::task::Id, FollowUpCompletion), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
+        if found.record.stage == StageName::AfterPrMerged {
+            return Box::pin(self.after_merge_follow_up_done(found)).await;
+        }
         let (source, failed) = (found.source, found.failed);
         let (record, list, answer) = (found.record, found.list, found.answer);
         self.watch.follow_up_pending.remove(&source);
@@ -435,6 +453,20 @@ impl Owner {
         record: &StageCheckRecord,
         list: FollowUpList,
     ) -> Result<RunRequest, FollowUpRefusal> {
+        self.follow_up_request_for(source, record, list, None).await
+    }
+
+    /// [`Self::follow_up_request`] for a follow-up that may name the merged pull request `pr` in its brief.
+    ///
+    /// # Errors
+    /// A [`FollowUpRefusal`] when a part of the start cannot be made.
+    pub(super) async fn follow_up_request_for(
+        &self,
+        source: &TeamId,
+        record: &StageCheckRecord,
+        list: FollowUpList,
+        pr: Option<PrNumber>,
+    ) -> Result<RunRequest, FollowUpRefusal> {
         let found = self.parts.state.team(source);
         let found = found.ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
         let repo = found.repo().clone();
@@ -457,7 +489,8 @@ impl Owner {
             .map_err(|e| FollowUpRefusal::LogUnreadable(record.check.clone(), error_chain(&e)))?;
         let lines: Vec<&str> = output.lines().collect();
         let (check, outcome, commit) = (record.check.as_str(), record.outcome.as_str(), record.commit.as_str());
-        let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}. Its output:");
+        let merged = pr.map_or_else(String::new, |pr| format!(", after the merge of pull request {pr}"));
+        let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}{merged}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
         let task_list =
             TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;

@@ -19,6 +19,7 @@ mod release_commit;
 mod release_conflicts;
 pub(crate) use delivery::DeliveryDaemonError;
 mod acceptance_question;
+mod after_merge_follow_up;
 mod after_merge_question;
 mod follow_up;
 mod human;
@@ -215,6 +216,10 @@ pub(super) struct PullWatch {
     pub(super) follow_up_answers: tokio::task::JoinSet<follow_up::FollowUpCompletion>,
     /// The source teams whose follow-up team is being started: a second failure of the same acceptance starts none.
     pub(super) follow_up_pending: HashSet<TeamId>,
+    /// The after-merge follow-ups being started, by team, check and merge commit, with their pull request: a second
+    /// start of the same one waits, and the answer of the start finds its pull request here.
+    pub(super) after_merge_follow_ups_pending:
+        HashMap<(TeamId, agent_core::config::CheckName, CommitId), follow_up::MergedStart>,
 }
 
 impl PullWatch {
@@ -596,6 +601,15 @@ pub(super) enum AutopilotNotice {
     /// A `before_task_starts` check with `wait = true` failed: the team is held until it passes; rendered from the
     /// team catalog.
     StartWaits,
+    /// A failed `after_pr_merged` check started a follow-up team for a merged pull request; rendered from the team
+    /// catalog.
+    AfterMergeFollowUpStarted,
+    /// A failed `after_pr_merged` check could not start its follow-up team while its question is still open; rendered
+    /// from the team catalog.
+    AfterMergeFollowUpRefused,
+    /// A failed `after_pr_merged` check could not start its follow-up team and its question was already answered;
+    /// rendered from the team catalog.
+    AfterMergeFollowUpRefusedSettled,
 }
 
 /// The catalog that holds the text of a notice. Typed, so that a notice never takes a text from the wrong catalog.
@@ -647,6 +661,11 @@ impl AutopilotNotice {
             Self::AcceptanceFailed => NoticeTemplate::Team(TeamPrompt::NoticeAcceptanceFailed),
             Self::FollowUpStarted => NoticeTemplate::Team(TeamPrompt::NoticeFollowUpStarted),
             Self::StartWaits => NoticeTemplate::Team(TeamPrompt::NoticeStartWaits),
+            Self::AfterMergeFollowUpStarted => NoticeTemplate::Team(TeamPrompt::NoticeAfterMergeFollowUpStarted),
+            Self::AfterMergeFollowUpRefused => NoticeTemplate::Team(TeamPrompt::NoticeAfterMergeFollowUpRefused),
+            Self::AfterMergeFollowUpRefusedSettled => {
+                NoticeTemplate::Team(TeamPrompt::NoticeAfterMergeFollowUpRefusedSettled)
+            }
         }
     }
 
@@ -666,7 +685,13 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed | Self::AcceptanceFailed | Self::FollowUpStarted | Self::StartWaits => NoticeKind::Failed,
+            Self::StageFailed
+            | Self::AcceptanceFailed
+            | Self::FollowUpStarted
+            | Self::StartWaits
+            | Self::AfterMergeFollowUpStarted
+            | Self::AfterMergeFollowUpRefused
+            | Self::AfterMergeFollowUpRefusedSettled => NoticeKind::Failed,
         }
     }
 

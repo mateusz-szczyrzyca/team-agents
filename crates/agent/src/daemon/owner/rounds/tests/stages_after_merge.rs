@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use agent_core::config::StageName;
-use agent_core::ids::TaskId;
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
 use agent_runtime::history::Reader;
@@ -1749,4 +1749,703 @@ async fn a_check_that_fails_after_its_question_was_asked_is_told_to_the_human_on
         .filter(|note| note.contains("Check second-check after the merge of pull request"))
         .collect();
     assert_eq!(told.len(), 1, "{notes:?}");
+}
+
+/// A rules file with one `after_pr_merged` check `name` that runs `script` and starts a follow-up from `fix-pr.md`.
+fn after_merge_follow_up_rules(name: &str, script: &str) -> String {
+    let run = serde_json::to_string(script).unwrap();
+    format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = {name:?}, run = [\"sh\", \"-c\", {run}], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }}]\n"
+    )
+}
+
+/// Writes `fix-pr.md`, the task list of the follow-up checks, into the rules directory of the repository `example`.
+fn write_fix_pr(rig: &Rig) {
+    let rules = rig.home.rules_dir().join("example");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(
+        rules.join("fix-pr.md"),
+        "Repair the merged change.\n1. Fix the build\n[ ] 1.1 Find the broken link\n",
+    )
+    .unwrap();
+}
+
+/// The follow-up teams that `source` started for its merged pull requests.
+fn after_merge_follow_ups(state: &State, source: &TeamId) -> Vec<TeamId> {
+    state
+        .teams()
+        .iter()
+        .filter(|team| team.follow_up_key().is_some_and(|key| key.source == *source))
+        .map(|team| team.id().clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_with_follow_up_starts_a_team_and_keeps_the_round() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let state = rig
+        .state_where("a follow-up team of the merged pull request", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follow = after_merge_follow_ups(&state, &team)[0].clone();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    let source = state.team(&team).unwrap();
+    let round = source.rounds().last().expect("last round");
+    let asked = rig.home.questions_file(&lead, NonZeroU32::MIN).exists();
+    rig.notification_with("started to follow up check publish-check of pull request 1")
+        .await;
+    let notes = rig.notifications();
+    rig.stop().await.unwrap();
+
+    assert!(list.contains("Repair the merged change.\n"), "{list}");
+    assert!(
+        list.contains("pull request 1"),
+        "the brief names the pull request: {list}"
+    );
+    assert_eq!(round.ended(), Some(RoundEnd::Merged));
+    assert!(source.acceptance().is_none(), "the source team is not accepted");
+    assert!(!asked, "a follow-up asks nobody");
+    let started: Vec<&String> = notes
+        .iter()
+        .filter(|note| note.contains("started to follow up check publish-check of pull request 1"))
+        .collect();
+    assert_eq!(started.len(), 1, "one notice of the started follow-up: {notes:?}");
+    assert!(started[0].contains("is not changed"), "{}", started[0]);
+}
+
+#[tokio::test]
+async fn an_after_merge_failure_with_notify_is_as_before() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.notification_with("Check publish-check after the merge of pull request 1")
+        .await;
+    let asked = rig.home.questions_file(&lead, NonZeroU32::MIN).exists();
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert!(!asked, "notify asks nobody");
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "notify starts no team"
+    );
+}
+
+#[tokio::test]
+async fn answering_c_starts_a_follow_up_with_the_humans_text() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    assert!(
+        text.contains("c) Start a follow-up task with your text, answered as `c <text>`."),
+        "{text}"
+    );
+    answer_after_merge(&rig, &lead, 1, "c Repair the site build").await;
+    let state = rig
+        .state_where("a follow-up team of the answer c", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follow = after_merge_follow_ups(&state, &team)[0].clone();
+    let list = state.team(&follow).unwrap().task_list().text().to_owned();
+    rig.stop().await.unwrap();
+
+    assert!(list.contains("[ ] 1.1 Repair the site build"), "{list}");
+    assert!(list.contains("pull request 1"), "{list}");
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_of_a_merged_pull_request_asks_the_human_with_the_refusal() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(text.contains("could not start"), "{text}");
+    assert!(text.contains("fix-pr.md"), "the refusal names the file: {text}");
+    assert!(text.contains("a) Run the failed checks again."), "{text}");
+    assert!(text.contains("c) Start a follow-up task"), "{text}");
+}
+
+#[tokio::test]
+async fn a_restart_before_a_c_follow_up_of_a_merged_pull_request_starts_it_once() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let saved = format!(
+        r#"[{{"number":1,"team":"{team}","publisher":"{lead}","pr":1,"commit":"{commit}","checks":["publish-check"],"state":"follow_up","follow_up_text":"Fix the broken link"}}]"#,
+        commit = records[0].commit,
+    );
+    std::fs::write(rig.home.after_merge_question_file(&lead), saved).unwrap();
+    rig.start().await;
+    let state = rig
+        .state_where("the restart to start the follow-up of the saved c answer", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follows = after_merge_follow_ups(&state, &team);
+    let list = state.team(&follows[0]).unwrap().task_list().text().to_owned();
+    rig.stop().await.unwrap();
+
+    assert_eq!(follows.len(), 1, "one follow-up for the answer");
+    assert!(list.contains("[ ] 1.1 Fix the broken link"), "{list}");
+}
+
+#[tokio::test]
+async fn each_merge_commit_with_a_failed_follow_up_check_starts_its_own_follow_up_once() {
+    let mut rig = two_agent_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig
+        .run(&["claude-1", "claude-2"], PARALLEL, MergeMode::Autopilot, None)
+        .await;
+
+    let state = rig
+        .state_where("two follow-up teams, one per merge commit", |state| {
+            after_merge_follow_ups(state, &team).len() == 2
+        })
+        .await;
+    let mut commits: Vec<String> = after_merge_follow_ups(&state, &team)
+        .iter()
+        .filter_map(|id| state.team(id)?.follow_up_key().map(|key| key.commit.to_string()))
+        .collect();
+    commits.sort();
+    commits.dedup();
+    rig.stop().await.unwrap();
+    assert_eq!(commits.len(), 2, "each follow-up keeps its own merge commit");
+
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert_eq!(
+        after_merge_follow_ups(&state, &team).len(),
+        2,
+        "a restart starts no second follow-up"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_question_is_asked_again_with_its_refusal_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let saved = std::fs::read_to_string(rig.home.after_merge_question_file(&lead)).unwrap();
+    assert!(
+        saved.contains("\"refusal\""),
+        "the refusal is kept in the sidecar: {saved}"
+    );
+
+    // The daemon refuses to start without the follow-up file, so the human puts it back before the restart.
+    write_fix_pr(&rig);
+    rig.start().await;
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+    assert!(text.contains("could not start"), "{text}");
+}
+
+#[tokio::test]
+async fn a_follow_up_answer_without_its_text_is_refused_and_starts_no_team() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A `c` answer whose text is missing from the question file: the entry says `follow_up` and has no text.
+    let sidecar = rig.home.after_merge_question_file(&lead);
+    let mut entries: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+    entries[0]["state"] = json!("follow_up");
+    entries[0].as_object_mut().unwrap().remove("refusal");
+    std::fs::write(&sidecar, serde_json::to_string(&entries).unwrap()).unwrap();
+
+    write_fix_pr(&rig);
+    rig.start().await;
+    rig.wait_for("the refusal of the answer without its text is kept", || {
+        std::fs::read_to_string(&sidecar).is_ok_and(|text| text.contains("the text of the answer is missing"))
+    })
+    .await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a follow-up answer without its text starts no team"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_with_an_unanswered_refused_follow_up_question_starts_no_team() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // The refusal is cleared before the restart, but the human has not answered the question.
+    write_fix_pr(&rig);
+    rig.start().await;
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a restart starts no follow-up the human has not answered"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_after_b_on_a_refused_follow_up_starts_no_team() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    std::fs::remove_file(rig.home.rules_dir().join("example").join("fix-pr.md")).unwrap();
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    answer_after_merge(&rig, &lead, 1, "b").await;
+    rig.wait_for("the refused follow-up question to be dismissed", || {
+        std::fs::read_to_string(rig.home.after_merge_question_file(&lead))
+            .is_ok_and(|saved| saved.contains("\"dismissed\""))
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // The refusal is cleared before the restart: nothing to do was answered, so no follow-up starts.
+    write_fix_pr(&rig);
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a restart after b starts no follow-up"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_ignores_a_failed_record_of_another_stage_with_the_same_check_name() {
+    let mut rig = autopilot_rig().await;
+    // The question of `ask-check` keeps the lead open, so the restart still finds the merged item.
+    rig.write_rules(
+        "[repo.stages]\nafter_pr_merged = [\
+         { name = \"ask-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" },\
+         { name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 0\"], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }]\n",
+    );
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    stage_records(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    // A failed record of `before_task_closes` named like the passed after-merge check, at the same commit.
+    let path = rig.home.stages_file(&lead);
+    let mut records: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut failed = records
+        .iter()
+        .find(|record| record["check"] == "publish-check")
+        .unwrap()
+        .clone();
+    failed["stage"] = serde_json::json!("before_task_closes");
+    failed["outcome"] = serde_json::json!("failed");
+    failed["exit_code"] = serde_json::json!(3);
+    records.push(failed);
+    std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap();
+
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a failed record of another stage starts no after-merge follow-up"
+    );
+}
+
+/// Rules of two after-merge checks: `first-check` fails with `follow_up_task`, and `second-check` runs `second`.
+fn two_follow_up_checks_rules(second: &str) -> String {
+    let second = serde_json::to_string(second).unwrap();
+    format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = \"first-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }}, {{ name = \"second-check\", run = [\"sh\", \"-c\", {second}] }}]\n"
+    )
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_answer_arriving_after_the_source_rests_is_asked() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let check = serde_json::to_string(&format!("test -e {}", flag.display())).unwrap();
+    rig.write_rules(&format!(
+        "{}before_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n",
+        after_merge_follow_up_rules("publish-check", "exit 3")
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    let lead = tasks[0].clone();
+
+    let text = wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        text.contains("could not start"),
+        "the refusal arrives after the source rests: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_between_a_failed_follow_up_check_and_a_second_check_starts_its_follow_up() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("second-started");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&two_follow_up_checks_rules(&slow));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the second after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+
+    rig.write_rules(&two_follow_up_checks_rules("exit 0"));
+    rig.start().await;
+    let state = rig
+        .state_where("the follow-up of the failed first check after the restart", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        after_merge_follow_ups(&state, &team).len(),
+        1,
+        "the failed first check keeps its follow-up when the second check ends after a restart"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_beside_a_question_is_kept_in_the_question() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let check = serde_json::to_string(&format!("test -e {}", flag.display())).unwrap();
+    rig.write_rules(&format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = \"ask-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" }}, {{ name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }}]\nbefore_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n"
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let path = rig.home.after_merge_question_file(&lead);
+    rig.wait_for("the refused follow-up to be kept in the question", || {
+        std::fs::read_to_string(&path)
+            .is_ok_and(|saved| saved.contains("\"ask-check\"") && saved.contains("\"publish-check\""))
+    })
+    .await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_follow_up_beside_a_question_keeps_its_refusal_across_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let check = serde_json::to_string(&format!("test -e {}", flag.display())).unwrap();
+    rig.write_rules(&format!(
+        "[repo.stages]\nafter_pr_merged = [{{ name = \"ask-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"ask_human\" }}, {{ name = \"publish-check\", run = [\"sh\", \"-c\", \"exit 3\"], on_fail = \"follow_up_task\", follow_up = \"fix-pr.md\" }}]\nbefore_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n"
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    let path = rig.home.after_merge_question_file(&lead);
+    rig.wait_for("the refusal to be kept in the question", || {
+        std::fs::read_to_string(&path).is_ok_and(|saved| saved.contains("\"refusal\""))
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // The question is still waiting for the human, so the restart keeps it and its refusal in the file.
+    rig.start().await;
+    rig.stop().await.unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.contains("\"refusal\"") && saved.contains("\"publish-check\""),
+        "the refusal survives a restart beside the waiting question: {saved}"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_after_the_follow_up_team_is_removed_starts_no_second_one() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .state_where("a follow-up team of the merged pull request", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follow = after_merge_follow_ups(&state, &team)[0].clone();
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            agent_core::protocol::Client::Cli,
+            agent_core::protocol::Command::Remove(agent_core::protocol::RemoveRequest {
+                team: follow,
+                force: true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Removed { .. }), "{reply:?}");
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    let state = status_after_restart(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        after_merge_follow_ups(&state, &team).is_empty(),
+        "a restart after the follow-up team is removed starts no second follow-up"
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_teams_own_failed_follow_up_check_asks_its_lead() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_follow_up_rules("publish-check", "exit 3"));
+    write_fix_pr(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .state_where("a follow-up team of the merged pull request", |state| {
+            !after_merge_follow_ups(state, &team).is_empty()
+        })
+        .await;
+    let follow = after_merge_follow_ups(&state, &team)[0].clone();
+    let follow_lead = state
+        .team(&follow)
+        .unwrap()
+        .crew()
+        .roster()
+        .first()
+        .map(|(_, member)| member.task().clone())
+        .expect("the follow-up team has a lead");
+
+    let text = wait_for_after_merge_question(&rig, &follow_lead, 1).await;
+    let chained = rig
+        .state()
+        .teams()
+        .iter()
+        .filter(|t| t.follow_up_of() == Some(&follow))
+        .count();
+    rig.stop().await.unwrap();
+
+    assert!(
+        text.contains("publish-check"),
+        "the lead of the follow-up is asked: {text}"
+    );
+    assert_eq!(chained, 0, "the follow-up team starts no follow-up of its own");
+}
+
+#[tokio::test]
+async fn removing_the_source_while_its_follow_up_starts_does_not_stop_the_owner() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let started = rig.home.root().join("start-check-started");
+    let done = rig.home.root().join("refusal-done");
+    let check = serde_json::to_string(&format!(
+        "test -e {flag} || {{ touch {started}; sleep 3; touch {done}; exit 3; }}",
+        flag = flag.display(),
+        started = started.display(),
+        done = done.display()
+    ))
+    .unwrap();
+    rig.write_rules(&format!(
+        "{}before_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n",
+        after_merge_follow_up_rules("publish-check", "exit 3")
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    rig.wait_for("the follow-up start check to run", || started.exists())
+        .await;
+
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            agent_core::protocol::Client::Cli,
+            agent_core::protocol::Command::Remove(agent_core::protocol::RemoveRequest {
+                team: team.clone(),
+                force: true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Removed { .. }), "{reply:?}");
+    // The owner has handled the refusal once it logs that the removed source has no lead to tell: only then does the
+    // stop follow the completion, so the test fails when that completion ends the owner.
+    rig.wait_for("the refused follow-up start to end", || done.exists())
+        .await;
+    wait_for_log(&rig, LogEvent::GateCannotStart, "has no lead to tell").await;
+
+    rig.stop()
+        .await
+        .expect("the owner goes on after the source team is removed while its follow-up starts");
+}
+
+#[tokio::test]
+async fn the_owner_logs_a_refused_start_of_a_removed_source_before_it_goes_on() {
+    let mut rig = autopilot_rig().await;
+    let flag = rig.repo.join("start-flag");
+    let started = rig.home.root().join("start-check-started");
+    let done = rig.home.root().join("refusal-done");
+    let check = serde_json::to_string(&format!(
+        "test -e {flag} || {{ touch {started}; sleep 3; touch {done}; exit 3; }}",
+        flag = flag.display(),
+        started = started.display(),
+        done = done.display()
+    ))
+    .unwrap();
+    rig.write_rules(&format!(
+        "{}before_task_starts = [{{ name = \"flag\", run = [\"sh\", \"-c\", {check}] }}]\n",
+        after_merge_follow_up_rules("publish-check", "exit 3")
+    ));
+    write_fix_pr(&rig);
+    std::fs::write(&flag, "").unwrap();
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    std::fs::remove_file(&flag).unwrap();
+    rig.wait_for("the follow-up start check to run", || started.exists())
+        .await;
+
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            agent_core::protocol::Client::Cli,
+            agent_core::protocol::Command::Remove(agent_core::protocol::RemoveRequest {
+                team: team.clone(),
+                force: true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Removed { .. }), "{reply:?}");
+    rig.wait_for("the refused follow-up start to end", || done.exists())
+        .await;
+
+    // The owner has handled the refusal once it logs that the removed team has no lead to tell: only then is the
+    // daemon stopped, so the refusal is not cut before the owner takes it.
+    wait_for_log(
+        &rig,
+        agent_core::log::LogEvent::GateCannotStart,
+        "an after-merge follow-up has no lead to tell",
+    )
+    .await;
+    rig.stop()
+        .await
+        .expect("the owner goes on after the refusal of a removed source team");
+}
+
+#[tokio::test]
+async fn an_answer_to_an_asked_question_tells_the_kept_refusal() {
+    const REFUSAL: &str = "The follow-up task could not start: the start was refused for the test.";
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_ask_rules("publish-check", "exit 3"));
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    wait_for_after_merge_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    // A refused follow-up start is kept beside the asked question; the human answers `b` while the daemon is stopped.
+    let sidecar = rig.home.after_merge_question_file(&lead);
+    let mut entries: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+    entries[0]["refusal"] = json!(REFUSAL);
+    std::fs::write(&sidecar, serde_json::to_string(&entries).unwrap()).unwrap();
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let file = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text("b").unwrap().unwrap(),
+    }])
+    .unwrap();
+    let answered = crate::daemon::questions::apply(&file, &answers).unwrap();
+    std::fs::write(&path, answered.render()).unwrap();
+
+    let mut stepped = stepped(&rig).await;
+    let (notices, mut deliveries) = mpsc::channel(64);
+    stepped.owner.parts.notices = notices;
+    stepped.owner.recover().await.unwrap();
+    stepped.owner.adopt_open_questions().await.unwrap();
+    drop(stepped.owner);
+    let mut notes = Vec::new();
+    while let Ok(delivery) = deliveries.try_recv() {
+        notes.push(format!(
+            "{}\n{}",
+            delivery.notification.title(),
+            delivery.notification.body()
+        ));
+    }
+    crate::daemon::history::close(stepped.writer).await;
+
+    assert!(
+        notes.iter().any(|note| note.contains(REFUSAL)),
+        "the answer to the asked question tells the human the kept refusal: {notes:?}"
+    );
 }

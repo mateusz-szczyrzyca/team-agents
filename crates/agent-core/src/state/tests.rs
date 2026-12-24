@@ -283,6 +283,19 @@ fn a_team_started_by_a_follow_up_keeps_the_team_it_follows_up() {
     assert_eq!(saved["teams"][0]["follow_up_of"], json!("team-20261111-150000-c3d4"));
 }
 
+#[test]
+fn a_state_before_follow_up_started_loads_with_none_and_saves_without_the_key() {
+    let before = include_str!("../../tests/fixtures/state-before-follow-up-key.json");
+    let state = State::from_json(before).unwrap();
+    assert!(state.teams().iter().all(|team| team.follow_up_started().is_empty()));
+    let saved = state.to_json().unwrap();
+    assert!(
+        !saved.contains("follow_up_started"),
+        "a team that started none is saved without the key: {saved}"
+    );
+    assert_eq!(saved, before);
+}
+
 /// A start hold as `state.json` writes it, with the given checks and the timestamps of its hold and its next try.
 fn start_hold_json(checks: &serde_json::Value, since: &str, next_try: &str) -> serde_json::Value {
     json!({

@@ -1843,6 +1843,28 @@ b) Do nothing.
 ";
 
     #[test]
+    fn after_merge_question_with_a_comment_option_takes_c_text() {
+        let with_comment = AFTER_MERGE_QUESTION.replace(
+            "b) Do nothing.\n",
+            "b) Do nothing.\nc) Start a follow-up task with your text, answered as `c <text>`.\n",
+        );
+        let answer = "c Repair the site build";
+        let mut file = QuestionsFile::parse(&with_comment).unwrap();
+        file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+        let parsed = QuestionsFile::parse(&file.render()).unwrap();
+        let answers = parsed.answers().unwrap_or_else(|error| panic!("{answer}: {error}"));
+        assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()));
+
+        for refused in ["c", "ok", "yes"] {
+            let mut file = QuestionsFile::parse(&with_comment).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(refused).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(refused);
+            assert_eq!(error.problems[0].0, n(1), "{refused}");
+        }
+    }
+
+    #[test]
     fn after_merge_question_takes_a_and_b_only() {
         for answer in ["a", "b"] {
             let mut file = QuestionsFile::parse(AFTER_MERGE_QUESTION).unwrap();

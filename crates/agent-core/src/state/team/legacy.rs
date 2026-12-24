@@ -126,6 +126,7 @@ impl Team {
             start_hold: None,
             follow_up_of: None,
             follow_up_key: None,
+            follow_up_started: Vec::new(),
         };
         check_team(&team)?;
         Ok(team)
