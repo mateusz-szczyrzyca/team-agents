@@ -3,7 +3,7 @@
 Description=team-agents hostctl daemon
 
 [Service]
-ExecStart=%h/.local/bin/agent hostctl serve --config %h/.config/team-agents/hostctl.toml
+ExecStart=%h/.local/bin/agent hostctl serve --config %h/.config/team-agents/hostctl.toml --log %h/.local/share/team-agents/hostctl.log
 Restart=on-failure
 
 [Install]
