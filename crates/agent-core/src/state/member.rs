@@ -10,7 +10,7 @@ use super::StopCause;
 use super::checked::CheckedMut;
 use super::holding;
 use super::idle_cause::IdleCause;
-use super::plan::{PlanKeeping, PlanReason, RunningPlanCheck};
+use super::plan::{LostTitle, PlanKeeping, PlanReason, RunningPlanCheck};
 use super::question::{AnswerBeforeQuestion, AnsweredVia, Question};
 use super::renewal::{self, RoundCut};
 use super::run::{Run, RunEnd, RunError, RunState};
@@ -435,6 +435,11 @@ impl CheckedMut<'_, Member> {
     /// See [`Member::send_back`].
     pub fn send_back(&mut self, reason: PlanReason) {
         self.value.send_back(reason);
+    }
+
+    /// See [`Member::keep_lost_titles`].
+    pub fn keep_lost_titles(&mut self, titles: Vec<LostTitle>) {
+        self.value.keep_lost_titles(titles);
     }
 
     /// See [`Member::plan_asked`].
@@ -887,6 +892,14 @@ impl Member {
     pub fn send_back(&mut self, reason: PlanReason) {
         if let Some(keeping) = &mut self.plan {
             keeping.send_back(reason);
+        }
+    }
+
+    /// Keeps `titles` as the titles of the steps the send-back or question about the plan being made found lost;
+    /// nothing for a task created before plans.
+    pub fn keep_lost_titles(&mut self, titles: Vec<LostTitle>) {
+        if let Some(keeping) = &mut self.plan {
+            keeping.keep_lost_titles(titles);
         }
     }
 

@@ -839,3 +839,53 @@ async fn a_fix_pass_after_send_backs_before_review_has_its_own_count() {
     let keeping = held.find_task(&tasks[0]).unwrap().member.plan().unwrap().clone();
     assert_eq!(keeping.sent_back(), 1);
 }
+
+#[tokio::test]
+async fn a_run_sent_back_for_a_lost_step_is_told_its_title() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:unfinished,script:lost,script:settled"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace("[plan]\nbounces = 0\n", "[plan]\nbounces = 3\n"),
+    )
+    .unwrap();
+    plan_script(
+        &rig,
+        "unfinished",
+        "Fix it.\n\n1. Work\n[x] 1.1 Find it\n[ ] 1.2 Polish the corner — zażółć\n",
+    );
+    plan_script(&rig, "lost", "Fix it.\n\n1. Work\n[x] 1.1 Find it\n");
+    plan_script(
+        &rig,
+        "settled",
+        "Fix it.\n\n1. Work\n[x] 1.1 Find it\n[-] 1.2 Polish the corner — zażółć\n    Not needed.\n",
+    );
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], "Fix the typo.", MergeMode::NoMerge, None).await;
+    let third = rig.prompt(&tasks[0], 3).await;
+    rig.state_where("the plan settled after three runs", |state| {
+        state.find_task(&tasks[0]).is_some_and(|found| {
+            found.member.status() != TaskStatus::Running
+                && found.member.status() != TaskStatus::Queued
+                && found.member.runs().len() == 3
+        })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        third.contains("another step now: 1.2. A step is never deleted"),
+        "{third}"
+    );
+    assert!(third.contains("- 1.2 Polish the corner — zażółć"), "{third}");
+}

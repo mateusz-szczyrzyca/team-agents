@@ -1737,7 +1737,7 @@ plan that was never seeded is unaffected.
 
 The daemon reads the file at the end of every run and keeps each new version in the history. A run of a role in
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
-lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
+lost a step of its last version (told with each lost step's title, as the last version gave it), or has a done step whose check failed (`mismatch`, sent back with the step, its check,
 the reason and up to 40 trailing lines of output) goes back to the same agent with the reason, at most `[plan] bounces`
 times in a row (a run whose plan is accepted at `DONE` starts the count again, so a fix pass after review has its own) (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
 on as it is or send it back once more. A step whose check matches `[plan] check_refuse` stays `declared`, and the task's

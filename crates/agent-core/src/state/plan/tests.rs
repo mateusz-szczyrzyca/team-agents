@@ -312,3 +312,26 @@ fn the_next_item_clears_the_accepted_mark() {
         "the next item keeps no accepted mark: {json}"
     );
 }
+
+#[test]
+fn lost_titles_round_trip_and_a_keeping_written_before_them_loads_with_none() {
+    let legacy: PlanKeeping = serde_json::from_str(r#"{"sent_back":1,"granted":0,"stage":"open","seeded_steps":[]}"#)
+        .expect("deserialize a PlanKeeping written before lost titles");
+    assert_eq!(legacy.lost_titles(), []);
+
+    let mut keeping = PlanKeeping::default();
+    let titles = vec![LostTitle {
+        id: ItemId::from_str("3.3").unwrap(),
+        title: "RED+GREEN: `resources_in_agents_toml_are_refused` — żółć".to_owned(),
+    }];
+    keeping.keep_lost_titles(titles.clone());
+    assert_eq!(keeping.lost_titles(), titles.as_slice());
+
+    let json = serde_json::to_string(&keeping).expect("serialize PlanKeeping with lost titles");
+    let loaded: PlanKeeping = serde_json::from_str(&json).expect("deserialize PlanKeeping with lost titles");
+    assert_eq!(loaded.lost_titles(), titles.as_slice());
+
+    keeping.keep_lost_titles(Vec::new());
+    let cleared = serde_json::to_string(&keeping).expect("serialize PlanKeeping without lost titles");
+    assert!(!cleared.contains("lost_titles"), "{cleared}");
+}
