@@ -37,9 +37,9 @@ fn configuration(dir: &Path, agents_home: &Path) -> String {
          wait_minutes = 240\n\
          restarts_per_hour = 4\n\
          allow_force = false\n",
-        socket = dir.join("hostctl.sock"),
-        home = agents_home,
-        clone = dir.join("clone"),
+        socket = dir.join("hostctl.sock").to_string_lossy().into_owned(),
+        home = agents_home.to_string_lossy().into_owned(),
+        clone = dir.join("clone").to_string_lossy().into_owned(),
     )
 }
 
