@@ -267,6 +267,7 @@ async fn owner_refusals_are_emitted_inside_a_request_span() {
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(scopes.clone()));
     let (reply, answer) = tokio::sync::oneshot::channel();
     let message = Message::Request {
+        authority: agent_core::decide::control::Authority::Legacy,
         client: Client::Cli,
         command: Command::Status(StatusRequest {
             target: Some(Target::Task("task-20261115-090000-none".parse().unwrap())),
@@ -1226,6 +1227,7 @@ async fn send_task_control(owner: &mut crate::daemon::owner::Owner, unpause: boo
     let (reply, _rx) = tokio::sync::oneshot::channel();
     owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command,
             reply,
@@ -1287,6 +1289,7 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
     let (reply, answer) = tokio::sync::oneshot::channel();
     pair_owner
         .handle(Message::Request {
+            authority: agent_core::decide::control::Authority::Legacy,
             client: Client::Cli,
             command: Command::Status(StatusRequest {
                 target: Some(Target::Task("task-20261115-090000-none".parse().unwrap())),
@@ -1704,7 +1707,10 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::merged_on_github_tests::record_publish_skipped(&mut observed).await;
     super::per_item_merge_up_to_date::record_per_item_merge_events(&mut observed).await;
     super::per_item_release::record_per_item_release_events(&mut observed).await;
-    crate::daemon::owner::gate::triage::tests::record_gate_triage_events(&mut observed).await;
+    Box::pin(crate::daemon::owner::gate::triage::tests::record_gate_triage_events(
+        &mut observed,
+    ))
+    .await;
     super::worker_checklist_tests::record_review_checklist_events(&mut observed).await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -2942,6 +2948,82 @@ async fn record_rules_entry_ignored(observed: &mut BTreeSet<LogEvent>) {
         "{row:?}"
     );
     observed.insert(LogEvent::RulesEntryIgnored);
+}
+
+/// An agent stage check is read and validated at start but not run yet: the daemon warns once per such check.
+#[tokio::test]
+async fn an_agent_stage_check_is_warned_once_at_start() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::settings::Settings;
+    use agent_runtime::store::Home;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(home_dir.join("rules")).unwrap();
+    std::fs::write(
+        home_dir.join("agents.toml"),
+        "[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home_dir.join("rules").join("example.toml"),
+        "[repo.stages]\nafter_pr_merged = [\
+         { name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" }, \
+         { name = \"publish-check\", run = [\"true\"] }, \
+         { name = \"site-up\", kind = \"agent\", checklist = \"site-checklist.md\" }]\n",
+    )
+    .unwrap();
+    let abs = AbsolutePath::try_from(home_dir.to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let settings = Settings::load(&home).await.unwrap();
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    crate::daemon::warn_agent_stage_checks(&settings.config, &dispatch);
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let warned: Vec<_> = logs
+        .iter()
+        .filter(|entry| entry.event() == LogEvent::RulesEntryIgnored)
+        .collect();
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    for row in &warned {
+        assert_eq!(row.level(), LogLevel::Warn);
+        assert!(row.message().contains("agent checks are not run yet"), "{row:?}");
+        assert_eq!(
+            row.fields().get("repo").and_then(|value| value.as_str()),
+            Some("example")
+        );
+    }
+    assert!(
+        warned
+            .iter()
+            .any(|row| row.fields().get("check").and_then(|value| value.as_str()) == Some("changelog-reads")),
+        "{warned:?}"
+    );
+    assert!(
+        warned
+            .iter()
+            .any(|row| row.fields().get("check").and_then(|value| value.as_str()) == Some("site-up")),
+        "{warned:?}"
+    );
 }
 
 /// Provokes the `ResourceDeviceMissing` event: a rules file declares a device that does not exist, and the daemon's

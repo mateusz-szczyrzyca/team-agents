@@ -361,7 +361,12 @@ async fn the_stopped_request_goes_to_the_next_try() {
 /// Stops the dispatched worker run with `agent stop` and settles the joined run.
 async fn stop_by_human(owner: &mut Owner, worker_task: &TaskId) {
     let answer = owner
-        .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
+        .control_request(
+            &Client::Cli,
+            Steer::Stop,
+            &Target::Task(worker_task.clone()),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
     let reply = answer.expect("the stop of a worker task answers successfully");
@@ -389,7 +394,12 @@ async fn stop_of_a_worker_task_cancels_its_run_and_answers() {
     let worker_task = dispatch(&mut owner, &daemon, &request).await;
 
     let answer = owner
-        .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
+        .control_request(
+            &Client::Cli,
+            Steer::Stop,
+            &Target::Task(worker_task.clone()),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
 
@@ -425,6 +435,7 @@ async fn stop_request_carries_the_worker_acknowledgement() {
             ControlRequest {
                 target: Target::Task(worker_task.clone()),
             },
+            agent_core::decide::control::DecidedBy::Human,
         )
         .await
         .unwrap();
@@ -544,7 +555,12 @@ async fn stop_of_a_serving_worker_without_a_started_run_is_refused() {
     );
 
     let answer = owner
-        .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
+        .control_request(
+            &Client::Cli,
+            Steer::Stop,
+            &Target::Task(worker_task.clone()),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
 
@@ -566,7 +582,12 @@ async fn stop_of_a_crew_worker_with_a_request_waits_for_the_request() {
     running_crew_run(&mut owner);
 
     let answer = owner
-        .control_request(&Client::Cli, Steer::Stop, &Target::Task(task(3)))
+        .control_request(
+            &Client::Cli,
+            Steer::Stop,
+            &Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
     let reply = answer.expect("the stop of a crew worker task answers successfully");
@@ -587,7 +608,12 @@ async fn pause_of_a_crew_worker_with_a_request_pauses_it() {
     running_crew_run(&mut owner);
 
     let answer = owner
-        .control_request(&Client::Cli, Steer::Pause, &Target::Task(task(3)))
+        .control_request(
+            &Client::Cli,
+            Steer::Pause,
+            &Target::Task(task(3)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
 
@@ -603,7 +629,12 @@ async fn stop_of_a_crew_worker_team_with_a_request_stops_it() {
     daemon.clock.advance(time::Duration::seconds(2));
 
     let answer = owner
-        .control_request(&Client::Cli, Steer::Stop, &Target::Team(team_id(0)))
+        .control_request(
+            &Client::Cli,
+            Steer::Stop,
+            &Target::Team(team_id(0)),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
 
@@ -618,7 +649,12 @@ async fn pause_of_a_worker_task_is_still_refused() {
     let worker_task = dispatch(&mut owner, &daemon, &request).await;
 
     let answer = owner
-        .control_request(&Client::Cli, Steer::Pause, &Target::Task(worker_task.clone()))
+        .control_request(
+            &Client::Cli,
+            Steer::Pause,
+            &Target::Task(worker_task.clone()),
+            agent_core::decide::control::DecidedBy::Human,
+        )
         .await
         .unwrap();
 

@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use agent_core::decide::control::DecidedBy;
 use agent_core::decide::share::answer::answered_shares;
 use agent_core::decide::share::{ShareStep, share_steps};
 use agent_core::ids::{AgentName, InvalidName, ItemId, TaskId, TeamId};
@@ -200,7 +201,12 @@ impl Owner {
             && found.member.idle() == Some(IdleCause::Stopped(StopCause::OutsideRound))
         {
             let reply = self
-                .control_request(&Client::Cli, Steer::Resume, &Target::Task(given_task.clone()))
+                .control_request(
+                    &Client::Cli,
+                    Steer::Resume,
+                    &Target::Task(given_task.clone()),
+                    DecidedBy::Human,
+                )
                 .await?;
             let Ok(Reply::Applied { .. }) = &reply else {
                 // A refusal leaves the share Given: the existing share rules return it when its member is gone.

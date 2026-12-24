@@ -1354,7 +1354,12 @@ async fn a_member_stopped_by_the_human_gets_no_share() {
     create_bus(&owner).await;
     assert_eq!(
         owner
-            .control_request(&Client::Cli, Steer::Stop, &Target::Task(task(3)))
+            .control_request(
+                &Client::Cli,
+                Steer::Stop,
+                &Target::Task(task(3)),
+                agent_core::decide::control::DecidedBy::Human
+            )
             .await
             .unwrap(),
         Ok(Reply::Applied { tasks: vec![task(3)] })

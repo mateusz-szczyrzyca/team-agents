@@ -18,6 +18,9 @@ use time::{Date, Month, Time, UtcDateTime};
 /// Longest agent or investigator name, in bytes: names become parts of branch names, file names and unit names.
 pub const MAX_NAME_LEN: usize = 32;
 
+/// Longest supervisor name, in bytes: supervisor names are configuration table keys and directory names.
+pub const MAX_SUPERVISOR_NAME_LEN: usize = 40;
+
 /// Longest branch name, in bytes: a bound on untrusted input, far above the branches the harness creates.
 pub const MAX_BRANCH_LEN: usize = 255;
 
@@ -169,6 +172,17 @@ impl From<&InvestigatorName> for AgentName {
     }
 }
 
+/// Name of a supervisor from the configuration, such as `alpha`: 1 to [`MAX_SUPERVISOR_NAME_LEN`] bytes of lowercase
+/// ASCII letters, digits and `-`, starting with a letter; a trailing `-` is allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SupervisorName(String);
+
+text_newtype!(SupervisorName, InvalidName, |text: &str| check_name(
+    NameKind::Supervisor,
+    text
+));
+
 /// Which kind of name a text was parsed as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameKind {
@@ -176,6 +190,8 @@ pub enum NameKind {
     Agent,
     /// An [`InvestigatorName`].
     Investigator,
+    /// A [`SupervisorName`].
+    Supervisor,
 }
 
 impl fmt::Display for NameKind {
@@ -183,16 +199,17 @@ impl fmt::Display for NameKind {
         f.write_str(match self {
             Self::Agent => "agent name",
             Self::Investigator => "investigator name",
+            Self::Supervisor => "supervisor name",
         })
     }
 }
 
-/// The rule of [`AgentName`] and [`InvestigatorName`] that a text breaks.
+/// The rule of an agent, investigator or supervisor name that a text breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameRule {
     /// The text is empty.
     Empty,
-    /// The text is longer than [`MAX_NAME_LEN`] bytes.
+    /// The text is longer than the limit of its kind: [`MAX_NAME_LEN`] or [`MAX_SUPERVISOR_NAME_LEN`] bytes.
     TooLong,
     /// The first character is not a lowercase ASCII letter.
     FirstNotLetter,
@@ -214,9 +231,8 @@ impl fmt::Display for NameRule {
     }
 }
 
-/// Why a text is not an [`AgentName`] or an [`InvestigatorName`].
+/// Why a text is not an [`AgentName`], an [`InvestigatorName`] or a [`SupervisorName`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid {kind} {value:?}: {rule}")]
 pub struct InvalidName {
     /// The kind of name the text was parsed as.
     pub kind: NameKind,
@@ -224,6 +240,18 @@ pub struct InvalidName {
     pub value: String,
     /// The rule the text breaks.
     pub rule: NameRule,
+}
+
+impl fmt::Display for InvalidName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid {} {:?}: ", self.kind, self.value)?;
+        match (self.kind, self.rule) {
+            (NameKind::Supervisor, NameRule::TooLong) => {
+                write!(f, "it is longer than {MAX_SUPERVISOR_NAME_LEN} bytes")
+            }
+            (_, rule) => fmt::Display::fmt(&rule, f),
+        }
+    }
 }
 
 /// Checks `text` against the rules of a name of `kind`.
@@ -239,7 +267,11 @@ fn check_name(kind: NameKind, text: &str) -> Result<(), InvalidName> {
     let Some(first) = chars.next() else {
         return refuse(NameRule::Empty);
     };
-    if text.len() > MAX_NAME_LEN {
+    let max_len = match kind {
+        NameKind::Agent | NameKind::Investigator => MAX_NAME_LEN,
+        NameKind::Supervisor => MAX_SUPERVISOR_NAME_LEN,
+    };
+    if text.len() > max_len {
         return refuse(NameRule::TooLong);
     }
     if !first.is_ascii_lowercase() {
@@ -248,7 +280,7 @@ fn check_name(kind: NameKind, text: &str) -> Result<(), InvalidName> {
     if let Some(bad) = chars.find(|&c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')) {
         return refuse(NameRule::ForbiddenChar(bad));
     }
-    if text.ends_with('-') {
+    if kind != NameKind::Supervisor && text.ends_with('-') {
         return refuse(NameRule::LastHyphen);
     }
     Ok(())
@@ -1505,5 +1537,48 @@ mod tests {
         let run = RunId::generate(&FixedClock(now), &mut rng(6)).unwrap();
 
         assert_eq!(run.generated_at(), Some(now));
+    }
+
+    // Rule: a supervisor name is 1 to MAX_SUPERVISOR_NAME_LEN bytes of a-z, 0-9 and '-', starting with a letter;
+    // unlike an agent or investigator name, a trailing '-' is allowed.
+    #[test]
+    fn supervisor_names_allow_a_trailing_hyphen() {
+        for text in ["alpha", "a", "a-", "alpha-1", "a--", "z-9-"] {
+            assert_round_trip::<SupervisorName>(text);
+        }
+        let longest = "a".repeat(MAX_SUPERVISOR_NAME_LEN);
+        assert_round_trip::<SupervisorName>(&longest);
+        assert_eq!(
+            "-".parse::<SupervisorName>().unwrap_err().rule,
+            NameRule::FirstNotLetter
+        );
+        assert_eq!(
+            "A".parse::<SupervisorName>().unwrap_err().rule,
+            NameRule::FirstNotLetter
+        );
+        assert_eq!(
+            "a_b".parse::<SupervisorName>().unwrap_err().rule,
+            NameRule::ForbiddenChar('_')
+        );
+        let too_long = "a".repeat(MAX_SUPERVISOR_NAME_LEN + 1);
+        assert_eq!(too_long.parse::<SupervisorName>().unwrap_err().rule, NameRule::TooLong);
+    }
+
+    #[test]
+    fn a_too_long_supervisor_name_reports_its_own_limit() {
+        let too_long = "a".repeat(MAX_SUPERVISOR_NAME_LEN + 1);
+        let message = too_long.parse::<SupervisorName>().unwrap_err().to_string();
+        assert!(
+            message.contains(&format!("longer than {MAX_SUPERVISOR_NAME_LEN} bytes")),
+            "{message}"
+        );
+        assert!(!message.contains("32"), "{message}");
+
+        let agent = "a".repeat(MAX_NAME_LEN + 1);
+        let agent_message = agent.parse::<AgentName>().unwrap_err().to_string();
+        assert!(
+            agent_message.contains(&format!("longer than {MAX_NAME_LEN} bytes")),
+            "{agent_message}"
+        );
     }
 }

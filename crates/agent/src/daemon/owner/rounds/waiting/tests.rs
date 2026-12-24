@@ -1352,7 +1352,12 @@ async fn a_reviewer_unpaused_and_paused_again_by_the_human_waits_for_the_human()
         crate::daemon::control::Steer::Pause,
     ] {
         owner
-            .control_request(&agent_core::protocol::Client::Cli, steer, &target)
+            .control_request(
+                &agent_core::protocol::Client::Cli,
+                steer,
+                &target,
+                agent_core::decide::control::DecidedBy::Human,
+            )
             .await
             .unwrap()
             .unwrap();

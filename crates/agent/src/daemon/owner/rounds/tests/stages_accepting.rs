@@ -372,6 +372,82 @@ async fn a_passing_acceptance_closes_the_team_as_today() {
     );
 }
 
+/// A rules file with `retry_minutes = 1` and the `before_task_closes` checks: each `command` pair is a `sh -c` script
+/// and each `agents` pair is an agent check naming its checklist.
+fn closing_rules_with_agents(command: &[(&str, &str)], agents: &[(&str, &str)]) -> String {
+    let mut text = String::from("[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [\n");
+    for (name, script) in command {
+        let run = serde_json::to_string(script).unwrap();
+        writeln!(text, "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},").unwrap();
+    }
+    for (name, checklist) in agents {
+        writeln!(
+            text,
+            "  {{ name = {name:?}, kind = \"agent\", checklist = {checklist:?} }},"
+        )
+        .unwrap();
+    }
+    text.push_str("]\n");
+    text
+}
+
+/// Writes the checklist `name` under `rules/example/` so that a rules file naming it starts.
+fn write_checklist(rig: &Rig, name: &str) {
+    let dir = rig.home.rules_dir().join("example");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), "does the changelog read?\n").unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_check_beside_a_command_check_lets_the_team_close() {
+    let mut rig = autopilot_rig().await;
+    let head = rig.home.root().join("base-head");
+    let script = format!("git rev-parse HEAD > {head:?}; exit 0");
+    rig.write_rules(&closing_rules_with_agents(&[("site", &script)], &[("judge", "cl.md")]));
+    write_checklist(&rig, "cl.md");
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.notification_with("is finished").await;
+    let base_tip = rig.remote_tip("main");
+    rig.wait_for("the merged worktree to be removed", || !rig.worktree(&lead).exists())
+        .await;
+    let state = rig.state();
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    let Some(Acceptance::Accepted { by, .. }) = acceptance else {
+        panic!("the command check must accept the team beside an agent check, was {acceptance:?}");
+    };
+    assert_eq!(by, AcceptanceBy::Checks);
+    let records = stage_records(&rig, &lead, 1).await;
+    assert_eq!(records.len(), 1, "only the command check records a result: {records:?}");
+    assert_eq!(records[0].check.as_str(), "site");
+    assert_eq!(records[0].commit.as_str(), base_tip);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), base_tip);
+    wait_for_team_changed(&rig, &team, "closed").await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_check_alone_in_before_task_closes_lets_the_team_close() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&closing_rules_with_agents(&[], &[("judge", "cl.md")]));
+    write_checklist(&rig, "cl.md");
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed", || !rig.worktree(&lead).exists())
+        .await;
+    assert!(
+        !rig.home.stages_file(&lead).exists(),
+        "an agent check records no stage result"
+    );
+    rig.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
     let mut rig = autopilot_rig().await;

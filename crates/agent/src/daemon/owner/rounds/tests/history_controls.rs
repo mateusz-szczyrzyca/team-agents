@@ -90,6 +90,7 @@ async fn pause_unpause_and_say_are_recorded_once_but_a_refused_pause_is_not() {
                 target: target.clone(),
                 by: Client::Cli,
                 tasks: vec![task.clone()],
+                decided_by: None,
             }
         );
     }

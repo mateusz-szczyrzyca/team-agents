@@ -1,5 +1,6 @@
 //! Replaces unavailable reviewers, retries one silent run when none is free, and reports unresolved reviews.
 
+use agent_core::decide::control::DecidedBy;
 use agent_core::decide::limit::{Decision, decide};
 use agent_core::decide::pool::provider_of;
 use agent_core::decide::reviewer::{
@@ -280,7 +281,12 @@ impl Owner {
             return Ok(false);
         }
         let reply = self
-            .control_request(&Client::Cli, Steer::Resume, &Target::Task(gone.task.clone()))
+            .control_request(
+                &Client::Cli,
+                Steer::Resume,
+                &Target::Task(gone.task.clone()),
+                DecidedBy::Human,
+            )
             .await?;
         let Ok(Reply::Applied { tasks }) = &reply else {
             tracing::warn!(

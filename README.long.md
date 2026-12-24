@@ -873,23 +873,28 @@ starts anyway.
 
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
-list of at most 10 checks, each a command judged by its exit code (0 passes). A `stages` table under
+list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
+names a checklist file an agent will read instead of a command: it is read and validated at the daemon's start and
+does not run yet. A `stages` table under
 `[repos.<repo>]` in `agents.toml` is refused. Each check has:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit; unique within its stage |
-| `run` | array of strings | the command and its arguments, one array element each |
+| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run` and does not run yet |
+| `run` | array of strings | the command and its arguments, one array element each; required in a command check, refused with `kind = "agent"` |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 | `wait` | boolean | only in `before_task_starts`; `false` when absent: `true` holds the team until the check passes instead of refusing `agent run` |
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
+| `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
 
 The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
-checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
+checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, `checklist` without
+`kind = "agent"` or missing from an agent check, `run` in an agent check, a `kind` other than `command` and `agent`, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
+these keys and checks the `follow_up` and `checklist` files at its start, and acts on `before_task_starts` (`wait = true` holds a team),
 `before_task_closes`, `retry_minutes` and `task_checks`; for `before_task_closes` it acts on `on_fail = "ask_human"`
 (the default), `on_fail = "notify"` and `on_fail = "follow_up_task"`; for `after_pr_merged` it acts on all three as well
 (`notify` is the default there). The `after_pr_merged` checks act when their items merge, the `before_task_closes` checks when the team finishes. A task file may end with an `## Acceptance` section whose `- <name>: <command>`
@@ -1755,7 +1760,7 @@ plan that was never seeded is unaffected.
 
 The daemon reads the file at the end of every run and keeps each new version in the history. A run of a role in
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
-lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
+lost a step of its last version (told with each lost step's title, as the last version gave it), or has a done step whose check failed (`mismatch`, sent back with the step, its check,
 the reason and up to 40 trailing lines of output) goes back to the same agent with the reason, at most `[plan] bounces`
 times in a row (a run whose plan is accepted at `DONE` starts the count again, so a fix pass after review has its own) (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
 on as it is or send it back once more. A step whose check matches `[plan] check_refuse` stays `declared`, and the task's
@@ -2174,7 +2179,8 @@ as JSON lines. In text, adjacent reviewer run blocks of the same team, pull requ
 review requests, and the pass's review reports follow all of those runs; if any request is missing, their original order
 remains. Every other event stays in place, run timestamps and contents are preserved, and JSON stays chronological. An unknown round or team exits with code `3`. See [`docs/log.md`](docs/log.md) for the story format,
 ordering and exit codes. `agent log` reads a history of an older schema without changing it; the daemon migrates it
-when it opens it for writing. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
+when it opens it for writing. It names the decider of an answer or a control when it was a supervisor or a run
+(`answered by supervisor alpha`); a human's row keeps its old wording. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
 prints the runs and steps of a pool worker.
 
 `agent log --calls` prints the calls the daemon made to `git`, to `agentbus` and to the GitHub API, from the `outside_calls` table, oldest first, the newest `-n` (100 by default). A call is one line: its time, tool, operation, task, exit code or HTTP status (`-` without one), outcome, duration and arguments. A call that did not succeed adds the first line of its output, indented:

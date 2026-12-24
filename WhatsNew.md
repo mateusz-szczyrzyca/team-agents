@@ -9,6 +9,26 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.432.0 · agent-core 0.361.0 · agent-runtime 0.289.0 — 24.12.2026 — PR #1112
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check keys `kind` (`"command"`, default, or `"agent"`) and `checklist` (a file of `rules/<repo>/`) — an agent check is read and validated; it runs with a later version.
+
+## agent 0.431.0 · agent-core 0.360.0 — 24.12.2026 — PR #1111
+
+### Enhancements
+- [agent] [agent-core] The history records who answered a question or controlled a task: the human, a supervisor or a run.
+
+## agent 0.430.0 · agent-core 0.359.0 — 24.12.2026 — PR #1116
+
+### Bug fixes
+- [agent] [agent-core] A run sent back because its plan lost a step is now told each lost step's title as well as its number, so the agent can put the step back instead of stopping to ask you for it.
+
+## agent 0.429.0 — 24.12.2026 — PR #1107
+
+### Bug fixes
+- [agent] A restart right after a team finished no longer marks that team's lead as failed with a false "failed while it ran" notice when the daemon runs the missing after-merge checks.
+
 ## agent 0.428.0 · agent-core 0.358.0 — 24.12.2026 — PR #1104
 
 ### New features

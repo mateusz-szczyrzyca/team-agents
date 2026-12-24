@@ -342,6 +342,102 @@ async fn a_team_with_a_run_going_is_removed_with_force_after_its_runs_ended() {
 }
 
 #[tokio::test]
+async fn forced_removal_with_a_supervisor_decider_keeps_it_on_the_stopped_control() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::history::MaxTextBytes;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use agent_runtime::run::RunVerdict;
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner = owner.with_history(started.history.clone());
+    let round = agent_core::ids::RoundId::derive(&team_id(0), 1);
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round.clone(), None, at(0))
+        .unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: "run-20261122-060000-abcd".parse().unwrap(),
+                at: at(0),
+                session: None,
+                rounds: vec![round],
+            },
+        )
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let wait_cancel = cancel.clone();
+    let handle = owner.runs.spawn(async move {
+        wait_cancel.cancelled().await;
+        Ok(RunVerdict::Interrupted { session: None })
+    });
+    owner.running.insert(handle.id(), task(1));
+    owner.in_flight.insert(task(1));
+    owner.cancels.insert(task(1), cancel.clone());
+
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let reply = owner
+        .remove_reply(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: true,
+            },
+            decider.clone(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(cancel.is_cancelled());
+    let Reply::Removed { removal } = reply else {
+        panic!("a removal was expected: {reply:?}");
+    };
+    assert_eq!(removal.stopped, vec![task(1)]);
+    started.writer.close().unwrap();
+    let connection = rusqlite::Connection::open(daemon.home.history_file()).unwrap();
+    let payload: String = connection
+        .query_row(
+            "SELECT payload FROM history_records WHERE kind = 'controlled'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(event["decided_by"], serde_json::to_value(&decider).unwrap());
+}
+
+#[tokio::test]
 async fn a_removal_over_the_socket_of_an_unknown_team_is_refused() {
     let state = pair_state();
     let mut daemon = Daemon::new(&state, None);
