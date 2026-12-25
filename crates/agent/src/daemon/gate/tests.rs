@@ -6226,8 +6226,8 @@ async fn a_check_that_needs_a_resource_waits_for_its_holder() {
     let checks = vec![StageCheckJob {
         name: "flash-test".parse().unwrap(),
         run: sh(&format!("touch {marker:?}")),
-        // Shorter than the wait below so this also proves the check's own timeout starts when it runs.
-        timeout: Duration::from_millis(600),
+        // Shorter than the hold below so passing proves the check's own timeout starts only when it runs.
+        timeout: Duration::from_secs(2),
         needs: vec![rp2350.clone()],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6236,8 +6236,14 @@ async fn a_check_that_needs_a_resource_waits_for_its_holder() {
     queue.enqueue_stage(job).unwrap();
 
     wait_for_resource_waiter(&board, &rp2350, 1).await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(board.statuses()[0].waiting, 1, "check must be queued behind the holder");
     assert!(!marker.exists(), "check must not run while another task holds rp2350");
+
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert!(
+        !marker.exists(),
+        "check must still wait while holder has not released rp2350"
+    );
 
     board.release(&rp2350, &task(2), crate::fixtures::at(1)).unwrap();
 
