@@ -2152,6 +2152,62 @@ async fn restart_client_with_force_sends_the_force_mode() -> Result<(), TestErro
 }
 
 #[tokio::test]
+async fn restart_client_sends_to_the_socket_it_is_given() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    // The configuration names a socket that nothing listens on: only the socket given on the command line is asked.
+    std::fs::write(root.join("hostctl.toml"), configuration(&root.join("elsewhere"), &home))?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("restart")
+        .arg("--force")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .arg("--socket")
+        .arg(&socket)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("force is not allowed"), "{stdout}");
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_fails_when_the_daemon_answers_the_check_with_another_reply() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state.wrong_check_reply.store(true, Ordering::SeqCst);
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("another reply"), "{}", reply.text);
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
 async fn restart_client_names_the_request_it_cannot_send() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
