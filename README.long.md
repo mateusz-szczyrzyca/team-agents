@@ -448,11 +448,15 @@ A supervisor cannot decide what only the human may decide. Its answer to a secur
 security check of a round asks the human, is refused with a reason that names the question and its task (`question 1
 of task task-… is a security question: only the human may decide it`). The refusal happens before the questions file
 is written and before the state changes, so the question keeps waiting for the human. The human's own answers are not
-changed. A supervisor's answer to a `[checks:v1]` question, the questions that the checks of a round ask, is refused the
-same way, with the reason `question 1 of task task-… is a checks question: only the human may decide it`. So a protected
-file, a removed test and a marker stay the human's to allow. The `checks = "test_changes"` permission, which would let a
-supervisor allow a changed test, the record of who allowed a file, and the notice to the human about each allowance are
-not in this version: they follow in the next part of the supervisor item and are not enforced yet.
+changed. For a `[checks:v1]` question, the supervisor also needs `checks = "test_changes"` (the default is `"none"`).
+It may then answer `allow` or `refuse` only when every issue in that questions file is a changed test. A protected
+path, a removed test, a marker or any other issue keeps the whole question human-only, including a question that mixes
+one of those issues with a changed test. A refusal leaves the file and state unchanged.
+
+The daemon checks the issue kinds it recorded when it asked the question, never the descriptions in the questions
+file. Questions from an older daemon without that record still need the human. Each accepted supervisor allowance
+records its name in `allowed_by`, visible in `agent status`, and sends the human one notice naming all the subjects
+allowed by that answer. Without configured supervisors, checks and human answers behave as before.
 
 ### GitHub tokens
 

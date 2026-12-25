@@ -812,7 +812,12 @@ Removing a task removes its protected records too.
   question about the human's part alone, put while the team still has passes, leaves the count of passes as it is when answered.
   `asked` is the
   question the round waits on (the `number` of the lead's questions, when it was written, the items, what each question is about, how
-  often the lead was woken to put it); `sent` is what the lead is to be told on its next run. Empty parts are left out and an empty
+  often the lead was woken to put it); `sent` is what the lead is to be told on its next run. A record with configured
+  supervisors also keeps `question_issues`, a list of `{"subject": <subject>, "kind": "test_changed" | "human_only"}`
+  for the issues named by `asked`. Multiple issues about the same subject have separate entries; a subject without a known
+  issue is `human_only`. This daemon-owned evidence authorizes supervisor answers independently of the questions file's text.
+  It is optional and omitted when empty: earlier records load and save unchanged, and checks questions without evidence
+  remain human-only. Without configured supervisors the daemon writes no such evidence. Empty parts are left out; an empty
   record is `{}`. A task the checks have not seen has no file. See "Round checks before the review" in
   [`architecture.md`](architecture.md).
 - **Worktree and branch paths, the unit names** — derived from the IDs and the layout of `AGENTS_HOME`.
