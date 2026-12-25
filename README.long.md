@@ -876,7 +876,105 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
   `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
   the box under Podman's default seccomp profile.
 
-## Configuration
+## The host helper
+
+The host helper is a lightweight service that runs on the host to perform privileged operations that the containerized
+daemon cannot do directly, such as sending desktop notifications, restarting system services, or checking system status.
+It exposes a fixed set of verbs through a local socket, allowing the daemon to delegate host-level tasks while maintaining
+security isolation.
+
+### Installation
+
+The host helper is built and installed as part of the container image. No separate installation steps are required beyond
+running `make container-build` and deploying the image via Quadlet as described in the [Installation with Podman](#installation-with-podman)
+section.
+
+The helper runs automatically when the `team-agents-daemon` container starts. It listens on a Unix socket at
+`$AGENTS_HOME/hostctl.sock` inside the container, which is bind-mounted from the host's `$AGENTS_HOME/hostctl.sock`.
+
+### hostctl.toml
+
+The helper's behavior is configured via `hostctl.toml` in `AGENTS_HOME`. This file defines which verbs are enabled and
+their respective rate limits. The file must be present for the helper to start; if missing, the daemon logs an error and
+continues without host helper functionality.
+
+Example `hostctl.toml`:
+
+```toml
+[verb "status"]
+enabled = true
+rate_limit_per_hour = 10
+
+[verb "notify"]
+enabled = true
+rate_limit_per_hour = 100
+
+[verb "restart"]
+enabled = true
+rate_limit_per_hour = 4
+allow_force = false
+```
+
+Each verb section supports:
+- `enabled`: whether the verb is available (default: false)
+- `rate_limit_per_hour`: maximum invocations per hour (default: 0, meaning disabled if not set)
+- For the `restart` verb only: `allow_force`: whether to permit forced restarts (default: false)
+
+### Verbs
+
+The host helper currently implements three verbs:
+
+**status**
+: Returns basic host system information such as uptime, load average, and memory usage. Intended for monitoring and
+  diagnostics.
+
+**notify**
+: Sends a desktop notification to the logged-in user via the host's notification daemon (requires `libnotify` or
+  equivalent on the host). Used by the daemon to alert about task completions, checkpoints, or errors requiring
+  attention.
+
+**restart**
+: Restarts specified systemd user services via `systemctl --user`. Used primarily to restart the `team-agents-daemon`
+  and `team-agents-web` services after updates. The verb accepts a list of service names to restart; if none are
+  provided, it defaults to restarting the team-agents target.
+
+All verbs reject any client-supplied values beyond their defined parameters. For example, the `notify` verb only accepts
+a title and message body; it does not allow setting urgency, category, or other notification properties that could be
+abused.
+
+### Security model
+
+The host helper is designed with a strict security model to prevent privilege escalation or abuse:
+
+- **Fixed verbs**: Only the three predefined verbs (`status`, `notify`, `restart`) are available. No mechanism exists to
+  add or execute arbitrary commands.
+- **No client values**: All verb parameters are strictly validated and typed. The helper does not pass through raw
+  strings or unstructured data from clients.
+- **Rate limits**: Each verb enforces an hourly rate limit configured in `hostctl.toml`. Exceeding the limit returns an
+  error without performing the action.
+- **Logging**: Every verb invocation is logged to `hostctl.log` in `AGENTS_HOME`, including success/failure, caller
+  information (when available via the MCP bus), and timestamps.
+- **No privileged escalation**: The helper runs as the same user as the daemon and only performs operations permitted
+  to that user (e.g., `systemctl --user` for user services, not system-wide services).
+
+### Rollback
+
+To roll back to a previous version of the container image while preserving the ability to restart services:
+
+1. Tag the current running image as previous:
+   ```sh
+   podman tag localhost/team-agents:latest localhost/team-agents:previous
+   ```
+2. Restart the helper (and dependent services) using the host helper itself:
+   ```sh
+   agent hostctl restart
+   ```
+   This command invokes the `restart` verb on the host helper, which will restart the team-agents target using the
+   currently deployed image. To actually run the previous image, update the Quadlet container files to reference
+   `localhost/team-agents:previous` instead of `latest`, then run the restart command above.
+
+If the new image is problematic, you can switch back by updating the Quadlet files to use `localhost/team-agents:previous`
+and restarting the target again.
 
 `agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
 notifications, the repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
