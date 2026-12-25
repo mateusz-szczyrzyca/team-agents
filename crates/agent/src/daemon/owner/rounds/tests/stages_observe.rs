@@ -220,7 +220,7 @@ async fn a_restart_resumes_an_observation_from_its_start() {
         .await;
     let observations = observations_file(&rig, &lead);
     rig.wait_for("the observation file after the first failed try", || {
-        observations.is_file()
+        observations.is_file() && lines(&counter) >= 1
     })
     .await;
     let before: serde_json::Value =
@@ -267,7 +267,7 @@ async fn an_observation_past_its_end_at_a_restart_records_timed_out_once() {
         .await;
     let observations = observations_file(&rig, &lead);
     rig.wait_for("the observation file after the first failed try", || {
-        observations.is_file()
+        observations.is_file() && lines(&counter) >= 1
     })
     .await;
     rig.stop().await.unwrap();
