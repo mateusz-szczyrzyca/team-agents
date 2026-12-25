@@ -929,7 +929,7 @@ a worker runs it at the stages the check belongs to. A `stages` table under
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
-| `needs` | array of strings | 1 to 4 unique `[resources.NAME]` names declared in the same rules file; command checks of every stage except `before_pr_published`: locks are acquired in name order before the check (its `timeout_minutes` starts when it runs; waiting past `wait_minutes` records `timed_out` with `waited for resource <name> past <n> minutes`), their device paths are added to the check's verification sandbox, and the locks are released after |
+| `needs` | array of strings | 1 to 4 unique `[resources.NAME]` names declared in the same rules file; command checks of every stage except `before_pr_published`: locks are acquired in name order before the check, their device paths are added to the check's verification sandbox, the run is bounded by the shorter of `timeout_minutes` and the shortest `hold_minutes` (starting when the check runs; waiting past `wait_minutes` records `timed_out` with `waited for resource <name> past <n> minutes`), an unusable resource or one already held/waited by the same task records `failed` (exit code 1) with the reason in the stage log, and the locks are released after |
 
 **Agent checks.** A check with `kind = "agent"` names a checklist file in `rules/<repo>/` instead of a command. The daemon reads the checklist at its start and validates it; a pool worker then gets the checklist's text, the stage and the commit, in a checkout of that commit, and answers on its first line `PASS` or `FAIL: <reason>`. Agent checks are allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`; they are refused in `before_task_starts` (no team owns a worker request yet) and in `before_pr_published` (the check runs inside the gate's own process). A `PASS` is recorded as a passed check (exit code 0), a `FAIL` as a failed one (exit code 1). A worker that fails, runs out of time or answers anything else is replaced once by a worker of another provider, and a second such answer is recorded as failed with exit code 2. The stage log `stage-<n>.log` holds the worker's report (both reports for exit code 2). The worker's checkout is its own and is thrown away: nothing it changes reaches any branch. From the record on the stage acts as it does for a failed command check — a fix pass, a question, a notice or a follow-up.
 
@@ -1240,9 +1240,9 @@ disconnects, or the daemon stops.
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
 `resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
 (and `--json`, one object `{"resources": [...]}`) prints these lines alone. Each lock lifecycle transition is recorded
-in daemon history: `resource_acquired` (`info`, with `resource`, `task`, `command`), `resource_released` (`info`, with
+in daemon history: `resource_acquired` (`info`, with `resource`, `task`, and `command` or stage `check`), `resource_released` (`info`, with
 `resource`, `task`, `held_seconds`), and `resource_wait_refused` (`warn`, with `resource`, `task`, `wait_minutes`).
-Stage-check `needs` comes in a later version.
+A stage check with `needs = [...]` takes its locks in ascending resource-name order in the stage lane, adds their device paths to its verification sandbox, runs bounded by the shorter of `timeout_minutes` and the shortest `hold_minutes`, records `timed_out` past `wait_minutes`, and releases the locks after.
 
 ## Usage
 
