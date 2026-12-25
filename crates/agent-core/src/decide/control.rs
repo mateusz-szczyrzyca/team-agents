@@ -233,6 +233,11 @@ pub fn permit_supervisor(
 /// refused there, and a run identity never receives tokenless compatibility. No request or
 /// credential is changed or recorded here.
 ///
+/// A supervisor's permissions are not checked here: `authorize` grants the supervisor its
+/// authority, and the caller then applies [`permit_supervisor`] to that authority before dispatch.
+/// The access gate of the daemon does both, so a command the permissions do not grant is refused
+/// before any dispatch.
+///
 /// # Errors
 /// Returns [`Refusal::NotASupervisor`] for a request on the supervisor socket without a
 /// configured supervisor's credential. Returns [`Refusal::SupervisorTokenOnControl`] when a
