@@ -910,7 +910,11 @@ async fn hostctl_log_records_a_failed_request() -> Result<(), TestError> {
     let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 1, "{log}");
-    assert!(lines[0].contains("verb=invalid") && lines[0].contains("outcome=failed"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("verb=invalid") && lines[0].contains("outcome=failed"),
+        "{}",
+        lines[0]
+    );
     Ok(())
 }
 
@@ -929,7 +933,10 @@ async fn run_notify_client(config: &Path, title: &str, text: &str) -> Result<(Op
         .kill_on_drop(true)
         .output()
         .await?;
-    Ok((output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned()))
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    ))
 }
 
 #[tokio::test]
