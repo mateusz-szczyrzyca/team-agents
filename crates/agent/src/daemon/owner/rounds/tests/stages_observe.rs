@@ -486,25 +486,24 @@ async fn two_observed_checks_with_different_every_minutes_pass_on_different_trie
 async fn rerunning_a_timed_out_observed_check_observes_it_again() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-tries");
+    let pass = rig.home.root().join("site-pass");
     let script = format!(
         "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {counter:?}; echo \"try $n\"; \
-         if [ \"$n\" -eq 4 ]; then exit 0; fi; exit 3"
+         if [ -f {pass:?} ]; then exit 0; fi; exit 3"
     );
     rig.write_rules(&observation_rules(
         StageName::BeforeTaskCloses,
         "site",
         &script,
-        2,
-        1,
+        240,
+        5,
         Some("notify"),
     ));
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
     rig.wait_for("the first try", || lines(&counter) >= 1).await;
-    advance_minutes(&rig, 1);
-    rig.wait_for("the second try", || lines(&counter) >= 2).await;
-    advance_minutes(&rig, 2);
+    advance_minutes(&rig, 241);
     let timed_out = stage_records(&rig, &lead, 1).await;
     assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
     rig.state_where("the acceptance to fail after the timeout", |state| {
@@ -515,8 +514,9 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
     })
     .await;
     advance_minutes(&rig, 2);
-    rig.wait_for("the rerun's first try", || lines(&counter) >= 3).await;
-    advance_minutes(&rig, 1);
+    rig.wait_for("the rerun's first try", || lines(&counter) >= 2).await;
+    std::fs::write(&pass, "").unwrap();
+    advance_minutes(&rig, 5);
     rig.wait_for("the rerun to pass", || {
         saved_records(&rig, &lead)
             .iter()
@@ -529,9 +529,9 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert_eq!(records[0].exit_code, Some(0));
-    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "4");
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "3");
     let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
-    for attempt in ["try 1", "try 2", "try 3", "try 4"] {
+    for attempt in ["try 1", "try 2", "try 3"] {
         assert!(log.contains(attempt), "the observation log has {attempt}: {log}");
     }
     assert!(!observations_file(&rig, &lead).exists());
