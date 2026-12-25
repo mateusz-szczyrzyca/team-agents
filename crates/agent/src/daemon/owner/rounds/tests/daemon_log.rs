@@ -3011,6 +3011,34 @@ async fn record_resource_device_missing(observed: &mut BTreeSet<LogEvent>) {
     observed.insert(LogEvent::ResourceDeviceMissing);
 }
 
+/// Runs a single unsandboxed `true` resource command under `dispatch` and asserts a `ResourceRun` reply.
+async fn run_resource_job(
+    home: &agent_runtime::store::Home,
+    worktree: &std::path::Path,
+    task: TaskId,
+    resource: &agent_core::config::CheckName,
+    board: &Arc<crate::daemon::resources::Board>,
+    clock: &SharedClock,
+    dispatch: tracing::Dispatch,
+) {
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    crate::daemon::resource_run::run(crate::daemon::resource_run::Job {
+        home: home.clone(),
+        task,
+        name: resource.clone(),
+        command: vec!["true".to_owned()],
+        worktree: worktree.to_path_buf(),
+        sandboxed: false,
+        board: Arc::clone(board),
+        clock: clock.clone(),
+        reply: reply_tx,
+    })
+    .with_subscriber(dispatch)
+    .await;
+    let reply = reply_rx.await.unwrap().unwrap();
+    assert!(matches!(reply, agent_core::protocol::Reply::ResourceRun { .. }));
+}
+
 /// Provokes `ResourceAcquired`, `ResourceReleased` (with `held_seconds`), and `ResourceWaitRefused` through
 /// [`crate::daemon::resource_run::run`].
 async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
@@ -3019,7 +3047,6 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
     use agent_core::config::{AbsolutePath, CheckName};
     use agent_core::decide::resources::{Caller, Limits, Use};
     use agent_runtime::store::Home;
-    use tokio::sync::oneshot;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
@@ -3058,22 +3085,16 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
     let task_two = TaskId::try_from("task-20261119-091500-bbbb".to_owned()).unwrap();
 
     // 1. Run a command under the lock: emits resource_acquired and resource_released (with held_seconds).
-    let (reply_tx, reply_rx) = oneshot::channel();
-    crate::daemon::resource_run::run(crate::daemon::resource_run::Job {
-        home: home.clone(),
-        task: task_one.clone(),
-        name: resource.clone(),
-        command: vec!["true".to_owned()],
-        worktree: worktree.clone(),
-        sandboxed: false,
-        board: Arc::clone(&board),
-        clock: clock.clone(),
-        reply: reply_tx,
-    })
-    .with_subscriber(dispatch.clone())
+    run_resource_job(
+        &home,
+        &worktree,
+        task_one.clone(),
+        &resource,
+        &board,
+        &clock,
+        dispatch.clone(),
+    )
     .await;
-    let reply = reply_rx.await.unwrap().unwrap();
-    assert!(matches!(reply, agent_core::protocol::Reply::ResourceRun { .. }));
 
     // 2. Hold the lock with task_one, then let task_two wait past its 50ms limit: emits resource_wait_refused.
     let at = agent_core::state::Timestamp::now(&clock).unwrap();
@@ -3087,22 +3108,7 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
             },
         )
         .unwrap();
-    let (reply_tx, reply_rx) = oneshot::channel();
-    crate::daemon::resource_run::run(crate::daemon::resource_run::Job {
-        home,
-        task: task_two,
-        name: resource.clone(),
-        command: vec!["true".to_owned()],
-        worktree,
-        sandboxed: false,
-        board: Arc::clone(&board),
-        clock,
-        reply: reply_tx,
-    })
-    .with_subscriber(dispatch)
-    .await;
-    let reply = reply_rx.await.unwrap().unwrap();
-    assert!(matches!(reply, agent_core::protocol::Reply::ResourceRun { .. }));
+    run_resource_job(&home, &worktree, task_two, &resource, &board, &clock, dispatch).await;
     board.release(&resource, &task_one, at).unwrap();
     started.writer.close().unwrap();
 
