@@ -2742,7 +2742,11 @@ async fn rebuild_refuses_a_diverged_clone() -> Result<(), TestError> {
         "the reply gives the reason: {}",
         reply.text
     );
-    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, before, "the clone is not reset or moved");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        before,
+        "the clone is not reset or moved"
+    );
     assert!(lines_of(&builds)?.is_empty(), "nothing is built");
     assert!(lines_of(&podman_log)?.is_empty(), "no image is tagged");
     assert!(systemctl_calls(&calls)?.is_empty(), "the daemon is not restarted");
