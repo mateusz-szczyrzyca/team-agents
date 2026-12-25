@@ -442,20 +442,36 @@ async fn exchange(
     }
 }
 
+/// Poll interval when unread bytes sit in the kernel receive buffer.
+const PEER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
 /// Waits until the peer closes the socket (EOF or read error) without consuming pipelined bytes.
 async fn peer_closed(reader: &BufReader<tokio::net::unix::OwnedReadHalf>) {
     let stream: &UnixStream = reader.get_ref().as_ref();
     match stream.ready(tokio::io::Interest::READABLE).await {
-        Ok(ready) if ready.is_read_closed() => {}
-        Ok(_) => {
-            // Unread bytes sit in the kernel buffer; wait for peer hangup or error without spinning.
-            if let Err(error) = stream.ready(tokio::io::Interest::ERROR).await {
-                tracing::debug!(%error, "unix stream error readiness failed while watching for peer close");
-            }
-        }
+        Ok(ready) if ready.is_read_closed() => return,
+        Ok(_) => {}
         Err(error) => {
             tracing::debug!(%error, "unix stream readiness failed while watching for peer close");
+            return;
         }
+    }
+    let closed = rustix::event::PollFlags::RDHUP
+        | rustix::event::PollFlags::HUP
+        | rustix::event::PollFlags::ERR
+        | rustix::event::PollFlags::NVAL;
+    let zero = rustix::event::Timespec::default();
+    loop {
+        let mut fds = [rustix::event::PollFd::new(stream, rustix::event::PollFlags::RDHUP)];
+        match rustix::event::poll(&mut fds, Some(&zero)) {
+            Ok(_) if fds.first().is_some_and(|fd| fd.revents().intersects(closed)) => return,
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => {
+                tracing::debug!(%error, "unix stream poll failed while watching for peer close");
+                return;
+            }
+        }
+        tokio::time::sleep(PEER_POLL_INTERVAL).await;
     }
 }
 
