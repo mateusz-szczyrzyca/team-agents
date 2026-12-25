@@ -1232,7 +1232,8 @@ paths as writable and wraps the command with `agent sandbox-exec`; when the task
 runs directly under the lock without a sandbox. Output is written to `tasks/<task>/resource-<n>.log`, and the CLI
 prints the log's tail (the last 60 lines) and exits with the command's exit code, `124` when stopped at
 `hold_minutes`, or `75` when refused (undeclared or unusable resource, wait past `wait_minutes`, own-task refusal, or
-already held/waiting). The daemon releases the lock when the command ends or the caller disconnects.
+already held/waiting). The daemon releases the lock and records `resource_released` when the command ends, the caller
+disconnects, or the daemon stops.
 
 `agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
