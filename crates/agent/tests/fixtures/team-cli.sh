@@ -87,6 +87,8 @@
 #   script:NAME     runs the bash script `fake-scripts/NAME.sh` of the home the configuration names, in the worktree, then
 #                   records the gate as `work` does and ends with STATUS: DONE: a test writes the script, which commits
 #                   whatever the run is to have done
+#   script-done:NAME  hides own `.fake-*` files, runs `fake-scripts/NAME.sh` in the worktree, and ends with STATUS: DONE
+#                   without writing a fake `gate.json` (for scripts that run `agent gate` themselves)
 #   script-nostatus:NAME  runs the script of `script:NAME`, and ends without a STATUS line, as a session that went bad after
 #                   its work
 #   script-failed-tool:NAME  runs the script of `script:NAME`, records a tool call as `fail-tool` does and ends with
@@ -1361,6 +1363,11 @@ case $action in
   script:*)
     bash "$home/fake-scripts/${action#script:}.sh"
     record_gate
+    result 'Did the scripted work.\nSTATUS: DONE'
+    ;;
+  script-done:*)
+    hide_own_files
+    bash "$home/fake-scripts/${action#script-done:}.sh"
     result 'Did the scripted work.\nSTATUS: DONE'
     ;;
   script-nostatus:*)
