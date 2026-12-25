@@ -989,7 +989,19 @@ async fn accept_is_refused_for_a_team_that_is_not_accepting() {
     );
     rig.stop().await.unwrap();
 
-    let mut plain = autopilot_rig().await;
+    // The reviewers hold their verdicts until `fake-continue`: a plain team that merged and closed before the first
+    // accept would be refused as closed, not as not accepting (#1160).
+    let mut plain = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(plain.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
     plain.start().await;
     let (team, _tasks) = plain.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let (kind, message) = accept_refusal(accept(&plain, &team).await);
