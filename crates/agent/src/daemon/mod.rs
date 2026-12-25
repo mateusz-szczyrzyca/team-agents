@@ -442,11 +442,25 @@ fn access_gate(
     } else {
         TokenRequirement::Optional
     };
+    // Every token of this start belongs to a configured supervisor, so each one finds its permissions; a supervisor
+    // without a configured entry would get none, which refuses every command but the reads.
+    let supervisors = supervisor_tokens
+        .into_iter()
+        .map(|(name, token)| {
+            let permissions = settings
+                .config
+                .supervisors()
+                .get(&name)
+                .map(|configured| configured.permissions.clone())
+                .unwrap_or_default();
+            (name, access::SupervisorAccess { token, permissions })
+        })
+        .collect();
     Arc::new(access::AccessGate::new(
         owner_token,
         requirement,
         run_tokens,
-        supervisor_tokens,
+        supervisors,
     ))
 }
 

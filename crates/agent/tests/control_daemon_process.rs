@@ -997,4 +997,33 @@ mod control_daemon_process {
         );
         assert!(path.is_file(), "the path was replaced instead of refused");
     }
+
+    #[test]
+    fn a_supervisor_without_permission_is_refused_a_gate_and_the_refusal_is_logged() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let supervisor = supervisor_token(&home, "alpha");
+        let task: agent_core::ids::TaskId = "task-20261224-065303-oarq".parse().unwrap();
+        let mut request = Request::new(
+            RequestId(7),
+            Client::Cli,
+            ProtocolCommand::Gate(agent_core::protocol::GateRequest { task }),
+        );
+        request.token = Some(ControlToken::new(supervisor));
+
+        let refused = refusal_message(&send_request(&socket, &request));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(refused.contains("may not send `gate`"), "{refused}");
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(
+            log.lines().any(|line| line.contains("event=request_refused")
+                && line.contains("\"command\":\"gate\"")
+                && line.contains("\"reason\":")),
+            "the refusal is logged as request_refused with its reason: {log}"
+        );
+    }
 }

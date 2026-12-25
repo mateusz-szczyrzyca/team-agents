@@ -5,7 +5,6 @@ use agent_core::log::LogEvent;
 use agent_core::state::Timestamp;
 
 use super::{Message, Owner};
-use crate::daemon::access::command_name;
 
 /// Whole seconds a step may take before the owner logs it as `owner_busy`: a request waits for a step, so a shorter
 /// step is not worth a warning.
@@ -91,7 +90,7 @@ impl OwnerStep {
     #[must_use]
     pub(super) fn of(message: &Message) -> Self {
         match message {
-            Message::Request { command, .. } => Self::Request(command_name(command)),
+            Message::Request { command, .. } => Self::Request(command.name()),
             Message::Answer { .. } => Self::Answer,
             Message::Stop { .. } => Self::Request("stop"),
             Message::Subscribe { .. } => Self::Subscribe,

@@ -151,24 +151,68 @@ pub enum Refusal {
     },
 }
 
-/// Whether a supervisor holding `permissions` may send `command` (RED stub: accepts everything).
-#[must_use]
-pub fn supervisor_may(_command: &Command, _permissions: &[Permission]) -> bool {
-    true
+/// What a supervisor needs to send one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SupervisorRule {
+    /// Every supervisor may send the command: reads that change nothing.
+    Always,
+    /// No supervisor may send the command, whatever its permissions.
+    Never,
+    /// A supervisor may send the command only when its permissions name this permission.
+    Needs(Permission),
 }
 
-/// Applies a supervisor's permissions to an authority that `authorize` already granted (RED stub: refuses everything).
+/// The rule of each command for a supervisor; one arm per variant, so a new command needs a decision here.
+const fn supervisor_rule(command: &Command) -> SupervisorRule {
+    match command {
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
+        Command::Gate(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Run(_) => SupervisorRule::Needs(Permission::Run),
+        Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
+        Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
+        Command::Pause(_) => SupervisorRule::Needs(Permission::Pause),
+        Command::Unpause(_) => SupervisorRule::Needs(Permission::Unpause),
+        Command::Resume(_) => SupervisorRule::Needs(Permission::Resume),
+        Command::Renew(_) => SupervisorRule::Needs(Permission::Renew),
+        Command::Say(_) => SupervisorRule::Needs(Permission::Say),
+        Command::Remove(_) => SupervisorRule::Needs(Permission::Remove),
+        Command::Swap(_) => SupervisorRule::Needs(Permission::Swap),
+        Command::Add(_) => SupervisorRule::Needs(Permission::Add),
+        Command::Accept(_) => SupervisorRule::Needs(Permission::Accept),
+    }
+}
+
+/// Whether a supervisor holding `permissions` may send `command`.
+#[must_use]
+pub fn supervisor_may(command: &Command, permissions: &[Permission]) -> bool {
+    match supervisor_rule(command) {
+        SupervisorRule::Always => true,
+        SupervisorRule::Never => false,
+        SupervisorRule::Needs(permission) => permissions.contains(&permission),
+    }
+}
+
+/// Applies a supervisor's permissions to an authority that `authorize` already granted; the authority of every
+/// other listener and credential is never changed here.
 ///
 /// # Errors
-/// Returns [`Refusal::NotPermitted`] when the supervisor may not send the request's command.
+/// Returns [`Refusal::NotPermitted`] when the supervisor may not send the request's command; its `permission` names
+/// the permission the command needs, and is `None` for a command no supervisor may send.
 pub fn permit_supervisor(
-    _authority: Authority,
-    _request: &Request,
-    _permissions: &[Permission],
+    authority: Authority,
+    request: &Request,
+    permissions: &[Permission],
 ) -> Result<Authority, Refusal> {
+    if supervisor_may(&request.command, permissions) {
+        return Ok(authority);
+    }
+    let permission = match supervisor_rule(&request.command) {
+        SupervisorRule::Needs(permission) => Some(permission),
+        SupervisorRule::Always | SupervisorRule::Never => None,
+    };
     Err(Refusal::NotPermitted {
-        command: "",
-        permission: Some(Permission::Run),
+        command: request.command.name(),
+        permission,
     })
 }
 

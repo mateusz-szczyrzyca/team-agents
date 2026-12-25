@@ -6,10 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use agent_core::decide::control::{Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize};
+use agent_core::config::Permission;
+use agent_core::decide::control::{
+    Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize, permit_supervisor,
+};
 use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
-use agent_core::protocol::{Client, Command, ControlToken, Failure, FailureKind, Request};
+use agent_core::protocol::{Client, ControlToken, Failure, FailureKind, Request};
 use agent_runtime::control_tokens::{RunCredential, RunTokens};
 
 /// The control gate of the daemon: it is made once at start and shared by every connection.
@@ -20,8 +23,16 @@ pub(super) struct AccessGate {
     requirement: TokenRequirement,
     /// The credentials of the runs; a run's credential is valid while its run is live in this daemon.
     runs: RunTokens,
-    /// The configured supervisors' tokens, one for each supervisor of this start.
-    supervisors: BTreeMap<SupervisorName, ControlToken>,
+    /// The configured supervisors' credentials, one for each supervisor of this start.
+    supervisors: BTreeMap<SupervisorName, SupervisorAccess>,
+}
+
+/// A configured supervisor's credential for this start, with the permissions its configuration grants.
+pub(super) struct SupervisorAccess {
+    /// The credential issued to the supervisor at this start.
+    pub(super) token: ControlToken,
+    /// The commands the supervisor may send, from `[supervisors.NAME] permissions`; empty is read only.
+    pub(super) permissions: Vec<Permission>,
 }
 
 impl AccessGate {
@@ -31,7 +42,7 @@ impl AccessGate {
         owner: ControlToken,
         requirement: TokenRequirement,
         runs: RunTokens,
-        supervisors: BTreeMap<SupervisorName, ControlToken>,
+        supervisors: BTreeMap<SupervisorName, SupervisorAccess>,
     ) -> Self {
         Self {
             owner,
@@ -53,13 +64,31 @@ impl AccessGate {
         let supervisors: Vec<LiveSupervisor<'_>> = self
             .supervisors
             .iter()
-            .map(|(name, token)| LiveSupervisor { name, token })
+            .map(|(name, access)| LiveSupervisor {
+                name,
+                token: &access.token,
+            })
             .collect();
-        let decision = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors);
+        let decision = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors)
+            .and_then(|authority| self.permit(authority, request));
         if let Err(refusal) = &decision {
             log_refusal(listener, request, refusal);
         }
         decision
+    }
+
+    /// Applies the supervisor's permissions to an authority that `authorize` granted; other authorities pass unchanged.
+    fn permit(&self, authority: Authority, request: &Request) -> Result<Authority, Refusal> {
+        let Authority::Supervisor { name } = &authority else {
+            return Ok(authority);
+        };
+        // A supervisor that `authorize` found has a credential here, so the lookup finds it; a missing entry gets no
+        // permission, which is the refusal of every command but the reads.
+        let permissions: &[Permission] = self
+            .supervisors
+            .get(name)
+            .map_or(&[], |access| access.permissions.as_slice());
+        permit_supervisor(authority, request, permissions)
     }
 }
 
@@ -86,7 +115,7 @@ pub(super) fn refused(request: &Request, refusal: &Refusal) -> Failure {
     let message = match &request.client {
         Client::Run { task } => format!(
             "{refusal}; the refused request was `{}` of the run of task {task}",
-            command_name(&request.command)
+            request.command.name()
         ),
         Client::Cli | Client::Dashboard { .. } => refusal.to_string(),
     };
@@ -100,7 +129,7 @@ pub(super) fn refused(request: &Request, refusal: &Refusal) -> Failure {
 /// supervisor's token on the control socket are `request_refused` with the reason, beside the `request_refused` lines
 /// of the socket layer; the other control refusals stay `control_refused`.
 fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
-    let command = command_name(&request.command);
+    let command = request.command.name();
     match refusal {
         Refusal::NotASupervisor => tracing::warn!(
             event = LogEvent::RequestRefused.as_str(),
@@ -108,6 +137,13 @@ fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
             %command,
             reason = %refusal,
             "a request on the supervisor socket did not carry a configured supervisor's token"
+        ),
+        Refusal::NotPermitted { .. } => tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            listener = listener_name(listener),
+            %command,
+            reason = %refusal,
+            "a supervisor asked for a command that its permissions do not grant"
         ),
         Refusal::SupervisorTokenOnControl { name } => tracing::warn!(
             event = LogEvent::RequestRefused.as_str(),
@@ -151,28 +187,5 @@ const fn listener_name(listener: Listener) -> &'static str {
     match listener {
         Listener::Control => "control",
         Listener::Supervisor => "supervisor",
-    }
-}
-
-/// The name of a command as the protocol writes it, for the log.
-pub(in crate::daemon) const fn command_name(command: &Command) -> &'static str {
-    match command {
-        Command::Run(_) => "run",
-        Command::Status(_) => "status",
-        Command::Show(_) => "show",
-        Command::Answer(_) => "answer",
-        Command::Stop(_) => "stop",
-        Command::Pause(_) => "pause",
-        Command::Unpause(_) => "unpause",
-        Command::Resume(_) => "resume",
-        Command::Renew(_) => "renew",
-        Command::Say(_) => "say",
-        Command::Subscribe(_) => "subscribe",
-        Command::Remove(_) => "remove",
-        Command::Swap(_) => "swap",
-        Command::Add(_) => "add",
-        Command::Accept(_) => "accept",
-        Command::RestartCheck => "restart_check",
-        Command::Gate(_) => "gate",
     }
 }
