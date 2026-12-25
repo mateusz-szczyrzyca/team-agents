@@ -31,6 +31,12 @@ deploy = "stage-secret-value"
 }
 
 #[test]
+fn a_stage_token_with_a_newline_is_refused() {
+    let err = Secrets::parse("[stage_tokens]\ndeploy = \"first\\nsecond\"\n", OWNER_ONLY).unwrap_err();
+    assert!(matches!(err, SecretsError::Parse { .. }), "{err:?}");
+}
+
+#[test]
 fn secrets_without_stage_tokens_read_as_before() {
     let secrets = Secrets::parse(
         r#"

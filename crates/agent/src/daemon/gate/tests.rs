@@ -5315,11 +5315,13 @@ async fn a_stage_check_past_its_timeout_is_recorded_as_timed_out() {
             name: "slow".parse().unwrap(),
             run: sh("sleep 5"),
             timeout: Duration::from_secs(1),
+            token: None,
         },
         StageCheckJob {
             name: "next".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
         },
     ];
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -5402,11 +5404,13 @@ async fn stage_check_rows_record_their_outcome_level_and_timed_out_has_no_exit_c
             name: "pass".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
         },
         StageCheckJob {
             name: "slow".parse().unwrap(),
             run: sh("sleep 5"),
             timeout: Duration::from_secs(1),
+            token: None,
         },
     ];
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -5459,6 +5463,7 @@ async fn a_stage_job_with_a_task_worktree_source_whose_identity_record_is_missin
         name: "head".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
     }];
     let (job, answer) = stage_job(&rig, 1, checks);
     queue.enqueue_stage(job).unwrap();
@@ -5482,6 +5487,7 @@ async fn a_recorded_check_is_not_run_again_at_the_same_commit() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5519,6 +5525,7 @@ async fn a_failed_check_is_not_run_again_when_never_asked() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5563,6 +5570,7 @@ async fn a_failed_check_runs_again_when_asked_and_its_record_is_replaced() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5612,6 +5620,7 @@ async fn a_timed_out_check_runs_again_when_asked_and_its_record_is_replaced() {
         name: "slow".parse().unwrap(),
         run: sh(&script),
         timeout: Duration::from_secs(1),
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5662,11 +5671,13 @@ async fn a_passed_check_is_not_run_again_even_when_failed_ones_are() {
             name: "ok".parse().unwrap(),
             run: sh(&ok_script),
             timeout: LONG,
+            token: None,
         },
         StageCheckJob {
             name: "bad".parse().unwrap(),
             run: sh(&bad_script),
             timeout: LONG,
+            token: None,
         },
     ];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5721,11 +5732,13 @@ async fn the_reply_lists_skipped_checks_too() {
             name: "first".parse().unwrap(),
             run: sh(&script),
             timeout: LONG,
+            token: None,
         },
         StageCheckJob {
             name: "second".parse().unwrap(),
             run: sh(&script),
             timeout: LONG,
+            token: None,
         },
     ];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5770,6 +5783,7 @@ async fn the_reply_lists_only_checks_of_the_job() {
         name: "wanted".parse().unwrap(),
         run: sh(&format!("echo run >> {counter:?}")),
         timeout: LONG,
+        token: None,
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
     let commit = job.commit.clone();
@@ -5838,6 +5852,7 @@ async fn a_cancelled_stage_job_writes_nothing() {
         name: "count".parse().unwrap(),
         run: sh(&format!("echo run >> {counter:?}")),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5869,6 +5884,7 @@ async fn a_stage_job_writes_no_gate_record_and_does_not_count_as_a_gate_for_reus
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5921,6 +5937,7 @@ async fn a_stage_job_adds_no_gate_history_event() {
         name: "head".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
     }];
     let (job, answer) = stage_job(&rig, 1, checks);
     queue.enqueue_stage(job).unwrap();
@@ -5964,6 +5981,7 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
         name: "head".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -6085,6 +6103,7 @@ async fn a_stage_job_of_a_round_is_counted_until_the_service_answers_it() {
         name: "pass".parse().unwrap(),
         run: sh("true"),
         timeout: LONG,
+        token: None,
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -6279,6 +6298,157 @@ async fn the_token_value_is_masked_in_the_stage_log() {
 }
 
 #[tokio::test]
+async fn the_token_value_is_masked_on_stderr_and_without_a_final_newline() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }]\n",
+        "[stage_tokens]\ndeploy = \"mask-me-stderr-4b2c\"\n",
+    )
+    .await;
+    let script = "printf 'err=%s\\n' \"$AGENT_STAGE_TOKEN\" >&2; printf 'tail=%s' \"$AGENT_STAGE_TOKEN\"";
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(log.contains("err=***\n"), "{log}");
+    assert!(log.contains("tail=***"), "{log}");
+    assert!(!log.contains("mask-me-stderr-4b2c"), "{log}");
+    assert!(!format!("{:?}", records[0]).contains("mask-me-stderr-4b2c"));
+}
+
+#[tokio::test]
+async fn a_missing_stage_token_error_names_repo_stage_check_and_token() {
+    let rig = Rig::new().await;
+    let home = &rig.home;
+    std::fs::write(home.config_file(), STAGE_TOKEN_CONFIG).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    let rule = home.rules_dir().join("team-agents.toml");
+    std::fs::write(
+        &rule,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy-check\", run = [\"true\"], token = \"deploy-token\" }]\n",
+    )
+    .unwrap();
+    let secrets = home.secrets_file();
+    std::fs::write(&secrets, "[stage_tokens]\nother = \"other-token\"\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let error = agent_runtime::settings::Settings::load(home)
+        .await
+        .expect_err("a stage check token absent from secrets must stop the start");
+
+    let agent_runtime::settings::SettingsError::Config { path, source } = &error else {
+        panic!("expected a configuration error, got {error:?}");
+    };
+    assert_eq!(path, &rule);
+    let agent_core::config::ConfigError::StageTokenMissing(missing) = source else {
+        panic!("expected StageTokenMissing, got {source:?}");
+    };
+    assert_eq!(missing.repo.as_str(), "team-agents");
+    assert_eq!(missing.stage, "after_pr_merged");
+    assert_eq!(missing.check.as_str(), "deploy-check");
+    assert_eq!(missing.token.as_str(), "deploy-token");
+}
+
+#[tokio::test]
+async fn a_named_token_is_resolved_without_the_team_state() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&agent_core::state::State::new()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy-token\" }]\n",
+        "[stage_tokens]\ndeploy-token = \"stage-token-value-123\"\n",
+    )
+    .await;
+    let marker = rig.home.root().join("token-seen");
+    let script = format!("printf '%s' \"${{AGENT_STAGE_TOKEN-unset}}\" > '{}'", marker.display());
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy-token",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "stage-token-value-123");
+}
+
+#[tokio::test]
+async fn a_named_token_missing_at_run_time_fails_the_stage() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"other\", run = [\"true\"] }]\n",
+        "[stage_tokens]\nother-token = \"other-value\"\n",
+    )
+    .await;
+    let marker = rig.home.root().join("token-stage-ran");
+    let script = format!("printf ran > '{}'", marker.display());
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy-token",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let error = service
+        .execute_stage(&job)
+        .await
+        .expect_err("a named token must never silently disappear");
+
+    assert!(
+        matches!(
+            error,
+            GateError::StageTokenMissing { stage, ref check, ref token }
+                if stage == "after_pr_merged" && check.as_str() == "deploy" && token.as_str() == "deploy-token"
+        ),
+        "{error:?}"
+    );
+    assert!(!marker.exists(), "the check must not run without its token");
+}
+
+#[tokio::test]
 async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_file() {
     if !sandbox_runs_here() {
         return;
@@ -6306,6 +6476,7 @@ async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_fi
         name: "site".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
     };
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -6371,6 +6542,7 @@ async fn a_single_check_retry_keeps_another_checks_active_observation() {
         name: "first".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
     job.stage = StageName::BeforeTaskCloses;
@@ -6431,6 +6603,7 @@ async fn a_single_check_retry_keeps_another_checks_timed_out_observation_when_ne
         name: "first".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
     job.stage = StageName::BeforeTaskCloses;
@@ -6475,6 +6648,7 @@ async fn an_observed_check_refuses_a_symlinked_log_and_leaves_the_target_unchang
         name: "site".parse().unwrap(),
         run: sh("echo try; exit 3"),
         timeout: LONG,
+        token: None,
     };
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);

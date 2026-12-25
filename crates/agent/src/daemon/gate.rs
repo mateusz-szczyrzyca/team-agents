@@ -161,7 +161,7 @@ pub(super) struct GateJob {
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
-/// One check of a stage job: its name, command and own timeout.
+/// One check of a stage job: its name, command, own timeout and the token name it asks for.
 #[derive(Debug, Clone)]
 pub(super) struct StageCheckJob {
     /// The check's name in its stage.
@@ -170,6 +170,8 @@ pub(super) struct StageCheckJob {
     pub(super) run: CommandLine,
     /// How long the check may run before it is stopped and counts as timed out.
     pub(super) timeout: Duration,
+    /// The name of the token in `[stage_tokens]` of `secrets.toml`, when the check names one.
+    pub(super) token: Option<CheckName>,
 }
 
 impl StageCheckJob {
@@ -183,6 +185,7 @@ impl StageCheckJob {
             name: check.name().clone(),
             run: run.clone(),
             timeout: check.timeout().as_duration(),
+            token: check.token().cloned(),
         })
     }
 }
@@ -1577,7 +1580,11 @@ impl Service {
         repo: Option<&RepoName>,
         log: &Path,
     ) -> Result<(ProcessSpec, Option<Secret>), GateError> {
-        let token = self.stage_token(repo, job.stage, &check.name)?;
+        let token = if check.token.is_some() {
+            self.stage_token(repo, job.stage, &check.name)?
+        } else {
+            None
+        };
         let mut spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
         if let Some(token) = &token {
             let name = EnvName::from_str(STAGE_TOKEN_VARIABLE).map_err(|source| GateError::EnvName {
