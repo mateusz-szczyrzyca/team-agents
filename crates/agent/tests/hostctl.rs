@@ -913,3 +913,76 @@ async fn hostctl_log_records_a_failed_request() -> Result<(), TestError> {
     assert!(lines[0].contains("verb=invalid") && lines[0].contains("outcome=failed"), "{}", lines[0]);
     Ok(())
 }
+
+/// Runs `agent hostctl notify` with the configuration at `config` and the given title and text, and returns its exit
+/// code and its standard output.
+async fn run_notify_client(config: &Path, title: &str, text: &str) -> Result<(Option<i32>, String), TestError> {
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("notify")
+        .arg("--config")
+        .arg(config)
+        .arg("--title")
+        .arg(title)
+        .arg("--text")
+        .arg(text)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    Ok((output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+#[tokio::test]
+async fn notify_client_sends_the_notification_and_exits_0() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = root.join("received.txt");
+    let script = notify_script(&root, &received)?;
+    let (_service, _socket) = start_service_with_notify(&root, &home, &script).await?;
+    let (code, out) = run_notify_client(&root.join("hostctl.toml"), "Merge done", "line one").await?;
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(std::fs::read_to_string(&received)?, "Merge done\nline one");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_client_exits_75_when_the_hourly_limit_refuses() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    for _ in 0..30 {
+        ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    }
+    let (code, out) = run_notify_client(&root.join("hostctl.toml"), "t", "x").await?;
+    assert_eq!(code, Some(75), "{out}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_client_exits_1_when_the_text_is_oversized() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, _socket) = start_service(&root, &home).await?;
+    let text = "x".repeat(8 * 1024 + 1);
+    let (code, out) = run_notify_client(&root.join("hostctl.toml"), "t", &text).await?;
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("8192"), "{out}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_client_exits_1_when_no_service_answers() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&root.join("service"), &root.join("home")))?;
+    let (code, out) = run_notify_client(&config, "t", "x").await?;
+    assert_eq!(code, Some(1), "{out}");
+    Ok(())
+}
