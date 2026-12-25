@@ -419,8 +419,8 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
     Ok(())
 }
 /// Checks `[repo.stages]`: only the six stage lists, each a list of check tables with only `name`, `kind`, `run`,
-/// `checklist`, `timeout_minutes`, `wait`, `on_fail` and `follow_up`, and the keys `retry_minutes` and `task_checks`,
-/// then validates the checks as [`Stages`].
+/// `checklist`, `timeout_minutes`, `wait`, `on_fail`, `follow_up` and `token`, and the keys `retry_minutes` and
+/// `task_checks`, then validates the checks as [`Stages`].
 fn validate_stages(repo: &RepoName, value: &Value) -> Result<(), ConfigError> {
     let Some(table) = value.as_table() else {
         return Err(rules_parse(repo, "`[repo.stages]` must be a table".to_owned()));

@@ -150,8 +150,8 @@ pub enum SecretsError {
     },
 }
 
-/// The validated contents of `secrets.toml`: the GitHub token and the environment variables of the processes the
-/// harness starts.
+/// The validated contents of `secrets.toml`: the GitHub token, the environment variables of the processes the harness
+/// starts, and the tokens of stage checks.
 ///
 /// ```
 /// # fn main() -> Result<(), agent_core::config::SecretsError> {
@@ -230,17 +230,10 @@ impl Secrets {
             agent_env,
             account_env,
             notification_env,
-            stage_tokens: _,
+            stage_tokens,
         } = toml::from_str(text).map_err(|err| SecretsError::Parse {
             at: position(text, &err),
         })?;
-        let Ok(name) = "stub".parse::<CheckName>() else {
-            return Err(SecretsError::Parse { at: None });
-        };
-        let Ok(secret) = Secret::try_from("stub".to_owned()) else {
-            return Err(SecretsError::Parse { at: None });
-        };
-        let stage_tokens = BTreeMap::from([(name, secret)]);
         Ok(Self {
             github_token,
             github_read_token,

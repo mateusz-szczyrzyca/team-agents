@@ -174,6 +174,12 @@ enum InvalidStages {
         /// The key of the stage that sets `on_fail`.
         stage: &'static str,
     },
+    /// `token` is set outside `before_task_closes` and `after_pr_merged`.
+    #[error("key `token` in [repo.stages] `{stage}` is allowed only in `before_task_closes` and `after_pr_merged`")]
+    TokenNotAllowed {
+        /// The key of the stage that sets `token`.
+        stage: &'static str,
+    },
     /// `follow_up` is set without `on_fail = "follow_up_task"`.
     #[error("key `follow_up` in [repo.stages] `{stage}` requires `on_fail = \"follow_up_task\"`")]
     FollowUpWithoutOnFail {
@@ -277,6 +283,8 @@ pub struct StageCheck {
     on_fail: OnFail,
     /// The file under `rules/<repo>/` whose text is the follow-up task.
     follow_up: Option<RulesFileName>,
+    /// The name of the token in `[stage_tokens]` of `secrets.toml` the check receives as `AGENT_STAGE_TOKEN`.
+    token: Option<CheckName>,
 }
 
 impl<'de> Deserialize<'de> for StageCheck {
@@ -312,6 +320,7 @@ impl StageCheck {
             wait: false,
             on_fail: OnFail::AskHuman,
             follow_up: None,
+            token: None,
         })
     }
 
@@ -378,7 +387,7 @@ impl StageCheck {
     /// The name of the stage token in `[stage_tokens]` of `secrets.toml`, when the check names one.
     #[must_use]
     pub fn token(&self) -> Option<&CheckName> {
-        None
+        self.token.as_ref()
     }
 }
 
@@ -467,7 +476,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait,
         on_fail,
         follow_up,
-        token: _,
+        token,
     } = raw;
     let stage_key = stage.as_str();
     let kind = match kind {
@@ -495,6 +504,13 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
                     key: "wait",
                 });
             }
+            if token.is_some() {
+                return Err(InvalidStages::AgentKindWithCommandKey {
+                    stage: stage_key,
+                    name,
+                    key: "token",
+                });
+            }
             if matches!(stage, StageName::BeforeTaskStarts | StageName::BeforePrPublished) {
                 return Err(InvalidStages::AgentKindNotAllowed { stage: stage_key, name });
             }
@@ -517,6 +533,9 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
     if on_fail.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
         return Err(InvalidStages::OnFailNotAllowed { stage: stage_key });
     }
+    if token.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
+        return Err(InvalidStages::TokenNotAllowed { stage: stage_key });
+    }
     let on_fail = on_fail.unwrap_or(stage.default_on_fail());
     if follow_up.is_some() && on_fail != OnFail::FollowUpTask {
         return Err(InvalidStages::FollowUpWithoutOnFail { stage: stage_key });
@@ -538,6 +557,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait: wait.unwrap_or(false),
         on_fail,
         follow_up,
+        token,
     })
 }
 

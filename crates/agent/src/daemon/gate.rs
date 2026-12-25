@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_core::config::{
-    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, StageName,
-    Verify,
+    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, RepoName, Secret,
+    StageCheck, StageName, Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{RoundId, TaskId, TeamId};
@@ -515,6 +515,9 @@ const LOOKUP_EMAIL: &str = "agent@localhost.invalid";
 /// The environment variable the gate command's programs are looked up through.
 const PATH_VARIABLE: &str = "PATH";
 
+/// The environment variable that gives a stage check its named token, and no other process gets it.
+const STAGE_TOKEN_VARIABLE: &str = "AGENT_STAGE_TOKEN";
+
 /// The name of the wait mark inside a checkout's temporary directory.
 const TEST_LOCK_MARK_FILE: &str = "test-lock.mark";
 
@@ -740,6 +743,24 @@ pub(super) enum GateError {
         /// What the store said.
         source: StoreError,
     },
+    /// The team of a stage check is not in the state.
+    #[error("the team {team} of a stage check is not in the state")]
+    StageTeamMissing {
+        /// The team.
+        team: TeamId,
+    },
+    /// A stage check names a token that `[stage_tokens]` of `secrets.toml` does not set.
+    #[error(
+        "stage check `{check}` of `{stage}` names token `{token}` that secrets.toml does not set in [stage_tokens]"
+    )]
+    StageTokenMissing {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The check that names the token.
+        check: CheckName,
+        /// The token name absent from `secrets.toml`.
+        token: CheckName,
+    },
     /// A stage check ended with a test census mismatch, which stage checks do not run.
     #[error("a stage check ended with a test census mismatch, which stage checks do not run")]
     StageCensusMismatch,
@@ -781,6 +802,8 @@ impl GateError {
             | Self::Clock(_)
             | Self::Record { .. }
             | Self::StageRecords { .. }
+            | Self::StageTeamMissing { .. }
+            | Self::StageTokenMissing { .. }
             | Self::StageCensusMismatch
             | Self::AgentCheckBeforePublishing { .. } => FailureKind::Internal,
         };
@@ -820,6 +843,8 @@ impl GateError {
                 | Self::Clock(_)
                 | Self::Record { .. }
                 | Self::StageRecords { .. }
+                | Self::StageTeamMissing { .. }
+                | Self::StageTokenMissing { .. }
                 | Self::StageCensusMismatch
                 | Self::AgentCheckBeforePublishing { .. } => error_chain(self),
             },
@@ -1320,6 +1345,7 @@ impl Service {
         if pending.is_empty() {
             return Ok(stage_reply(job, &records, Vec::new()));
         }
+        let repo = self.stage_repo_for(job).await?;
         let (first_log, first_path, first_number) = self.open_stage_log(&job.task).await?;
         let checkout = self.prepare_stage_verification(job, first_number).await?;
         let mut next_log = Some((first_log, first_path));
@@ -1335,13 +1361,16 @@ impl Service {
                     let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
                     (path, absolute)
                 };
-                let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, &log)?;
+                let (spec, token) = self.stage_command_spec(job, &check, repo.as_ref(), &log)?;
                 let run = RunControl {
                     timeout: check.timeout,
                     cancel: &job.cancel,
                     lock_watch: None,
                 };
-                let outcome = self.checkout_command(run, &log, &checkout, spec).await?.outcome;
+                let outcome = self
+                    .checkout_command(run, &log, &checkout, spec, token.as_ref())
+                    .await?
+                    .outcome;
                 let finished_at = Timestamp::now(&self.parts.clock)?;
                 let result = stage_result_of(outcome)?;
                 let record =
@@ -1387,6 +1416,87 @@ impl Service {
                 Err(error)
             }
         }
+    }
+
+    /// The repository of `job`'s team when the service has settings; `None` for a service without stage tokens.
+    async fn stage_repo_for(&self, job: &StageJob) -> Result<Option<RepoName>, GateError> {
+        if self.settings.is_none() {
+            return Ok(None);
+        }
+        self.stage_repo(job).await.map(Some)
+    }
+
+    /// The repository of `job`'s team, from the shared state.
+    async fn stage_repo(&self, job: &StageJob) -> Result<RepoName, GateError> {
+        let state = self
+            .parts
+            .store
+            .load()
+            .await
+            .map_err(|source| GateError::StageRecords {
+                task: job.task.clone(),
+                source,
+            })?;
+        state
+            .team(&job.team)
+            .map(|team| team.repo().clone())
+            .ok_or_else(|| GateError::StageTeamMissing { team: job.team.clone() })
+    }
+
+    /// The process spec of a stage check, with `AGENT_STAGE_TOKEN` when the check names a token, and the token.
+    fn stage_command_spec(
+        &self,
+        job: &StageJob,
+        check: &StageCheckJob,
+        repo: Option<&RepoName>,
+        log: &Path,
+    ) -> Result<(ProcessSpec, Option<Secret>), GateError> {
+        let token = self.stage_token(repo, job.stage, &check.name)?;
+        let mut spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
+        if let Some(token) = &token {
+            let name = EnvName::from_str(STAGE_TOKEN_VARIABLE).map_err(|source| GateError::EnvName {
+                name: STAGE_TOKEN_VARIABLE,
+                source,
+            })?;
+            spec.env.insert(name, token.expose().to_owned());
+        }
+        Ok((spec, token))
+    }
+
+    /// The token value `check` of `stage` names, or `None` when the check names none or the service has no settings.
+    fn stage_token(
+        &self,
+        repo: Option<&RepoName>,
+        stage: StageName,
+        check: &CheckName,
+    ) -> Result<Option<Secret>, GateError> {
+        let (Some(settings), Some(repo)) = (&self.settings, repo) else {
+            return Ok(None);
+        };
+        let Some(configured) = settings.config_for(repo).repo(repo) else {
+            return Ok(None);
+        };
+        let Some(configured_check) = configured
+            .stages()
+            .checks(stage)
+            .iter()
+            .find(|configured_check| configured_check.name() == check)
+        else {
+            return Ok(None);
+        };
+        let Some(token) = configured_check.token() else {
+            return Ok(None);
+        };
+        let secret = settings
+            .secrets
+            .stage_tokens()
+            .get(token)
+            .ok_or_else(|| GateError::StageTokenMissing {
+                stage: stage.as_str(),
+                check: check.clone(),
+                token: token.clone(),
+            })?;
+        Ok(Some(secret.clone()))
     }
 
     /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
@@ -1654,7 +1764,7 @@ impl Service {
         .map(str::to_owned)
         .collect();
         let spec = self.command_spec(&program, &args, checkout.checkout(), log)?;
-        let captured = self.checkout_command(run, log, checkout, spec).await?;
+        let captured = self.checkout_command(run, log, checkout, spec, None).await?;
         if captured.outcome != GateOutcome::Passed {
             return Err(GateError::CensusCommand {
                 outcome: captured.outcome,
@@ -1702,6 +1812,7 @@ impl Service {
                 log,
                 checkout,
                 self.spec(job, log)?,
+                None,
             )
             .await?;
         let mut outcome = captured.outcome;
@@ -1796,7 +1907,9 @@ impl Service {
             // `checkout_command` creates the wrapper transcript at the `.sandbox` sibling of this base, so the
             // `check-` prefix keeps it apart from the gate's own `gate-N.list.sandbox` census diagnostics.
             let diagnostics_base = log.with_extension(format!("check-{}.log", stage_check.name()));
-            let captured = self.checkout_command(run, &diagnostics_base, checkout, spec).await?;
+            let captured = self
+                .checkout_command(run, &diagnostics_base, checkout, spec, None)
+                .await?;
             if captured.outcome != GateOutcome::Passed {
                 return Ok(Some((captured.outcome, stage_check.name().clone())));
             }
@@ -1847,6 +1960,7 @@ impl Service {
         diagnostics_base: &Path,
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
+        mask: Option<&Secret>,
     ) -> Result<output::CommandOutput, GateError> {
         if checkout.sandbox_plan().is_some() {
             self.check_wrapper().await?;
@@ -1886,8 +2000,8 @@ impl Service {
             let path = absolute(&diagnostics)?;
             spec.env.insert(name, path.as_path().display().to_string());
         }
-        let result = if self.verify.census() == agent_core::config::Census::Nextest {
-            self.capture_command(run, spec).await?
+        let result = if mask.is_some() || self.verify.census() == agent_core::config::Census::Nextest {
+            self.capture_command_masked(run, spec, mask).await?
         } else {
             output::CommandOutput {
                 outcome: self.run_command(run, spec, None, CancellationToken::new()).await?,
@@ -2155,8 +2269,12 @@ impl Service {
             name: TEST_LOCK_WAIT_VARIABLE,
             source,
         })?;
+        let stage_token = EnvName::from_str(STAGE_TOKEN_VARIABLE).map_err(|source| GateError::EnvName {
+            name: STAGE_TOKEN_VARIABLE,
+            source,
+        })?;
         Ok(ProcessSpec {
-            remove: Vec::new(),
+            remove: vec![stage_token],
             program: program.clone(),
             args: args.to_vec(),
             env: BTreeMap::from([(name, path), (incremental, value.to_owned()), (wait, "1".to_owned())]),
@@ -2493,6 +2611,7 @@ pub(super) async fn run_bound(
 /// Runs the service: the jobs of both lanes, in the order of their priority ([`GatePriority`]) and the order they were
 /// asked in, and the census requests. It ends when the `jobs` lane closes and no gate is left to start or in flight, or
 /// on shutdown; a closed merge lane is not the end.
+#[cfg(test)]
 pub(super) async fn run_lanes(
     lanes: GateLanes,
     census: mpsc::Receiver<census::CensusJob>,
@@ -2500,6 +2619,19 @@ pub(super) async fn run_lanes(
     support: ServiceSupport,
     configuration: impl Into<GateConfiguration>,
     shutdown: CancellationToken,
+) {
+    run_lanes_with_settings(lanes, census, parts, support, configuration, shutdown, None).await;
+}
+
+/// Runs the service with the home's `settings`, for the tokens of stage checks; `None` runs it without stage tokens.
+pub(super) async fn run_lanes_with_settings(
+    lanes: GateLanes,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    support: ServiceSupport,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+    settings: Option<Arc<Settings>>,
 ) {
     let ServiceSupport {
         history,
@@ -2520,6 +2652,9 @@ pub(super) async fn run_lanes(
         .with_task_git(task_git);
     if let Some(texts) = texts {
         service = service.with_texts(texts);
+    }
+    if let Some(settings) = settings {
+        service = service.with_settings(settings);
     }
     let mut running = Running::new(service.verify.gates_at_once());
     let mut jobs_open = true;
