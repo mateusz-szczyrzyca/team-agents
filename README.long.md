@@ -1041,32 +1041,6 @@ record at that commit; a failed or timed-out check stops the merge and sends the
 checks' output as the finding, and at the fix-pass limit the lead asks you the same stage question as for
 `after_pr_published`, and without an answer the merge waits.
 
-## Shared devices
-
-`[resources.NAME]` of a rules file declares a shared device that only the harness reaches: `devices` (1 to 8 absolute
-paths, no `..`), `hold_minutes` (1 to 240, default 30, the longest a single holder keeps the device before the daemon
-stops its command) and `wait_minutes` (1 to 1440, default 60, the longest a caller waits in line before it is
-refused); the key reference is in [`docs/configuration.md`](docs/configuration.md#project-rules). A device path that
-cannot be read when the daemon starts is logged as `resource_device_missing`, and the resource is unusable until the
-path exists. The lock of a resource lives in the daemon's memory, one holder at a time and the other callers in line
-in the order they asked; a restart of the daemon frees every lock.
-
-`agent resource run <name> -- <command…>` runs a command in the caller's task worktree with the device of `<name>`
-held for that task. The daemon gives the lock when the resource is free and queues the caller in first-come order
-otherwise; a task that already holds or waits for `<name>` is refused. When the task runs under a sandbox, the daemon
-derives `AGENTS_HOME/resources/<task>-<n>.json` from its daemon-owned copy of the run's sandbox rules plus the device
-paths as writable and wraps the command with `agent sandbox-exec`; when the task's sandbox mode is `off`, the command
-runs directly under the lock without a sandbox. Output is written to `tasks/<task>/resource-<n>.log`, and the CLI
-prints the log's tail (the last 60 lines) and exits with the command's exit code, `124` when stopped at
-`hold_minutes`, or `75` when refused (undeclared or unusable resource, wait past `wait_minutes`, own-task refusal, or
-already held/waiting). The daemon releases the lock when the command ends or the caller disconnects.
-
-`agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
-`resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
-`resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
-(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Stage-check `needs` and daemon-history
-lock events come in a later version.
-
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
 the reviewer text replaces the built-in review rules for its reviewers. The texts are passed through verbatim, never
@@ -1218,6 +1192,32 @@ cut to 2000 characters with `…` at the end when it is longer. The daemon keeps
 knew the cursor are not sent. The bus writes no team for a message to `human`, so `<team>` is the only open team the
 sender is in (empty when it is in none or in several). A notification the notification directory refuses (for instance
 more than 100 in one second) is sent at the next look, in order, and the ones before it are not sent again.
+
+## Shared devices
+
+`[resources.NAME]` of a rules file declares a shared device that only the harness reaches: `devices` (1 to 8 absolute
+paths, no `..`), `hold_minutes` (1 to 240, default 30, the longest a single holder keeps the device before the daemon
+stops its command) and `wait_minutes` (1 to 1440, default 60, the longest a caller waits in line before it is
+refused); the key reference is in [`docs/configuration.md`](docs/configuration.md#project-rules). A device path that
+cannot be read when the daemon starts is logged as `resource_device_missing`, and the resource is unusable until the
+path exists. The lock of a resource lives in the daemon's memory, one holder at a time and the other callers in line
+in the order they asked; a restart of the daemon frees every lock.
+
+`agent resource run <name> -- <command…>` runs a command in the caller's task worktree with the device of `<name>`
+held for that task. The daemon gives the lock when the resource is free and queues the caller in first-come order
+otherwise; a task that already holds or waits for `<name>` is refused. When the task runs under a sandbox, the daemon
+derives `AGENTS_HOME/resources/<task>-<n>.json` from its daemon-owned copy of the run's sandbox rules plus the device
+paths as writable and wraps the command with `agent sandbox-exec`; when the task's sandbox mode is `off`, the command
+runs directly under the lock without a sandbox. Output is written to `tasks/<task>/resource-<n>.log`, and the CLI
+prints the log's tail (the last 60 lines) and exits with the command's exit code, `124` when stopped at
+`hold_minutes`, or `75` when refused (undeclared or unusable resource, wait past `wait_minutes`, own-task refusal, or
+already held/waiting). The daemon releases the lock when the command ends or the caller disconnects.
+
+`agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
+`resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
+`resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
+(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Stage-check `needs` and daemon-history
+lock events come in a later version.
 
 ## Usage
 
