@@ -246,7 +246,11 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] never today; the stage's loop takes this error type.
-    pub(super) async fn give_again(&mut self, pending: &Pending, reasons: &[String]) -> Result<bool, OwnerError> {
+    pub(in crate::daemon::owner) async fn give_again(
+        &mut self,
+        pending: &Pending,
+        reasons: &[String],
+    ) -> Result<bool, OwnerError> {
         let known = match self.parts.bus.helper_get(pending.request).await {
             Ok(known) => known,
             Err(error) => {

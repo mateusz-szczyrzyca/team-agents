@@ -150,6 +150,11 @@ impl Owner {
         if asked || starting {
             return true;
         }
+        // An agent check of the after-merge stage is out with the pool: its record is still missing, so the team stays
+        // open until the check settles. A command check runs within the look that starts it and needs no such wait.
+        if self.stage_agents.has_pending(team, Some(StageName::AfterPrMerged)) {
+            return true;
+        }
         // A team without a lead has no task to ask a question of, so there is nothing to wait for.
         let Ok(lead) = self.lead_of(team) else {
             return false;
