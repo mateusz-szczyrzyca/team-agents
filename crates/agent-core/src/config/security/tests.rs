@@ -370,3 +370,29 @@ fn strict_accepts_full_sandboxes_and_normal_accepts_every_sandbox_mode() {
     let configured = Config::from_toml_str(&format!("{overrides}\n[security]\nlevel = \"strict\"")).unwrap();
     assert_eq!(configured.security().level(), SecurityLevel::Strict);
 }
+
+#[test]
+fn the_commented_template_pins_security_level_and_reader_program_defaults() {
+    let template = include_str!("../../../../../config/agents.example.toml");
+    let example = template
+        .lines()
+        .skip_while(|line| *line != "# [security]")
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(|line| line.starts_with('[') || line.contains(" = ") || line.starts_with("    ") || *line == "]")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value: toml::Value = toml::from_str(&example).unwrap();
+    assert_eq!(value["security"]["level"].as_str(), Some("normal"));
+    let reader_programs = value["security"]["reader_programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|program| program.as_str().unwrap().parse::<Program>())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let defaults = Security::default();
+    let configured: Security = value["security"].clone().try_into().unwrap();
+    assert_eq!(configured.level(), defaults.level());
+    assert_eq!(reader_programs, defaults.reader_programs());
+}
