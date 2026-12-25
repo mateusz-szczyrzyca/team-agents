@@ -6,6 +6,7 @@
 mod resource_process {
     use std::ffi::OsStr;
     use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
     use std::sync::OnceLock;
@@ -30,9 +31,26 @@ mod resource_process {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts")
     }
 
-    fn script(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
-    }
+    /// Stand-in CLI for sandboxed `writes`-mode runs: records `.fake-runs` and `AGENT_RUN_TOKEN`, then sleeps.
+    const FAKE_CLAUDE_SCRIPT: &str = "\
+#!/usr/bin/env sh
+set -eu
+name=\"\"
+home=\"\"
+session=\"\"
+while [ $# -gt 0 ]; do
+  case \"$1\" in
+    --as) name=\"$2\"; shift ;;
+    --home) home=\"$2\"; shift ;;
+    --session-id|--resume) session=\"$2\"; shift ;;
+  esac
+  shift
+done
+printf '1\\n' > .fake-runs
+printf 'AGENT_RUN_TOKEN=%s\\nAGENT_RUN_TASK=%s\\n' \"${AGENT_RUN_TOKEN:-}\" \"${AGENT_RUN_TASK:-}\" > \"$home/env-seen-$name.txt\"
+printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"%s\",\"model\":\"fake-model\"}\\n' \"$session\"
+printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Nothing to do now.\\\\nSTATUS: SLEEPING\",\"session_id\":\"%s\"}\\n' \"$session\"
+";
 
     /// The `agentbus` built from `agentbus/`, once for all the tests of this file.
     fn agentbus_binary() -> &'static Path {
@@ -101,9 +119,12 @@ mod resource_process {
             let home = root.join("home");
             let env_dir = root.join("env-seen");
             let claude_config = root.join("claude-config");
+            let fake_cli = root.join("fake-claude.sh");
             std::fs::create_dir(&home).unwrap();
             std::fs::create_dir(&env_dir).unwrap();
             std::fs::create_dir(&claude_config).unwrap();
+            std::fs::write(&fake_cli, FAKE_CLAUDE_SCRIPT).unwrap();
+            std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
             let mut config = format!(
                 "[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{cc}\"\n\
                  [accounts.inv]\nowner = \"inv\"\n[accounts.inv.env]\nCLAUDE_CONFIG_DIR = \"{cc}\"\n",
@@ -118,22 +139,19 @@ mod resource_process {
             ] {
                 write!(
                     config,
-                    "[{table}.{name}]\ncli = \"claude\"\naccount = \"{account}\"\nargs = [\"--scenario\", \"deaf-env-sleep:AGENT_RUN_TOKEN+AGENT_RUN_TASK,deaf-sleep\", \
-                     \"--as\", \"{name}\", \"--home\", \"{env_dir}\"]\n",
+                    "[{table}.{name}]\ncli = \"claude\"\naccount = \"{account}\"\nargs = [\"--as\", \"{name}\", \"--home\", \"{env_dir}\"]\n",
                     env_dir = env_dir.display(),
                 )
                 .unwrap();
             }
             let repo = root.join("example");
-            let fake_records = repo.join(".git/fake-records");
             write!(
                 config,
                 "[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\", \"claude-2\"]\n[binaries]\nclaude = \"{}\"\nagentbus = \"{}\"\n\
-                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n[sandbox]\nmode = \"writes\"\nextra_writable = [\"{}\", \"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
-                script("team-cli.sh").display(),
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n[sandbox]\nmode = \"writes\"\nextra_writable = [\"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                fake_cli.display(),
                 agentbus_binary().display(),
                 env_dir.display(),
-                fake_records.display(),
             )
             .unwrap();
             std::fs::write(home.join("agents.toml"), config).unwrap();
@@ -149,7 +167,6 @@ mod resource_process {
             std::fs::write(home.join("rules/example.toml"), rules).unwrap();
             std::fs::create_dir(&repo).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
-            std::fs::create_dir_all(&fake_records).unwrap();
             let origin = root.join("remote/example.git");
             std::fs::create_dir_all(&origin).unwrap();
             git(&origin, &["init", "-q", "--bare", "-b", "main"]);
