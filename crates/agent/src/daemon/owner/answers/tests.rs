@@ -1107,6 +1107,39 @@ async fn an_answer_with_a_non_human_authority_stores_its_decider_in_the_question
 }
 
 #[tokio::test]
+async fn a_supervisor_cannot_answer_a_checks_question() {
+    use agent_core::decide::control::DecidedBy;
+
+    let mut daemon = waiting_for_answers().await;
+    let path = daemon.run_questions_file(1, 1);
+    daemon.stop().await.unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let title = text.lines().find(|line| line.starts_with("# ")).unwrap().to_owned();
+    std::fs::write(&path, text.replacen(&title, "# Checks [checks:v1]", 1)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let Command::Answer(request) = answer(1, 1, &[(1, "ok")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+
+    let reply = owner.answer_request(&Client::Cli, request, decider).await.unwrap();
+
+    let Err(failure) = reply else {
+        panic!("a supervisor's answer to a checks question is refused: {reply:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(
+        failure.message.contains("checks question") && failure.message.contains("only the human"),
+        "the refusal names the human-only reason: {}",
+        failure.message
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the questions file is unchanged");
+}
+
+#[tokio::test]
 async fn a_run_authority_answer_through_dispatch_records_the_decider() {
     use agent_core::decide::control::{Authority, DecidedBy};
     use agent_core::history::MaxTextBytes;
