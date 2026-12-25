@@ -9,8 +9,14 @@ use std::path::PathBuf;
 use agent_core::config::{Config, RepoName, StageName};
 use agent_core::ids::{Clock, TaskId};
 use agent_core::state::{Acceptance, ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
+use agent_core::history::{HistoryEvent, Record};
+use agent_core::ids::TeamId;
+use agent_core::protocol::{AcceptRequest, Client, Command, Reply, StatusRequest};
+use agent_core::state::StageObservation;
+use agent_runtime::history::Reader;
 
 use super::rig::{ONE, Rig, investigator, normal};
+use crate::client::Connection;
 
 /// A rules file with one check `name` of `stage` that runs `script`, with observation keys `observe` and `every`.
 fn observation_rules(
@@ -389,4 +395,271 @@ async fn a_check_without_observe_minutes_runs_once_as_before() {
     assert_eq!(records[0].exit_code, Some(3));
     assert_eq!(lines(&counter), 1, "an unobserved check runs once");
     assert!(!observations_file(&rig, &lead).exists());
+}
+
+/// Advances the test clock by `minutes` minutes, one tick per second.
+fn advance_minutes(rig: &Rig, minutes: i64) {
+    for _ in 0..minutes.saturating_mul(60) {
+        let _advanced = rig.clock_of().now();
+    }
+}
+
+/// Whether the history records the end of `team`.
+fn team_ended(rig: &Rig, team: &TeamId) -> bool {
+    Reader::open(&rig.home.history_file())
+        .ok()
+        .and_then(|reader| reader.team_records(team).ok())
+        .is_some_and(|records| {
+            records.iter().any(|stored| {
+                matches!(&stored.record, Record::Event(event) if matches!(event.event, HistoryEvent::TeamEnded {}))
+            })
+        })
+}
+
+/// Sends status requests, so that the owner has looked at its teams since the last event.
+async fn looked_again(rig: &Rig) {
+    for _ in 0..3 {
+        let reply = Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    }
+}
+
+/// The stage records of `task` saved so far, or an empty list when there are none.
+fn saved_records(rig: &Rig, task: &TaskId) -> Vec<StageCheckRecord> {
+    std::fs::read(rig.home.stages_file(task))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn two_observed_checks_with_different_every_minutes_pass_on_different_tries() {
+    let mut rig = autopilot_rig().await;
+    let first = rig.home.root().join("first-tries");
+    let second = rig.home.root().join("second-tries");
+    let first_script = format!(
+        "n=$(cat {first:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {first:?}; \
+         if [ \"$n\" -eq 1 ]; then exit 3; fi; exit 0"
+    );
+    let second_script = format!(
+        "n=$(cat {second:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {second:?}; \
+         if [ \"$n\" -eq 1 ]; then exit 3; fi; exit 0"
+    );
+    rig.write_rules(&format!(
+        "[repo.stages]\nafter_pr_merged = [\n  {{ name = \"first\", run = [\"sh\", \"-c\", {}], observe_minutes = 240, every_minutes = 1 }},\n  {{ name = \"second\", run = [\"sh\", \"-c\", {}], observe_minutes = 240, every_minutes = 2 }},\n]\n",
+        serde_json::to_string(&first_script).unwrap(),
+        serde_json::to_string(&second_script).unwrap(),
+    ));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 2).await;
+    rig.wait_for("the team to end after both observations pass", || {
+        team_ended(&rig, &team)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let outcomes: BTreeMap<&str, StageCheckOutcome> = records
+        .iter()
+        .map(|record| (record.check.as_str(), record.outcome))
+        .collect();
+    assert_eq!(
+        outcomes,
+        BTreeMap::from([
+            ("first", StageCheckOutcome::Passed),
+            ("second", StageCheckOutcome::Passed),
+        ])
+    );
+    assert_eq!(std::fs::read_to_string(&first).unwrap().trim(), "2");
+    assert_eq!(std::fs::read_to_string(&second).unwrap().trim(), "2");
+}
+
+#[tokio::test]
+async fn rerunning_a_timed_out_observed_check_observes_it_again() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-tries");
+    let script = format!(
+        "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {counter:?}; echo \"try $n\"; \
+         if [ \"$n\" -eq 4 ]; then exit 0; fi; exit 3"
+    );
+    rig.write_rules(&observation_rules(
+        StageName::BeforeTaskCloses,
+        "site",
+        &script,
+        2,
+        1,
+        Some("notify"),
+    ));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the first try", || lines(&counter) >= 1).await;
+    advance_minutes(&rig, 1);
+    rig.wait_for("the second try", || lines(&counter) >= 2).await;
+    advance_minutes(&rig, 2);
+    let timed_out = stage_records(&rig, &lead, 1).await;
+    assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
+    rig.state_where("the acceptance to fail after the timeout", |state| {
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. }))
+    })
+    .await;
+    advance_minutes(&rig, 2);
+    rig.wait_for("the rerun's first try", || lines(&counter) >= 3).await;
+    advance_minutes(&rig, 1);
+    rig.wait_for("the rerun to pass", || {
+        saved_records(&rig, &lead)
+            .iter()
+            .any(|record| record.check.as_str() == "site" && record.outcome == StageCheckOutcome::Passed)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let records = saved_records(&rig, &lead);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(records[0].exit_code, Some(0));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "4");
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    for attempt in ["try 1", "try 2", "try 3", "try 4"] {
+        assert!(log.contains(attempt), "the observation log has {attempt}: {log}");
+    }
+    assert!(!observations_file(&rig, &lead).exists());
+}
+
+#[tokio::test]
+async fn an_observed_check_times_out_at_its_deadline_when_every_minutes_is_longer() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-tries");
+    let script = format!("echo run >> {counter:?}; exit 3");
+    rig.write_rules(&observation_rules(
+        StageName::BeforeTaskCloses,
+        "site",
+        &script,
+        1,
+        60,
+        Some("notify"),
+    ));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let observations = observations_file(&rig, &lead);
+    rig.wait_for("the observation file and its first try", || {
+        observations.is_file() && lines(&counter) >= 1
+    })
+    .await;
+    let started: Vec<StageObservation> =
+        serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
+    let elapsed = records[0].finished_at.as_utc() - started[0].started_at.as_utc();
+    assert!(
+        elapsed <= time::Duration::minutes(5),
+        "the timeout is recorded at the observation deadline, not after every_minutes: {elapsed}"
+    );
+    assert_eq!(lines(&counter), 1, "the past-due check is not run again");
+    assert!(!observations.exists());
+}
+
+#[tokio::test]
+async fn accepting_a_team_clears_its_pending_closing_observation() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-tries");
+    let script = format!("echo run >> {counter:?}; exit 3");
+    rig.write_rules(&observation_rules(
+        StageName::BeforeTaskCloses,
+        "site",
+        &script,
+        240,
+        60,
+        Some("notify"),
+    ));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let observations = observations_file(&rig, &lead);
+    rig.wait_for("the closing observation after its first try", || {
+        observations.is_file() && lines(&counter) >= 1
+    })
+    .await;
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Accept(AcceptRequest { team: team.clone() }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    rig.state_where("the accepted team", |state| {
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        !observations.exists(),
+        "accepting the team clears its pending closing observation"
+    );
+    assert_eq!(lines(&counter), 1, "the accepted team's check is not tried again");
+}
+
+#[tokio::test]
+async fn an_observed_after_merge_check_keeps_the_team_open_while_it_runs() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-tries");
+    let started = rig.home.root().join("site-started");
+    let release = rig.home.root().join("site-release");
+    let script = format!(
+        "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {counter:?}; \
+         if [ \"$n\" -eq 1 ]; then touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.02; done; exit 3; fi; \
+         exit 0"
+    );
+    rig.write_rules(&observation_rules(
+        StageName::AfterPrMerged,
+        "site",
+        &script,
+        240,
+        1,
+        None,
+    ));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.wait_for("the first observed try to start", || started.exists())
+        .await;
+    looked_again(&rig).await;
+    assert!(
+        !team_ended(&rig, &team),
+        "the team stays open while the observed after-merge try runs"
+    );
+    std::fs::write(&release, "").unwrap();
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.wait_for("the team to end after the observation settles", || {
+        team_ended(&rig, &team)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
 }
