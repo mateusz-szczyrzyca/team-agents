@@ -756,15 +756,26 @@ impl Owner {
     }
 
     /// The CLI of `failed`, the first pool worker, for the retry after `request` waited out `[workers] wait_seconds`;
-    /// `None` when its CLI is not configured, which is logged.
+    /// `None` when its CLI is not configured, which is logged and skips the retry.
     pub(in crate::daemon::owner) fn wait_expired_retry_cli(
         &self,
-        _team: &TeamId,
-        _task: &TaskId,
-        _request: RequestId,
+        team: &TeamId,
+        task: &TaskId,
+        request: RequestId,
         failed: &AgentName,
     ) -> Option<CliKind> {
-        Some(self.cli_of(failed).unwrap_or(CliKind::Claude))
+        let Some(cli) = self.cli_of(failed) else {
+            tracing::warn!(
+                event = LogEvent::WorkerRequestDamaged.as_str(),
+                team = %team,
+                task = %task,
+                request = %request,
+                worker = %failed,
+                "the first pool worker has no configured CLI: the agent stage check is not retried"
+            );
+            return None;
+        };
+        Some(cli)
     }
 
     /// A stage-check request nobody took within `[workers] wait_seconds` was returned by the pool: it goes once more to
