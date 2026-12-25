@@ -2519,7 +2519,10 @@ fn origin_and_clone(root: &Path) -> Result<(PathBuf, PathBuf), TestError> {
     advance_origin(&origin, "one\n")?;
     let clone = root.join("service").join("clone");
     std::fs::create_dir_all(root.join("service"))?;
-    git(root, &["clone", "-q", &origin.to_string_lossy(), &clone.to_string_lossy()])?;
+    git(
+        root,
+        &["clone", "-q", &origin.to_string_lossy(), &clone.to_string_lossy()],
+    )?;
     Ok((origin, clone))
 }
 
@@ -2619,8 +2622,8 @@ async fn wait_for_lines(log: &Path, count: usize) -> Result<(), TestError> {
 }
 
 /// The short sha that the image of a build is tagged with.
-fn short(sha: &str) -> &str {
-    &sha[..12]
+fn short(sha: &str) -> String {
+    sha.chars().take(12).collect()
 }
 
 #[tokio::test]
@@ -2645,7 +2648,11 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
     stop(daemon).await?;
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
-    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, target, "the clone is fast-forwarded to origin/main");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        target,
+        "the clone is fast-forwarded to origin/main"
+    );
     assert_eq!(
         lines_of(&builds)?,
         vec![format!("{IMAGE}:main-{}", short(&target))],
@@ -2737,7 +2744,11 @@ async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
     stop(daemon).await?;
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
-    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, newer, "the rebuild went on from the newer commit");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        newer,
+        "the rebuild went on from the newer commit"
+    );
     let images = lines_of(&builds)?;
     assert_eq!(
         images.last().map(String::as_str),
