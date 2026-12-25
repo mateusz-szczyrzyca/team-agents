@@ -1113,12 +1113,6 @@ impl Service {
         }
     }
 
-    /// Uses the daemon's shared resource lock board for stage checks that declare `needs`.
-    fn with_resources(mut self, resources: Arc<super::resources::Board>) -> Self {
-        self.resources = resources;
-        self
-    }
-
     /// The same service, ending the log of a failed sandboxed gate whose step logs show refused file access with the
     /// sandbox's contract from `texts`.
     fn with_texts(mut self, texts: Arc<HarnessPrompts>) -> Self {
@@ -1396,7 +1390,7 @@ impl Service {
         check: &StageCheckJob,
         log: &Path,
     ) -> Result<StageCheckResult, GateError> {
-        let early = match stage_resources::acquire_in_order(
+        let (guards, min_hold) = match stage_resources::acquire_in_order(
             &self.resources,
             &self.parts.clock,
             &job.task,
@@ -1406,33 +1400,32 @@ impl Service {
         )
         .await?
         {
-            stage_resources::AcquireOutcome::Acquired(guards) => Ok(guards),
+            stage_resources::AcquireOutcome::Acquired(guards, min_hold) => (guards, min_hold),
             stage_resources::AcquireOutcome::Cancelled => return Err(GateError::Cancelled),
-            stage_resources::AcquireOutcome::TimedOut(resource, wait_minutes) => Err((
-                format!("waited for resource {resource} past {wait_minutes} minutes\n"),
-                StageCheckResult::TimedOut,
-            )),
-            stage_resources::AcquireOutcome::Refused(reason) => Err((
-                format!("{reason}\n"),
-                StageCheckResult::Failed {
-                    exit_code: RESOURCE_REFUSED_CODE,
-                },
-            )),
-        };
-        let guards = match early {
-            Ok(guards) => guards,
-            Err((line, result)) => {
+            stage_resources::AcquireOutcome::TimedOut(resource, wait_minutes) => {
+                let line = format!("waited for resource {resource} past {wait_minutes} minutes\n");
                 tokio::fs::write(log, line).await.map_err(|source| GateError::Log {
                     path: log.to_path_buf(),
                     source,
                 })?;
-                return Ok(result);
+                return Ok(StageCheckResult::TimedOut);
+            }
+            stage_resources::AcquireOutcome::Refused(reason) => {
+                tokio::fs::write(log, format!("{reason}\n"))
+                    .await
+                    .map_err(|source| GateError::Log {
+                        path: log.to_path_buf(),
+                        source,
+                    })?;
+                return Ok(StageCheckResult::Failed {
+                    exit_code: RESOURCE_REFUSED_CODE,
+                });
             }
         };
         let devices: Vec<PathBuf> = check.needs.iter().flat_map(|r| self.resources.devices(r)).collect();
         let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
         let run = RunControl {
-            timeout: check.timeout,
+            timeout: min_hold.map_or(check.timeout, |hold| check.timeout.min(hold)),
             cancel: &job.cancel,
             lock_watch: None,
         };
@@ -2568,16 +2561,8 @@ pub(super) async fn run_lanes(
     configuration: impl Into<GateConfiguration>,
     shutdown: CancellationToken,
 ) {
-    run_lanes_with_resources(
-        lanes,
-        census,
-        parts,
-        support,
-        configuration,
-        Arc::new(super::resources::Board::default()),
-        shutdown,
-    )
-    .await;
+    let resources = Arc::new(super::resources::Board::default());
+    run_lanes_with_resources(lanes, census, parts, support, configuration, resources, shutdown).await;
 }
 
 /// Runs the service with the daemon's shared resource board.
@@ -2606,8 +2591,8 @@ pub(super) async fn run_lanes_with_resources(
         .with_history(history)
         .with_build(configuration.build)
         .with_verification(configuration.verify, probe_kernel())
-        .with_task_git(task_git)
-        .with_resources(resources);
+        .with_task_git(task_git);
+    service.resources = resources;
     if let Some(texts) = texts {
         service = service.with_texts(texts);
     }

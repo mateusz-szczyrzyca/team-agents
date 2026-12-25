@@ -7,6 +7,7 @@ use std::str::FromStr;
 use agent_core::config::{AbsolutePath, EnvName, InvalidValue, Program, Verify};
 use agent_core::sandbox::{VerificationPlaces, verification_rules};
 use agent_core::state::CommitId;
+use tokio::io::AsyncWriteExt as _;
 
 use crate::cli_socket::ensure_private_root;
 use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
@@ -372,8 +373,17 @@ impl VerificationCheckout {
     /// Returns [`VerificationError`] if a path or sandbox specification is invalid.
     pub fn process_spec(
         &self,
+        spec: ProcessSpec,
+        agent_binary_dir: &AbsolutePath,
+    ) -> Result<ProcessSpec, VerificationError> {
+        self.build_process_spec(spec, agent_binary_dir, None)
+    }
+
+    fn build_process_spec(
+        &self,
         mut spec: ProcessSpec,
         agent_binary_dir: &AbsolutePath,
+        rules_override: Option<&Path>,
     ) -> Result<ProcessSpec, VerificationError> {
         spec.working_dir = self.checkout.clone();
         for (name, path) in self.environment_paths() {
@@ -381,10 +391,11 @@ impl VerificationCheckout {
             spec.env.insert(name, path_text(&path)?.to_owned());
         }
         if let Some((rules, _plan)) = &self.sandbox {
+            let rules_path = rules_override.unwrap_or_else(|| rules.as_path());
             let mut args = vec![
                 "sandbox-exec".to_owned(),
                 "--rules".to_owned(),
-                path_text(rules.as_path())?.to_owned(),
+                path_text(rules_path)?.to_owned(),
                 "--".to_owned(),
                 path_text(spec.program.as_path())?.to_owned(),
             ];
@@ -397,11 +408,11 @@ impl VerificationCheckout {
         Ok(spec)
     }
 
-    /// Applies verification directories and the sandbox wrapper, adding `devices` as writable paths in a per-check
-    /// rules file when sandboxed and `devices` is non-empty.
+    /// Applies verification directories and the sandbox wrapper, adding `devices` as writable paths in a daemon-owned
+    /// per-check rules file outside the verification root when sandboxed and `devices` is non-empty.
     ///
     /// # Errors
-    /// Returns [`VerificationError`] if the derived rules file cannot be written or a path is invalid.
+    /// Returns [`VerificationError`] if the derived rules file cannot be created or a path is invalid.
     pub async fn process_spec_with_devices(
         &self,
         spec: ProcessSpec,
@@ -409,23 +420,33 @@ impl VerificationCheckout {
         check_name: &str,
         devices: &[PathBuf],
     ) -> Result<ProcessSpec, VerificationError> {
-        let mut spec = self.process_spec(spec, agent_binary_dir)?;
         if devices.is_empty() || self.sandbox.is_none() {
-            return Ok(spec);
+            return self.build_process_spec(spec, agent_binary_dir, None);
         }
         let json = rules_json(&self.directory, &self.temporary, &self.test_lock, devices)?;
-        let rules_path = self
-            .directory
-            .as_path()
-            .join(format!("sandbox-rules-{check_name}.json"));
-        tokio::fs::write(&rules_path, json)
+        let rules_dir = self.device_rules_dir();
+        create_directory(&rules_dir).await?;
+        let rules_path = rules_dir.join(format!("sandbox-rules-{check_name}.json"));
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&rules_path)
+            .await
+            .map_err(|source| io("create device sandbox rules", &rules_path, source))?;
+        file.write_all(json.as_bytes())
             .await
             .map_err(|source| io("write device sandbox rules", &rules_path, source))?;
-        // `process_spec` emits `["sandbox-exec", "--rules", <path>, "--", ...]`; swap the rules path in place.
-        if let Some(slot) = spec.args.get_mut(2) {
-            path_text(&rules_path)?.clone_into(slot);
-        }
-        Ok(spec)
+        file.flush()
+            .await
+            .map_err(|source| io("flush device sandbox rules", &rules_path, source))?;
+        self.build_process_spec(spec, agent_binary_dir, Some(&rules_path))
+    }
+
+    /// Daemon-owned sibling directory for per-check device sandbox rules, outside the writable verification root.
+    fn device_rules_dir(&self) -> PathBuf {
+        let mut path = self.directory.as_path().as_os_str().to_owned();
+        path.push(".rules");
+        PathBuf::from(path)
     }
 
     /// Removes the checkout and temporary files, preserving only explicitly retained build artifacts.
@@ -502,6 +523,9 @@ impl VerificationCheckout {
             if let Err(error) = remove_directory(path).await {
                 record_cleanup(&mut failure, error);
             }
+        }
+        if let Err(error) = remove_tree(&self.device_rules_dir()).await {
+            record_cleanup(&mut failure, error);
         }
         match failure {
             Some(error) => Err(error),

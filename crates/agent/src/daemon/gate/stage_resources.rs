@@ -1,7 +1,6 @@
 //! Ordered acquisition and RAII release of shared `[resources.NAME]` locks for stage checks.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use agent_core::config::CheckName;
 use agent_core::decide::resources::{Acquisition, Caller, Limits, Use};
@@ -19,8 +18,8 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// Result of attempting to acquire all resources declared in a stage check's `needs`.
 pub(super) enum AcquireOutcome {
-    /// Every required resource lock was acquired and is held by the returned guards.
-    Acquired(Vec<LockGuard>),
+    /// Every required resource lock was acquired; carries the guards and the shortest `hold` limit (if any).
+    Acquired(Vec<LockGuard>, Option<Duration>),
     /// Waiting for `resource` exceeded its `wait_minutes` limit.
     TimedOut(CheckName, u64),
     /// A resource was unusable, undeclared, or already held/waited by the same task.
@@ -39,12 +38,13 @@ pub(super) async fn acquire_in_order(
     cancel: &CancellationToken,
 ) -> Result<AcquireOutcome, InvalidTimestamp> {
     if needs.is_empty() {
-        return Ok(AcquireOutcome::Acquired(Vec::new()));
+        return Ok(AcquireOutcome::Acquired(Vec::new(), None));
     }
     let mut ordered = needs.to_vec();
     ordered.sort();
     ordered.dedup();
     let mut guards = Vec::with_capacity(ordered.len());
+    let mut min_hold: Option<Duration> = None;
     for name in ordered {
         if cancel.is_cancelled() {
             return Ok(AcquireOutcome::Cancelled);
@@ -66,9 +66,8 @@ pub(super) async fn acquire_in_order(
         };
         match acq {
             Acquisition::AlreadyHolds | Acquisition::AlreadyWaits => {
-                return Ok(AcquireOutcome::Refused(format!(
-                    "task {task} already holds or waits for resource {name}"
-                )));
+                let msg = format!("task {task} already holds or waits for resource {name}");
+                return Ok(AcquireOutcome::Refused(msg));
             }
             Acquisition::Holds => {}
             Acquisition::Waits { .. } => {
@@ -77,12 +76,10 @@ pub(super) async fn acquire_in_order(
                 }
             }
         }
+        min_hold = Some(min_hold.map_or(limits.hold(), |prev| prev.min(limits.hold())));
         tracing::info!(
-            event = LogEvent::ResourceAcquired.as_str(),
-            resource = name.as_str(),
-            task = %task,
-            check = check.as_str(),
-            "acquired shared resource lock for stage check"
+            event = LogEvent::ResourceAcquired.as_str(), resource = name.as_str(), task = %task,
+            check = check.as_str(), "acquired shared resource lock for stage check"
         );
         guards.push(LockGuard {
             board: Arc::clone(board),
@@ -92,7 +89,7 @@ pub(super) async fn acquire_in_order(
             fallback_at: at,
         });
     }
-    Ok(AcquireOutcome::Acquired(guards))
+    Ok(AcquireOutcome::Acquired(guards, min_hold))
 }
 
 /// Polls `board` until `caller` holds `name` (`None`), or returns an early [`AcquireOutcome`].
@@ -119,11 +116,8 @@ async fn wait_in_line(
                 leave_or_release_for(board, clock, name, &caller.task, caller.at);
                 let wait_minutes = limits.wait().as_secs() / 60;
                 tracing::warn!(
-                    event = LogEvent::ResourceWaitRefused.as_str(),
-                    resource = name.as_str(),
-                    task = %caller.task,
-                    wait_minutes,
-                    "refused shared resource wait after limit elapsed"
+                    event = LogEvent::ResourceWaitRefused.as_str(), resource = name.as_str(),
+                    task = %caller.task, wait_minutes, "refused shared resource wait after limit elapsed"
                 );
                 return Some(AcquireOutcome::TimedOut(name.clone(), wait_minutes));
             }
