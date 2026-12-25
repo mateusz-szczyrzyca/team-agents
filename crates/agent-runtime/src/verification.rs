@@ -127,6 +127,8 @@ pub struct VerificationCheckout {
     warm: bool,
     /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
     sandbox: Option<(AbsolutePath, SandboxPlan)>,
+    /// Machine test lock path included in verification sandbox rules.
+    test_lock: AbsolutePath,
     /// Whether this checkout was prepared with a bound source handle and recorded identity.
     recorded_identity: bool,
 }
@@ -255,6 +257,7 @@ impl VerificationCheckout {
             retained,
             warm: warm_directory,
             sandbox,
+            test_lock: request.test_lock.clone(),
             recorded_identity: home.is_some(),
         };
         let initialized = async {
@@ -369,15 +372,53 @@ impl VerificationCheckout {
     /// Returns [`VerificationError`] if a path or sandbox specification is invalid.
     pub fn process_spec(
         &self,
+        spec: ProcessSpec,
+        agent_binary_dir: &AbsolutePath,
+    ) -> Result<ProcessSpec, VerificationError> {
+        let rules = self.sandbox.as_ref().map(|(rules, _plan)| rules);
+        self.wrap_process_spec(spec, agent_binary_dir, rules)
+    }
+
+    /// Applies verification directories and the sandbox wrapper to a command, adding `devices` as writable paths in a
+    /// per-check sandbox rules file when the checkout is sandboxed and `devices` is non-empty.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if the derived rules file cannot be written or a path is invalid.
+    pub async fn process_spec_with_devices(
+        &self,
+        spec: ProcessSpec,
+        agent_binary_dir: &AbsolutePath,
+        check_name: &str,
+        devices: &[PathBuf],
+    ) -> Result<ProcessSpec, VerificationError> {
+        if devices.is_empty() || self.sandbox.is_none() {
+            return self.process_spec(spec, agent_binary_dir);
+        }
+        let json = build_rules(&self.directory, &self.temporary, &self.test_lock, devices)?;
+        let rules_path = self
+            .directory
+            .as_path()
+            .join(format!("sandbox-rules-{check_name}.json"));
+        tokio::fs::write(&rules_path, json)
+            .await
+            .map_err(|source| io("write device sandbox rules", &rules_path, source))?;
+        let rules = absolute(&rules_path)?;
+        self.wrap_process_spec(spec, agent_binary_dir, Some(&rules))
+    }
+
+    /// Wraps `spec` with verification environment paths and, when `rules` is present, `agent sandbox-exec`.
+    fn wrap_process_spec(
+        &self,
         mut spec: ProcessSpec,
         agent_binary_dir: &AbsolutePath,
+        rules: Option<&AbsolutePath>,
     ) -> Result<ProcessSpec, VerificationError> {
         spec.working_dir = self.checkout.clone();
         for (name, path) in self.environment_paths() {
             let name = EnvName::from_str(name).map_err(|source| VerificationError::Value { source })?;
             spec.env.insert(name, path_text(&path)?.to_owned());
         }
-        if let Some((rules, _plan)) = &self.sandbox {
+        if let Some(rules) = rules {
             let mut args = vec![
                 "sandbox-exec".to_owned(),
                 "--rules".to_owned(),
@@ -493,13 +534,26 @@ fn rules_json(
     temporary: &AbsolutePath,
     lock: &AbsolutePath,
 ) -> Result<String, VerificationError> {
+    build_rules(directory, temporary, lock, &[])
+}
+
+fn build_rules(
+    directory: &AbsolutePath,
+    temporary: &AbsolutePath,
+    lock: &AbsolutePath,
+    extra_writable: &[PathBuf],
+) -> Result<String, VerificationError> {
     let places = VerificationPlaces {
         directory: directory.clone(),
         temporary: temporary.clone(),
         test_lock: lock_paths(lock)?,
         null_device: absolute(Path::new("/dev/null"))?,
     };
-    serde_json::to_string(&verification_rules(&places)).map_err(|source| VerificationError::Encode { source })
+    let mut rules = verification_rules(&places);
+    for path in extra_writable {
+        rules = rules.with_trusted_writable(absolute(path)?);
+    }
+    serde_json::to_string(&rules).map_err(|source| VerificationError::Encode { source })
 }
 
 fn record_cleanup(failure: &mut Option<VerificationError>, error: VerificationError) {
