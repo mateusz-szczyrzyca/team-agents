@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.445.0 · agent-core 0.376.0 — 25.12.2026 — PR #1143
-
-### New features
-- [agent] [agent-core] A supervisor cannot answer a security question or a checks question, so a protected file, a removed test or a marker stays the human's to allow. A supervisor's allowance of a changed test with `checks = "test_changes"` comes in a later release.
-
 ## agent 0.444.0 · agent-core 0.375.0 · agent-runtime 0.295.0 — 25.12.2026 — PR #1147
 
 ### New features
