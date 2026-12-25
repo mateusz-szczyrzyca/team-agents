@@ -590,8 +590,9 @@ async fn a_stale_socket_left_by_a_stopped_service_is_replaced() -> Result<(), Te
     std::fs::create_dir(&home)?;
     let service = root.join("service");
     std::fs::create_dir(&service)?;
-    // Dropping the listener leaves its socket file behind, with nothing that accepts on it.
-    drop(std::os::unix::net::UnixListener::bind(service.join("hostctl.sock"))?);
+    // Bind without listening: concurrent subprocesses may inherit the descriptor until exec, but none can keep this
+    // stale fixture accepting connections after its owner drops it.
+    tokio::net::UnixSocket::new_stream()?.bind(service.join("hostctl.sock"))?;
     let fake = tokio::spawn(serve(UnixListener::bind(home.join("agent.sock"))?, vec![]));
     let started = start_service(&root, &home).await;
     let reply = match &started {
