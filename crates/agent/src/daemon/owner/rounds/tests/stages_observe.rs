@@ -223,17 +223,18 @@ async fn a_restart_resumes_an_observation_from_its_start() {
         observations.is_file() && lines(&counter) >= 1
     })
     .await;
-    let before: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
+    let before: serde_json::Value = serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
     let started_at = before[0]["started_at"].clone();
     rig.stop().await.unwrap();
 
     rig.start().await;
     rig.wait_for("the observation to resume after the restart", || second.exists())
         .await;
-    let during: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
-    assert_eq!(during[0]["started_at"], started_at, "the restart keeps the first run time");
+    let during: serde_json::Value = serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
+    assert_eq!(
+        during[0]["started_at"], started_at,
+        "the restart keeps the first run time"
+    );
     std::fs::write(&release, "").unwrap();
     let records = stage_records(&rig, &lead, 1).await;
     rig.stop().await.unwrap();
@@ -279,7 +280,11 @@ async fn an_observation_past_its_end_at_a_restart_records_timed_out_once() {
     let records = stage_records(&rig, &lead, 1).await;
     rig.stop().await.unwrap();
 
-    assert_eq!(records.len(), 1, "the timeout is recorded once at the restart: {records:?}");
+    assert_eq!(
+        records.len(),
+        1,
+        "the timeout is recorded once at the restart: {records:?}"
+    );
     assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
     assert_eq!(records[0].exit_code, None);
     assert_eq!(lines(&counter), 1, "the past-due observation is not run again");
@@ -343,10 +348,9 @@ fn observe_minutes_outside_the_two_stages_is_refused() {
         assert!(error.to_string().contains(needle), "{text}: {error}");
     }
 
-    let default = parse_rules(
-        "[repo.stages]\nafter_pr_merged = [{ name = \"site\", run = [\"true\"], observe_minutes = 10 }]\n",
-    )
-    .unwrap();
+    let default =
+        parse_rules("[repo.stages]\nafter_pr_merged = [{ name = \"site\", run = [\"true\"], observe_minutes = 10 }]\n")
+            .unwrap();
     let observation = default
         .repo(&"a".parse::<RepoName>().unwrap())
         .unwrap()
