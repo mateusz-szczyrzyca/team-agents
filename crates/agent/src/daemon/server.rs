@@ -357,10 +357,19 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &Ac
 }
 
 /// Waits until the peer closes the socket (EOF or read error) without consuming pipelined bytes.
-async fn peer_closed(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) {
-    match tokio::io::AsyncBufReadExt::fill_buf(reader).await {
-        Ok([]) | Err(_) => {}
-        Ok(_) => pending().await,
+async fn peer_closed(reader: &BufReader<tokio::net::unix::OwnedReadHalf>) {
+    let stream: &UnixStream = reader.get_ref().as_ref();
+    match stream.ready(tokio::io::Interest::READABLE).await {
+        Ok(ready) if ready.is_read_closed() => {}
+        Ok(_) => {
+            // Unread bytes sit in the kernel buffer; wait for peer hangup or error without spinning.
+            if let Err(error) = stream.ready(tokio::io::Interest::ERROR).await {
+                tracing::debug!(%error, "unix stream error readiness failed while watching for peer close");
+            }
+        }
+        Err(error) => {
+            tracing::debug!(%error, "unix stream readiness failed while watching for peer close");
+        }
     }
 }
 
