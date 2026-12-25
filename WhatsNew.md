@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.451.0 · agent-core 0.380.0 — 25.12.2026 — PR #1148
+
+### New features
+- [agent] [agent-core] `agent hostctl restart` restarts the daemon once nothing would be cut (or at once when it does not answer), at most `restarts_per_hour` times an hour, and tells you.
+
 ## agent 0.450.0 · agent-core 0.379.0 · agent-runtime 0.298.0 — 25.12.2026 — PR #1150
 
 ### Configuration
