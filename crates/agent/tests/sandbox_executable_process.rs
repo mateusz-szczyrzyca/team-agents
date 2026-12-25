@@ -17,15 +17,16 @@ fn write_rules(dir: &Path, mode: SandboxMode, executable: Option<&[&str]>) -> io
         SandboxMode::Writes => serde_json::Value::Null,
         SandboxMode::Full => json!(["/usr", "/bin", "/lib", "/lib64", "/etc", "/dev/null"]),
     };
-    let mut value = json!({
-        "version": if executable.is_some() { 2 } else { 1 },
-        "writable": [dir],
-        "readable": readable,
-        "scopes": []
-    });
-    if let Some(programs) = executable {
-        value["executable"] = json!(programs);
-    }
+    let value = [
+        ("version", json!(if executable.is_some() { 2 } else { 1 })),
+        ("writable", json!([dir])),
+        ("readable", readable),
+        ("scopes", json!([])),
+    ]
+    .into_iter()
+    .chain(executable.map(|programs| ("executable", json!(programs))))
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect::<serde_json::Map<String, serde_json::Value>>();
     let rules = dir.join("sandbox-rules.json");
     fs::write(&rules, serde_json::to_vec(&value).map_err(io::Error::other)?)?;
     Ok(rules)
