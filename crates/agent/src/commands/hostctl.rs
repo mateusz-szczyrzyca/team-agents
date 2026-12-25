@@ -1,0 +1,94 @@
+//! `agent hostctl`: the host side of the supervisor. `status` asks the daemon of the configured `AGENTS_HOME` what it is
+//! and what a restart would cut now; it reads the configuration `hostctl.toml` that the human writes.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use agent_core::hostctl::{HostConfig, HostConfigError};
+
+pub(crate) mod status;
+
+#[cfg(test)]
+mod tests;
+
+/// The verbs of `agent hostctl`. The service that answers them is a later part; the verbs here run on this host alone.
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum HostctlVerb {
+    /// Asks the daemon of the configuration's `AGENTS_HOME` for its versions and for what a restart would cut now; exits
+    /// 0 when the daemon answers, 1 when it does not.
+    Status(StatusArgs),
+}
+
+/// The arguments of `agent hostctl status`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct StatusArgs {
+    /// The configuration file, `hostctl.toml`, that names the `AGENTS_HOME` of the daemon.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
+}
+
+/// Why `agent hostctl` could not do its work. A daemon that does not answer is not an error: it is reported as the answer.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HostctlError {
+    /// The configuration file cannot be read.
+    #[error("cannot read the hostctl configuration {path:?}")]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// The configuration file is not a valid `hostctl.toml`.
+    #[error("invalid hostctl configuration {path:?}")]
+    Parse {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it, with the key that is.
+        #[source]
+        source: HostConfigError,
+    },
+    /// The runtime that asks the daemon cannot be built.
+    #[error("cannot start the runtime that asks the daemon")]
+    Runtime(#[source] io::Error),
+    /// The report cannot be written.
+    #[error("cannot write the report")]
+    Output(#[source] io::Error),
+}
+
+/// Carries out `verb`, writing its report to `out`, and gives the exit status it earns.
+///
+/// # Errors
+/// [`HostctlError`] when the configuration cannot be read or is invalid, when the runtime cannot be built and when the
+/// report cannot be written.
+pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
+    match verb {
+        HostctlVerb::Status(args) => {
+            let config = read_config(&args.config)?;
+            let socket = config.agents_home().join(status::SOCKET_FILE);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            runtime.block_on(status::report(&socket, out))
+        }
+    }
+}
+
+/// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a
+/// socket path written with `%t`.
+///
+/// # Errors
+/// [`HostctlError::Read`] when the file cannot be read, [`HostctlError::Parse`] when it is not a valid configuration.
+fn read_config(path: &Path) -> Result<HostConfig, HostctlError> {
+    let text = std::fs::read_to_string(path).map_err(|source| HostctlError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    HostConfig::from_toml_str(&text, runtime_dir.as_deref()).map_err(|source| HostctlError::Parse {
+        path: path.to_owned(),
+        source,
+    })
+}

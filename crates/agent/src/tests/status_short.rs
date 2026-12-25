@@ -83,6 +83,7 @@ async fn run_status(dir: &tempfile::TempDir, reply: Reply, running: bool, task: 
     execute(
         &environment(dir),
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running,
             task,
@@ -149,6 +150,7 @@ async fn the_short_list_says_when_the_daemon_tells_other_versions() {
     execute(
         &environment(&dir),
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: false,
             task: false,
@@ -230,6 +232,7 @@ async fn running_names_the_team_its_open_round_and_its_tasks() {
     execute(
         &env,
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: true,
             task: false,
@@ -297,6 +300,7 @@ async fn running_with_task_names_every_task_under_its_team() {
     execute(
         &env,
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: true,
             task: true,
@@ -387,6 +391,7 @@ async fn target_pages_for_team_task_and_round_print_what_they_printed() {
         execute(
             &env,
             Command::Status(StatusArgs {
+                devices: false,
                 target: Some(target.clone()),
                 running: false,
                 task: false,
@@ -439,6 +444,7 @@ async fn json_output_is_identical_with_and_without_task() {
         execute(
             &environment(&dir),
             Command::Status(StatusArgs {
+                devices: false,
                 target: None,
                 running: false,
                 task: false,
@@ -467,6 +473,7 @@ async fn json_output_is_identical_with_and_without_task() {
         execute(
             &environment(&dir_with),
             Command::Status(StatusArgs {
+                devices: false,
                 target: None,
                 running: false,
                 task: true,
@@ -566,6 +573,7 @@ async fn running_text(env: &Environment, task: bool) -> String {
     execute(
         env,
         Command::Status(StatusArgs {
+            devices: false,
             target: None,
             running: true,
             task,

@@ -588,3 +588,56 @@ fn the_answer_file_in_records_is_still_a_self_answer() {
         );
     }
 }
+
+/// A run that reads its waiting checks question with `cat ... | head`, then lists its task folder and reads its
+/// description, all on one line, did not answer it (live 24.12, task xdsb questions-3).
+#[test]
+fn a_cat_piped_into_head_beside_ls_and_head_of_other_files_is_no_self_answer() {
+    let file = "/home/dev/agents-rs-trial/records/task-1/questions-3.md";
+    let line = "cat /home/dev/agents-rs-trial/records/task-1/questions-3.md 2>/dev/null | head -40; echo ---; \
+                ls -la /home/dev/agents-rs-trial/tasks/task-1/ 2>/dev/null; echo ---; \
+                head -c 600 /home/dev/agents-rs-trial/tasks/task-1/description-2.1.md 2>/dev/null";
+    let command = step(ActivityEvent::Command(line.into()));
+    assert_eq!(
+        written_by_a_run(std::slice::from_ref(&command), Path::new(file), at()),
+        None
+    );
+}
+
+/// A harmless redirection that ends at `;` or `|` still lets a write after it count: the `>` of the write stays on the
+/// line, and so does a redirection that a `|` comes before.
+#[test]
+fn a_write_after_a_harmless_redirection_ended_by_an_operator_still_writes() {
+    for line in [
+        "cat task-1/questions-2.md 2>/dev/null;> task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>/dev/null;echo x > task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>/dev/null|tee task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>/dev/null;2>/dev/null>task-1/questions-2.md",
+        "cat task-1/questions-2.md;2>&1;",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+/// A harmless redirection that a `;` or a `|` ends at once runs as it does with a blank before the operator.
+#[test]
+fn a_harmless_redirection_ended_by_a_semicolon_or_a_pipe_is_no_self_answer() {
+    for line in [
+        "cat task-1/questions-2.md 2>/dev/null; echo ---",
+        "cat task-1/questions-2.md 2>&1| head -40",
+        "cat task-1/questions-2.md >/dev/null;",
+        "ls -la task-1 2>/dev/null; cat task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}

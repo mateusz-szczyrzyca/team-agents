@@ -60,6 +60,9 @@ mod requests_source_tests;
 mod run_command_tests;
 mod split_context;
 #[cfg(test)]
+#[path = "tests/status_devices.rs"]
+mod status_devices_tests;
+#[cfg(test)]
 #[path = "tests/status_json.rs"]
 mod status_json_tests;
 #[cfg(test)]
@@ -78,6 +81,7 @@ use crate::commands::accept::accept;
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
+use crate::commands::hostctl::{self, HostctlVerb};
 use crate::commands::restart_check;
 
 use crate::commands::bus_relay::{self, BusRelayArgs};
@@ -97,8 +101,8 @@ use crate::commands::sandbox_exec::{self, SandboxExecArgs, SandboxExecError};
 use crate::commands::say::{say, text as say_text};
 use crate::commands::status::requests::Source as RequestsSource;
 use crate::commands::status::{
-    Activity, Detail, StatusError, status_accounts, status_investigators, status_json, status_running_shown,
-    status_shown,
+    Activity, Detail, DeviceForm, StatusError, status_accounts, status_devices, status_investigators, status_json,
+    status_running_shown, status_shown,
 };
 use crate::commands::stop::stop;
 use crate::commands::swap::swap;
@@ -174,6 +178,12 @@ const RESTART_CHECK: &str = "restart-check";
 
 /// What `agent restart-check` is for, as the help says.
 const RESTART_CHECK_ABOUT: &str = "Lists what a restart of the daemon would cut now: runs, pool workers, gates and merges the harness owes; exits 0 when nothing";
+
+/// The name of the command that runs the host side of the supervisor: `agent hostctl <verb>`.
+const HOSTCTL: &str = "hostctl";
+
+/// What `agent hostctl` is for, as the help says.
+const HOSTCTL_ABOUT: &str = "Runs on the host, not in a sandbox: the verbs that ask the daemon and restart it, with the configuration the human writes";
 
 /// Hidden stdio relay command for a daemon-owned bus socket.
 const BUS_RELAY: &str = "_bus-relay";
@@ -258,6 +268,11 @@ fn command() -> clap::Command {
                 .about(SANDBOX_EXEC_ABOUT)
                 .hide(true),
         )
+        .subcommand(HostctlVerb::augment_subcommands(
+            clap::Command::new(HOSTCTL)
+                .subcommand_required(true)
+                .about(HOSTCTL_ABOUT),
+        ))
         .subcommand(LogArgs::augment_args(clap::Command::new(LOG)).about(LOG_ABOUT))
         .subcommand(CheckpointsArgs::augment_args(clap::Command::new(CHECKPOINTS)).about(CHECKPOINTS_ABOUT))
         .subcommand(DebugArgs::augment_args(clap::Command::new(DEBUG)).about(DEBUG_ABOUT));
@@ -296,6 +311,8 @@ enum Invocation {
     BoardDoneCheck(BoardDoneCheckArgs),
     /// `restart-check`: what a restart of the daemon would cut now.
     RestartCheck,
+    /// `hostctl`: a verb of the host side of the supervisor.
+    Hostctl(HostctlVerb),
     /// `sandbox-exec`.
     SandboxExec(SandboxExecArgs),
     /// `_bus-relay`.
@@ -341,6 +358,9 @@ where
     }
     if matches.subcommand_name() == Some(RESTART_CHECK) {
         return Ok(Invocation::RestartCheck);
+    }
+    if let Some((HOSTCTL, hostctl)) = matches.subcommand() {
+        return Ok(Invocation::Hostctl(HostctlVerb::from_arg_matches(hostctl)?));
     }
     if let Some((BUS_HEAD, head)) = matches.subcommand() {
         return Ok(Invocation::BusHead(bus_identity::HeadArgs::from_arg_matches(head)?));
@@ -635,7 +655,7 @@ struct DaemonArgs {
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json, --accounts"
+    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json, --accounts, --devices"
 )]
 struct StatusArgs {
     /// A team (`team-…`), a task (`task-…`) or a round (`round-…`) to show; every team without one.
@@ -660,6 +680,10 @@ struct StatusArgs {
     /// windows, then each agent without an account that has a reading. Reads the files of `AGENTS_HOME`, not the daemon.
     #[arg(long, conflicts_with_all = ["target", "running", "task", "investigators", "json"])]
     accounts: bool,
+    /// Only the shared devices: one line each with its holder and the callers waiting for it, or the path that is
+    /// missing. With `--json` one object `{"resources": [...]}`; `--json` alone keeps the array of teams.
+    #[arg(long, conflicts_with_all = ["target", "running", "task", "investigators", "accounts"])]
+    devices: bool,
 }
 
 /// Why a text is neither a team nor a task.
@@ -809,6 +833,9 @@ enum CommandError {
     /// `agent daemon` failed.
     #[error(transparent)]
     Daemon(#[from] DaemonCommandError),
+    /// `hostctl`: the host side of the supervisor could not do its work.
+    #[error(transparent)]
+    Hostctl(#[from] hostctl::HostctlError),
     /// `agent stop`, `pause`, `unpause` or `resume` failed.
     #[error(transparent)]
     Control(#[from] ControlError),
@@ -937,6 +964,10 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
+        Ok(Invocation::Hostctl(verb)) => match hostctl::execute(verb, out) {
+            Ok(code) => code,
+            Err(error) => finish(Err(error.into()), err)?,
+        },
         Ok(Invocation::BusHead(args)) => finish(execute_bus_head(environment, &args, out), err)?,
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -1000,6 +1031,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Status(_)
                 | CommandError::Run(_)
                 | CommandError::Daemon(_)
+                | CommandError::Hostctl(_)
                 | CommandError::Control(_)
                 | CommandError::Swap(_)
                 | CommandError::Add(_)
@@ -1181,7 +1213,10 @@ async fn execute(environment: &Environment, command: Command, out: &mut impl Wri
             let mut connection = Connection::connect(&home.socket_file()).await?;
             let activity = Activity::new(home.clone(), environment.zone()).with_requests(requests_source(&home).await);
             let detail = if args.task { Detail::Tasks } else { Detail::Short };
-            if args.json {
+            if args.devices {
+                let form = if args.json { DeviceForm::Json } else { DeviceForm::Lines };
+                status_devices(&mut connection, form, environment.zone(), out).await?;
+            } else if args.json {
                 status_json(&mut connection, args.target, out).await?;
             } else if args.investigators {
                 status_investigators(&mut connection, &home, environment.zone(), out).await?;

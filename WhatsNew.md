@@ -9,6 +9,27 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.370.0 — 25.12.2026 — PR #1136
+
+### Bug fixes
+- [agent-core] Your answer to a checks question is no longer refused as written by the agent when the agent's run only read the questions file on a line such as `cat … 2>/dev/null; echo ---`: a `2>/dev/null` or `2>&1` right before a `;` or a `|` no longer counts as a write.
+
+## agent 0.437.0 · agent-core 0.369.0 — 24.12.2026 — PR #1128
+
+### New features
+- [agent] [agent-core] `agent status` lists each shared device with its holder and the callers waiting for it.
+- [agent] `agent status --devices` prints only the shared devices, one line each; with `--json` it prints `{"resources": [...]}`.
+
+## agent-runtime 0.291.0 — 24.12.2026 — PR #1130
+
+### New features
+- [agent-runtime] The runtime can store supervisor tokens on disk in one private directory per supervisor under `AGENTS_HOME/supervisors/`, with each token file replaced atomically and the directory of a supervisor no longer configured removed.
+
+## agent 0.436.0 — 24.12.2026 — PR #1131
+
+### New features
+- [agent] `agent hostctl status --config hostctl.toml` asks the daemon of the home the file names for its versions and for what a restart would cut now; it exits `1` when the daemon does not answer. It changes nothing and needs no service.
+
 ## agent-core 0.368.0 — 24.12.2026 — PR #1127
 
 ### Enhancements

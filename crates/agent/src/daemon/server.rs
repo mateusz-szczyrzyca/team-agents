@@ -27,6 +27,7 @@ use tracing::Instrument;
 
 use super::access::{AccessGate, refused};
 use super::owner::Message;
+use super::resources::Board;
 use crate::lines::{LineError, read_line_into, write_line};
 
 /// How many connections are served at once; a client over the limit waits in the kernel's backlog.
@@ -140,7 +141,14 @@ pub(super) async fn remove(home: &Home) -> io::Result<()> {
 /// [`serve_gated`] with a gate that asks for no token: the tests of the accept loop do not send control requests.
 #[cfg(test)]
 pub(super) async fn serve(listener: UnixListener, inbox: mpsc::Sender<Message>, shutdown: CancellationToken) {
-    serve_gated(listener, inbox, Arc::new(AccessGate::unguarded()), shutdown).await;
+    serve_gated(
+        listener,
+        inbox,
+        Arc::new(AccessGate::unguarded()),
+        Arc::new(Board::default()),
+        shutdown,
+    )
+    .await;
 }
 
 /// Accepts connections until `shutdown` is cancelled, then waits for the ones that are open to end; every request is
@@ -149,6 +157,7 @@ pub(super) async fn serve_gated(
     listener: UnixListener,
     inbox: mpsc::Sender<Message>,
     access: Arc<AccessGate>,
+    board: Arc<Board>,
     shutdown: CancellationToken,
 ) {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -178,7 +187,14 @@ pub(super) async fn serve_gated(
                 let dispatch = tracing::dispatcher::get_default(Clone::clone);
                 // Scoped: a connection still open when the daemon ends is dropped with its subscriber.
                 connections.spawn(agent_runtime::history::Scoped::new(
-                    connection(stream, inbox.clone(), Arc::clone(&access), shutdown.clone(), permit),
+                    connection(
+                        stream,
+                        inbox.clone(),
+                        Arc::clone(&access),
+                        Arc::clone(&board),
+                        shutdown.clone(),
+                        permit,
+                    ),
                     dispatch,
                 ));
             }
@@ -261,18 +277,19 @@ async fn connection(
     stream: UnixStream,
     inbox: mpsc::Sender<Message>,
     access: Arc<AccessGate>,
+    board: Arc<Board>,
     shutdown: CancellationToken,
     _permit: OwnedSemaphorePermit,
 ) {
     tokio::select! {
         () = shutdown.cancelled() => {}
-        () = exchange(stream, &inbox, &access) => {}
+        () = exchange(stream, &inbox, &access, &board) => {}
     }
 }
 
 /// Reads requests and answers them, and forwards the events of a subscription, until the connection ends or the owner
 /// is gone.
-async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &AccessGate) {
+async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &AccessGate, board: &Board) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut subscription: Option<Subscription> = None;
@@ -284,7 +301,9 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &Ac
             event = next_event(&mut subscription) => Step::Event(event),
         };
         let sent = match step {
-            Step::Line(Ok(Some(line))) => answer_gated(&line, inbox, access, &mut subscription, &mut write).await,
+            Step::Line(Ok(Some(line))) => {
+                answer_gated(&line, inbox, access, board, &mut subscription, &mut write).await
+            }
             Step::Line(Ok(None)) => return,
             Step::Line(Err(LineError::TooLong { max })) => {
                 let failure = Failure {
@@ -397,7 +416,15 @@ async fn answer(
     subscription: &mut Option<Subscription>,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Result<(), LineError> {
-    answer_gated(line, inbox, &AccessGate::unguarded(), subscription, write).await
+    answer_gated(
+        line,
+        inbox,
+        &AccessGate::unguarded(),
+        &Board::default(),
+        subscription,
+        write,
+    )
+    .await
 }
 
 /// Reads `line` as a request, has the owner answer it and writes the answer.
@@ -405,6 +432,7 @@ async fn answer_gated(
     line: &str,
     inbox: &mpsc::Sender<Message>,
     access: &AccessGate,
+    board: &Board,
     subscription: &mut Option<Subscription>,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Result<(), LineError> {
@@ -487,6 +515,10 @@ async fn answer_gated(
                 response.split = split;
                 if tells_versions && carries_versions(format) {
                     response.daemon_versions = Some(crate::versions::of_this_build());
+                }
+                // Only a client of protocol 14 reads the devices: the answers of older clients leave them out.
+                if tells_versions && format == ReplyFormat::Resources {
+                    response.resources = board.statuses();
                 }
                 response
             }
@@ -601,7 +633,8 @@ fn carries_versions(format: ReplyFormat) -> bool {
         | ReplyFormat::Swap
         | ReplyFormat::Shares
         | ReplyFormat::Resume
-        | ReplyFormat::IdleCause => true,
+        | ReplyFormat::IdleCause
+        | ReplyFormat::Resources => true,
         ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
     }
 }
