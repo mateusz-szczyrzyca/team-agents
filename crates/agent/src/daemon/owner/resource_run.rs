@@ -2,8 +2,10 @@
 
 use std::str::FromStr;
 
-use agent_core::config::AbsolutePath;
+use agent_core::config::{AbsolutePath, SandboxMode};
+use agent_core::ids::AgentName;
 use agent_core::protocol::{Failure, FailureKind, Reply, ResourceRunRequest};
+use agent_core::state::Participant;
 use tokio::sync::oneshot;
 
 use super::{Owner, not_found};
@@ -16,16 +18,11 @@ impl Owner {
         request: ResourceRunRequest,
         reply: oneshot::Sender<Result<Reply, Failure>>,
     ) {
+        let home = self.parts.store.home();
         let Some(found) = self.parts.state.find_task(&request.task) else {
-            if reply
-                .send(Err(not_found(format!("there is no task {}", request.task))))
-                .is_err()
-            {
-                tracing::debug!("resource run client disconnected before refusal");
-            }
+            send_failure(reply, not_found(format!("there is no task {}", request.task)));
             return;
         };
-        let home = self.parts.store.home();
         let wt_path = home.worktree_dir(found.team.repo(), &request.task);
         let worktree = match wt_path
             .to_str()
@@ -34,20 +31,26 @@ impl Owner {
         {
             Ok(path) => path,
             Err(message) => {
-                let failure = Failure {
-                    kind: FailureKind::Internal,
-                    message,
-                };
-                if reply.send(Err(failure)).is_err() {
-                    tracing::debug!("resource run client disconnected before failure");
-                }
+                send_failure(
+                    reply,
+                    Failure {
+                        kind: FailureKind::Internal,
+                        message,
+                    },
+                );
                 return;
             }
         };
+        let agent = match found.member.agent() {
+            Participant::Normal(name) | Participant::Worker(name) => name.clone(),
+            Participant::Investigator(name) => AgentName::from(name),
+        };
         self.resource_runs.spawn(resource_run::run(Job {
+            home_root: home.root().to_path_buf(),
             task_dir: home.task_dir(&request.task),
             resources_dir: home.root().join("resources"),
-            base_rules: home.sandbox_rules_file(&request.task),
+            base_rules: home.resource_base_rules_file(&request.task),
+            sandboxed: self.parts.settings.config.sandbox_mode_of(&agent) != SandboxMode::Off,
             devices: self.resources.devices(&request.name),
             task: request.task,
             name: request.name,
@@ -57,5 +60,12 @@ impl Owner {
             clock: self.parts.clock.clone(),
             reply,
         }));
+    }
+}
+
+/// Sends `failure` to `reply`, logging if the caller already disconnected.
+fn send_failure(reply: oneshot::Sender<Result<Reply, Failure>>, failure: Failure) {
+    if reply.send(Err(failure)).is_err() {
+        tracing::debug!("resource run client disconnected before failure");
     }
 }

@@ -403,6 +403,12 @@ impl Home {
         self.task_dir(task).join(SANDBOX_RULES_FILE)
     }
 
+    /// Daemon-owned copy of `task`'s sandbox rules outside the task directory, used to derive resource-run rules.
+    #[must_use]
+    pub fn resource_base_rules_file(&self, task: &TaskId) -> PathBuf {
+        self.root.as_path().join("resources").join(format!("base-{task}.json"))
+    }
+
     /// The file holding the formatted Landlock protections line (`sandbox-status`) for `task`, in the task's directory.
     #[must_use]
     pub fn sandbox_status_file(&self, task: &TaskId) -> PathBuf {

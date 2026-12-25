@@ -301,9 +301,10 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &Ac
             event = next_event(&mut subscription) => Step::Event(event),
         };
         let sent = match step {
-            Step::Line(Ok(Some(line))) => {
-                answer_gated(&line, inbox, access, board, &mut subscription, &mut write).await
-            }
+            Step::Line(Ok(Some(line))) => tokio::select! {
+                sent = answer_gated(&line, inbox, access, board, &mut subscription, &mut write) => sent,
+                () = peer_closed(&mut reader) => return,
+            },
             Step::Line(Ok(None)) => return,
             Step::Line(Err(LineError::TooLong { max })) => {
                 let failure = Failure {
@@ -352,6 +353,14 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &Ac
             );
             return;
         }
+    }
+}
+
+/// Waits until the peer closes the socket (EOF or read error) without consuming pipelined bytes.
+async fn peer_closed(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) {
+    match tokio::io::AsyncBufReadExt::fill_buf(reader).await {
+        Ok([]) | Err(_) => {}
+        Ok(_) => pending().await,
     }
 }
 

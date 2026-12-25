@@ -69,7 +69,7 @@ impl ResourceRunError {
     #[must_use]
     pub(crate) fn exit_code(&self) -> u8 {
         match self {
-            Self::Refused { .. } => REFUSED_STATUS,
+            Self::Refused { .. } | Self::Client(ClientError::Refused(_)) => REFUSED_STATUS,
             Self::TimedOut { .. } => TIMED_OUT_STATUS,
             Self::Exited { code, .. } => u8::try_from(*code).unwrap_or(1),
             Self::Client(_) | Self::NoTask { .. } | Self::UnexpectedReply { .. } | Self::Output(_) => 1,
