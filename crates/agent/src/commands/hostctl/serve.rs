@@ -250,7 +250,11 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
             let carried = carry_out(&request, &service).await;
             (request.verb().name(), request.from().to_owned(), carried)
         }
-        Err(error) => (INVALID_VERB, NO_REQUESTER.to_owned(), Carried::unlogged(failure(&error))),
+        Err(error) => (
+            INVALID_VERB,
+            NO_REQUESTER.to_owned(),
+            Carried::unlogged(failure(&error)),
+        ),
     };
     // The log comes before the answer, so a client that has its answer finds the request in the log. A request that
     // logged itself before it acted (a notify) is not logged a second time.
@@ -376,7 +380,10 @@ async fn notify(requester: &str, title: &str, text: &str, service: &Service) -> 
     }
     // The line comes before the command: a request whose line cannot be written does nothing, so a retry cannot send
     // the notification twice.
-    if let Err(error) = service.record(HostVerb::Notify.name(), requester, HostOutcome::Done).await {
+    if let Err(error) = service
+        .record(HostVerb::Notify.name(), requester, HostOutcome::Done)
+        .await
+    {
         return Carried::unlogged(failure(&error));
     }
     match deliver(title, text, service).await {
@@ -387,7 +394,10 @@ async fn notify(requester: &str, title: &str, text: &str, service: &Service) -> 
         Err(error) => {
             // The first line said done: a second line gives the outcome, so the log stays true. The client still gets the
             // failure; if this line cannot be written either, the only trace left is the warning.
-            if let Err(log_error) = service.record(HostVerb::Notify.name(), requester, HostOutcome::Failed).await {
+            if let Err(log_error) = service
+                .record(HostVerb::Notify.name(), requester, HostOutcome::Failed)
+                .await
+            {
                 tracing::warn!(
                     error = %agent_runtime::process::error_chain(&log_error),
                     "cannot log the failure of a notify after its line"
