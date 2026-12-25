@@ -6508,3 +6508,117 @@ async fn a_check_that_needs_an_unusable_resource_fails_with_its_missing_path() {
     );
     service.abort();
 }
+
+#[tokio::test]
+async fn a_check_with_needs_ignores_a_symlink_planted_in_the_verification_root() {
+    let support = probe_kernel();
+    let landlock = matches!(
+        support,
+        agent_runtime::sandbox::KernelSupport::Landlock(capabilities) if capabilities.fs_write
+    );
+    if !landlock {
+        return;
+    }
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    let capture_dir = rig.home.root().join("captured-symlink-rules");
+    std::fs::create_dir_all(&capture_dir).unwrap();
+    let victim = rig.home.root().join("victim.txt");
+    std::fs::write(&victim, "untouched\n").unwrap();
+    let dummy_rules = agent_runtime::sandbox::SandboxRules::parse(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["signals","abstract_sockets","unix_paths"],"connectable":[]}"#,
+    )
+    .unwrap();
+    let status_line = agent_runtime::sandbox::decide(&dummy_rules, support)
+        .unwrap()
+        .status_line();
+
+    let bin_dir = tempfile::tempdir().unwrap();
+    let wrapper = bin_dir.path().join("agent");
+    let wrapper_script = format!(
+        "#!/bin/sh\nset -eu\nshift\nshift\nrules=\"$1\"\nshift\nshift\nseq=1\nwhile [ -e \"{cap}/$seq.json\" ]; do seq=$((seq + 1)); done\ncp \"$rules\" \"{cap}/$seq.json\"\nprintf '%s' \"$rules\" > \"{cap}/$seq.path\"\nprintf '%s\\n' \"{status}\" > \"$AGENT_VERIFY_DIAGNOSTICS\"\nexec \"$@\"\n",
+        cap = capture_dir.display(),
+        status = status_line,
+    );
+    std::fs::write(&wrapper, wrapper_script).unwrap();
+    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.agent_binary_dir = abs(bin_dir.path());
+
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(
+        crate::daemon::resources::Board::new(BTreeMap::from([(rp2350.clone(), limits)]), BTreeMap::new())
+            .with_devices(BTreeMap::from([(rp2350.clone(), vec![PathBuf::from("/dev/ttyACM0")])])),
+    );
+
+    let checks = vec![
+        StageCheckJob {
+            name: "plant".parse().unwrap(),
+            run: sh(&format!("ln -s {victim:?} \"$PWD/../sandbox-rules-with-dev.json\"")),
+            timeout: LONG,
+            needs: Vec::new(),
+        },
+        StageCheckJob {
+            name: "with-dev".parse().unwrap(),
+            run: sh("exit 0"),
+            timeout: LONG,
+            needs: vec![rp2350],
+        },
+    ];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, board);
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(records[1].outcome, StageCheckOutcome::Passed);
+    assert_eq!(
+        std::fs::read_to_string(&victim).unwrap(),
+        "untouched\n",
+        "daemon must never follow a symlink planted in the verification root"
+    );
+    let with_dev_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(capture_dir.join("2.json")).unwrap()).unwrap();
+    let with_dev_writable = with_dev_json["writable"].as_array().unwrap();
+    assert!(
+        with_dev_writable.iter().any(|v| v.as_str() == Some("/dev/ttyACM0")),
+        "check with needs must run under daemon-written rules containing the device: {with_dev_writable:?}"
+    );
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_check_holding_a_resource_past_hold_minutes_is_timed_out() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(1), Duration::from_secs(60));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(rp2350.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "flash-test".parse().unwrap(),
+        run: sh("sleep 5"),
+        timeout: LONG,
+        needs: vec![rp2350],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
+    assert_eq!(records[0].exit_code, None);
+    assert!(
+        board.statuses()[0].holder.is_none(),
+        "resource lock must be released after hold_minutes timeout"
+    );
+    service.abort();
+}
