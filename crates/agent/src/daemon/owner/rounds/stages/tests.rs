@@ -1710,6 +1710,47 @@ async fn an_observed_check_beside_a_pending_agent_check_waits() {
 }
 
 #[tokio::test]
+async fn recovery_keeps_a_passed_record_over_an_expired_observation() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], observe_minutes = 1, every_minutes = 1 }]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let passed = closing_record(&owner, &commit, "site", agent_core::state::StageCheckResult::Passed);
+    let mut owner = owner;
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&passed))
+        .await
+        .unwrap();
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let observation = StageObservation {
+        stage: StageName::BeforeTaskCloses,
+        check: "site".parse().unwrap(),
+        commit: commit.clone(),
+        started_at: now,
+    };
+    owner
+        .parts
+        .store
+        .save_observations(&lead.task, std::slice::from_ref(&observation))
+        .await
+        .unwrap();
+    daemon.clock.advance(time::Duration::minutes(5));
+    owner.recover_stage_observations().await.unwrap();
+
+    let records = owner.parts.store.load_stage_records(&lead.task).await.unwrap();
+    assert_eq!(
+        records,
+        vec![passed],
+        "recovery keeps a passed record over an expired observation"
+    );
+    let observations = owner.parts.store.load_observations(&lead.task).await.unwrap();
+    assert!(observations.is_empty(), "the stale observation entry is removed");
+}
+
+#[tokio::test]
 async fn an_observed_after_merge_check_keeps_its_team_open_while_running() {
     let rules = "[repo.stages]\nafter_pr_merged = [{ name = \"site\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 }]\n";
     let (daemon, owner, _sinks) = closing_owner(rules).await;

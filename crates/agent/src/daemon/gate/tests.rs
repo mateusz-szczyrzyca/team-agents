@@ -6181,3 +6181,63 @@ async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_fi
     let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
     assert!(log.contains("not-yet") && log.contains("passed-now"), "{log}");
 }
+
+#[tokio::test]
+async fn a_single_check_retry_keeps_another_checks_active_observation() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let tree = rig.home.worktree_dir(&repo(), &task(1));
+    let commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    let started_at = Timestamp::now(&rig.clock).unwrap();
+    let log = abs(&rig.home.root().join("observation-fixture.log"));
+    let timed_out = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        "second".parse().unwrap(),
+        commit.clone(),
+        StageCheckResult::TimedOut,
+        log,
+        crate::fixtures::at(20),
+    );
+    rig.store
+        .save_stage_records(&task(1), std::slice::from_ref(&timed_out))
+        .await
+        .unwrap();
+    let observations = vec![
+        agent_core::state::StageObservation {
+            stage: StageName::BeforeTaskCloses,
+            check: "first".parse().unwrap(),
+            commit: commit.clone(),
+            started_at,
+        },
+        agent_core::state::StageObservation {
+            stage: StageName::BeforeTaskCloses,
+            check: "second".parse().unwrap(),
+            commit: commit.clone(),
+            started_at,
+        },
+    ];
+    rig.store.save_observations(&task(1), &observations).await.unwrap();
+    let checks = vec![StageCheckJob {
+        name: "first".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+    }];
+    let (mut job, answer) = stage_job(&rig, 1, checks);
+    job.stage = StageName::BeforeTaskCloses;
+    job.again = RunAgain::Failed;
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    queue.enqueue_stage(job).unwrap();
+    let reply = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    service.abort();
+
+    assert_eq!(reply.len(), 1, "{reply:?}");
+    assert_eq!(reply[0].check.as_str(), "first");
+    let saved = rig.store.load_observations(&task(1)).await.unwrap();
+    assert_eq!(
+        saved,
+        vec![observations[1].clone()],
+        "the active observation of a check outside this job is kept"
+    );
+}
