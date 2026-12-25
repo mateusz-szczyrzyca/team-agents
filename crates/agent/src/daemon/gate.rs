@@ -1342,8 +1342,29 @@ impl Service {
                     (path, absolute)
                 };
                 let result = self.run_stage_check(job, &checkout, &check, &log).await?;
-                self.record_stage_check(job, &mut records, &mut newly, check.name, result, log_path)
-                    .await?;
+                let finished_at = Timestamp::now(&self.parts.clock)?;
+                let record =
+                    StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
+                if let Some(existing) = records
+                    .iter_mut()
+                    .find(|existing| is_record_of(existing, record.stage, &record.commit, &record.check))
+                {
+                    *existing = record.clone();
+                } else {
+                    records.push(record.clone());
+                }
+                // Only this check's record is written: an agent stage check running beside this command check writes its
+                // own record from the owner, and saving the whole vector would drop it.
+                self.parts
+                    .store
+                    .upsert_stage_record(&job.task, &record)
+                    .await
+                    .map_err(|source| GateError::StageRecords {
+                        task: job.task.clone(),
+                        source,
+                    })?;
+                log_stage_check_finished(job, &record, result);
+                newly.push(record);
             }
             Ok(())
         }
@@ -1375,7 +1396,7 @@ impl Service {
         check: &StageCheckJob,
         log: &Path,
     ) -> Result<StageCheckResult, GateError> {
-        let guards = match stage_resources::acquire_in_order(
+        let early = match stage_resources::acquire_in_order(
             &self.resources,
             &self.parts.clock,
             &job.task,
@@ -1385,32 +1406,30 @@ impl Service {
         )
         .await?
         {
-            stage_resources::AcquireOutcome::Acquired(guards) => guards,
+            stage_resources::AcquireOutcome::Acquired(guards) => Ok(guards),
             stage_resources::AcquireOutcome::Cancelled => return Err(GateError::Cancelled),
-            stage_resources::AcquireOutcome::TimedOut { resource, wait_minutes } => {
-                let line = format!("waited for resource {resource} past {wait_minutes} minutes\n");
+            stage_resources::AcquireOutcome::TimedOut(resource, wait_minutes) => Err((
+                format!("waited for resource {resource} past {wait_minutes} minutes\n"),
+                StageCheckResult::TimedOut,
+            )),
+            stage_resources::AcquireOutcome::Refused(reason) => Err((
+                format!("{reason}\n"),
+                StageCheckResult::Failed {
+                    exit_code: RESOURCE_REFUSED_CODE,
+                },
+            )),
+        };
+        let guards = match early {
+            Ok(guards) => guards,
+            Err((line, result)) => {
                 tokio::fs::write(log, line).await.map_err(|source| GateError::Log {
                     path: log.to_path_buf(),
                     source,
                 })?;
-                return Ok(StageCheckResult::TimedOut);
-            }
-            stage_resources::AcquireOutcome::Refused { reason } => {
-                tokio::fs::write(log, format!("{reason}\n"))
-                    .await
-                    .map_err(|source| GateError::Log {
-                        path: log.to_path_buf(),
-                        source,
-                    })?;
-                return Ok(StageCheckResult::Failed {
-                    exit_code: RESOURCE_REFUSED_CODE,
-                });
+                return Ok(result);
             }
         };
-        let mut devices = Vec::new();
-        for resource in &check.needs {
-            devices.extend(self.resources.devices(resource));
-        }
+        let devices: Vec<PathBuf> = check.needs.iter().flat_map(|r| self.resources.devices(r)).collect();
         let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
         let run = RunControl {
             timeout: check.timeout,
@@ -1418,46 +1437,11 @@ impl Service {
             lock_watch: None,
         };
         let outcome = self
-            .checkout_command_with_devices(run, log, checkout, spec, check.name.as_str(), &devices)
+            .checkout_command(run, log, checkout, spec, Some((check.name.as_str(), &devices)))
             .await?
             .outcome;
         drop(guards);
         stage_result_of(outcome)
-    }
-
-    /// Saves one finished stage check record in memory and on disk and logs its completion.
-    async fn record_stage_check(
-        &self,
-        job: &StageJob,
-        records: &mut Vec<StageCheckRecord>,
-        newly: &mut Vec<StageCheckRecord>,
-        check: CheckName,
-        result: StageCheckResult,
-        log_path: AbsolutePath,
-    ) -> Result<(), GateError> {
-        let finished_at = Timestamp::now(&self.parts.clock)?;
-        let record = StageCheckRecord::new(job.stage, check, job.commit.clone(), result, log_path, finished_at);
-        if let Some(existing) = records
-            .iter_mut()
-            .find(|existing| is_record_of(existing, record.stage, &record.commit, &record.check))
-        {
-            *existing = record.clone();
-        } else {
-            records.push(record.clone());
-        }
-        // Only this check's record is written: an agent stage check running beside this command check writes its
-        // own record from the owner, and saving the whole vector would drop it.
-        self.parts
-            .store
-            .upsert_stage_record(&job.task, &record)
-            .await
-            .map_err(|source| GateError::StageRecords {
-                task: job.task.clone(),
-                source,
-            })?;
-        log_stage_check_finished(job, &record, result);
-        newly.push(record);
-        Ok(())
     }
 
     /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
@@ -1725,7 +1709,7 @@ impl Service {
         .map(str::to_owned)
         .collect();
         let spec = self.command_spec(&program, &args, checkout.checkout(), log)?;
-        let captured = self.checkout_command(run, log, checkout, spec).await?;
+        let captured = self.checkout_command(run, log, checkout, spec, None).await?;
         if captured.outcome != GateOutcome::Passed {
             return Err(GateError::CensusCommand {
                 outcome: captured.outcome,
@@ -1773,6 +1757,7 @@ impl Service {
                 log,
                 checkout,
                 self.spec(job, log)?,
+                None,
             )
             .await?;
         let mut outcome = captured.outcome;
@@ -1867,7 +1852,9 @@ impl Service {
             // `checkout_command` creates the wrapper transcript at the `.sandbox` sibling of this base, so the
             // `check-` prefix keeps it apart from the gate's own `gate-N.list.sandbox` census diagnostics.
             let diagnostics_base = log.with_extension(format!("check-{}.log", stage_check.name()));
-            let captured = self.checkout_command(run, &diagnostics_base, checkout, spec).await?;
+            let captured = self
+                .checkout_command(run, &diagnostics_base, checkout, spec, None)
+                .await?;
             if captured.outcome != GateOutcome::Passed {
                 return Ok(Some((captured.outcome, stage_check.name().clone())));
             }
@@ -1918,27 +1905,19 @@ impl Service {
         diagnostics_base: &Path,
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
-    ) -> Result<output::CommandOutput, GateError> {
-        self.checkout_command_with_devices(run, diagnostics_base, checkout, spec, "", &[])
-            .await
-    }
-
-    /// Executes one step with optional extra writable device paths added to its verification sandbox rules.
-    async fn checkout_command_with_devices(
-        &self,
-        run: RunControl<'_>,
-        diagnostics_base: &Path,
-        checkout: &VerificationCheckout,
-        spec: ProcessSpec,
-        check_name: &str,
-        devices: &[PathBuf],
+        devices: Option<(&str, &[PathBuf])>,
     ) -> Result<output::CommandOutput, GateError> {
         if checkout.sandbox_plan().is_some() {
             self.check_wrapper().await?;
         }
-        let mut spec = checkout
-            .process_spec_with_devices(spec, &self.parts.agent_binary_dir, check_name, devices)
-            .await?;
+        let mut spec = match devices {
+            Some((check_name, paths)) => {
+                checkout
+                    .process_spec_with_devices(spec, &self.parts.agent_binary_dir, check_name, paths)
+                    .await?
+            }
+            None => checkout.process_spec(spec, &self.parts.agent_binary_dir)?,
+        };
         // The wait mark lives in the checkout's temporary directory, which the sandbox leaves writable.
         if let Some(watch) = run.lock_watch {
             let mark_name = EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| GateError::EnvName {
