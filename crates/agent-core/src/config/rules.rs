@@ -70,7 +70,8 @@ const REPO_STAGES_KEYS: &str = "before_task_starts,before_pr_published,after_pr_
 const STAGE_LIST_KEYS: &str =
     "before_task_starts,before_pr_published,after_pr_published,before_pr_merged,after_pr_merged,before_task_closes";
 /// Keys of one check in `[repo.stages]`: its name and kind, the command or the checklist, and the shared bounds.
-const STAGE_CHECK_KEYS: &str = "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up,needs";
+const STAGE_CHECK_KEYS: &str =
+    "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up,needs,observe_minutes,every_minutes";
 /// Keys of one `[resources.NAME]` table.
 const RESOURCE_KEYS: &str = "devices,hold_minutes,wait_minutes";
 /// Default `hold_minutes` of a resource: the longest one holder keeps its device.
@@ -423,8 +424,9 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
     Ok(())
 }
 /// Checks `[repo.stages]`: only the six stage lists, each a list of check tables with only `name`, `kind`, `run`,
-/// `checklist`, `timeout_minutes`, `wait`, `on_fail`, `follow_up` and `needs`, and the keys `retry_minutes` and
-/// `task_checks`, then validates the checks as [`Stages`] and verifies every `needs` entry is declared in `resources`.
+/// `checklist`, `timeout_minutes`, `wait`, `on_fail`, `follow_up`, `needs`, `observe_minutes` and `every_minutes`, and
+/// the keys `retry_minutes` and `task_checks`, then validates the checks as [`Stages`] and verifies every `needs` entry
+/// is declared in `resources`.
 fn validate_stages(
     repo: &RepoName,
     value: &Value,

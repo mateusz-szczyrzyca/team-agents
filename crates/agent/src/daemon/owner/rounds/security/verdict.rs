@@ -3,11 +3,13 @@
 
 use std::num::NonZeroU32;
 
+use agent_core::config::ModelName;
 use agent_core::decide::round::RoundPolicy;
 use agent_core::decide::security::answer_allows;
 use agent_core::ids::InvestigatorName;
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
+use agent_core::notice_status::NoticeStatus;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::EventKind;
 use agent_core::questions::QuestionsFile;
@@ -21,7 +23,7 @@ use agent_core::status::{ItemStatus, ReviewVerdict, TaskStatus};
 use agent_runtime::process::error_chain;
 
 use super::super::super::{Located, Owner, OwnerError};
-use super::super::{Look, Pulls};
+use super::super::{Look, PublishError, Pulls};
 use crate::daemon::merge::count;
 use crate::daemon::owner::rounds::AutopilotNotice;
 use crate::daemon::owner::start::next_number;
@@ -80,16 +82,11 @@ impl Owner {
             })?;
         let parsed = match message {
             Some(text) => {
-                self.parts.store.save_review_report(task, pr.number, pass, text).await?;
-                security_verdict::parse(text)
+                self.read_report(&pulls, located, (&pr, &check, pass), task, text)
+                    .await?
             }
             None => Err(SecurityReportProblem::Missing),
         };
-        if parsed.is_ok() {
-            // A readable verdict ends the corrections of this checker: a later unreadable report of a reused checker gets
-            // its own correction.
-            self.watch.bounces.remove(task);
-        }
         match parsed {
             Ok(SecurityReport {
                 verdict: SecurityVerdict::Pass,
@@ -164,6 +161,98 @@ impl Owner {
                 self.ask_security_question(&pulls, located, asked, now).await
             }
         }
+    }
+
+    /// Saves the report `text` of the checker `task` under the item's pass and reads its verdict. A readable verdict ends
+    /// the checker's corrections (a later unreadable report of a reused checker gets its own correction), and the report
+    /// is posted on the pull request as a security review.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the report cannot be saved.
+    async fn read_report(
+        &mut self,
+        pulls: &Pulls,
+        located: &Located,
+        (pr, check, pass): (&PullRequest, &SecurityCheckState, u32),
+        task: &TaskId,
+        text: &str,
+    ) -> Result<Result<SecurityReport, SecurityReportProblem>, OwnerError> {
+        self.parts.store.save_review_report(task, pr.number, pass, text).await?;
+        let parsed = security_verdict::parse(text);
+        if let Ok(report) = &parsed {
+            self.watch.bounces.remove(task);
+            self.post_security_review(pulls, located, pr, check, report.verdict, text)
+                .await;
+        }
+        Ok(parsed)
+    }
+
+    /// Posts the checker's report on the pull request as a security review, apart from the reviewers' reviews. Posting is
+    /// a side effect: when GitHub or the lead's worktree fails, it is logged, and the verdict counts all the same.
+    async fn post_security_review(
+        &mut self,
+        pulls: &Pulls,
+        located: &Located,
+        pr: &PullRequest,
+        check: &SecurityCheckState,
+        verdict: SecurityVerdict,
+        report: &str,
+    ) {
+        if let Err(error) = self
+            .try_post_security_review(pulls, located, pr, check, verdict, report)
+            .await
+        {
+            tracing::warn!(
+                event = LogEvent::GithubCallFailed.as_str(),
+                team = %located.team,
+                pr = %pr.number,
+                error = %error_chain(&error),
+                "a security review cannot be posted on the pull request: its verdict counts and its report is kept"
+            );
+        }
+    }
+
+    /// See [`Owner::post_security_review`].
+    async fn try_post_security_review(
+        &mut self,
+        pulls: &Pulls,
+        located: &Located,
+        pr: &PullRequest,
+        check: &SecurityCheckState,
+        verdict: SecurityVerdict,
+        report: &str,
+    ) -> Result<(), PublishError> {
+        let lead = self.lead_of(&located.team)?;
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+        let github = self.github_for(pulls, &lead.repo, &git).await?;
+        let checker = check.agent.as_ref().map_or("", |agent| agent.as_str());
+        let client = checker
+            .parse::<InvestigatorName>()
+            .ok()
+            .and_then(|name| self.parts.settings.config.investigator(&name))
+            .map_or_else(String::new, |inv| {
+                crate::daemon::notice::client_label(Some(inv.cli), inv.model.as_ref().map(ModelName::as_str))
+            });
+        let (prompt, status) = match verdict {
+            SecurityVerdict::Pass => (AutopilotPrompt::SecurityVerdictPass, NoticeStatus::Done),
+            SecurityVerdict::Block => (AutopilotPrompt::SecurityVerdictBlock, NoticeStatus::Failed),
+            SecurityVerdict::AskHuman => (AutopilotPrompt::SecurityVerdictAskHuman, NoticeStatus::Decision),
+        };
+        let verdict_line = pulls
+            .texts
+            .render(prompt, &Variables::new().with("icon", status.icon())?)?;
+        let body = pulls.texts.render(
+            AutopilotPrompt::SecurityReviewComment,
+            &Variables::new()
+                .with("checker", checker)?
+                .with("client", &client)?
+                .with("verdict", verdict_line.trim_end())?
+                .with("commit", check.tip.as_str())?
+                .with("report", without_status_line(report).trim_end())?,
+        )?;
+        let body = self.link_commits(&lead.repo, &git, &check.tip, &body).await;
+        github.post_comment(pr.number, body.trim_end()).await?;
+        Ok(())
     }
 
     /// The item of `team` whose security check `task` runs and waits for its verdict, with its pull request and check.
@@ -610,13 +699,14 @@ impl Owner {
     }
 }
 
-/// The review finding a security finding stands for: a blocking finding of the threat's rule, at its place. A finding
-/// without a threat is filed under the security check as a whole.
+/// The review finding a security finding stands for: a blocking finding under `security` and the threat's rule, at its
+/// place, so that wherever the findings are listed it is told apart from a reviewer's. A finding without a threat is
+/// filed under the security check as a whole.
 fn security_finding(finding: &SecurityFinding) -> Finding {
     let rule = if finding.threat.is_empty() {
         "security".to_owned()
     } else {
-        finding.threat.clone()
+        format!("security {}", finding.threat)
     };
     Finding {
         severity: Severity::Blocker,
@@ -647,5 +737,15 @@ fn refused_findings(text: Option<&str>) -> Vec<SecurityFinding> {
             text: text.unwrap_or_default().trim().to_owned(),
         }],
         Some(Ok(_) | Err(_)) | None => vec![generic()],
+    }
+}
+
+/// `report` without its closing `STATUS:` line, which is for the harness and not for the readers of the pull request.
+fn without_status_line(report: &str) -> String {
+    let trimmed = report.trim_end();
+    match trimmed.rsplit_once('\n') {
+        Some((before, last)) if last.trim_start().starts_with("STATUS:") => before.to_owned(),
+        None if trimmed.trim_start().starts_with("STATUS:") => String::new(),
+        _ => trimmed.to_owned(),
     }
 }

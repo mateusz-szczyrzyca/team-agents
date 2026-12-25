@@ -109,7 +109,7 @@ pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stages::{
     AcceptanceQuestion, AcceptanceQuestionState, AfterMergeQuestion, AfterMergeQuestionState, StageCheckOutcome,
-    StageCheckRecord, StageCheckResult, StageQuestion, StageQuestionState, StartHold, StartHoldCheck,
+    StageCheckRecord, StageCheckResult, StageObservation, StageQuestion, StageQuestionState, StartHold, StartHoldCheck,
 };
 pub use stop_cause::StopCause;
 pub use team::{Acceptance, AcceptanceBy, FollowUpKey};

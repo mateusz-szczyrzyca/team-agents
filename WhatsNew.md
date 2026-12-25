@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.449.0 · agent-core 0.378.0 — 25.12.2026 — PR #1158
+
+### Enhancements
+- [agent] [agent-core] A security check's verdict is now posted on the pull request as a comment of its own, `### 🛡️ Security review by <checker>` with `SECURITY PASS`, `SECURITY BLOCK` or `SECURITY: ASK HUMAN` and the checker's report, and its findings are listed as `security T13` rather than `T13`: a security review is no longer mistaken for one of the reviews.
+
+## agent 0.448.0 · agent-core 0.377.0 · agent-runtime 0.297.0 — 25.12.2026 — PR #1144
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check keys `observe_minutes` (1–1440) and `every_minutes` (default 5, 1–60) — an after-merge or closing check runs again until it passes or the time is up.
+
 ## agent 0.447.0 — 25.12.2026 — PR #1156
 
 ### Enhancements
