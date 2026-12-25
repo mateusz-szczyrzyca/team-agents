@@ -86,6 +86,8 @@ How to read the columns:
 | `[security] paths` | `crates/agent-core/src/config/security.rs:32` (accessor `:172`) | default sandbox/container/control/GitHub/secrets/git/judge/bus/prompt/build paths | rules file (the project's own paths; the default is this repository's) | review: `crates/agent/src/daemon/owner/rounds/security.rs:489` |
 | `[security] agents` | `crates/agent-core/src/config/security.rs:34` (accessor `:178`) | `[]` (any free investigator) | machine-wide (names investigators) | review: `crates/agent/src/daemon/review.rs:146,149` |
 | `[security] document` | `crates/agent-core/src/config/security.rs:36` (accessor `:184`) | `security/security-threats.md` under `AGENTS_HOME` | rules file (the project's own threat document; the default is this repository's) | review: `crates/agent/src/daemon/owner/rounds/security.rs:283` |
+| `[security] level` | `crates/agent-core/src/config/security.rs:40` (accessor `:190`) | `"normal"` | machine-wide | other: `crates/agent/src/commands/status.rs:1234`, `crates/agent/src/daemon/mod.rs:357` |
+| `[security] reader_programs` | `crates/agent-core/src/config/security.rs:42` (accessor `:196`) | `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]` | machine-wide | — (program resolution and enforcement are deferred) |
 | `[review] allow_second_opinion_on_blocker` | `crates/agent-core/src/config.rs:899` (accessor `second_opinion`, `:932`) | true | rules file | review: `crates/agent/src/daemon/owner/rounds/responses.rs:185`, `crates/agent/src/daemon/owner/rounds/prompts.rs:776` |
 | `[review] min_first_full_reviews` | `crates/agent-core/src/config.rs:901` (accessor `:926`) | absent = 2 (at least 2) | rules file | review: `crates/agent/src/daemon/owner/rounds/publish.rs:2223`; other: `crates/agent-core/src/decide/team.rs:228,275`, `crates/agent/src/commands/run.rs:557` |
 | `[review] fix_passes` | `crates/agent-core/src/config.rs:903` | 5 (0 asks the human at once) | rules file | review: `crates/agent/src/daemon/owner/rounds/verdicts.rs:521`, `crates/agent/src/daemon/owner/rounds/human.rs:88`, `crates/agent/src/daemon/owner/rounds/human.rs:123`, `crates/agent/src/daemon/owner/rounds/human.rs:173`, `crates/agent/src/daemon/owner/rounds/prompts.rs:724,892`, `crates/agent/src/daemon/owner/rounds/publish.rs:2176`, `crates/agent/src/daemon/owner/rounds/security/verdict.rs:315`, `crates/agent/src/daemon/owner/rounds/security/verdict.rs:320`, `crates/agent/src/daemon/owner/rounds/security/verdict.rs:455`, `crates/agent/src/daemon/owner/rounds/security/verdict.rs:459`, `crates/agent/src/daemon/owner/rounds/security/verdict.rs:476`; merge: `crates/agent/src/daemon/merge.rs:256`, `crates/agent/src/daemon/merge.rs:276`; other: `crates/agent/src/daemon/owner/briefing/review.rs:188`, `crates/agent/src/daemon/owner/history.rs:296`, `crates/agent-core/src/decide/round.rs:495` |
@@ -117,6 +119,9 @@ How to read the columns:
 document, and their defaults are this repository's paths and `AGENTS_HOME/security/security-threats.md` only because
 the base commit is this repository.
 
+`[security] level` and `[security] reader_programs` stay machine-wide, because they name machine-wide confinement
+settings that apply to all agents regardless of repository.
+
 ## Keys of project sections that name an agent, an investigator or an account
 
 These keys of the project sections above stay machine-wide, because their value names an agent, an investigator or an
@@ -124,6 +129,8 @@ account:
 
 - `[replacement] agents` — a list of agent and investigator names (`crates/agent-core/src/config/replacement.rs:19`).
 - `[security] agents` — a list of investigator names (`crates/agent-core/src/config/security.rs:34`).
+`[security] level` — confinement level (`crates/agent-core/src/config/security.rs:40`).
+`[security] reader_programs` — program names or paths for strict policies (`crates/agent-core/src/config/security.rs:42`).
 
 No other key of `[repo]`, `[limits]`, `[workers]`, `[replacement]`, `[security]`, `[review]`, `[merge]`, `[publish]`,
 `[plan]`, `[split]`, `[findings]`, `[commit_reminder]`, `[serena]`, `[session]`, `[restart]` or `[investigations]`
