@@ -2764,6 +2764,52 @@ async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
 }
 
 #[tokio::test]
+async fn rebuild_keeps_previous_on_the_image_the_daemon_ran_when_main_moves() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let asking = tokio::spawn(async move { ask_long(&socket, REBUILD).await });
+    // The first build is made and tagged `latest` before the restart waits; origin/main then moves, so a second pass runs.
+    wait_for_lines(&builds, 1).await?;
+    advance_origin(&origin, "three\n")?;
+    wait_for_lines(&builds, 2).await?;
+    state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    let reply = asking.await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let moves = lines_of(&podman_log)?
+        .into_iter()
+        .filter(|line| line == &format!("tag {IMAGE}:latest {IMAGE}:previous"))
+        .count();
+    assert_eq!(
+        moves, 1,
+        "`latest` moves to `previous` once: after a start-over `previous` still names the image the daemon ran"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn rebuild_reports_a_failed_prune_and_succeeds() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
