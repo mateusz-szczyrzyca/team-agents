@@ -1,2 +1,2 @@
 ### New features
-- [agent] `agent hostctl rebuild` fast-forwards the clone to `origin/main`, builds the image, tags it `latest` (the old one `previous`), restarts the daemon safely and removes old images.
+- [agent] [agent-core] `agent hostctl rebuild` fast-forwards the clone to `origin/main`, builds the image, tags it `latest` (the old one `previous`), restarts the daemon safely and removes old images.
