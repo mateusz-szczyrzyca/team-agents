@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_core::config::{AbsolutePath, CheckName};
-use agent_core::decide::resources::{Acquisition, Caller, Limits, Use};
+use agent_core::decide::resources::{Acquisition, Caller, Limits, Release, Use};
 use agent_core::ids::TaskId;
+use agent_core::log::LogEvent;
 use agent_core::protocol::{Failure, FailureKind, Reply, ResourceOutcome, ResourceRunResult};
 use agent_core::state::Timestamp;
 use agent_runtime::clock::SharedClock;
@@ -129,6 +130,13 @@ async fn carry_out(job: &mut Job) -> Option<Result<Reply, Failure>> {
             Err(failure) => return Some(Err(failure)),
         },
     }
+    tracing::info!(
+        event = LogEvent::ResourceAcquired.as_str(),
+        resource = job.name.as_str(),
+        task = %job.task,
+        command = %job.command.join(" "),
+        "acquired shared resource lock"
+    );
     if job.reply.is_closed() {
         release_lock(job, caller.at);
         return None;
@@ -156,6 +164,13 @@ async fn wait_in_line(job: &mut Job, caller: &Caller, limits: Limits) -> Result<
         if started.elapsed() >= limits.wait() {
             leave_or_release(job, caller.at);
             let secs = limits.wait().as_secs();
+            tracing::warn!(
+                event = LogEvent::ResourceWaitRefused.as_str(),
+                resource = job.name.as_str(),
+                task = %job.task,
+                wait_minutes = secs / 60,
+                "refused shared resource wait after limit elapsed"
+            );
             let reason = format!(
                 "waited {secs} seconds for resource {}, held by another task; try again when free",
                 job.name
@@ -174,15 +189,25 @@ fn leave_or_release(job: &Job, fallback_at: Timestamp) {
     }
 }
 
-/// Releases the resource lock held by `job.task`.
+/// Releases the resource lock held by `job.task` and logs [`LogEvent::ResourceReleased`].
 fn release_lock(job: &Job, fallback_at: Timestamp) {
     let at = Timestamp::now(&job.clock).unwrap_or_else(|error| {
         // Fall back to the acquisition timestamp so the lock is always released even if the clock fails.
         tracing::warn!(task = %job.task, %error, "clock failed when releasing resource lock");
         fallback_at
     });
-    if let Err(error) = job.board.release(&job.name, &job.task, at) {
-        tracing::warn!(task = %job.task, %error, "failed to release resource lock");
+    match job.board.release(&job.name, &job.task, at) {
+        Ok(Release::Released { held_for, .. }) => {
+            tracing::info!(
+                event = LogEvent::ResourceReleased.as_str(),
+                resource = job.name.as_str(),
+                task = %job.task,
+                held_seconds = held_for.as_secs(),
+                "released shared resource lock"
+            );
+        }
+        Ok(Release::NotHeld) => {}
+        Err(error) => tracing::warn!(task = %job.task, %error, "failed to release resource lock"),
     }
 }
 
