@@ -273,9 +273,7 @@ async fn an_observation_past_its_end_at_a_restart_records_timed_out_once() {
     })
     .await;
     rig.stop().await.unwrap();
-    for _ in 0..180 {
-        let _advanced = rig.clock_of().now();
-    }
+    rig.advance_history_days(1);
 
     rig.start().await;
     let records = stage_records(&rig, &lead, 1).await;
