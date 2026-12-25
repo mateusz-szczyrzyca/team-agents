@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use agent_core::config::{Config, RepoName, StageName};
-use agent_core::ids::TaskId;
+use agent_core::ids::{Clock, TaskId};
 use agent_core::state::{Acceptance, ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
 
 use super::rig::{ONE, Rig, investigator, normal};
@@ -83,15 +83,21 @@ base_branch = "main"
 gate = ["true"]
 "#;
 
-/// Parses a rules file for repository `a` over [`BASE`].
-fn parse_rules(text: &str) -> Result<Config, agent_core::config::ConfigError> {
+/// Parses a rules file for repository `a` over [`BASE`], giving the whole refusal message with its causes.
+fn parse_rules(text: &str) -> Result<Config, String> {
     let mut rules = BTreeMap::new();
     rules.insert("a".parse::<RepoName>().unwrap(), text.to_owned());
-    Config::for_repos(BASE, &rules).map(|configs| {
-        configs
-            .get(&"a".parse::<RepoName>().unwrap())
-            .clone()
-    })
+    Config::for_repos(BASE, &rules)
+        .map(|configs| configs.get(&"a".parse::<RepoName>().unwrap()).clone())
+        .map_err(|error| {
+            let mut message = error.to_string();
+            let mut source = std::error::Error::source(&error);
+            while let Some(cause) = source {
+                message.push_str(&format!(": {cause}"));
+                source = cause.source();
+            }
+            message
+        })
 }
 
 #[tokio::test]
@@ -265,7 +271,9 @@ async fn an_observation_past_its_end_at_a_restart_records_timed_out_once() {
     })
     .await;
     rig.stop().await.unwrap();
-    rig.advance_history_days(1);
+    for _ in 0..180 {
+        let _advanced = rig.clock_of().now();
+    }
 
     rig.start().await;
     let records = stage_records(&rig, &lead, 1).await;
