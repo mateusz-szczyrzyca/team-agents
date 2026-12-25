@@ -861,3 +861,37 @@ async fn notify_is_rate_limited() -> Result<(), TestError> {
     assert!(reply.text.contains("30"), "{}", reply.text);
     Ok(())
 }
+
+#[tokio::test]
+async fn notify_refuses_an_oversized_title() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = root.join("received.txt");
+    let script = notify_script(&root, &received)?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let title = "t".repeat(121);
+    let line = format!(r#"{{"verb":"notify","title":"{title}","text":"x"}}"#);
+    let reply = ask(&socket, &line).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("120"), "{}", reply.text);
+    assert!(!received.exists(), "the notify command ran for a refused title");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_reports_a_notify_command_that_fails() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let script = root.join("notify.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 3\n")?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("exit status: 3"), "{}", reply.text);
+    Ok(())
+}
