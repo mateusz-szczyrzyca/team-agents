@@ -1686,7 +1686,6 @@ async fn an_observed_check_beside_a_pending_agent_check_waits() {
         commit: commit.clone(),
         since: now,
     });
-    drop(found);
     let request = agent_runtime::agentbus::RequestId::new(std::num::NonZeroU64::new(1).unwrap());
     owner.stage_agents.by_request.insert(
         request,
