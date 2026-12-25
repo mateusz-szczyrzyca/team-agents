@@ -6628,3 +6628,115 @@ async fn a_check_holding_a_resource_past_hold_minutes_is_timed_out() {
     );
     service.abort();
 }
+
+#[tokio::test]
+async fn a_symlinked_stage_log_is_refused_on_resource_wait_timeout() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_millis(300));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(rp2350.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+    let holder = agent_core::decide::resources::Caller {
+        task: task(2),
+        what: agent_core::decide::resources::Use::Command("hold-rp2350".to_owned()),
+        at: crate::fixtures::at(0),
+    };
+    assert!(matches!(
+        board.acquire(&rp2350, holder).unwrap(),
+        agent_core::decide::resources::Acquisition::Holds
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "flash-test".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+        needs: vec![rp2350.clone()],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    wait_for_resource_waiter(&board, &rp2350, 1).await;
+    let stage_log = rig.home.stage_log(&task(1), NonZeroU32::MIN);
+    let victim = rig.home.root().join("victim-timeout.txt");
+    std::fs::write(&victim, "untouched\n").unwrap();
+    std::fs::remove_file(&stage_log).unwrap();
+    std::os::unix::fs::symlink(&victim, &stage_log).unwrap();
+
+    let result = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap();
+    assert!(
+        matches!(&result, Err(failure) if failure.kind == agent_core::protocol::FailureKind::Internal),
+        "expected internal failure on symlinked stage log, got: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&victim).unwrap(),
+        "untouched\n",
+        "daemon must not write through a symlinked stage log on wait timeout"
+    );
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_symlinked_stage_log_is_refused_on_resource_refusal() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let alpha: agent_core::config::CheckName = "alpha".parse().unwrap();
+    let beta: agent_core::config::CheckName = "beta".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(alpha.clone(), limits), (beta.clone(), limits)]),
+        BTreeMap::from([(beta.clone(), "/dev/ttyACM0".to_owned())]),
+    ));
+    let holder = agent_core::decide::resources::Caller {
+        task: task(2),
+        what: agent_core::decide::resources::Use::Command("hold-alpha".to_owned()),
+        at: crate::fixtures::at(0),
+    };
+    assert!(matches!(
+        board.acquire(&alpha, holder).unwrap(),
+        agent_core::decide::resources::Acquisition::Holds
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "flash-test".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+        needs: vec![alpha.clone(), beta],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    wait_for_resource_waiter(&board, &alpha, 1).await;
+    let stage_log = rig.home.stage_log(&task(1), NonZeroU32::MIN);
+    let victim = rig.home.root().join("victim-refused.txt");
+    std::fs::write(&victim, "untouched\n").unwrap();
+    std::fs::remove_file(&stage_log).unwrap();
+    std::os::unix::fs::symlink(&victim, &stage_log).unwrap();
+
+    board.release(&alpha, &task(2), crate::fixtures::at(1)).unwrap();
+
+    let result = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap();
+    assert!(
+        matches!(&result, Err(failure) if failure.kind == agent_core::protocol::FailureKind::Internal),
+        "expected internal failure on symlinked stage log, got: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&victim).unwrap(),
+        "untouched\n",
+        "daemon must not write through a symlinked stage log on resource refusal"
+    );
+    let alpha_status = board.statuses().into_iter().find(|s| s.name == alpha).unwrap();
+    assert!(
+        alpha_status.holder.is_none(),
+        "acquired resource must be released when logging fails"
+    );
+    service.abort();
+}
