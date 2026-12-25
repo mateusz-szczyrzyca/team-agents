@@ -91,7 +91,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What `strict` adds | For | State |
 |---|---|---|---|
-| 1 | programs allowed by name, program folders closed to reading, no removing | coordinators, investigators | task file `task-security-strict-1-readers.md` (4 items, ~1350 lines) |
+| 1 | programs allowed by name, program folders closed to reading, no removing | coordinators, investigators | team lf5v, started 25.12 (4 items, ~1350 lines) |
 | 2 | the git layer: `git` in a run is a shim of the harness | every role | after 1 |
 | 3 | the cargo layer: its own sandbox, the test lock, a warm shared target; reviewers' mutation checks go through it | every role | after 2 and `agent test` |
 | 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |
