@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 
 use super::{Halt, RebuildError, merge_halt};
+use super::{MAX_PASSES, may_start_over};
 
 /// The exit status of a program that ended with `code`.
 fn exited_with(code: i32) -> ExitStatus {
@@ -55,5 +56,15 @@ fn a_merge_that_does_not_end_in_time_fails_the_rebuild() {
             Halt::Failed(RebuildError::Hung { .. })
         ),
         "a git that does not end is a failure, not a refusal"
+    );
+}
+
+#[test]
+fn a_rebuild_starts_over_only_while_it_has_passes_left() {
+    assert!(may_start_over(1), "the first pass may be followed by a start-over");
+    assert!(may_start_over(MAX_PASSES - 1), "the last start-over is allowed");
+    assert!(
+        !may_start_over(MAX_PASSES),
+        "a rebuild that used all its passes is refused"
     );
 }

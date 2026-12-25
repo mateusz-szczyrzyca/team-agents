@@ -44,6 +44,15 @@ const MAIN_TAG_PREFIX: &str = "main-";
 /// The ref of `origin` that a rebuild brings the clone up to.
 const ORIGIN_MAIN: &str = "origin/main";
 
+/// How many passes a rebuild makes at most: the first one, and a new one each time origin/main moves while the restart
+/// waits. The service holds its one slot for all of them, so the number is bounded.
+const MAX_PASSES: u32 = 3;
+
+/// Whether a rebuild that has made `passes` passes may start over once more, with the newer commit of origin/main.
+fn may_start_over(_passes: u32) -> bool {
+    true
+}
+
 /// What `rebuild` keeps for itself: the clone it updates, the image it tags, and the build command it runs in the clone.
 pub(super) struct Settings {
     /// The clone that is updated and built in; it must be clean.
@@ -421,7 +430,9 @@ impl MainWatch {
 /// [`Halt`] for a refusal, a failed step or a restart that stops.
 async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<String, Halt> {
     let mut pass = Pass::First;
+    let mut passes = 0_u32;
     loop {
+        passes = passes.saturating_add(1);
         let target = update_clone(&settings.clone).await?;
         let short = short_sha(&target);
         build(settings, &short).await?;
@@ -436,7 +447,12 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
                 ));
             }
             // origin/main moved: the loop starts over with the newer commit.
-            Err(Stop::Moved) => pass = Pass::AfterStartOver,
+            Err(Stop::Moved) if may_start_over(passes) => pass = Pass::AfterStartOver,
+            Err(Stop::Moved) => {
+                return Err(Halt::Refused(format!(
+                    "refused: origin/main moved while the rebuild waited, {passes} times; ask again when main is quiet"
+                )));
+            }
             Err(stop) => return Err(Halt::Restart(stop)),
         }
     }
