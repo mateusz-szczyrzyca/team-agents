@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.453.0 · agent-core 0.382.0 · agent-runtime 0.299.0 — 25.12.2026 — PR #1162
+
+### Configuration
+- [agent] [agent-core] new: `[repo.stages]` check key `token` — an after-merge or closing check gets the named secret as `AGENT_STAGE_TOKEN`.
+- [agent-core] [agent-runtime] new: `[stage_tokens]` table of `secrets.toml` — named tokens for stage checks.
+
 ## agent 0.452.0 · agent-core 0.381.0 — 25.12.2026 — PR #1159
 
 ### New features
