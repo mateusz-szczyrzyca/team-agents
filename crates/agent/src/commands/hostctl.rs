@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use agent_core::hostctl::{HostConfig, HostConfigError};
 
+pub(crate) mod notify;
 pub(crate) mod serve;
 pub(crate) mod status;
 
@@ -26,6 +27,26 @@ pub(crate) enum HostctlVerb {
         #[arg(long, value_name = "FILE")]
         config: PathBuf,
     },
+    /// Sends a notification to the service and prints its answer; exits 0 when it is done, 75 when the hourly limit or
+    /// a request already running in the service refuses it for now, 1 when it failed.
+    Notify(NotifyArgs),
+}
+
+/// The arguments of `agent hostctl notify`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct NotifyArgs {
+    /// The configuration file, `hostctl.toml`, whose socket the service listens on.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
+    /// The socket of the service, instead of the one the configuration names.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
+    /// The title: one line of at most 120 characters.
+    #[arg(long, value_name = "TITLE")]
+    title: String,
+    /// The text: plain text of at most 8192 bytes.
+    #[arg(long, value_name = "TEXT")]
+    text: String,
 }
 
 /// The arguments of `agent hostctl status`.
@@ -66,6 +87,9 @@ pub(crate) enum HostctlError {
     /// The service stopped because it could not serve its socket.
     #[error("the hostctl service stopped")]
     Serve(#[source] serve::ServeError),
+    /// The notification could not be sent to the service, or no answer came.
+    #[error("cannot send the notification")]
+    Notify(#[source] notify::NotifyError),
 }
 
 /// Carries out `verb`, writing its report to `out`, and gives the exit status it earns.
@@ -98,6 +122,21 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
             tracing::subscriber::with_default(log, || runtime.block_on(serve::run(&config)))
                 .map_err(HostctlError::Serve)?;
             Ok(ExitCode::SUCCESS)
+        }
+        HostctlVerb::Notify(args) => {
+            let config = read_config(&args.config)?;
+            let socket = args.socket.unwrap_or_else(|| config.socket().to_owned());
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            runtime.block_on(notify::send(
+                &socket,
+                &args.title,
+                &args.text,
+                out,
+                notify::ANSWER_TIMEOUT,
+            ))
         }
     }
 }

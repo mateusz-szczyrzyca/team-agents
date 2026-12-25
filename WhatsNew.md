@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.443.0 — 25.12.2026 — PR #1141
+
+### New features
+- [agent] `agent hostctl notify --config hostctl.toml --title T --text X` sends a notification through the host service; the owner's notify command gets the file with the title and the text. At most 30 an hour; a title of more than 120 characters or a text of more than 8192 bytes is refused.
+
 ## agent 0.442.0 · agent-core 0.374.0 · agent-runtime 0.294.0 — 25.12.2026 — PR #1139
 
 ### New features

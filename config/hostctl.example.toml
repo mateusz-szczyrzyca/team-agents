@@ -21,8 +21,8 @@ image = "localhost/team-agents"
 # environment. It must not be empty.
 build = ["make", "container-build"]
 
-# The command that tells the human. It is given the path of a file whose first line is the title, then an empty line,
-# then the text. It must not be empty.
+# The command that tells the human. It is given the path of a file whose first line is the title, and whose following
+# lines are the text, with no blank line between them. It must not be empty.
 notify = ["/home/you/bin/notify-owner"]
 
 # How many minutes `restart` waits for the blockers to clear. At least 1.
