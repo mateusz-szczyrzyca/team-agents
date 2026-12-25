@@ -278,7 +278,7 @@ fn a_configuration_without_units_is_refused() {
         "units = []",
     );
 
-    let result = HostConfig::from_toml_str(&text, None);
+    let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
 
     assert!(matches!(result, Err(HostConfigError::NoUnits)));
 }
