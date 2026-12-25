@@ -1237,8 +1237,10 @@ already held/waiting). The daemon releases the lock when the command ends or the
 `agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
 `resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
-(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Stage-check `needs` and daemon-history
-lock events come in a later version.
+(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Each lock lifecycle transition is recorded
+in daemon history: `resource_acquired` (`info`, with `resource`, `task`, `command`), `resource_released` (`info`, with
+`resource`, `task`, `held_seconds`), and `resource_wait_refused` (`warn`, with `resource`, `task`, `wait_minutes`).
+Stage-check `needs` comes in a later version.
 
 ## Usage
 
