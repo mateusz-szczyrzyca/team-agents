@@ -224,7 +224,7 @@ investigator name. The table has all keys of an investigator and two of its own:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for; an empty list makes it read only |
+| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, …); `status`, `show` and `subscribe` are always allowed, `gate` and `restart_check` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
