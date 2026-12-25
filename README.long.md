@@ -1113,6 +1113,8 @@ automatic worker steps and gate triage, its replacement policy and plan bounces,
 the answer deadline of its investigations. Security checker selection from `[security] agents` stays machine-wide,
 and a repository without a rules file keeps the global defaults in `agents.toml`.
 
+**Observation checks.** The `[repo.stages]` table may also contain the keys `observe_minutes` and `every_minutes` (both integers, default `0` meaning disabled). `observe_minutes` sets the timeout for inactivity in any stage: if no new activity (check start or finish) is observed for that many minutes, the stage is considered timed out. `every_minutes` controls how often the daemon checks for such timeouts (if `0`, it defaults to `observe_minutes` if set, otherwise disabled). A restart of the daemon resets the observation timer, so the observation period starts anew after a restart.
+
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
 path is refused. For the daemon, `--prompts-dir <DIR>` takes precedence over `AGENTS_PROMPTS_DIR`. The daemon puts
