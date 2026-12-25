@@ -21,6 +21,15 @@ const MAX_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 240;
 /// Timeout of one stage check when `timeout_minutes` is absent, as a nonzero count.
 const DEFAULT_STAGE_CHECK_TIMEOUT: NonZeroU32 = NonZeroU32::new(10).unwrap();
 
+/// `every_minutes` of an observed stage check when absent, in minutes.
+const DEFAULT_STAGE_CHECK_EVERY_MINUTES: NonZeroU32 = NonZeroU32::new(5).unwrap();
+
+/// Longest `observe_minutes` of an observed stage check, in minutes.
+const MAX_OBSERVE_MINUTES: u32 = 1440;
+
+/// Longest `every_minutes` of an observed stage check, in minutes.
+const MAX_EVERY_MINUTES: u32 = 60;
+
 /// `retry_minutes` of `[repo.stages]` when absent, in minutes.
 const DEFAULT_RETRY_MINUTES: i64 = 10;
 
@@ -244,6 +253,12 @@ enum InvalidStages {
         /// The name of the check.
         name: CheckName,
     },
+    /// Observation keys are set where they cannot be used or outside their bounds.
+    #[error("{message}")]
+    Observation {
+        /// What is wrong with the observation keys.
+        message: String,
+    },
 }
 
 /// How a stage check is judged: by the exit code of its command, or by an agent's answer to a checklist.
@@ -277,6 +292,10 @@ pub struct StageCheck {
     on_fail: OnFail,
     /// The file under `rules/<repo>/` whose text is the follow-up task.
     follow_up: Option<RulesFileName>,
+    /// How long an observed command check may keep failing before it times out; `None` for a check that runs once.
+    observe_minutes: Option<Minutes>,
+    /// How long to wait after a failed try before an observed command check is tried again.
+    every_minutes: Minutes,
 }
 
 impl<'de> Deserialize<'de> for StageCheck {
@@ -312,6 +331,8 @@ impl StageCheck {
             wait: false,
             on_fail: OnFail::AskHuman,
             follow_up: None,
+            observe_minutes: None,
+            every_minutes: Minutes::literal(DEFAULT_STAGE_CHECK_EVERY_MINUTES),
         })
     }
 
@@ -374,6 +395,18 @@ impl StageCheck {
     pub fn follow_up(&self) -> Option<&RulesFileName> {
         self.follow_up.as_ref()
     }
+
+    /// How long an observed command check may keep failing before it times out; `None` for a check that runs once.
+    #[must_use]
+    pub fn observe_minutes(&self) -> Option<Minutes> {
+        self.observe_minutes
+    }
+
+    /// How long to wait after a failed try before an observed command check is tried again.
+    #[must_use]
+    pub fn every_minutes(&self) -> Minutes {
+        self.every_minutes
+    }
 }
 
 /// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
@@ -430,6 +463,12 @@ struct RawStageCheck {
     /// The `follow_up` key; required with `on_fail = "follow_up_task"`.
     #[serde(default)]
     follow_up: Option<RulesFileName>,
+    /// The `observe_minutes` key of an observed command check.
+    #[serde(default)]
+    observe_minutes: Option<i64>,
+    /// The `every_minutes` key of an observed command check.
+    #[serde(default)]
+    every_minutes: Option<i64>,
 }
 
 /// The default of `timeout_minutes` in a stage check.
@@ -447,6 +486,64 @@ const fn default_task_checks() -> bool {
     true
 }
 
+/// Parses an observation key of the check `name` of `stage`: a whole number of minutes from 1 to `max`.
+fn observation_minutes(
+    stage: StageName,
+    name: &CheckName,
+    key: &'static str,
+    value: i64,
+    max: u32,
+) -> Result<Minutes, InvalidStages> {
+    let minutes = (1..=i64::from(max))
+        .contains(&value)
+        .then(|| u32::try_from(value).ok().and_then(NonZeroU32::new))
+        .flatten()
+        .ok_or_else(|| InvalidStages::Observation {
+            message: format!(
+                "check `{name}` of [repo.stages] `{}`: `{key}` must be from 1 to {max}, not {value}",
+                stage.as_str()
+            ),
+        })?;
+    Ok(Minutes::literal(minutes))
+}
+
+/// Builds the observation settings of the check `name` of `stage`, refusing the keys on an agent check or outside the
+/// two stages that observe command checks, `every_minutes` without `observe_minutes`, and values outside their bounds.
+fn build_observation(
+    stage: StageName,
+    name: &CheckName,
+    kind: &CheckKind,
+    observe_minutes: Option<i64>,
+    every_minutes: Option<i64>,
+) -> Result<Option<(Minutes, Minutes)>, InvalidStages> {
+    if (observe_minutes.is_some() || every_minutes.is_some())
+        && (matches!(kind, CheckKind::Agent { .. })
+            || !matches!(stage, StageName::AfterPrMerged | StageName::BeforeTaskCloses))
+    {
+        return Err(InvalidStages::Observation {
+            message: format!(
+                "check `{name}` of [repo.stages] `{}` sets `observe_minutes` or `every_minutes`; observation checks are command checks of `after_pr_merged` and `before_task_closes` only",
+                stage.as_str()
+            ),
+        });
+    }
+    if every_minutes.is_some() && observe_minutes.is_none() {
+        return Err(InvalidStages::Observation {
+            message: format!(
+                "check `{name}` of [repo.stages] `{}` sets `every_minutes` without `observe_minutes`",
+                stage.as_str()
+            ),
+        });
+    }
+    let Some(minutes) = observe_minutes else {
+        return Ok(None);
+    };
+    let observe = observation_minutes(stage, name, "observe_minutes", minutes, MAX_OBSERVE_MINUTES)?;
+    let every_minutes = every_minutes.unwrap_or(i64::from(DEFAULT_STAGE_CHECK_EVERY_MINUTES.get()));
+    let every = observation_minutes(stage, name, "every_minutes", every_minutes, MAX_EVERY_MINUTES)?;
+    Ok(Some((observe, every)))
+}
+
 /// Builds the check of `stage` from its raw fields, refusing an agent check where it cannot run yet.
 fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck, InvalidStages> {
     let RawStageCheck {
@@ -458,6 +555,8 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait,
         on_fail,
         follow_up,
+        observe_minutes,
+        every_minutes,
     } = raw;
     let stage_key = stage.as_str();
     let kind = match kind {
@@ -501,6 +600,11 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             });
         }
     };
+    let (observe_minutes, every_minutes) = match build_observation(stage, &name, &kind, observe_minutes, every_minutes)?
+    {
+        Some((observe, every)) => (Some(observe), every),
+        None => (None, Minutes::literal(DEFAULT_STAGE_CHECK_EVERY_MINUTES)),
+    };
     if wait.is_some() && stage != StageName::BeforeTaskStarts {
         return Err(InvalidStages::WaitNotAllowed { stage: stage_key });
     }
@@ -528,6 +632,8 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait: wait.unwrap_or(false),
         on_fail,
         follow_up,
+        observe_minutes,
+        every_minutes,
     })
 }
 
