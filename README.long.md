@@ -1238,6 +1238,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
+agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2026,8 +2027,18 @@ or, one line for each thing a restart would cut (the lines of `agent restart-che
 running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. The command changes nothing. It needs no service: `agent hostctl serve`, `restart`,
-`rebuild` and `notify` come in later versions.
+reports, it does not wait. The command changes nothing. It needs no service: `restart`, `rebuild` and `notify` come
+in later versions.
+
+### `agent hostctl serve`
+
+`agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
+
+- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
+- `status` answers the report of `agent hostctl status`; `notify` is `failed` in this version. One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
+
+The service exits `1` with the reason when it cannot serve its socket.
 
 ### Snapshots, restarts and disk
 
