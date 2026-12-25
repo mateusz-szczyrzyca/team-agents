@@ -357,3 +357,6 @@ fn internal(error: &dyn std::fmt::Display) -> Failure {
         message: format!("the resource run failed: {error}"),
     }
 }
+
+#[cfg(test)]
+mod tests;
