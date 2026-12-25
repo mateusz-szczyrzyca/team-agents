@@ -2711,6 +2711,45 @@ async fn rebuild_refuses_a_dirty_clone() -> Result<(), TestError> {
 }
 
 #[tokio::test]
+async fn rebuild_refuses_a_diverged_clone() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    // The clone commits what origin/main does not have, and origin/main moves on: the clone cannot be fast-forwarded.
+    std::fs::write(clone.join("LOCAL"), "local\n")?;
+    git(&clone, &["add", "LOCAL"])?;
+    git(&clone, &["commit", "-q", "-m", "local"])?;
+    let before = git(&clone, &["rev-parse", "HEAD"])?;
+    advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(
+        reply.text.contains("cannot be fast-forwarded"),
+        "the reply gives the reason: {}",
+        reply.text
+    );
+    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, before, "the clone is not reset or moved");
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    assert!(lines_of(&podman_log)?.is_empty(), "no image is tagged");
+    assert!(systemctl_calls(&calls)?.is_empty(), "the daemon is not restarted");
+    Ok(())
+}
+
+#[tokio::test]
 async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
