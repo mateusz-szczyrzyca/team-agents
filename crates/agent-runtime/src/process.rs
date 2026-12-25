@@ -421,7 +421,7 @@ async fn spawn_when_free(command: &mut Command) -> io::Result<Child> {
     }
 }
 
-/// Opens an output file for appending, creating it and its directories.
+/// Opens an output file for appending, creating it and its directories, without following symlinks.
 async fn open_output(path: &Path) -> Result<std::fs::File, ProcessError> {
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir)
@@ -431,15 +431,26 @@ async fn open_output(path: &Path) -> Result<std::fs::File, ProcessError> {
                 source,
             })?;
     }
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+        .bits()
+        .cast_signed();
+    let open_err = |source| ProcessError::OpenOutput {
+        path: path.to_path_buf(),
+        source,
+    };
     let file = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .custom_flags(flags)
         .open(path)
         .await
-        .map_err(|source| ProcessError::OpenOutput {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        .map_err(open_err)?;
+    if !file.metadata().await.map_err(open_err)?.is_file() {
+        return Err(open_err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "output path is not a regular file",
+        )));
+    }
     // The child gets the plain file: tokio's wrapper would only add a buffer between them.
     Ok(file.into_std().await)
 }

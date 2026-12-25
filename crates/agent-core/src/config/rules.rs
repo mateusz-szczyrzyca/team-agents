@@ -71,7 +71,7 @@ const STAGE_LIST_KEYS: &str =
     "before_task_starts,before_pr_published,after_pr_published,before_pr_merged,after_pr_merged,before_task_closes";
 /// Keys of one check in `[repo.stages]`: its name and kind, the command or the checklist, and the shared bounds.
 const STAGE_CHECK_KEYS: &str =
-    "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up,observe_minutes,every_minutes";
+    "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up,needs,observe_minutes,every_minutes";
 /// Keys of one `[resources.NAME]` table.
 const RESOURCE_KEYS: &str = "devices,hold_minutes,wait_minutes";
 /// Default `hold_minutes` of a resource: the longest one holder keeps its device.
@@ -278,7 +278,7 @@ fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigE
         Some(_) => return Err(rules_parse(repo, "`resources` must be a table".to_owned())),
         None => BTreeMap::new(),
     };
-    validate_sections(repo, &table)?;
+    validate_sections(repo, &table, &resources)?;
     let repo_section = match table.remove("repo") {
         Some(Value::Table(section)) => Some(section),
         Some(_) => return Err(rules_parse(repo, "`[repo]` must be a table".to_owned())),
@@ -369,7 +369,11 @@ fn minutes_in(
     Ok(Duration::from_secs(count.saturating_mul(60)))
 }
 /// Checks every top-level section and key of a rules file against [`SECTION_RULES`] and [`MACHINE_WIDE`].
-fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> {
+fn validate_sections(
+    repo: &RepoName,
+    table: &Table,
+    resources: &BTreeMap<CheckName, Resource>,
+) -> Result<(), ConfigError> {
     for (name, value) in table {
         let Some((_, project, machine_wide)) = SECTION_RULES.iter().find(|r| r.0 == name) else {
             if listed(MACHINE_WIDE, name) {
@@ -398,7 +402,7 @@ fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> 
                     "checks" => validate_known_keys(repo, "repo.checks", value, REPO_CHECKS_KEYS)?,
                     "release" => validate_known_keys(repo, "repo.release", value, REPO_RELEASE_KEYS)?,
                     "prompts" => validate_known_keys(repo, "repo.prompts", value, REPO_PROMPTS_KEYS)?,
-                    "stages" => validate_stages(repo, value)?,
+                    "stages" => validate_stages(repo, value, resources)?,
                     _ => {}
                 }
             }
@@ -420,9 +424,14 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
     Ok(())
 }
 /// Checks `[repo.stages]`: only the six stage lists, each a list of check tables with only `name`, `kind`, `run`,
-/// `checklist`, `timeout_minutes`, `wait`, `on_fail`, `follow_up`, `observe_minutes` and `every_minutes`, and the keys
-/// `retry_minutes` and `task_checks`, then validates the checks as [`Stages`].
-fn validate_stages(repo: &RepoName, value: &Value) -> Result<(), ConfigError> {
+/// `checklist`, `timeout_minutes`, `wait`, `on_fail`, `follow_up`, `needs`, `observe_minutes` and `every_minutes`, and
+/// the keys `retry_minutes` and `task_checks`, then validates the checks as [`Stages`] and verifies every `needs` entry
+/// is declared in `resources`.
+fn validate_stages(
+    repo: &RepoName,
+    value: &Value,
+    resources: &BTreeMap<CheckName, Resource>,
+) -> Result<(), ConfigError> {
     let Some(table) = value.as_table() else {
         return Err(rules_parse(repo, "`[repo.stages]` must be a table".to_owned()));
     };
@@ -456,10 +465,27 @@ fn validate_stages(repo: &RepoName, value: &Value) -> Result<(), ConfigError> {
             }
         }
     }
-    value
+    let stages = value
         .clone()
         .try_into::<Stages>()
         .map_err(|error| rules_parse(repo, format!("[repo.stages]: {}", error.to_string().trim())))?;
+    for (stage, checks) in stages.iter() {
+        for check in checks {
+            for need in check.needs() {
+                if !resources.contains_key(need) {
+                    return Err(rules_parse(
+                        repo,
+                        format!(
+                            "[repo.stages]: check `{}` of `{}` needs undeclared resource `{}`",
+                            check.name().as_str(),
+                            stage.as_str(),
+                            need.as_str(),
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
