@@ -404,6 +404,20 @@ impl Owner {
                 ),
             }));
         }
+        // Only the human decides a security question: a supervisor's answer is refused before the file is touched.
+        if matches!(decided_by, DecidedBy::Supervisor { .. })
+            && self
+                .security_question_item(&open.located.team, &task, open.number)
+                .is_some()
+        {
+            return Ok(Err(Failure {
+                kind: FailureKind::Refused,
+                message: format!(
+                    "question {} of task {task} is a security question: only the human may answer it",
+                    open.number
+                ),
+            }));
+        }
         let loaded = match questions::read(&open.path).await {
             Ok(loaded) => loaded,
             Err(problem) => {
