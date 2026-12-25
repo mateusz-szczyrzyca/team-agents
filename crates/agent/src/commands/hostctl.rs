@@ -9,7 +9,6 @@ use std::process::ExitCode;
 use agent_core::hostctl::{HostConfig, HostConfigError, RestartMode};
 
 pub(crate) mod notify;
-mod restart;
 pub(crate) mod serve;
 pub(crate) mod status;
 
@@ -155,7 +154,7 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .enable_all()
                 .build()
                 .map_err(HostctlError::Runtime)?;
-            runtime.block_on(restart::send(&socket, mode, config.wait_minutes(), out))
+            runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), out))
         }
         HostctlVerb::Notify(args) => {
             let config = read_config(&args.config)?;

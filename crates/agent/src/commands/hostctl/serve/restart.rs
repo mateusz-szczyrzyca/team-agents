@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RateLimit, RestartMode};
 use tokio::process::Command as ProcessCommand;
 
-use super::HostctlError;
-use super::notify;
-use super::serve::{self, Carried, Service};
-use super::status::{self, Check, QueryError};
+use crate::commands::hostctl::HostctlError;
+use crate::commands::hostctl::notify;
+use super::{self as serve, Carried, Service};
+use crate::commands::hostctl::status::{self, Check, QueryError};
 use crate::commands::restart_check;
 
 /// The program that restarts the units; it is run with fixed arguments, never through a shell.
@@ -330,7 +330,7 @@ fn mode_name(mode: RestartMode) -> &'static str {
 /// # Errors
 /// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
 /// cannot be written.
-pub(super) async fn send(
+pub(in crate::commands::hostctl) async fn send(
     socket: &Path,
     mode: RestartMode,
     wait_minutes: u32,
