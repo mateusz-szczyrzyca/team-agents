@@ -1402,21 +1402,12 @@ impl Service {
         {
             stage_resources::AcquireOutcome::Acquired(guards, min_hold) => (guards, min_hold),
             stage_resources::AcquireOutcome::Cancelled => return Err(GateError::Cancelled),
-            stage_resources::AcquireOutcome::TimedOut(resource, wait_minutes) => {
-                let line = format!("waited for resource {resource} past {wait_minutes} minutes\n");
-                tokio::fs::write(log, line).await.map_err(|source| GateError::Log {
-                    path: log.to_path_buf(),
-                    source,
-                })?;
+            stage_resources::AcquireOutcome::TimedOut(r, m) => {
+                append_stage_note(log, &format!("waited for resource {r} past {m} minutes\n")).await?;
                 return Ok(StageCheckResult::TimedOut);
             }
             stage_resources::AcquireOutcome::Refused(reason) => {
-                tokio::fs::write(log, format!("{reason}\n"))
-                    .await
-                    .map_err(|source| GateError::Log {
-                        path: log.to_path_buf(),
-                        source,
-                    })?;
+                append_stage_note(log, &format!("{reason}\n")).await?;
                 return Ok(StageCheckResult::Failed {
                     exit_code: RESOURCE_REFUSED_CODE,
                 });
@@ -2452,6 +2443,27 @@ async fn append_note(log: &Path, note: &str) -> io::Result<()> {
     let mut file = tokio::fs::OpenOptions::new().append(true).open(log).await?;
     file.write_all(note.as_bytes()).await?;
     file.flush().await
+}
+
+/// Appends one note line to an already-claimed regular stage log without following symlinks.
+async fn append_stage_note(log: &Path, line: &str) -> Result<(), GateError> {
+    use rustix::fs::OFlags;
+    use tokio::io::AsyncWriteExt as _;
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.append(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    let write = async {
+        let mut f = opts.open(log).await?;
+        if !f.metadata().await?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        f.write_all(line.as_bytes()).await?;
+        f.flush().await
+    };
+    write.await.map_err(|source| GateError::Log {
+        path: log.to_path_buf(),
+        source,
+    })
 }
 
 /// What git says about the worktree at one moment: the commit it has out, and whether the tree is clean.
