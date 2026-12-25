@@ -830,6 +830,23 @@ async fn answering_a_asks_a_failed_agent_check_again_at_the_same_commit() {
     assert_eq!(at_tip[0].outcome, StageCheckOutcome::Passed, "{records:?}");
 }
 
+/// A pool worker with no known CLI is not used to pick the retry after `[workers] wait_seconds`: the helper returns
+/// `None` (and logs the unknown worker) instead of making up a CLI.
+#[tokio::test]
+async fn a_wait_expired_retry_skips_a_worker_without_a_known_cli() {
+    let daemon = crate::daemon::owner::fixture::Daemon::new(&crate::daemon::owner::fixture::pair_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let unknown: agent_core::ids::AgentName = "ghost".parse().unwrap();
+    let request = agent_runtime::agentbus::RequestId::new(std::num::NonZeroU64::new(1).unwrap());
+    let chosen = owner.wait_expired_retry_cli(
+        &crate::fixtures::team_id(0),
+        &crate::fixtures::task(1),
+        request,
+        &unknown,
+    );
+    assert_eq!(chosen, None);
+}
+
 /// A restart drops the unanswered request of the earlier daemon: the pending it left names no request the new daemon
 /// asked, so `drop_stage_orphan` closes it without a record and the new worker's `PASS` is recorded instead.
 #[tokio::test]

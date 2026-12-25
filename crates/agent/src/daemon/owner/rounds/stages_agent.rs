@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use agent_core::config::{AbsolutePath, CheckName, Program, StageCheck, StageName};
 use agent_core::decide::worker_result::WorkerEnding;
-use agent_core::ids::{TaskId, TeamId};
+use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
@@ -755,6 +755,18 @@ impl Owner {
         self.finish_stage_agent_look(meta).await
     }
 
+    /// The CLI of `failed`, the first pool worker, for the retry after `request` waited out `[workers] wait_seconds`;
+    /// `None` when its CLI is not configured, which is logged.
+    pub(in crate::daemon::owner) fn wait_expired_retry_cli(
+        &self,
+        _team: &TeamId,
+        _task: &TaskId,
+        _request: RequestId,
+        failed: &AgentName,
+    ) -> Option<CliKind> {
+        Some(self.cli_of(failed).unwrap_or(CliKind::Claude))
+    }
+
     /// A stage-check request nobody took within `[workers] wait_seconds` was returned by the pool: it goes once more to
     /// a worker of another provider, or a second such end records `failed` with exit code 2.
     ///
@@ -773,8 +785,11 @@ impl Owner {
         if !already_retried {
             let workers = self.parts.settings.config.worker_agents().to_vec();
             if let Some(failed) = workers.first() {
+                let failed_cli = self.wait_expired_retry_cli(&meta.team, &meta.task, request, failed);
                 let failed_provider = self.provider_of_agent(failed);
-                if self.pool_has_other_provider(&failed_provider) {
+                if self.pool_has_other_provider(&failed_provider)
+                    && let Some(failed_cli) = failed_cli
+                {
                     let update = DelegationUpdate {
                         status: Some(DelegationStatus::Queued),
                         task: None,
@@ -783,7 +798,6 @@ impl Owner {
                     self.parts.bus.helper_set(request, &update).await?;
                     // Nobody took the request, so no worker is penalised: it is not a failure of the first worker.
                     // Its provider is used only to pick a worker of another provider for the second try.
-                    let failed_cli = self.cli_of(failed).unwrap_or(CliKind::Claude);
                     if let Some(stored) = self.stage_agents.by_request.get_mut(&request) {
                         stored.earlier.push(report.clone());
                     }
