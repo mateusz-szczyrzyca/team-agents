@@ -44,6 +44,7 @@ impl Redactor {
             .chain(secrets.agent_env().values())
             .chain(secrets.account_secrets())
             .chain(secrets.notification_env().values())
+            .chain(secrets.stage_tokens().values())
             .filter_map(|value| {
                 let escaped = value.expose().escape_debug().to_string();
                 (escaped != value.expose()).then_some(escaped)
@@ -65,6 +66,7 @@ impl Redactor {
             .chain(self.secrets.agent_env().values())
             .chain(self.secrets.account_secrets())
             .chain(self.secrets.notification_env().values())
+            .chain(self.secrets.stage_tokens().values())
     }
 
     /// Every literal representation that a debug-formatted event field can contain.

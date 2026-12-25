@@ -247,6 +247,12 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
+        config
+            .check_stage_tokens(&secrets)
+            .map_err(|source| SettingsError::Config {
+                path: config_error_path(&config_path, &rules_dir, &source),
+                source,
+            })?;
         // Read again here, after the last await: a value held across the awaits above enlarges the future of every
         // caller, and the rules are already parsed once, so this cannot fail where the first parse succeeded.
         let resources = Config::for_repos(&config_file.text, &rules)

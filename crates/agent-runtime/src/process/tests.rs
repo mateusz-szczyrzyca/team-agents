@@ -59,6 +59,21 @@ fn github_access_spawn_removes_inherited_tokens_through_typed_removals() {
     );
 }
 
+#[test]
+fn stage_token_is_not_inherited() {
+    let mut command = Command::new("env");
+    command.env("AGENT_STAGE_TOKEN", "leaked-stage-token");
+    for name in NOT_INHERITED {
+        command.env_remove(name);
+    }
+    let actual: BTreeMap<_, _> = command.as_std().get_envs().collect();
+    assert_eq!(
+        actual.get(std::ffi::OsStr::new("AGENT_STAGE_TOKEN")),
+        Some(&None),
+        "a supervised process must not inherit AGENT_STAGE_TOKEN"
+    );
+}
+
 #[tokio::test]
 async fn github_access_spawn_blocks_inherited_git_parameters_before_credential_fill() {
     use crate::git::CommitIdentity;
