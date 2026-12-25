@@ -187,6 +187,17 @@ On Linux, the daemon can restrict each agent CLI and every child process it star
 required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mode`, `extra_writable`,
 `extra_readable`) and override it per agent or investigator with `sandbox = "off" | "writes" | "full"`.
 
+The machine-wide `[security] level` defaults to `"normal"`, preserving existing run policies. `"strict"` requires
+every configured agent and investigator's effective sandbox mode to be `"full"`, after per-agent overrides; an
+invalid configuration names the agent. `agent status` and `agent status --running` then show `security: strict` in
+their headers. `[security] reader_programs` accepts program names or absolute paths for future strict coordinator
+and investigator policies. Program resolution and enforcement are deferred. See the
+[security configuration reference](docs/configuration.md#security) for both keys and their defaults. Existing
+configurations need no changes.
+
+The `[security] check`, `paths` and `document` settings may be overridden in `rules/<repo>.toml`. The `agents`,
+`level` and `reader_programs` keys stay machine-wide.
+
 - **Three modes.** `off` (default, no restriction), `writes` (writes only in the run's places, reads unchanged), and
   `full` (writes as in `writes`, and reads/executes only in the run's readable places). Turn it on in steps: enable
   `writes` for all agents first, then enable `full` for one agent at a time.
@@ -2595,7 +2606,7 @@ has settled but not yet delivered to the holder is kept in the team's state and 
 A file of more than 96 KiB (Linux takes a command argument of at most 128 KiB, and the answer is one), a file that is not
 UTF-8 or one that cannot be read is treated as a missing file: the member is asked for it, and the reason is logged as a warning that names the path.
 
-Deadlines and returns are as follows. This release gives shares out, reminds members, returns shares and passes the
+Deadlines and returns are as follows. The harness gives shares out, reminds members, returns shares and passes the
 answers to the holders.
 
 **Deadlines.** `[limits] share_answer_minutes` (default `60`) is the period. A given share is reminded once after one

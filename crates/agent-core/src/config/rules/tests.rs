@@ -1838,3 +1838,17 @@ devices = [\"/dev/ttyACM4\"]
     let error = Config::for_repos(BASE, &rules(&[("a", &duplicate)])).unwrap_err();
     assert_refused_check(&error, "flash", "before_task_closes", &["a1"]);
 }
+
+#[test]
+fn security_confinement_keys_are_refused_as_machine_wide_in_project_rules() {
+    for (key, value) in [("level", "\"strict\""), ("reader_programs", "[\"git\"]")] {
+        let text = format!("[security]\n{key} = {value}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesMachineWide { repo, key: refused }
+                if *repo == repo_name("a") && *refused == format!("[security] {key}")),
+            "{error:?}"
+        );
+    }
+}

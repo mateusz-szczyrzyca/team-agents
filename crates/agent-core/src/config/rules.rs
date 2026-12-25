@@ -38,7 +38,7 @@ const SECTION_RULES: &[(&str, &str, &str)] = &[
         "new_sessions,mode,replacements,rejections,busy_after",
         "agents,limit_retries,limit_wait_minutes",
     ),
-    ("security", "check,paths,document", "agents"),
+    ("security", "check,paths,document", "agents,level,reader_programs"),
     (
         "review",
         "allow_second_opinion_on_blocker,min_first_full_reviews,fix_passes,check_passes,replace_after_minutes",

@@ -1,13 +1,24 @@
-//! Optional security review policy for approved pull requests.
+//! Machine-wide confinement level and reader programs, plus approved-pull-request security review policy.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{AgentConfig, ConfigError, InvestigatorConfig};
+use super::{AgentConfig, ConfigError, InvestigatorConfig, Program, Sandbox, SandboxMode};
 use crate::ids::{AgentName, InvestigatorName};
 use crate::repo_path::PathPatterns;
+
+/// How strongly the harness confines agent runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityLevel {
+    /// Keep the existing run policies.
+    #[default]
+    Normal,
+    /// Enable the security level's policies.
+    Strict,
+}
 
 /// Which approved pull requests request a security check.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -26,6 +37,10 @@ pub enum SecurityCheck {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Security {
+    /// Machine-wide confinement level; omitted keys keep existing behaviour.
+    level: SecurityLevel,
+    /// Programs coordinators and investigators may execute under strict policies.
+    reader_programs: Vec<Program>,
     /// When security review is requested.
     check: SecurityCheck,
     /// Repository paths that request review in paths mode.
@@ -103,6 +118,14 @@ const DEFAULT_PATHS: &[&str] = &[
 impl Default for Security {
     fn default() -> Self {
         Self {
+            level: SecurityLevel::Normal,
+            reader_programs: [
+                "sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff",
+                "find", "sed", "od", "date", "git",
+            ]
+            .into_iter()
+            .map(Program::literal)
+            .collect(),
             check: SecurityCheck::Off,
             paths: default_paths(),
             agents: Vec::new(),
@@ -129,6 +152,45 @@ fn default_paths() -> PathPatterns {
 }
 
 impl Security {
+    /// Refuses strict configurations containing a run identity without a full sandbox.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::StrictRequiresFullSandbox`] naming the first weaker agent.
+    pub(super) fn check_level(
+        &self,
+        agents: &BTreeMap<AgentName, AgentConfig>,
+        investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+        sandbox: &Sandbox,
+    ) -> Result<(), ConfigError> {
+        if self.level == SecurityLevel::Normal {
+            return Ok(());
+        }
+        let modes = agents.iter().map(|(name, agent)| (name.clone(), agent.sandbox)).chain(
+            investigators
+                .iter()
+                .map(|(name, agent)| (AgentName::from(name), agent.sandbox)),
+        );
+        for (name, override_mode) in modes {
+            let mode = override_mode.unwrap_or(sandbox.mode());
+            if mode != SandboxMode::Full {
+                return Err(ConfigError::StrictRequiresFullSandbox { name, mode });
+            }
+        }
+        Ok(())
+    }
+
+    /// The machine-wide confinement level.
+    #[must_use]
+    pub const fn level(&self) -> SecurityLevel {
+        self.level
+    }
+
+    /// Programs coordinators and investigators may execute under strict policies.
+    #[must_use]
+    pub fn reader_programs(&self) -> &[Program] {
+        &self.reader_programs
+    }
+
     /// Checks the threat document and checker names at the configuration boundary.
     ///
     /// # Errors

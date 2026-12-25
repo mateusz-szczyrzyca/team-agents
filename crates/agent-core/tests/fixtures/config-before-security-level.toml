@@ -1,0 +1,12 @@
+# Configuration written before security levels were introduced.
+[agents.normal]
+cli = "codex"
+[tiers]
+normal = ["normal"]
+[investigators.audit]
+cli = "claude"
+[security]
+check = "paths"
+paths = ["private/"]
+agents = ["audit"]
+document = "security/threats.md"
