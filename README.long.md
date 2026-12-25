@@ -1364,10 +1364,13 @@ agent hostctl notify --config FILE --title T --text X
                                       or another request in the service refuses it, 1 when it failed
                                       (`--socket PATH` overrides the socket)
 agent hostctl restart --config FILE [--force]
-agent hostctl rebuild --config FILE   the clone fast-forwarded to origin/main, the image built and tagged, the daemon restarted on it
                                       restarts the daemon's units once no blocker would be cut, or at once when the
                                       daemon does not answer: 0 when done, 75 when refused for now, 1 when it failed
                                       (`--force` only when `allow_force` is set; `--socket PATH` overrides the socket)
+agent hostctl rebuild --config FILE   the clone fast-forwarded to origin/main, the image built and tagged, the daemon
+                                      restarted on it, old images pruned: 0 when done, 75 when refused for now (a clone
+                                      with changes or that cannot be fast-forwarded, or another request runs), 1 when it
+                                      failed (`--socket PATH` overrides the socket; rebuild has no `--force`)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
