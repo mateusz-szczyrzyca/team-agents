@@ -2545,9 +2545,13 @@ fn fake_build(bin: &Path, log: &Path) -> Result<PathBuf, TestError> {
 /// Writes a fake `podman` into `bin` that appends its arguments to `log`. The image `main-<sha>` named `new_tag` is the
 /// newest one; the older `main-*` images are `aaa`, `bbb` and `ccc` in that order. `rmi` fails while `bin/rmi-fails`
 /// exists.
+/// `image exists` for `latest` answers 1 while `bin/no-latest` exists.
 fn fake_podman(bin: &Path, log: &Path, new_tag: &str) -> Result<(), TestError> {
     let template = r#"echo "$@" >> 'LOG'
 case "$*" in
+  "image exists "*latest)
+    if [ -e 'BIN/no-latest' ]; then exit 1; fi
+    exit 0 ;;
   "image exists "*) exit 0 ;;
   "images --format {{.Tag}} "*) printf 'latest\nprevious\nmain-aaa\nmain-bbb\nmain-ccc\nNEW\n'; exit 0 ;;
   "image inspect --format {{.Created.Unix}} "*)
@@ -2848,6 +2852,44 @@ async fn rebuild_keeps_previous_on_the_image_the_daemon_ran_when_main_moves() ->
     assert_eq!(
         moves, 1,
         "`latest` moves to `previous` once: after a start-over `previous` still names the image the daemon ran"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_tags_the_first_image_latest_when_there_is_no_latest_yet() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    // No image is `latest` yet: there is nothing to make `previous` of.
+    std::fs::write(bin.join("no-latest"), "")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let podman = lines_of(&podman_log)?;
+    assert!(
+        podman
+            .iter()
+            .all(|line| !line.starts_with("tag ") || !line.ends_with(&format!(" {IMAGE}:previous"))),
+        "no image becomes previous when there was no latest: {podman:?}"
+    );
+    assert!(
+        podman.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest: {podman:?}"
     );
     Ok(())
 }
