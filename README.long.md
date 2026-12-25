@@ -1232,13 +1232,16 @@ paths as writable and wraps the command with `agent sandbox-exec`; when the task
 runs directly under the lock without a sandbox. Output is written to `tasks/<task>/resource-<n>.log`, and the CLI
 prints the log's tail (the last 60 lines) and exits with the command's exit code, `124` when stopped at
 `hold_minutes`, or `75` when refused (undeclared or unusable resource, wait past `wait_minutes`, own-task refusal, or
-already held/waiting). The daemon releases the lock when the command ends or the caller disconnects.
+already held/waiting). The daemon releases the lock and records `resource_released` when the command ends, the caller
+disconnects, or the daemon stops.
 
 `agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
 `resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
-(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Stage-check `needs` and daemon-history
-lock events come in a later version.
+(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Each lock lifecycle transition is recorded
+in daemon history: `resource_acquired` (`info`, with `resource`, `task`, `command`), `resource_released` (`info`, with
+`resource`, `task`, `held_seconds`), and `resource_wait_refused` (`warn`, with `resource`, `task`, `wait_minutes`).
+Stage-check `needs` comes in a later version.
 
 ## Usage
 
