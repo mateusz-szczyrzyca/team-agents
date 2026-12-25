@@ -351,29 +351,25 @@ fn observe_minutes_outside_the_two_stages_is_refused() {
     let default =
         parse_rules("[repo.stages]\nafter_pr_merged = [{ name = \"site\", run = [\"true\"], observe_minutes = 10 }]\n")
             .unwrap();
-    let observation = default
+    let check = &default
         .repo(&"a".parse::<RepoName>().unwrap())
         .unwrap()
         .stages()
-        .checks(StageName::AfterPrMerged)[0]
-        .observation()
-        .expect("an observed check");
-    assert_eq!(observation.observe().whole_minutes(), 10);
-    assert_eq!(observation.every().whole_minutes(), 5);
+        .checks(StageName::AfterPrMerged)[0];
+    assert_eq!(check.observe_minutes().expect("an observed check").whole_minutes(), 10);
+    assert_eq!(check.every_minutes().whole_minutes(), 5);
 
     let closing = parse_rules(
         "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], observe_minutes = 1, every_minutes = 60 }]\n",
     )
     .unwrap();
-    let observation = closing
+    let check = &closing
         .repo(&"a".parse::<RepoName>().unwrap())
         .unwrap()
         .stages()
-        .checks(StageName::BeforeTaskCloses)[0]
-        .observation()
-        .expect("an observed check");
-    assert_eq!(observation.observe().whole_minutes(), 1);
-    assert_eq!(observation.every().whole_minutes(), 60);
+        .checks(StageName::BeforeTaskCloses)[0];
+    assert_eq!(check.observe_minutes().expect("an observed check").whole_minutes(), 1);
+    assert_eq!(check.every_minutes().whole_minutes(), 60);
 }
 
 #[tokio::test]
