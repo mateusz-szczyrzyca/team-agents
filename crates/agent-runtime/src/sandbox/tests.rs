@@ -781,3 +781,11 @@ fn version_1_refuses_the_version_2_executable_field() {
         SandboxRules::parse(r#"{"version":1,"writable":[],"readable":null,"scopes":[],"executable":[]}"#).unwrap_err();
     assert!(matches!(error, RulesError::ExecutableRequiresVersion2));
 }
+
+#[test]
+fn execution_lists_require_kernel_execution_restrictions_in_writes_mode() {
+    let rules =
+        SandboxRules::parse(r#"{"version":2,"writable":[],"readable":null,"scopes":[],"executable":[]}"#).unwrap();
+    let decision = decide(&rules, landlock_fs(true, false));
+    assert!(matches!(decision, Err(SandboxUnavailableError::MissingReadSupport)));
+}
