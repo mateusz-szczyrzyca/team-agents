@@ -2806,3 +2806,89 @@ async fn rebuild_reports_a_failed_prune_and_succeeds() -> Result<(), TestError> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn rebuild_client_exits_0_when_the_rebuild_is_done() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let build = fake_build(&bin, &bin.join("builds.log"))?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, _socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let path = format!("{}:{}", bin.to_string_lossy(), std::env::var("PATH")?);
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("rebuild")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    stop(daemon).await?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1.2.3"), "the client prints the new version: {stdout}");
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_client_exits_75_when_the_clone_is_dirty() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let build = fake_build(&bin, &bin.join("builds.log"))?;
+    let (_origin, clone) = origin_and_clone(&root)?;
+    std::fs::write(clone.join("README"), "edited by hand\n")?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, _socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let path = format!("{}:{}", bin.to_string_lossy(), std::env::var("PATH")?);
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("rebuild")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    stop(daemon).await?;
+    assert_eq!(
+        output.status.code(),
+        Some(75),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("not committed"),
+        "the client prints the reason"
+    );
+    assert!(lines_of(&bin.join("builds.log"))?.is_empty(), "nothing is built");
+    Ok(())
+}
