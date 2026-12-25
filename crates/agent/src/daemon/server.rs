@@ -853,4 +853,42 @@ mod request_span_tests {
             "peer_closed did not observe disconnect with pipelined bytes buffered"
         );
     }
+
+    #[tokio::test]
+    async fn peer_closed_observes_disconnect_with_kernel_buffered_bytes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (read, _write) = server.into_split();
+        let mut reader = BufReader::new(read);
+
+        // Leave unread bytes in the kernel receive buffer (never read into BufReader).
+        client.write_all(b"pipelined\n").await.unwrap();
+        {
+            let watcher = super::peer_closed(&reader);
+            tokio::pin!(watcher);
+
+            // Still connected: the active watcher must stay pending.
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), &mut watcher)
+                    .await
+                    .is_err(),
+                "peer_closed returned while client was still connected"
+            );
+
+            // Peer disconnects while the same watcher is active and bytes remain in the kernel buffer.
+            drop(client);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), &mut watcher)
+                    .await
+                    .is_ok(),
+                "peer_closed missed disconnect with unread kernel-buffered bytes"
+            );
+        }
+
+        // The unread kernel-buffered bytes must remain intact for the reader.
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "pipelined\n");
+    }
 }
