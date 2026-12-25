@@ -291,29 +291,6 @@ pub enum CheckKind {
     },
 }
 
-/// Observation settings of a command stage check: its timeout and its try interval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Observation {
-    /// How long after the first run the observation times out.
-    observe: Minutes,
-    /// How long to wait after a failed try before the check is tried again.
-    every: Minutes,
-}
-
-impl Observation {
-    /// How long after the first run the observation times out.
-    #[must_use]
-    pub fn observe(self) -> Minutes {
-        self.observe
-    }
-
-    /// How long to wait after a failed try before the check is tried again.
-    #[must_use]
-    pub fn every(self) -> Minutes {
-        self.every
-    }
-}
-
 /// One check of a stage: a command judged by its exit code, or an agent judged by its answer to a checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageCheck {
@@ -444,15 +421,6 @@ impl StageCheck {
     pub fn every_minutes(&self) -> Minutes {
         self.every_minutes
     }
-
-    /// The observation settings of an observed command check, or `None` for a check that runs once.
-    #[must_use]
-    pub fn observation(&self) -> Option<Observation> {
-        self.observe_minutes.map(|observe| Observation {
-            observe,
-            every: self.every_minutes,
-        })
-    }
 }
 
 /// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
@@ -551,7 +519,7 @@ fn build_observation(
     kind: &CheckKind,
     observe_minutes: Option<i64>,
     every_minutes: Option<i64>,
-) -> Result<Option<Observation>, InvalidStages> {
+) -> Result<Option<(Minutes, Minutes)>, InvalidStages> {
     if (observe_minutes.is_some() || every_minutes.is_some())
         && (matches!(kind, CheckKind::Agent { .. })
             || !matches!(stage, StageName::AfterPrMerged | StageName::BeforeTaskCloses))
@@ -575,7 +543,7 @@ fn build_observation(
     let observe = observation_minutes("observe_minutes", minutes, MAX_OBSERVE_MINUTES)?;
     let every_minutes = every_minutes.unwrap_or(i64::from(DEFAULT_STAGE_CHECK_EVERY_MINUTES.get()));
     let every = observation_minutes("every_minutes", every_minutes, MAX_EVERY_MINUTES)?;
-    Ok(Some(Observation { observe, every }))
+    Ok(Some((observe, every)))
 }
 
 /// Builds the check of `stage` from its raw fields, refusing an agent check where it cannot run yet.
@@ -634,9 +602,9 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             });
         }
     };
-    let observation = build_observation(stage, &name, &kind, observe_minutes, every_minutes)?;
-    let (observe_minutes, every_minutes) = match observation {
-        Some(observation) => (Some(observation.observe()), observation.every()),
+    let (observe_minutes, every_minutes) = match build_observation(stage, &name, &kind, observe_minutes, every_minutes)?
+    {
+        Some((observe, every)) => (Some(observe), every),
         None => (None, Minutes::literal(DEFAULT_STAGE_CHECK_EVERY_MINUTES)),
     };
     if wait.is_some() && stage != StageName::BeforeTaskStarts {

@@ -66,7 +66,7 @@ pub use resources::{DevicePath, MAX_DEVICES, Resource, Resources};
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
-pub use stages::{CheckKind, CheckName, Observation, OnFail, StageCheck, StageName, Stages};
+pub use stages::{CheckKind, CheckName, OnFail, StageCheck, StageName, Stages};
 pub use verify::{Census, Verify};
 
 use crate::state::RenewalLimit;
