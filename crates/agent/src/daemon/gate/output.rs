@@ -37,11 +37,13 @@ fn pipe() -> io::Result<(tokio::net::UnixStream, Stdio)> {
     ))
 }
 
-/// Replaces every occurrence of `mask` in `line` with `***` and writes the line.
+/// Replaces every occurrence of `mask` in `line` with `***` and writes the line in one call, so stdout and stderr
+/// lines cannot interleave around a replacement.
 async fn write_masked_line(log: &mut tokio::fs::File, line: &[u8], mask: &[u8]) -> io::Result<()> {
     if mask.is_empty() {
         return log.write_all(line).await;
     }
+    let mut masked = Vec::with_capacity(line.len());
     let mut remaining = line;
     while remaining.len() >= mask.len() {
         let Some(position) = remaining.windows(mask.len()).position(|window| window == mask) else {
@@ -50,13 +52,14 @@ async fn write_masked_line(log: &mut tokio::fs::File, line: &[u8], mask: &[u8]) 
         let (before, after) = remaining
             .split_at_checked(position)
             .ok_or_else(|| io::Error::other("mask position exceeds the line"))?;
-        log.write_all(before).await?;
-        log.write_all(b"***").await?;
+        masked.extend_from_slice(before);
+        masked.extend_from_slice(b"***");
         remaining = after
             .strip_prefix(mask)
             .ok_or_else(|| io::Error::other("mask exceeds the remaining line"))?;
     }
-    log.write_all(remaining).await
+    masked.extend_from_slice(remaining);
+    log.write_all(&masked).await
 }
 
 /// Writes the complete lines in `pending` to `log` with `mask` replaced, keeping any unfinished line for later.
@@ -79,7 +82,8 @@ async fn write_masked_lines(log: &mut tokio::fs::File, pending: &mut Vec<u8>, ma
     Ok(())
 }
 
-/// Copies an output stream to its log while retaining bounded bytes for the decision, replacing `mask` in every line.
+/// Copies an output stream to its log. An unmasked stream retains bounded bytes for the decision; a masked stream
+/// keeps only the unfinished line and returns no bytes, so a stage check's output is never limited or kept raw.
 async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&Secret>) -> Result<Vec<u8>, GateError> {
     let capture = async {
         let mut log = tokio::fs::OpenOptions::new()
@@ -101,9 +105,9 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&
             if let Some(secret) = mask {
                 pending.extend_from_slice(chunk);
                 write_masked_lines(&mut log, &mut pending, secret.expose().as_bytes()).await?;
-            } else {
-                log.write_all(chunk).await?;
+                continue;
             }
+            log.write_all(chunk).await?;
             if bytes.len().saturating_add(read) > CAPTURE_BYTES {
                 return Ok(None);
             }

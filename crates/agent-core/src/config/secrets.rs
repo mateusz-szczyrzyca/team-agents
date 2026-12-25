@@ -27,9 +27,9 @@ const PERMISSION_BITS: u32 = 0o777;
 
 /// A token, key or other secret: never shown, never serialized.
 ///
-/// 1 to 8192 bytes without control characters, so it fits on one line. Refused, with the [`ValueRule`] it breaks:
-/// the empty text, a longer one and a control character. An empty secret is refused rather than ignored: a
-/// variable that is set but empty is not the same as one that is not set.
+/// 1 to 8192 bytes without control characters (a newline included), so it fits on one line. Refused, with the
+/// [`ValueRule`] it breaks: the empty text, a longer one and a control character. An empty secret is refused rather
+/// than ignored: a variable that is set but empty is not the same as one that is not set.
 ///
 /// It cannot be printed, formatted or serialized by accident:
 ///
@@ -175,7 +175,8 @@ pub struct Secrets {
     account_env: BTreeMap<AccountName, BTreeMap<EnvName, Secret>>,
     /// Variables for the notification command only.
     notification_env: BTreeMap<EnvName, Secret>,
-    /// Tokens for stage checks, by the name a check's `token` key gives: `[stage_tokens]`.
+    /// Tokens for stage checks, by the name a check's `token` key gives: `[stage_tokens]`. A token value with a
+    /// newline is refused when the file is read, so line-by-line masking is enough.
     stage_tokens: BTreeMap<CheckName, Secret>,
 }
 
