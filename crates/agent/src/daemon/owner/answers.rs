@@ -9,19 +9,22 @@
 mod self_answer;
 mod splits;
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::str::FromStr;
 
-use agent_core::config::AbsolutePath;
+use agent_core::config::{AbsolutePath, ChecksPermission};
 use agent_core::decide::control::{DecidedBy, Refusal};
 use agent_core::history::HistoryEvent;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
+use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
-use agent_core::state::{AnsweredVia, RunEnd, Timestamp};
+use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::history::log_decision;
+use agent_runtime::notify::Notification;
 use agent_runtime::process::error_chain;
 use agent_runtime::text_file::replace_text_file;
 
@@ -420,12 +423,20 @@ impl Owner {
                 }));
             }
         };
-        // A supervisor may not allow what a round's checks found. Until the checks permission exists (part b), every
-        // such answer is refused: the file is only read here, and nothing is applied or written.
-        if matches!(decided_by, DecidedBy::Supervisor { .. }) && loaded.file.is_checks() {
-            let refusal = Refusal::HumanOnly {
-                reason: format!("question {} of task {task} is a checks question", open.number),
-            };
+        let mut supervisor_checks = match &decided_by {
+            DecidedBy::Supervisor { .. } => self
+                .parts
+                .store
+                .load_checks_record(&task)
+                .await?
+                .filter(|record| record.asked.as_ref().is_some_and(|asked| asked.number == number)),
+            DecidedBy::Human | DecidedBy::Run { .. } => None,
+        };
+        // The daemon's outstanding record also identifies checks when their editable marker was removed.
+        if matches!(decided_by, DecidedBy::Supervisor { .. })
+            && (loaded.file.is_checks() || supervisor_checks.is_some())
+            && let Some(refusal) = self.checks_refusal(&task, number, &decided_by).await?
+        {
             return Ok(Err(Failure {
                 kind: FailureKind::Refused,
                 message: refusal.to_string(),
@@ -434,6 +445,25 @@ impl Owner {
         let answered = match questions::apply(&loaded.file, &answers) {
             Ok(answered) => answered,
             Err(refusal) => return Ok(Err(refusal.failure(&loaded.file))),
+        };
+        let allowed = if let Some(asked) = supervisor_checks.as_ref().and_then(|record| record.asked.as_ref()) {
+            let granted = match answered.allowed_check_subjects(&asked.subjects) {
+                Ok(granted) => granted,
+                Err(error) => {
+                    return Ok(Err(Failure {
+                        kind: FailureKind::Invalid,
+                        message: error.to_string(),
+                    }));
+                }
+            };
+            asked
+                .subjects
+                .iter()
+                .filter(|subject| granted.contains(*subject))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
         };
         // The file keeps the answers that were given, as the one place they are.
         if let Err(error) = replace_text_file(&open.path, &answered.render(), loaded.mode).await {
@@ -449,7 +479,26 @@ impl Owner {
             Client::Cli | Client::Run { .. } => AnsweredVia::Command,
             Client::Dashboard { .. } => AnsweredVia::Dashboard,
         };
+        if let Some(record) = supervisor_checks.as_mut()
+            && let Some(asked) = record.asked.as_ref()
+            && !allowed.is_empty()
+        {
+            let items = asked.items.clone();
+            match record.basis.as_ref() {
+                Some(basis) => {
+                    let basis = basis.clone();
+                    record.allow_on(&items, &allowed, &basis, decided_by.clone());
+                }
+                None => record.allow(&items, &allowed, decided_by.clone()),
+            }
+            self.parts.store.save_checks_record(&task, record).await?;
+        }
         let split = self.record_answer(&task, &open, via, &answered, &decided_by).await?;
+        if let Some(record) = supervisor_checks.as_ref()
+            && !allowed.is_empty()
+        {
+            self.tell_supervisor_allowed(&task, &open, record, &allowed, &decided_by)?;
+        }
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
     }
 
@@ -459,11 +508,92 @@ impl Owner {
     /// [`OwnerError`] when the checks record cannot be read.
     pub(super) async fn checks_refusal(
         &self,
-        _task: &TaskId,
-        _number: NonZeroU32,
-        _decided_by: &DecidedBy,
+        task: &TaskId,
+        number: NonZeroU32,
+        decided_by: &DecidedBy,
     ) -> Result<Option<Refusal>, OwnerError> {
-        Ok(None)
+        let DecidedBy::Supervisor { name } = decided_by else {
+            return Ok(None);
+        };
+        let permission = self
+            .parts
+            .settings
+            .config
+            .supervisors()
+            .get(name)
+            .is_some_and(|supervisor| supervisor.checks == ChecksPermission::TestChanges);
+        let record = self.parts.store.load_checks_record(task).await?;
+        let permitted = record.as_ref().is_some_and(|record| {
+            record.asked.as_ref().is_some_and(|asked| {
+                let subjects: BTreeSet<_> = asked.subjects.iter().collect();
+                let classified: BTreeSet<_> = record.question_issues.iter().map(|issue| &issue.subject).collect();
+                asked.number == number
+                    && !subjects.is_empty()
+                    && subjects == classified
+                    && record
+                        .question_issues
+                        .iter()
+                        .all(|issue| issue.kind == ChecksQuestionKind::TestChanged)
+            })
+        });
+        Ok((!permission || !permitted).then(|| Refusal::HumanOnly {
+            reason: format!("question {number} of task {task} is a checks question"),
+        }))
+    }
+
+    /// Sends one catalog notice for all subjects this supervisor answer allowed.
+    fn tell_supervisor_allowed(
+        &self,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        record: &ChecksRecord,
+        allowed: &[agent_core::decide::checks::Subject],
+        decided_by: &DecidedBy,
+    ) -> Result<(), OwnerError> {
+        use agent_core::decide::checks::Subject;
+        let DecidedBy::Supervisor { name } = decided_by else {
+            return Ok(());
+        };
+        let Some(asked) = record.asked.as_ref() else {
+            return Ok(());
+        };
+        let subjects = allowed
+            .iter()
+            .map(|subject| match subject {
+                Subject::Path(path) => format!("`{path}`"),
+                Subject::RemovedTest { name } => name.clone(),
+                Subject::NoTests => "no tests".to_owned(),
+                Subject::CodeBeforeRed => "code before RED".to_owned(),
+                Subject::Commit { commit, path } => format!("`{commit}:{path}`"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rounds = self.rounds_of_tasks(std::slice::from_ref(task));
+        let round = rounds.first().map_or(task.as_str(), |round| round.as_str());
+        let items = asked
+            .items
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values = Variables::new()
+            .with("supervisor", name.as_str())?
+            .with("subjects", subjects)?
+            .with("round", round)?
+            .with("item", items)?;
+        let text = self
+            .parts
+            .team_texts
+            .render(TeamPrompt::NoticeSupervisorAllowed, &values)?;
+        let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+        match Notification::new(title, body.trim()) {
+            Ok(notification) => self.notify(Timestamp::now(&self.parts.clock)?, &open.located, task, notification),
+            Err(error) => {
+                // The answer is already accepted; failure to build its notice must not undo the allowance.
+                tracing::warn!(event = LogEvent::NotificationFailed.as_str(), %task, error = %error_chain(&error), "cannot build the supervisor allowance notice");
+            }
+        }
+        Ok(())
     }
 
     /// The refusal of an answer to questions `number` of `task`, or `None` when `decided_by` may answer them.
