@@ -51,6 +51,7 @@ pub(super) struct Job {
 }
 
 /// Whether releasing a resource lock should emit [`LogEvent::ResourceReleased`].
+#[derive(Clone, Copy)]
 enum LogRelease {
     /// Emit `resource_released` (only on the path where `resource_acquired` was emitted).
     Emit,
