@@ -196,7 +196,7 @@ pub(super) enum RunAgain {
 
 impl RunAgain {
     /// Whether a check recorded as `outcome` is run again in a job with this setting.
-    fn reruns(self, outcome: StageCheckOutcome) -> bool {
+    pub(super) fn reruns(self, outcome: StageCheckOutcome) -> bool {
         self == Self::Failed && outcome != StageCheckOutcome::Passed
     }
 }

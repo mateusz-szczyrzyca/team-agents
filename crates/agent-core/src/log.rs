@@ -434,8 +434,9 @@ pub enum LogEvent {
     /// Creating, tearing down, or updating status/marker files for a run's cgroup failed; logged without changing
     /// the run's result on teardown. Fields: `error`, and where applicable `task`, `run`, `path`.
     RunCgroupFailed,
-    /// A rules directory entry that is not a `.toml` file was ignored, or an agent stage check read at start is not run
-    /// yet. Fields: `path` for an ignored entry, `repo`, `stage`, `check` for an agent stage check.
+    /// A rules directory entry that is not a `.toml` file was ignored, or an agent stage check cannot be asked because
+    /// it names no checklist or because its checklist was not read at start. Fields: `path` for an ignored entry;
+    /// `team`, `task`, `check` and, when the check names one, `checklist` for an agent stage check.
     RulesEntryIgnored,
     /// A stage check finished and its result was recorded. Fields: `team`, `task`, `stage`, `check`, `commit`,
     /// `outcome`, `exit_code` (when failed), `log`. Emitted at info for `passed` and warn otherwise.

@@ -587,7 +587,25 @@ impl Owner {
             agent_core::history::CheckpointCause::RunEnded,
         )
         .await;
-        let Some(git) = self.git_of(team, &record.record().requester_task, &record.record().requester) else {
+        // An agent stage check's workspace is released through the stage's source, which prepared it, and only a
+        // request of an earlier daemon or an ordinary request falls back to the requester's worktree, then to the
+        // repository's checkout when the requester's worktree is gone after a merge.
+        let identity =
+            agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &record.record().requester);
+        let git = match self.stage_agents.source_of(record.record().request).cloned() {
+            Some(source) => Some(self.git_for_checkout(&source, identity)),
+            None => match self.git_of(team, &record.record().requester_task, &record.record().requester) {
+                Some(git) => Some(git),
+                None => match self.parts.state.team(team).map(|found| found.repo().clone()) {
+                    Some(repo) => self
+                        .checkout_of_repo(&repo)
+                        .await
+                        .map(|checkout| self.git_for_checkout(&checkout, identity)),
+                    None => None,
+                },
+            },
+        };
+        let Some(git) = git else {
             if self
                 .unreadable_requests
                 .insert(format!("release {}", record.record().request.number()))

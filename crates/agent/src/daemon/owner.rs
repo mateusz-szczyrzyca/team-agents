@@ -591,6 +591,14 @@ pub(crate) enum OwnerError {
         /// The error.
         source: std::io::Error,
     },
+    /// The marker that keeps the kind of an agent stage check cannot be written or read.
+    #[error("the marker of an agent stage check at {path} cannot be written or read")]
+    StageAgentMarker {
+        /// The marker file.
+        path: PathBuf,
+        /// The error.
+        source: std::io::Error,
+    },
     /// A team prompt could not be rendered.
     #[error("cannot render a team prompt")]
     TeamText(#[from] agent_runtime::team_prompts::RenderTeamTextError),

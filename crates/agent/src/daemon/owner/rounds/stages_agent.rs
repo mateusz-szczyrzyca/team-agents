@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::num::{NonZeroI32, NonZeroU32};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agent_core::config::{AbsolutePath, CheckName, Program, StageCheck, StageName};
 use agent_core::decide::worker_result::WorkerEnding;
@@ -28,6 +28,7 @@ use super::super::worker_result::Again;
 use super::super::worker_steps::path_text;
 use super::super::{Owner, OwnerError};
 use super::Lead;
+use crate::daemon::gate::RunAgain;
 
 /// The exit code recorded for an agent stage check that failed: the worker answered `FAIL`.
 const FAILED_EXIT: NonZeroI32 = NonZeroI32::new(1).unwrap();
@@ -76,6 +77,8 @@ pub(in crate::daemon::owner) enum PendingIs {
     StageCheck,
     /// The request is an ordinary worker result.
     Ordinary,
+    /// The bus cannot say what the request is now; the pending is left for the next look.
+    Unknown,
 }
 
 /// The identity of one agent check execution for a task, stage, commit and check name.
@@ -89,6 +92,37 @@ pub(in crate::daemon::owner) struct StageAgentKey {
     pub(in crate::daemon::owner) commit: CommitId,
     /// The check's name in its stage.
     pub(in crate::daemon::owner) check: CheckName,
+}
+
+/// The stage run an agent check belongs to: which pull request (when the stage has one), which stage and on which commit
+/// it judges, and which outcomes of a record of an earlier run of the same run are rerun.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::daemon::owner) struct StageRun<'a> {
+    /// The pull request the stage belongs to; none for an acceptance stage.
+    pub(in crate::daemon::owner) pr: Option<PrNumber>,
+    /// The stage the check belongs to.
+    pub(in crate::daemon::owner) stage: StageName,
+    /// The commit the check judges.
+    pub(in crate::daemon::owner) commit: &'a CommitId,
+    /// Which records of an earlier run at this run are rerun.
+    pub(in crate::daemon::owner) again: RunAgain,
+}
+
+impl<'a> StageRun<'a> {
+    /// The run of `stage` at `commit` for `pr` that reruns the records `again` names.
+    pub(in crate::daemon::owner) fn new(
+        pr: Option<PrNumber>,
+        stage: StageName,
+        commit: &'a CommitId,
+        again: RunAgain,
+    ) -> Self {
+        Self {
+            pr,
+            stage,
+            commit,
+            again,
+        }
+    }
 }
 
 /// The agent stage checks this daemon asked, by request and by check; empty after a restart.
@@ -109,6 +143,28 @@ impl State {
     /// The commit the worker of `request` must check out: the stage's commit, when this daemon asked `request`.
     pub(in crate::daemon::owner) fn commit_of(&self, request: RequestId) -> Option<&CommitId> {
         self.by_request.get(&request).map(|meta| &meta.commit)
+    }
+
+    /// The repository checkout the worker's workspace of `request` is prepared from and released through.
+    pub(in crate::daemon::owner) fn source_of(&self, request: RequestId) -> Option<&AbsolutePath> {
+        self.by_request.get(&request).map(|meta| &meta.source)
+    }
+
+    /// Whether a check of `team` is still out with the pool; with `stage` given, only a check of that stage counts.
+    /// A pending check keeps its team open and out of idle removal: the record it will write is still missing, and the
+    /// after-merge stage runs once every round of the team is closed.
+    pub(in crate::daemon::owner) fn has_pending(&self, team: &TeamId, stage: Option<StageName>) -> bool {
+        self.by_request
+            .values()
+            .any(|meta| &meta.team == team && stage.is_none_or(|stage| meta.stage == stage))
+    }
+
+    /// Whether a check of `team`, `stage` and `commit` is still out with the pool, so an older record of the same
+    /// check must not settle the stage while its rerun is in progress.
+    pub(in crate::daemon::owner) fn has_pending_at(&self, team: &TeamId, stage: StageName, commit: &CommitId) -> bool {
+        self.by_request
+            .values()
+            .any(|meta| &meta.team == team && meta.stage == stage && &meta.commit == commit)
     }
 
     /// Forgets the request `request`, if this daemon made it.
@@ -137,11 +193,6 @@ fn title_of(check: &CheckName, stage: StageName, commit: &CommitId) -> String {
         stage.as_str(),
         short_commit(commit)
     )
-}
-
-/// Whether the text of a bus request is one of the daemon's agent stage checks, whatever daemon asked it.
-pub(in crate::daemon::owner) fn is_stage_check_request(text: &str) -> bool {
-    text.starts_with("Stage check ")
 }
 
 /// The report of one wrong try, as the log and the second worker read it.
@@ -248,28 +299,63 @@ impl Owner {
         &mut self,
         team: &TeamId,
         lead: &Lead,
-        pr: Option<PrNumber>,
-        stage: StageName,
-        commit: &CommitId,
+        run: StageRun<'_>,
         checks: &[StageCheck],
     ) {
         let agent_checks: Vec<StageCheck> = checks.iter().filter(|check| check.is_agent()).cloned().collect();
         if agent_checks.is_empty() {
             return;
         }
-        if let Err(error) = self
-            .ask_agent_stage_checks(team, lead, pr, stage, commit, &agent_checks)
-            .await
-        {
+        if let Err(error) = self.ask_agent_stage_checks(team, lead, run, &agent_checks).await {
             tracing::warn!(
                 event = LogEvent::WorkerRequestDamaged.as_str(),
                 team = %team,
                 task = %lead.task,
-                stage = stage.as_str(),
-                commit = commit.as_str(),
+                stage = run.stage.as_str(),
+                commit = run.commit.as_str(),
                 error = %error_chain(&error),
                 "an agent stage check cannot be asked now: it is tried again at the next look"
             );
+        }
+    }
+
+    /// The marker file of the agent stage check `request` of `task`, in the daemon's protected records directory.
+    fn stage_agent_marker_path(&self, task: &TaskId, request: RequestId) -> PathBuf {
+        self.parts
+            .store
+            .home()
+            .records_dir(task)
+            .join(format!("stage-agent-request-{}.json", request.number()))
+    }
+
+    /// Writes the marker that keeps the kind of the agent stage check `request` of `task` across a daemon restart, so
+    /// the answer of an earlier daemon is told from an ordinary worker result by typed state, not by its text.
+    async fn mark_stage_agent_request(&self, task: &TaskId, request: RequestId) -> Result<(), OwnerError> {
+        let dir = self.parts.store.home().records_dir(task);
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|source| OwnerError::StageAgentMarker { path: dir, source })?;
+        let path = self.stage_agent_marker_path(task, request);
+        tokio::fs::write(&path, format!("{}\n", request.number()))
+            .await
+            .map_err(|source| OwnerError::StageAgentMarker { path, source })
+    }
+
+    /// Removes the marker of the agent stage check `request` of `task` once its answer is settled.
+    async fn remove_stage_agent_marker(&self, task: &TaskId, request: RequestId) {
+        let path = self.stage_agent_marker_path(task, request);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                tracing::warn!(
+                    event = LogEvent::WorkerRequestDamaged.as_str(),
+                    request = %request,
+                    path = %path.display(),
+                    error = %error_chain(&source),
+                    "the marker of an agent stage check cannot be removed"
+                );
+            }
         }
     }
 
@@ -278,16 +364,19 @@ impl Owner {
         &mut self,
         team: &TeamId,
         lead: &Lead,
-        pr: Option<PrNumber>,
-        stage: StageName,
-        commit: &CommitId,
+        run: StageRun<'_>,
         checks: &[StageCheck],
     ) -> Result<(), OwnerError> {
         let stored = self.parts.store.load_stage_records(&lead.task).await?;
+        // A record settles its check unless this stage run is asked to rerun an outcome like it: `before_task_closes`
+        // and the after-merge rerun rerun a failed check, exactly as they do for a command check.
         let recorded = |check: &CheckName| {
-            stored
-                .iter()
-                .any(|record| record.stage == stage && record.commit == *commit && &record.check == check)
+            stored.iter().any(|record| {
+                record.stage == run.stage
+                    && record.commit == *run.commit
+                    && &record.check == check
+                    && !run.again.reruns(record.outcome)
+            })
         };
         let missing: Vec<StageCheck> = checks.iter().filter(|check| !recorded(check.name())).cloned().collect();
         if missing.is_empty() {
@@ -296,7 +385,7 @@ impl Owner {
         let workers = self.parts.settings.config.worker_agents().to_vec();
         if workers.is_empty() {
             for check in &missing {
-                let meta = self.stage_agent_meta(team, lead, pr, stage, commit, check);
+                let meta = self.stage_agent_meta(team, lead, run.pr, run.stage, run.commit, check);
                 let report = "no pool worker is configured\n";
                 self.record_stage_agent_result(
                     &meta,
@@ -306,30 +395,21 @@ impl Owner {
                     report,
                 )
                 .await?;
-                tracing::warn!(
-                    event = LogEvent::StageCheckFinished.as_str(),
-                    team = %team,
-                    task = %lead.task,
-                    stage = stage.as_str(),
-                    check = check.name().as_str(),
-                    commit = commit.as_str(),
-                    "no pool worker is configured"
-                );
             }
             // A stage that does not poll (after-merge) settles here; the acceptance settles in its own look. Boxed
             // because settling an acceptance starts its checks again, which comes back here.
-            Box::pin(self.maybe_finish_stage(team, &lead.task, pr, stage, commit)).await?;
+            Box::pin(self.maybe_finish_stage(team, &lead.task, run.pr, run.stage, run.commit)).await?;
             return Ok(());
         }
-        let Some(source) = self.stage_source(team, lead, stage).await else {
+        let Some(source) = self.stage_source(team, lead, run.stage).await else {
             return Ok(());
         };
         for check in &missing {
-            let key = Self::stage_agent_key(&lead.task, stage, commit, check.name());
+            let key = Self::stage_agent_key(&lead.task, run.stage, run.commit, check.name());
             if self.stage_agents.request_of(&key).is_some() {
                 continue;
             }
-            let mut meta = self.stage_agent_meta(team, lead, pr, stage, commit, check);
+            let mut meta = self.stage_agent_meta(team, lead, run.pr, run.stage, run.commit, check);
             meta.source = source.clone();
             if let Some(request) = self.ask_one_agent_stage_check(lead, check, &meta).await? {
                 self.stage_agents.by_key.insert(key, request);
@@ -414,8 +494,7 @@ impl Owner {
                 return Ok(None);
             }
         };
-        let worktree: AbsolutePath =
-            path_text(&self.parts.store.home().worktree_dir(&lead.repo, &lead.task))?.parse()?;
+        let worktree = meta.source.clone();
         let dispatcher_path = self.parts.engine.agent_binary_dir().as_path().join("agent");
         let dispatcher: Program = path_text(&dispatcher_path)?.parse()?;
         let body = self.parts.team_texts.render(
@@ -441,6 +520,22 @@ impl Owner {
         };
         let workers = self.parts.settings.config.worker_agents().to_vec();
         let request = self.parts.bus.delegate_with_workers(&delegation, &workers).await?;
+        if let Err(error) = self.mark_stage_agent_request(&meta.task, request).await {
+            let update = DelegationUpdate {
+                status: Some(DelegationStatus::Failed),
+                task: None,
+                summary: Some("the agent stage check could not be recorded".to_owned()),
+            };
+            if let Err(close) = self.parts.bus.helper_set(request, &update).await {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    request = %request,
+                    error = %error_chain(&close),
+                    "the request of an agent stage check cannot be closed after its marker failed"
+                );
+            }
+            return Err(error);
+        }
         tracing::info!(
             event = LogEvent::RequestDelegated.as_str(),
             team = %meta.team,
@@ -477,17 +572,28 @@ impl Owner {
         self.stage_agents.by_request.contains_key(&request)
     }
 
-    /// Whether the result of `request` is an agent stage check, of this daemon or of an earlier one. The bus names a
-    /// request of an earlier daemon, whose answer is dropped without a record. A request the bus does not hold, or
-    /// cannot answer now, is settled as an ordinary worker result: the bus is the only place that can tell, so the
-    /// absence of an answer falls back to the behaviour from before agent checks existed.
-    pub(in crate::daemon::owner) async fn stage_agent_pending(&self, request: RequestId) -> PendingIs {
-        if self.is_agent_stage_request(request) {
+    /// Whether the result of `pending` is an agent stage check, of this daemon or of an earlier one. The kind is kept
+    /// in this daemon's state and, across a restart, in the request's marker file in the requester's protected records
+    /// directory; a pending without the marker is an ordinary worker result. A marker that cannot be read leaves the
+    /// pending for the next look rather than delivering it as an ordinary result.
+    pub(in crate::daemon::owner) async fn stage_agent_pending(&self, pending: &Pending) -> PendingIs {
+        if self.is_agent_stage_request(pending.request) {
             return PendingIs::StageCheck;
         }
-        match self.parts.bus.helper_get(request).await {
-            Ok(known) if is_stage_check_request(&known.request) => PendingIs::StageCheck,
-            Ok(_) | Err(_) => PendingIs::Ordinary,
+        let path = self.stage_agent_marker_path(&pending.requester_task, pending.request);
+        match tokio::fs::try_exists(&path).await {
+            Ok(true) => PendingIs::StageCheck,
+            Ok(false) => PendingIs::Ordinary,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::WorkerRequestDamaged.as_str(),
+                    request = %pending.request,
+                    path = %path.display(),
+                    error = %error_chain(&error),
+                    "the marker of an agent stage check cannot be read: the pending is left for the next look"
+                );
+                PendingIs::Unknown
+            }
         }
     }
 
@@ -507,12 +613,14 @@ impl Owner {
         if matches!(pending.stage, Stage::Settled { .. }) {
             return Ok(false);
         }
-        match self.stage_agent_pending(pending.request).await {
+        match self.stage_agent_pending(pending).await {
             PendingIs::StageCheck => {
                 Box::pin(self.settle_stage_agent(task_dir, pending.clone(), workspace)).await?;
                 Ok(true)
             }
             PendingIs::Ordinary => Ok(false),
+            // The bus cannot say what the pending is now: it is left untouched for the next look.
+            PendingIs::Unknown => Ok(true),
         }
     }
 
@@ -594,9 +702,10 @@ impl Owner {
         } else {
             self.pool_dispatch.turns.failed(&pending.worker);
         }
-        self.stage_agents.forget(pending.request);
         Self::drop_try(task_dir, pending.request);
         self.drop_settled(task_dir, pending, workspace).await?;
+        self.remove_stage_agent_marker(&meta.task, pending.request).await;
+        self.stage_agents.forget(pending.request);
         self.finish_stage_agent_look(meta).await
     }
 
@@ -612,9 +721,14 @@ impl Owner {
         let tried = self.try_of(pending);
         let failed_provider = self.provider_of_agent(&pending.worker);
         if tried.number == 1 && meta.earlier.is_empty() && self.pool_has_other_provider(&failed_provider) {
-            self.give_again(pending, &[report]).await?;
-            self.keep_stage_agent_ending(pending.request, StageRunEnding::Failed(String::new()));
-            self.drop_settled(task_dir, pending, workspace).await?;
+            // The second try is kept only when it was recorded: a transient bus error in `give_again` leaves the
+            // request `Running` on the bus, so the pending must stay for the next look instead of being deleted.
+            if self.give_again(pending, &[report]).await?
+                || (workspace.is_some() && self.again.contains_key(&pending.request))
+            {
+                self.keep_stage_agent_ending(pending.request, StageRunEnding::Failed(String::new()));
+                self.drop_settled(task_dir, pending, workspace).await?;
+            }
             return Ok(());
         }
         let earlier: Vec<String> = meta
@@ -634,9 +748,10 @@ impl Owner {
         .await?;
         self.answer_stage_agent(&pending.request, false, &report).await?;
         self.pool_dispatch.turns.failed(&pending.worker);
-        self.stage_agents.forget(pending.request);
         Self::drop_try(task_dir, pending.request);
         self.drop_settled(task_dir, pending, workspace).await?;
+        self.remove_stage_agent_marker(&meta.task, pending.request).await;
+        self.stage_agents.forget(pending.request);
         self.finish_stage_agent_look(meta).await
     }
 
@@ -666,8 +781,9 @@ impl Owner {
                         summary: None,
                     };
                     self.parts.bus.helper_set(request, &update).await?;
+                    // Nobody took the request, so no worker is penalised: it is not a failure of the first worker.
+                    // Its provider is used only to pick a worker of another provider for the second try.
                     let failed_cli = self.cli_of(failed).unwrap_or(CliKind::Claude);
-                    self.pool_dispatch.turns.failed(failed);
                     if let Some(stored) = self.stage_agents.by_request.get_mut(&request) {
                         stored.earlier.push(report.clone());
                     }
@@ -705,6 +821,7 @@ impl Owner {
         )
         .await?;
         self.answer_stage_agent(&request, false, &report).await?;
+        self.remove_stage_agent_marker(&meta.task, request).await;
         self.stage_agents.forget(request);
         self.finish_stage_agent_look(&meta).await
     }
@@ -760,7 +877,10 @@ impl Owner {
             }
         }
         Self::drop_try(task_dir, pending.request);
-        self.drop_settled(task_dir, pending, workspace).await
+        self.drop_settled(task_dir, pending, workspace).await?;
+        self.remove_stage_agent_marker(&pending.requester_task, pending.request)
+            .await;
+        Ok(())
     }
 
     /// Writes the report of an agent stage check to its own `stage-<n>.log`, records the result and logs the end.

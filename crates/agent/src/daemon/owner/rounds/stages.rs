@@ -7,6 +7,7 @@ use super::super::stage_output::read_log_tail;
 use super::after_merge_question::asks_human;
 use super::follow_up::FollowUpList;
 use super::publish::Site;
+use super::stages_agent::StageRun;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
@@ -538,6 +539,11 @@ impl Owner {
         let Some(repo) = self.parts.state.team(team).map(|found| found.repo().clone()) else {
             return Ok(());
         };
+        // A rerun of an agent check keeps its old record until the new worker answers: do not settle the stage from
+        // that stale record while the request is still out with the pool.
+        if self.stage_agents.has_pending_at(team, stage, commit) {
+            return Ok(());
+        }
         let records = match self.parts.store.load_stage_records(task).await {
             Ok(records) => records,
             Err(error) => {
@@ -577,7 +583,7 @@ impl Owner {
         lead: &Lead,
         stage: StageName,
     ) -> Option<AbsolutePath> {
-        if stage == StageName::BeforeTaskCloses {
+        if matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
             return self.checkout_of_repo(&lead.repo).await;
         }
         // The worktree of a finished team is removed on purpose: looking into it would be refused as a changed `.git`
@@ -727,7 +733,8 @@ impl Owner {
         };
         // The agent checks of the stage are asked through the pool; the command checks through the gate. Both start
         // here, so that a stage with either kind of check goes on. Boxed to keep the owner's look future compact.
-        Box::pin(self.start_agent_stage_checks(team, lead, pr, stage, commit, &checks)).await;
+        let run = StageRun::new(pr, stage, commit, again);
+        Box::pin(self.start_agent_stage_checks(team, lead, run, &checks)).await;
         let key = (lead.task.clone(), stage, commit.clone());
         if self.watch.stage_runs.contains(&key) {
             return true;

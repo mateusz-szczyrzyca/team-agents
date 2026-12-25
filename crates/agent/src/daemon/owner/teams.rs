@@ -2628,8 +2628,19 @@ impl Owner {
             })?,
         };
 
+        // An agent stage check's workspace is prepared from the stage's source, not from the requester's worktree:
+        // `after_pr_merged` and `before_task_closes` run after the lead's worktree is removed, so the requester's git
+        // would have nothing to open. An ordinary request keeps its requester's worktree.
+        let stage_source = self.stage_agents.source_of(request.id).cloned();
+        let stage_git = stage_source.as_ref().map(|source| {
+            self.git_for_checkout(
+                source,
+                agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &request.from),
+            )
+        });
+        let workspace_git = stage_git.unwrap_or(requester_git);
         if retained.is_none() {
-            request_workspace::prepare(self.parts.store.home(), &requester_git, &workspace).await?;
+            request_workspace::prepare(self.parts.store.home(), &workspace_git, &workspace).await?;
             // The hosted bus of a sandboxed worker needs the protected identity of its new worktree.
             let prepared_worktree =
                 request_workspace::worktree_of(self.parts.store.home(), &requester_repo, &worker_task)?;
@@ -2921,7 +2932,7 @@ impl Owner {
             }
             if retained.is_none()
                 && let Err(cleanup_err) =
-                    request_workspace::release(self.parts.store.home(), &requester_git, &workspace).await
+                    request_workspace::release(self.parts.store.home(), &workspace_git, &workspace).await
             {
                 tracing::warn!(
                     event = LogEvent::WorkerRequestDamaged.as_str(),
@@ -2930,7 +2941,7 @@ impl Owner {
                     "cannot release workspace after failed dispatch"
                 );
                 self.cleanup_obligations.push(CleanupObligation {
-                    requester_git,
+                    requester_git: workspace_git,
                     workspace,
                 });
             }
@@ -2988,6 +2999,27 @@ impl Owner {
             .state
             .find_task(&served.requester_task)
             .map(|f| f.team.id().clone());
+
+        // An agent stage check judges the worker's report itself: its ending is kept so the check is settled as a
+        // stage check, whatever ended the run. Without this the check would be settled with no ending and dropped.
+        if self.is_agent_stage_request(served.request) {
+            let (ending, summary) = Owner::ending_of(&outcome);
+            self.keep_stage_agent_ending(served.request, super::rounds::stages_agent::stage_ending_of(ending));
+            if let Some(team_id) = team_id {
+                if let Err(error) =
+                    self.keep_worker_result(&team_id, served, task, crate::daemon::team::worker_report(&summary))
+                {
+                    tracing::warn!(
+                        event = LogEvent::WorkerRequestDamaged.as_str(),
+                        request = %served.request,
+                        error = %error_chain(&error),
+                        "the result of a stage-check worker cannot be kept: it is tried again at the next look"
+                    );
+                }
+                self.look_at(&team_id);
+            }
+            return Ok(());
+        }
 
         let req_outcome = match outcome {
             Outcome::Verdict(verdict) => match *verdict {

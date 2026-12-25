@@ -154,6 +154,11 @@ impl Owner {
             (_, Some(Acceptance::Failed { .. })) => return Ok(Hold::Human),
             _ => {}
         }
+        // An agent stage check is out with the pool after the merge, when every round is closed: the team is kept
+        // until the check records its verdict, exactly as a `before_task_closes` check keeps the acceptance running.
+        if self.stage_agents.has_pending(team.id(), None) {
+            return Ok(Hold::Running);
+        }
         if team.delivery_waits().next().is_some() {
             return Ok(Hold::ExternalMerge);
         }
