@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.442.0 · agent-core 0.374.0 · agent-runtime 0.294.0 — 25.12.2026 — PR #1139
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent resource run <name> -- <command>` runs a command with a shared device, one task at a time, under the lock of the harness.
+
 ## agent 0.441.0 · agent-core 0.373.0 · agent-runtime 0.293.0 — 25.12.2026 — PR #1133
 
 ### New features
