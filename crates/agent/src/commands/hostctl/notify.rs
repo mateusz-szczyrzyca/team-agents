@@ -78,7 +78,22 @@ pub(crate) async fn send(
         text: text.to_owned(),
         from: FROM.to_owned(),
     };
-    let line = serde_json::to_string(&request).map_err(|source| HostctlError::Notify(NotifyError::Encode(source)))?;
+    send_request(socket, &request, out, answer_within).await
+}
+
+/// Sends `request` to the service at `socket`, writes the service's answer to `out` and gives the exit status it earns:
+/// 0 when it is done, 75 when it is refused for now, 1 when it failed. The answer must come within `answer_within`.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(super) async fn send_request(
+    socket: &Path,
+    request: &HostRequest,
+    out: &mut impl Write,
+    answer_within: Duration,
+) -> Result<ExitCode, HostctlError> {
+    let line = serde_json::to_string(request).map_err(|source| HostctlError::Notify(NotifyError::Encode(source)))?;
     let reply = match timeout(answer_within, exchange(socket, &line)).await {
         Ok(reply) => reply.map_err(HostctlError::Notify)?,
         // The elapsed time carries nothing beyond the bound, which the error names.

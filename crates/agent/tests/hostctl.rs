@@ -5,7 +5,8 @@
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
@@ -305,6 +306,13 @@ async fn status_refuses_a_daemon_that_answers_the_restart_check_with_another_rep
 /// A status request as a client of the service sends it.
 const STATUS: &str = r#"{"verb":"status","from":"tester"}"#;
 
+/// True once the service accepts a connection on `socket` and the socket's mode is 0600. The service creates the socket
+/// file in `bind` and sets its mode afterwards, so a connection alone can precede the mode.
+async fn serves_privately(socket: &Path) -> bool {
+    UnixStream::connect(socket).await.is_ok()
+        && std::fs::metadata(socket).is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600)
+}
+
 /// Starts `agent hostctl serve` with a configuration in `root` that names `agents_home`, and waits until its socket
 /// accepts connections. The socket is in `root/service`, which the service makes itself. The child is killed when the
 /// returned handle is dropped.
@@ -322,7 +330,7 @@ async fn start_service(root: &Path, agents_home: &Path) -> Result<(Child, PathBu
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -409,18 +417,42 @@ async fn serve_runs_a_notify_request() -> Result<(), TestError> {
     Ok(())
 }
 
-/// A restart is not a request of the service yet: the line is refused as a request that cannot be read, which names
-/// the verb it does not know.
+/// A restart request is served: the service restarts the daemon unit with the fake `systemctl` of its `PATH`, and the
+/// test daemon starts when it is called.
 #[tokio::test]
-async fn serve_fails_a_restart_request_it_does_not_serve_yet() -> Result<(), TestError> {
+async fn serve_runs_a_restart_request() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
+    let reply = ask_for_restart(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+/// A line whose verb is not one of the service's verbs is refused, and the refusal names the verb.
+#[tokio::test]
+async fn serve_fails_a_request_with_an_unknown_verb() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
     let (_service, socket) = start_service(&root, &home).await?;
-    let reply = ask(&socket, r#"{"verb":"restart"}"#).await?;
+    let reply = ask(&socket, r#"{"verb":"reboot"}"#).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed);
-    assert!(reply.text.contains("restart"), "{}", reply.text);
+    assert!(reply.text.contains("reboot"), "{}", reply.text);
     Ok(())
 }
 
@@ -533,7 +565,7 @@ async fn start_service_piped(root: &Path, agents_home: &Path) -> Result<(Child, 
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -787,7 +819,7 @@ async fn start_service_with_notify(
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -905,7 +937,7 @@ async fn hostctl_log_records_a_failed_request() -> Result<(), TestError> {
     let home = root.join("home");
     std::fs::create_dir(&home)?;
     let (_service, socket) = start_service(&root, &home).await?;
-    let reply = ask(&socket, r#"{"verb":"restart"}"#).await?;
+    let reply = ask(&socket, r#"{"verb":"reboot"}"#).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed);
     let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     let lines: Vec<&str> = log.lines().collect();
@@ -1228,5 +1260,1212 @@ async fn notify_client_exits_1_when_the_answer_is_not_a_reply() -> Result<(), Te
     let (code, out) = run_notify_client(&config, "t", "x").await?;
     stop(fake).await?;
     assert_eq!(code, Some(1), "{out}");
+    Ok(())
+}
+
+/// The restart request of the tests, asked in the default mode, which waits for the blockers to clear.
+const RESTART: &str = r#"{"verb":"restart","from":"tester"}"#;
+
+/// How long a restart may take in a test: a restart waits for the blockers in steps of ten seconds.
+const RESTART_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Writes a fake `systemctl` into `bin`: it appends its arguments to `log`, one call a line, and exits 0, so that no
+/// unit of the machine is touched.
+fn fake_systemctl(bin: &Path, log: &Path) -> Result<(), TestError> {
+    std::fs::create_dir_all(bin)?;
+    let script = bin.join("systemctl");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.to_string_lossy()),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// The calls the fake `systemctl` recorded in `log`, one line a call; none when it was never called.
+fn systemctl_calls(log: &Path) -> Result<Vec<String>, TestError> {
+    match std::fs::read_to_string(log) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(source.into()),
+    }
+}
+
+/// Starts `agent hostctl serve` for the restart tests. Its `PATH` is the fake `systemctl` directory `bin` followed by the
+/// system directories, never the inherited `PATH`, so the real `systemctl` is not reached. `allow_force` and
+/// `restarts_per_hour` are written as given, and `notify` is its notify command. Waits until the socket accepts
+/// connections; the child is killed when the returned handle is dropped.
+async fn start_service_for_restart(
+    root: &Path,
+    agents_home: &Path,
+    bin: &Path,
+    notify: &Path,
+    allow_force: bool,
+    restarts_per_hour: u32,
+) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    let text = configuration(&service, agents_home)
+        .replace(
+            "notify = [\"true\"]",
+            &format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+        )
+        .replace("allow_force = false", &format!("allow_force = {allow_force}"))
+        .replace(
+            "restarts_per_hour = 4",
+            &format!("restarts_per_hour = {restarts_per_hour}"),
+        );
+    std::fs::write(&config, text)?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .current_dir(root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+/// What the fake daemon of a restart test answers: the blockers it reports, and how many restart checks it answered.
+#[derive(Default)]
+struct FakeDaemon {
+    /// The blockers that a restart check reports; a test changes them while the daemon runs.
+    blockers: Mutex<Vec<RestartBlocker>>,
+    /// The restart checks answered so far.
+    checks: AtomicUsize,
+    /// Whether a restart check is held for [`HELD_FOR`]: the daemon is alive but does not answer in time.
+    hold_check: AtomicBool,
+    /// How many seconds after the first status request every status request is held before it is answered; zero
+    /// answers at once.
+    hold_status_secs: AtomicU64,
+    /// The instant of the first status request, which the held answers are measured from; `None` until one came.
+    first_status: Mutex<Option<tokio::time::Instant>>,
+    /// Whether a restart check closes the connection without an answer.
+    close_checks: AtomicBool,
+    /// The restart checks answered before the first status request, which comes after a restart; `None` until then.
+    checks_before_status: Mutex<Option<usize>>,
+    /// Whether a restart check is answered with a reply of another command, which the service cannot read as blockers.
+    wrong_check_reply: AtomicBool,
+}
+
+impl FakeDaemon {
+    /// The restart checks answered before the first status request, if a status request came.
+    fn checks_before_status(&self) -> Option<usize> {
+        *self.checks_before_status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How long a held answer is held: longer than any bound of the service.
+const HELD_FOR: Duration = Duration::from_secs(3600);
+
+/// Serves the control protocol on `listener` for a restart test: the status requests get the versions, the restart checks
+/// get the blockers that `state` holds at that moment and count one check each, until the task is aborted.
+async fn serve_daemon(listener: UnixListener, state: Arc<FakeDaemon>) -> Result<(), TestError> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(error) if client_is_gone(&error) => break,
+                Err(error) => return Err(error.into()),
+            };
+            let (request, format) = Request::from_line_negotiated(&line)
+                .map_err(|error| format!("the fake daemon cannot read a request: {error}"))?;
+            match request.command {
+                Command::Status(_) => {
+                    {
+                        let mut before = state
+                            .checks_before_status
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if before.is_none() {
+                            *before = Some(state.checks.load(Ordering::SeqCst));
+                        }
+                    }
+                    let held = state.hold_status_secs.load(Ordering::SeqCst);
+                    if held > 0 {
+                        let since = {
+                            let mut first = state.first_status.lock().unwrap_or_else(PoisonError::into_inner);
+                            *first.get_or_insert_with(tokio::time::Instant::now)
+                        };
+                        tokio::time::sleep_until(since + Duration::from_secs(held)).await;
+                    }
+                }
+                Command::RestartCheck => {
+                    if state.close_checks.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if state.hold_check.load(Ordering::SeqCst) {
+                        tokio::time::sleep(HELD_FOR).await;
+                    }
+                    state.checks.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+            let blockers = state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let response =
+                if matches!(request.command, Command::RestartCheck) && state.wrong_check_reply.load(Ordering::SeqCst) {
+                    Response::ok(request.id, Reply::Teams { teams: vec![] })
+                } else {
+                    answer(&request, &blockers)?
+                };
+            let text = Frame::Response(response).to_line_for(format)?;
+            match writer.write_all(text.as_bytes()).await {
+                Ok(()) => {}
+                Err(error) if client_is_gone(&error) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+/// Sends one request line to the service and waits up to [`RESTART_TIMEOUT`] for its reply line: a restart takes longer
+/// than [`ask`] allows.
+async fn ask_for_restart(socket: &Path, line: &str) -> Result<HostReply, TestError> {
+    let stream = UnixStream::connect(socket).await?;
+    let (reader, mut writer) = stream.into_split();
+    writer.write_all(format!("{line}\n").as_bytes()).await?;
+    let mut reply = String::new();
+    tokio::time::timeout(RESTART_TIMEOUT, BufReader::new(reader).read_line(&mut reply)).await??;
+    Ok(serde_json::from_str(&reply)?)
+}
+
+/// Starts the daemon of a restart test once the fake `systemctl` has been called: the daemon is dead until the restart
+/// starts it, as it is on a host. Gives up after [`IO_TIMEOUT`] when the restart never calls `systemctl`.
+fn start_daemon_when_restarted(
+    log: PathBuf,
+    socket: PathBuf,
+    state: Arc<FakeDaemon>,
+) -> JoinHandle<Result<(), TestError>> {
+    tokio::spawn(async move {
+        tokio::time::timeout(IO_TIMEOUT, async {
+            while systemctl_calls(&log)?.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<(), TestError>(())
+        })
+        .await??;
+        serve_daemon(UnixListener::bind(socket)?, state).await
+    })
+}
+
+#[tokio::test]
+async fn restart_waits_until_no_blocker() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
+    let clear = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            // The blocker clears after the first check has seen it: the restart has to wait for a later check.
+            let seen = tokio::time::timeout(IO_TIMEOUT, async {
+                while state.checks.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            if seen.is_ok() {
+                state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            }
+        })
+    };
+    let reply = ask_for_restart(&socket, RESTART).await;
+    clear.await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        state.checks.load(Ordering::SeqCst) >= 2,
+        "the restart checked again after the blocker"
+    );
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_revives_a_daemon_that_does_not_answer() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
+    let reply = ask_for_restart(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        reply.text.contains("1.2.3"),
+        "the reply names the version of the new daemon: {}",
+        reply.text
+    );
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_force_is_refused_without_allow_force() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
+    let reply = ask(&socket, r#"{"verb":"restart","mode":"force","from":"tester"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("allow_force"), "{}", reply.text);
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new(), "no unit is restarted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarts_beyond_the_hourly_limit_are_refused() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 1).await?;
+    let first = ask_for_restart(&socket, RESTART).await;
+    let second = ask_for_restart(&socket, RESTART).await;
+    stop(daemon).await?;
+    let first = first?;
+    let second = second?;
+    assert_eq!(first.outcome, HostOutcome::Done, "{}", first.text);
+    assert_eq!(second.outcome, HostOutcome::Refused, "{}", second.text);
+    assert!(second.text.contains("restarts an hour"), "{}", second.text);
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()],
+        "the refused restart restarts nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_tells_the_human_how_it_ended() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("received.txt");
+    let notify = notify_script(&root, &received)?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &notify, false, 4).await?;
+    let reply = ask_for_restart(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let notice = std::fs::read_to_string(&received)?;
+    assert!(notice.contains("restart"), "the notice names the request: {notice}");
+    assert!(notice.contains("tester"), "the notice names who asked: {notice}");
+    assert!(notice.contains("done"), "the notice names how it ended: {notice}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_client_exits_0_when_the_restart_is_done() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, _socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
+    let path = format!("{}:{}", bin.to_string_lossy(), std::env::var("PATH")?);
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("restart")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    stop(daemon).await?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1.2.3"), "the client prints the new version: {stdout}");
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+/// The text of a forced restart request.
+const FORCE: &str = r#"{"verb":"restart","mode":"force","from":"tester"}"#;
+
+/// How long a restart test waits for its answer: a restart may wait a minute for the daemon and another for `systemctl`.
+const LONG_ANSWER: Duration = Duration::from_secs(150);
+
+/// Writes a fake `systemctl` into `bin` that appends its arguments to `log` and then runs `body`, a shell fragment.
+fn fake_systemctl_with(bin: &Path, log: &Path, body: &str) -> Result<(), TestError> {
+    std::fs::create_dir_all(bin)?;
+    let script = bin.join("systemctl");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n{body}\n", log.to_string_lossy()),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// Starts `agent hostctl serve` with the configuration of [`configuration`], where each `(from, to)` pair replaces the
+/// text `from` by `to`. Its `PATH` is the fake `systemctl` directory `bin` and the system directories, never the
+/// inherited `PATH`. Waits until the socket accepts connections; the child is killed when the handle is dropped.
+async fn start_service_with(
+    root: &Path,
+    agents_home: &Path,
+    bin: &Path,
+    edits: &[(&str, String)],
+) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    let mut text = configuration(&service, agents_home);
+    for (from, to) in edits {
+        text = text.replace(from, to);
+    }
+    std::fs::write(&config, text)?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .current_dir(root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+/// Sends one request line to the service and waits up to [`LONG_ANSWER`] for its reply line.
+async fn ask_long(socket: &Path, line: &str) -> Result<HostReply, TestError> {
+    let stream = UnixStream::connect(socket).await?;
+    let (reader, mut writer) = stream.into_split();
+    writer.write_all(format!("{line}\n").as_bytes()).await?;
+    let mut reply = String::new();
+    tokio::time::timeout(LONG_ANSWER, BufReader::new(reader).read_line(&mut reply)).await??;
+    Ok(serde_json::from_str(&reply)?)
+}
+
+/// The lines of the service's `hostctl.log` in `root`, none when it has not been written.
+fn hostctl_log(root: &Path) -> Result<Vec<String>, TestError> {
+    match std::fs::read_to_string(root.join("service").join("hostctl.log")) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(source.into()),
+    }
+}
+
+#[tokio::test]
+async fn restart_forced_runs_at_once_when_allowed() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    // The daemon listens before the request, with a blocker: a forced restart that waited for it would be seen.
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let edits = [("allow_force = false", "allow_force = true".to_owned())];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let reply = ask_long(&socket, FORCE).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        state.checks_before_status(),
+        Some(0),
+        "a forced restart asks no blocker first"
+    );
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_restarts_each_unit_in_the_order_of_the_configuration() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let units = "units = [\"team-agents-web.service\", \"team-agents-daemon.service\"]";
+    let edits = [("units = [\"team-agents-daemon.service\"]", units.to_owned())];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec![
+            "--user restart team-agents-web.service".to_owned(),
+            "--user restart team-agents-daemon.service".to_owned(),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_stops_at_a_unit_that_fails_and_logs_the_outcome() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl_with(
+        &bin,
+        &log,
+        "case \"$3\" in team-agents-web.service) echo 'unit is masked' >&2; exit 1;; esac",
+    )?;
+    let units = "units = [\"team-agents-web.service\", \"team-agents-daemon.service\"]";
+    let edits = [("units = [\"team-agents-daemon.service\"]", units.to_owned())];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let reply = ask_long(&socket, RESTART).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("team-agents-web.service"), "{}", reply.text);
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-web.service".to_owned()],
+        "the unit after the failed one is not restarted"
+    );
+    let lines = hostctl_log(&root)?;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("outcome=done"), "{}", lines[0]);
+    assert!(lines[1].contains("outcome=failed"), "{}", lines[1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_refuses_when_the_blocker_stays() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let edits = [("wait_minutes = 240", "wait_minutes = 1".to_owned())];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("still blocked after 1 minutes"), "{}", reply.text);
+    assert!(
+        reply.text.contains(TASK),
+        "the refusal names the blocker: {}",
+        reply.text
+    );
+    assert!(
+        systemctl_calls(&log)?.is_empty(),
+        "no unit is restarted while a blocker stays"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_does_not_revive_a_daemon_that_is_slow_to_answer() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state.hold_check.store(true, Ordering::SeqCst);
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let asking = tokio::spawn(async move { ask_long(&socket, RESTART).await });
+    // The first check gives up after ten seconds: a daemon that is slow is not a daemon that is dead.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let calls = systemctl_calls(&log);
+    asking.abort();
+    stop(daemon).await?;
+    assert!(
+        calls?.is_empty(),
+        "a slow daemon is not restarted within its first poll"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_revives_a_daemon_that_closes_the_connection() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state.close_checks.store(true, Ordering::SeqCst);
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    // The daemon is alive but closes each restart check; once the restart has run, it answers again.
+    let reopen = {
+        let state = Arc::clone(&state);
+        let log = log.clone();
+        tokio::spawn(async move {
+            tokio::time::timeout(IO_TIMEOUT, async {
+                while systemctl_calls(&log)?.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<(), TestError>(())
+            })
+            .await??;
+            state.close_checks.store(false, Ordering::SeqCst);
+            Ok::<(), TestError>(())
+        })
+    };
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(reopen).await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_fails_when_systemctl_never_ends() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl_with(&bin, &log, "exec sleep 600")?;
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let reply = ask_long(&socket, RESTART).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("team-agents-daemon.service"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_fails_when_the_daemon_answers_after_the_bound() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state.hold_status_secs.store(62, Ordering::SeqCst);
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("does not answer"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_waits_for_the_blocker_before_it_restarts() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let clear = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            tokio::time::timeout(IO_TIMEOUT, async {
+                while state.checks.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+            state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            Ok::<(), TestError>(())
+        })
+    };
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(clear).await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        state.checks_before_status().is_some_and(|checks| checks >= 2),
+        "the blocker was checked again before the unit was restarted: {:?}",
+        state.checks_before_status()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_refusal_of_force_is_notified() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("received.txt");
+    let notify = notify_script(&root, &received)?;
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let reply = ask_long(&socket, FORCE).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    let notice = std::fs::read_to_string(&received)?;
+    assert!(notice.contains("asked by: tester"), "{notice}");
+    assert!(notice.contains("refused: force is not allowed"), "{notice}");
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_refusal_by_the_hourly_limit_is_notified() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("received.txt");
+    let notify = notify_script(&root, &received)?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let edits = [
+        (
+            "notify = [\"true\"]",
+            format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+        ),
+        ("restarts_per_hour = 4", "restarts_per_hour = 1".to_owned()),
+    ];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let first = ask_long(&socket, RESTART).await;
+    let second = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    assert_eq!(first?.outcome, HostOutcome::Done);
+    let reply = second?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    let notice = std::fs::read_to_string(&received)?;
+    assert!(notice.contains("result: refused: 1 restarts an hour"), "{notice}");
+    assert!(notice.contains("asked by: tester"), "{notice}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_refused_while_another_runs_is_notified() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("received.txt");
+    let notify = notify_script(&root, &received)?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let first = {
+        let socket = socket.clone();
+        tokio::spawn(async move { ask_long(&socket, RESTART).await })
+    };
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while state.checks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let reply = ask_long(&socket, RESTART).await;
+    first.abort();
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    let notice = std::fs::read_to_string(&received)?;
+    assert!(notice.contains("refused: a restart request is running"), "{notice}");
+    assert!(notice.contains("asked by: tester"), "{notice}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_client_with_force_sends_the_force_mode() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, _socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("restart")
+        .arg("--force")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    stop(daemon).await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("force is not allowed"), "{stdout}");
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_client_sends_to_the_socket_it_is_given() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    // The configuration names a socket that nothing listens on: only the socket given on the command line is asked.
+    std::fs::write(root.join("hostctl.toml"), configuration(&root.join("elsewhere"), &home))?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("restart")
+        .arg("--force")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .arg("--socket")
+        .arg(&socket)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("force is not allowed"), "{stdout}");
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_fails_when_the_daemon_answers_the_check_with_another_reply() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    state.wrong_check_reply.store(true, Ordering::SeqCst);
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_with(&root, &home, &bin, &[]).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("another reply"), "{}", reply.text);
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_client_names_the_request_it_cannot_send() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let service = root.join("service");
+    std::fs::write(root.join("hostctl.toml"), configuration(&service, &root))?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("restart")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot send the request"), "{stderr}");
+    assert!(!stderr.contains("notification"), "{stderr}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_fails_when_systemctl_cannot_start() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    // The service's PATH holds an empty directory only: no `systemctl` can be found, so none is run.
+    let empty = root.join("empty");
+    std::fs::create_dir(&empty)?;
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, &home))?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("PATH", empty.to_string_lossy().into_owned())
+        .current_dir(&root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let reply = ask_long(&socket, RESTART).await;
+    drop(child);
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(
+        reply.text.contains("cannot start systemctl for the unit"),
+        "{}",
+        reply.text
+    );
+    assert!(reply.text.contains("team-agents-daemon.service"), "{}", reply.text);
+    Ok(())
+}
+
+/// Writes a notify command of the fixture that appends each notification it is given to `received`, one after another.
+fn notice_log_script(root: &Path, received: &Path) -> Result<PathBuf, TestError> {
+    let script = root.join("notice-log.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncat \"$1\" >> '{0}'\necho >> '{0}'\n",
+            received.to_string_lossy()
+        ),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
+}
+
+#[tokio::test]
+async fn restart_refuses_a_requester_that_is_not_plain_text() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("notices.log");
+    let notify = notice_log_script(&root, &received)?;
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    // The `from` of a request is text the requester chose: an escape sequence, or more than 120 characters, is refused.
+    let escape = r#"{"verb":"restart","mode":"force","from":"\u001b[2Jsupervisor"}"#;
+    let too_long = format!(r#"{{"verb":"restart","mode":"force","from":"{}"}}"#, "x".repeat(121));
+    for line in [escape.to_owned(), too_long] {
+        let reply = ask(&socket, &line).await?;
+        assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    }
+    assert!(
+        !received.exists(),
+        "no notice is sent for a requester that is not plain text"
+    );
+    assert!(systemctl_calls(&log)?.is_empty(), "no unit is restarted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_notices_are_limited_per_hour() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("notices.log");
+    let notify = notice_log_script(&root, &received)?;
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    for sent in 1..=31 {
+        let reply = ask(&socket, FORCE).await?;
+        assert_eq!(reply.outcome, HostOutcome::Failed, "refusal {sent}: {}", reply.text);
+    }
+    let notices = std::fs::read_to_string(&received)?;
+    assert_eq!(notices.matches("asked by: tester").count(), 30, "{notices}");
+    assert!(systemctl_calls(&log)?.is_empty(), "no unit is restarted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_outcome_notices_are_not_used_up_by_refusals() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("notices.log");
+    let notify = notice_log_script(&root, &received)?;
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
+    // No daemon listens until the restart has run: the restart revives it, and its outcome is what the human is told.
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    for sent in 1..=30 {
+        let reply = ask(&socket, FORCE).await?;
+        assert_eq!(reply.outcome, HostOutcome::Failed, "refusal {sent}: {}", reply.text);
+    }
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let notices = std::fs::read_to_string(&received)?;
+    assert_eq!(
+        notices.matches("asked by: tester").count(),
+        31,
+        "the outcome of the restart is notified after 30 refusals: {notices}"
+    );
+    assert!(notices.contains("hostctl restart: done"), "{notices}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_does_not_revive_a_daemon_whose_backlog_is_full() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    // The daemon's listener never accepts: its backlog fills, and a connect then fails with WouldBlock. The daemon is
+    // alive but busy, so it is not dead and must not be restarted at once.
+    let agent_sock = home.join("agent.sock");
+    let listener = UnixListener::bind(&agent_sock)?;
+    let mut held = Vec::new();
+    loop {
+        match UnixStream::connect(&agent_sock).await {
+            Ok(stream) => held.push(stream),
+            Err(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+                break;
+            }
+        }
+        assert!(held.len() < 10_000, "the listener's backlog never filled");
+    }
+    let edits = [("wait_minutes = 240", "wait_minutes = 1".to_owned())];
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    let reply = ask_long(&socket, RESTART).await;
+    drop(held);
+    drop(listener);
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(
+        systemctl_calls(&log)?.is_empty(),
+        "no unit is restarted while the daemon is busy"
+    );
+    Ok(())
+}
+
+/// A requester that is not plain text is refused, and the refusal is logged with the requester escaped: the log keeps the
+/// audit trail of every request, and no raw control character reaches the file.
+#[tokio::test]
+async fn restart_logs_a_refused_requester_that_is_too_long() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    // 121 characters: one more than the 120 a requester may have.
+    let too_long = "s".repeat(121);
+    let request = format!(r#"{{"verb":"restart","mode":"force","from":"{too_long}"}}"#);
+    let reply = ask(&socket, &request).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(
+        lines[0].contains("verb=restart") && lines[0].contains("outcome=failed"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains(&format!("from=\"{too_long}\"")), "{}", lines[0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_logs_a_refused_requester_by_its_escaped_text() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let escape = r#"{"verb":"restart","mode":"force","from":"\u001b[2Jsupervisor"}"#;
+    let reply = ask(&socket, escape).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(
+        lines[0].contains("verb=restart") && lines[0].contains("outcome=failed"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains(r"\u{1b}[2Jsupervisor"), "{}", lines[0]);
+    assert!(!log.contains('\u{1b}'), "{log:?}");
     Ok(())
 }
