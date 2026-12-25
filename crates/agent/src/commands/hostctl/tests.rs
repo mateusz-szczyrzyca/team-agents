@@ -222,7 +222,7 @@ async fn a_notify_command_that_outlives_its_bound_leaves_no_child_running() -> R
     let stopped = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match process_state(pid) {
-                Ok(None) | Ok(Some('Z' | 'X')) => return Ok::<(), Box<dyn std::error::Error>>(()),
+                Ok(None | Some('Z' | 'X')) => return Ok::<(), Box<dyn std::error::Error>>(()),
                 Ok(Some(_)) => tokio::time::sleep(Duration::from_millis(20)).await,
                 Err(error) => return Err(error),
             }
