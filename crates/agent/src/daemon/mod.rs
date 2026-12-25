@@ -19,7 +19,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, Config, OpenQuestions, RepoName, SupervisorName};
+use agent_core::config::{AbsolutePath, OpenQuestions, RepoName, SupervisorName};
 use agent_core::decide::control::{Listener, TokenRequirement};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -435,7 +435,7 @@ fn access_gate(
     settings: &Settings,
     owner_token: ControlToken,
     run_tokens: RunTokens,
-    supervisor_tokens: BTreeMap<SupervisorName, ControlToken>,
+    supervisors: BTreeMap<SupervisorName, access::SupervisorAccess>,
 ) -> Arc<access::AccessGate> {
     let requirement = if settings.config.control().require_token() {
         TokenRequirement::Required
@@ -446,7 +446,7 @@ fn access_gate(
         owner_token,
         requirement,
         run_tokens,
-        supervisor_tokens,
+        supervisors,
     ))
 }
 
@@ -650,7 +650,6 @@ async fn run_with_rng_and_log_layer(
         .with_subscriber(dispatch.clone())
         .await;
     log_layer.attach_history(opened.history.clone());
-    warn_agent_stage_checks(&settings.config, &dispatch);
     let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
     let (owner_token, run_tokens, supervisor_tokens) = control_credentials(&log_layer, settings.config.supervisors())?;
     let access = access_gate(
@@ -684,7 +683,11 @@ async fn run_with_rng_and_log_layer(
     // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
-    write_supervisor_token_files(setup.home.root().to_path_buf(), supervisor_tokens.clone()).await?;
+    let token_files = supervisor_tokens
+        .iter()
+        .map(|(name, access)| (name.clone(), access.token.clone()))
+        .collect();
+    write_supervisor_token_files(setup.home.root().to_path_buf(), token_files).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
@@ -1116,32 +1119,6 @@ fn log_start(home: &Home, dispatch: &tracing::Dispatch) {
     });
 }
 
-/// Logs under `dispatch`, once per agent stage check of `config`'s repositories, that the check is read and validated
-/// at start but not run yet: the stage lanes leave it out of every stage job.
-fn warn_agent_stage_checks(config: &Config, dispatch: &tracing::Dispatch) {
-    tracing::dispatcher::with_default(dispatch, || {
-        for repo in config.repo_names() {
-            let Some(repo_config) = config.repo(repo) else {
-                continue;
-            };
-            for (stage, checks) in repo_config.stages().iter() {
-                for check in checks {
-                    if !check.is_agent() {
-                        continue;
-                    }
-                    tracing::warn!(
-                        event = LogEvent::RulesEntryIgnored.as_str(),
-                        repo = %repo,
-                        stage = stage.as_str(),
-                        check = check.name().as_str(),
-                        "ignoring an agent stage check: agent checks are not run yet"
-                    );
-                }
-            }
-        }
-    });
-}
-
 /// Logs under `dispatch` how the daemon stops: the error that ended its owner, if one did, and then `daemon_stopped` with
 /// its outcome, the last record of the history. The errors are returned all the same, for the exit status.
 fn log_stop(owner: Option<&OwnerError>, side: Option<&DaemonError>, dispatch: &tracing::Dispatch) {
@@ -1274,15 +1251,26 @@ async fn write_supervisor_token_files(
 fn control_credentials(
     log_layer: &HistoryLayer,
     supervisors: &BTreeMap<SupervisorName, agent_core::config::SupervisorConfig>,
-) -> Result<(ControlToken, RunTokens, BTreeMap<SupervisorName, ControlToken>), DaemonError> {
+) -> Result<
+    (
+        ControlToken,
+        RunTokens,
+        BTreeMap<SupervisorName, access::SupervisorAccess>,
+    ),
+    DaemonError,
+> {
     let owner = crate::control_tokens::generate().map_err(DaemonError::OwnerToken)?;
     let secrets = RuntimeSecrets::default();
     secrets.register(&owner);
     let mut supervisor_tokens = BTreeMap::new();
-    for name in supervisors.keys() {
+    for (name, configured) in supervisors {
         let token = crate::control_tokens::generate().map_err(DaemonError::SupervisorToken)?;
         secrets.register(&token);
-        supervisor_tokens.insert(name.clone(), token);
+        let access = access::SupervisorAccess {
+            token,
+            permissions: configured.permissions.clone(),
+        };
+        supervisor_tokens.insert(name.clone(), access);
     }
     log_layer.use_runtime_secrets(secrets.clone());
     let runs = RunTokens::new(crate::control_tokens::generate, secrets);

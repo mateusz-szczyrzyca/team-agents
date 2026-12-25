@@ -515,6 +515,32 @@ impl From<SayText> for String {
     }
 }
 
+impl Command {
+    /// The name of the command as the protocol writes it: the `command` tag of its JSON, also used in logs and refusals.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Command::Run(_) => "run",
+            Command::Status(_) => "status",
+            Command::Show(_) => "show",
+            Command::Answer(_) => "answer",
+            Command::Stop(_) => "stop",
+            Command::Pause(_) => "pause",
+            Command::Unpause(_) => "unpause",
+            Command::Resume(_) => "resume",
+            Command::Renew(_) => "renew",
+            Command::Say(_) => "say",
+            Command::Subscribe(_) => "subscribe",
+            Command::Remove(_) => "remove",
+            Command::Swap(_) => "swap",
+            Command::Add(_) => "add",
+            Command::Accept(_) => "accept",
+            Command::RestartCheck => "restart_check",
+            Command::Gate(_) => "gate",
+        }
+    }
+}
+
 impl Request {
     /// A request.
     #[must_use]

@@ -2168,3 +2168,52 @@ async fn a_request_check_is_refused_by_the_refused_commands_of_its_repository() 
         "{found:?}"
     );
 }
+
+/// An old stage request released after a restart has no in-memory source and its lead worktree is gone after the merge:
+/// the release must fall back to the repository's recorded checkout instead of opening the removed worktree.
+#[tokio::test]
+async fn releasing_a_workspace_after_its_requester_worktree_is_gone_uses_the_repository_checkout() {
+    use crate::fixtures::{repo, task, team_id};
+
+    let (daemon, mut owner) = pair_daemon().await;
+    let record = a_workspace_record(agent_runtime::request_workspace::Stage::Ended);
+    let requester_dir = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&requester_dir).unwrap();
+    agent_runtime::request_workspace::save(&requester_dir, &record).unwrap();
+
+    let checkout = tempfile::tempdir().unwrap();
+    git(checkout.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(checkout.path().join("README.md"), "read me\n").unwrap();
+    git(checkout.path(), &["add", "README.md"]);
+    git(checkout.path(), &["commit", "-q", "-m", "first"]);
+    let snapshot = daemon.home.snapshot_checkout_file(&repo());
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(&snapshot, format!("{}\n", checkout.path().display())).unwrap();
+
+    // Only the worker's worktree exists; the requester's worktree (the lead's) was removed after the merge.
+    let worker_worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(worker_worktree.parent().unwrap()).unwrap();
+    git(
+        checkout.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            record.record().branch.as_str(),
+            worker_worktree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &worker_worktree).unwrap();
+
+    owner.release_workspace(&team_id(0), &record).await.unwrap();
+
+    assert!(
+        owner.unreadable_requests.is_empty(),
+        "the release must not be damaged: {:?}",
+        owner.unreadable_requests
+    );
+    assert!(!worker_worktree.exists(), "the worker checkout is released");
+    assert!(!requester_dir.join("request-workspace-1.json").exists());
+}

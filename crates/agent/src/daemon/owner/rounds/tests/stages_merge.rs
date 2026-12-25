@@ -227,8 +227,8 @@ async fn without_checks_before_merging_the_merge_is_as_before() {
     );
 }
 
-/// An agent check in `before_pr_merged` holds nothing: agent checks are read but not run yet, so the merge is as
-/// without checks.
+/// An agent check in `before_pr_merged` with no pool worker is recorded `failed` with exit code 2 at once, so the merge
+/// is held and the round goes to a fix pass.
 #[tokio::test]
 async fn an_agent_check_before_merging_does_not_hold_the_merge() {
     let mut rig = approving_rig("work").await;
@@ -242,16 +242,13 @@ async fn an_agent_check_before_merging_does_not_hold_the_merge() {
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
 
-    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
-        .await;
+    let records = stage_records(&rig, &lead, 1).await;
     let merged = merged_shas(&rig);
     rig.stop().await.unwrap();
 
-    assert_eq!(merged.len(), 1, "{merged:?}");
-    assert!(
-        !rig.home.stages_file(&lead).exists(),
-        "an agent check records no stage result"
-    );
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(2));
+    assert!(merged.is_empty(), "a failed agent check must not merge: {merged:?}");
 }
 
 /// A rules file whose `before_pr_merged` check `hold` marks `started`, then holds the merge until `release` exists.

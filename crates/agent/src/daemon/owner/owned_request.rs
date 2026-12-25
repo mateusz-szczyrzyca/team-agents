@@ -43,39 +43,7 @@ impl Owner {
         outcome: &Outcome,
         stop_cause: Option<StopCause>,
     ) -> Result<bool, OwnerError> {
-        let (ending, summary) = match outcome {
-            Outcome::Verdict(verdict) => match verdict.as_ref() {
-                RunVerdict::Finished(run) => {
-                    let ending = match &run.classified.end {
-                        RunEnd::Reported {
-                            outcome: RunOutcome::Done,
-                        } => agent_core::decide::worker_result::WorkerEnding::Done,
-                        RunEnd::Reported {
-                            outcome: RunOutcome::Failed,
-                        } => agent_core::decide::worker_result::WorkerEnding::Failed,
-                        RunEnd::Reported {
-                            outcome: RunOutcome::Questions,
-                        } => agent_core::decide::worker_result::WorkerEnding::Cannot,
-                        RunEnd::Reported { .. }
-                        | RunEnd::NoStatus { .. }
-                        | RunEnd::QuotaExhausted { .. }
-                        | RunEnd::RateLimited
-                        | RunEnd::Hung
-                        | RunEnd::TurnLimit
-                        | RunEnd::Stopped => agent_core::decide::worker_result::WorkerEnding::NoStatus,
-                    };
-                    (ending, run.final_message.clone().unwrap_or_default())
-                }
-                RunVerdict::Interrupted { .. } => (
-                    agent_core::decide::worker_result::WorkerEnding::NoStatus,
-                    "worker interrupted".to_owned(),
-                ),
-            },
-            Outcome::Failed(reason) => (
-                agent_core::decide::worker_result::WorkerEnding::NoStatus,
-                reason.clone(),
-            ),
-        };
+        let (ending, summary) = Self::ending_of(outcome);
         let interrupted = matches!(outcome, Outcome::Verdict(verdict)
             if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }));
         let request_stop = self.request_stops.contains(task);
@@ -86,6 +54,19 @@ impl Owner {
         let owned = if let Some(cause) = stopped_by {
             self.settle_stopped_request(task, run_id, summary, cause).await?
         } else if ending == WorkerEnding::NoStatus {
+            // An agent stage check whose worker failed, hung or crashed without a status is recorded as a failed
+            // check — once more to a worker of another provider first — not returned to the pool as an interrupted
+            // ordinary request. A daemon shutdown is not the worker's failure: the check is asked again after restart.
+            if !self.shutdown.is_cancelled()
+                && self
+                    .serving
+                    .get(task)
+                    .is_some_and(|served| self.is_agent_stage_request(served.request))
+            {
+                return self
+                    .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
+                    .await;
+            }
             let cause = match outcome {
                 Outcome::Verdict(verdict) => match verdict.as_ref() {
                     RunVerdict::Finished(run) => match &run.classified.end {
@@ -114,6 +95,37 @@ impl Owner {
         Ok(owned)
     }
 
+    /// The ending `outcome` declares and the summary that goes with it, as every settlement of a run reads them.
+    pub(super) fn ending_of(outcome: &Outcome) -> (WorkerEnding, String) {
+        match outcome {
+            Outcome::Verdict(verdict) => match verdict.as_ref() {
+                RunVerdict::Finished(run) => {
+                    let ending = match &run.classified.end {
+                        RunEnd::Reported {
+                            outcome: RunOutcome::Done,
+                        } => WorkerEnding::Done,
+                        RunEnd::Reported {
+                            outcome: RunOutcome::Failed,
+                        } => WorkerEnding::Failed,
+                        RunEnd::Reported {
+                            outcome: RunOutcome::Questions,
+                        } => WorkerEnding::Cannot,
+                        RunEnd::Reported { .. }
+                        | RunEnd::NoStatus { .. }
+                        | RunEnd::QuotaExhausted { .. }
+                        | RunEnd::RateLimited
+                        | RunEnd::Hung
+                        | RunEnd::TurnLimit
+                        | RunEnd::Stopped => WorkerEnding::NoStatus,
+                    };
+                    (ending, run.final_message.clone().unwrap_or_default())
+                }
+                RunVerdict::Interrupted { .. } => (WorkerEnding::NoStatus, "worker interrupted".to_owned()),
+            },
+            Outcome::Failed(reason) => (WorkerEnding::NoStatus, reason.clone()),
+        }
+    }
+
     /// Settles a stopped request through the wrong-result path, with or without a recovery journal.
     async fn settle_stopped_request(
         &mut self,
@@ -126,10 +138,19 @@ impl Owner {
             return Ok(false);
         };
         let journal = self.owned_journal(&served.requester_task, served.request).await?;
-        if stop_cause == StopCause::WorkerSeconds && journal.is_some() {
+        if stop_cause == StopCause::Human && self.is_agent_stage_request(served.request) {
+            // A human stop of an agent stage check's worker is a failed check, not an ordinary stopped result.
             return self
                 .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
                 .await;
+        }
+        if stop_cause == StopCause::WorkerSeconds && journal.is_some() {
+            let observed = self
+                .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
+                .await;
+            // A run stopped for lasting past its limit is a timed-out stage check, not a failed one.
+            self.keep_stage_agent_ending(served.request, super::rounds::stages_agent::StageRunEnding::TimedOut);
+            return observed;
         }
         if let Some(journal) = journal
             && !self
@@ -662,6 +683,8 @@ impl Owner {
         if !self.advance_observed(&served, task, run, ending, &journal).await? {
             return Ok(true);
         }
+        // An agent stage check judges the worker's report itself, so its run's ending is kept here for the settlement.
+        self.keep_stage_agent_ending(served.request, super::rounds::stages_agent::stage_ending_of(ending));
         if let Some(team) = self
             .parts
             .state

@@ -916,6 +916,9 @@ pub struct StateStore {
     home: Home,
     /// The lock file, open: the lock lives as long as this file does.
     _lock: File,
+    /// Serializes the read-modify-write of a task's `stages.json`: the gate lane writes a command check and the owner
+    /// an agent check, and without it one overwrites the other's record.
+    stages_lock: tokio::sync::Mutex<()>,
 }
 
 /// A state written to its temporary file and not yet renamed over the state file. Dropping it removes the file.
@@ -1061,7 +1064,11 @@ impl StateStore {
     pub async fn open(home: Home) -> Result<Self, StoreError> {
         let layout = home.clone();
         let lock = blocking(move || open_blocking(&layout)).await?;
-        Ok(Self { home, _lock: lock })
+        Ok(Self {
+            home,
+            _lock: lock,
+            stages_lock: tokio::sync::Mutex::new(()),
+        })
     }
 
     /// Copies the description files that a run of `task` wrote in its task directory into the protected records
@@ -1336,6 +1343,25 @@ impl StateStore {
         })
         .await?;
         StagedState { file, target, dir }.commit().await
+    }
+
+    /// Adds `record` to the stage check results of `task`, replacing a record of the same stage, check and commit,
+    /// and saves the list. The read-modify-write is serialized with the other upserts of this store, so a command
+    /// check of the gate lane and an agent check of the owner cannot lose each other's record.
+    ///
+    /// # Errors
+    /// [`StoreError::ReadTaskFile`] and [`StoreError::ParseStagesRecord`] as [`StateStore::load_stage_records`];
+    /// [`StoreError::RenderStagesRecord`], [`StoreError::StageRecordsTooLarge`], [`StoreError::CreateDir`],
+    /// [`StoreError::WriteTemp`], [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`] as
+    /// [`StateStore::save_stage_records`].
+    pub async fn upsert_stage_record(&self, task: &TaskId, record: &StageCheckRecord) -> Result<(), StoreError> {
+        let _guard = self.stages_lock.lock().await;
+        let mut records = self.load_stage_records(task).await?;
+        records.retain(|existing| {
+            !(existing.stage == record.stage && existing.check == record.check && existing.commit == record.commit)
+        });
+        records.push(record.clone());
+        self.save_stage_records(task, &records).await
     }
 
     /// The stage check results of `task`; an empty list when there are none.
@@ -2082,6 +2108,54 @@ mod tests {
         let stored: Vec<StageCheckRecord> = serde_json::from_str(&text).unwrap();
         assert_eq!(stored, records);
         assert_eq!(stored.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn upsert_stage_record_replaces_a_record_of_the_same_stage_check_commit_and_keeps_the_others() {
+        use agent_core::config::StageName;
+        use agent_core::state::StageCheckOutcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let command = stage_record(
+            StageName::BeforePrMerged,
+            "site",
+            commit,
+            StageCheckOutcome::Passed,
+            Some(0),
+            "/srv/agents/tasks/task-20261111-193001-k3x9/stage-1.log",
+            "2026-11-19T09:30:00Z",
+        );
+        let failed = stage_record(
+            StageName::BeforePrMerged,
+            "judge",
+            commit,
+            StageCheckOutcome::Failed,
+            Some(2),
+            "/srv/agents/tasks/task-20261111-193001-k3x9/stage-2.log",
+            "2026-11-19T09:31:00Z",
+        );
+        let passed = stage_record(
+            StageName::BeforePrMerged,
+            "judge",
+            commit,
+            StageCheckOutcome::Passed,
+            Some(0),
+            "/srv/agents/tasks/task-20261111-193001-k3x9/stage-3.log",
+            "2026-11-19T09:32:00Z",
+        );
+
+        store.upsert_stage_record(&task, &command).await.unwrap();
+        store.upsert_stage_record(&task, &failed).await.unwrap();
+        // A later result of the same stage, check and commit replaces the earlier one and leaves the other check alone.
+        store.upsert_stage_record(&task, &passed).await.unwrap();
+
+        let mut loaded = store.load_stage_records(&task).await.unwrap();
+        loaded.sort_by(|left, right| left.check.as_str().cmp(right.check.as_str()));
+        assert_eq!(loaded, vec![passed, command]);
     }
 
     #[tokio::test]
