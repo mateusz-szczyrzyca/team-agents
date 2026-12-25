@@ -277,9 +277,7 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
     }
     // The bound is spent and the line has no newline: the reader stopped at the bound, not at the end of the request.
     if !line.ends_with('\n') && lines.get_ref().limit() == 0 {
-        return Err(RequestError::TooLong {
-            max: REQUEST_MAX_BYTES,
-        });
+        return Err(RequestError::TooLong { max: REQUEST_MAX_BYTES });
     }
     serde_json::from_str(&line).map(Some).map_err(RequestError::Parse)
 }
