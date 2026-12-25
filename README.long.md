@@ -1226,8 +1226,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
-agent hostctl serve --config FILE    the host service on its private socket, in the foreground: one request at a time,
-                                      each logged to hostctl.log and to stderr; 1 when it cannot serve its socket
+agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2016,27 +2015,18 @@ or, one line for each thing a restart would cut (the lines of `agent restart-che
 running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. The command changes nothing. It asks the daemon directly and needs no service; the service
-below answers the same status over its socket.
+reports, it does not wait. The command changes nothing. It needs no service: `restart`, `rebuild` and `notify` come
+in later versions.
 
 ### `agent hostctl serve`
 
-`agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service`
-runs it for the human. `FILE` is read strictly, as `status` reads it. The service serves its `socket` (directory `0700`,
-socket `0600`; a stale socket is replaced, a live one is not, and a file that is not a socket is never removed):
+`agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
 
-- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is free text, written to the log only.
-  The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line
-  that is not a request, or one that does not come within 10 seconds, is `failed`.
-- `status` answers the report of `agent hostctl status`. `notify` is `failed` in this version.
-- One request is carried out at a time: a request that finds another one running is `refused`, and its text names the
-  verb that runs. At most 16 connections are open at once.
-- Every request that is read is appended to `hostctl.log`, beside the socket, before its answer:
-  `1798200000 verb=status from="supervisor" outcome=done` (seconds since the Unix epoch). The same request is also
-  written as one line of the service's stderr, which the service's journal keeps.
+- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
+- `status` answers the report of `agent hostctl status`; `notify` is `failed` in this version. One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
 
-The service exits `1` with the reason when it cannot serve its socket. The command-line client `agent hostctl <verb>`,
-with exit `75` for `refused`, comes later.
+The service exits `1` with the reason when it cannot serve its socket.
 
 ### Snapshots, restarts and disk
 

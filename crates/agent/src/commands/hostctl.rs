@@ -78,35 +78,28 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
         HostctlVerb::Status(args) => {
             let config = read_config(&args.config)?;
             let socket = config.agents_home().join(status::SOCKET_FILE);
-            runtime()?.block_on(status::report(&socket, out))
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            runtime.block_on(status::report(&socket, out))
         }
         HostctlVerb::Serve { config } => {
             let config = read_config(&config)?;
-            tracing::subscriber::with_default(serve_log(), || {
-                runtime()?.block_on(serve::run(&config)).map_err(HostctlError::Serve)
-            })?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            // The service's tracing lines go to stderr, which its journal keeps, at `info` and above.
+            let log = tracing_subscriber::fmt()
+                .with_writer(io::stderr)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            tracing::subscriber::with_default(log, || runtime.block_on(serve::run(&config)))
+                .map_err(HostctlError::Serve)?;
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-/// The subscriber of `serve`: its tracing lines go to stderr, which the service's journal keeps, at `info` and above.
-fn serve_log() -> impl tracing::Subscriber + Send + Sync + 'static {
-    tracing_subscriber::fmt()
-        .with_writer(io::stderr)
-        .with_max_level(tracing::Level::INFO)
-        .finish()
-}
-
-/// The runtime that asks the daemon and serves the socket: one thread.
-///
-/// # Errors
-/// [`HostctlError::Runtime`] when the runtime cannot be built.
-fn runtime() -> Result<tokio::runtime::Runtime, HostctlError> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(HostctlError::Runtime)
 }
 
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a

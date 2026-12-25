@@ -122,8 +122,11 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, _) = accepted.map_err(at("accept a connection on", socket))?;
+                // The finished ones give their slots back before the cap is checked.
+                while let Some(finished) = connections.try_join_next() {
+                    finished.map_err(ServeError::Connection)??;
+                }
                 if connections.len() >= MAX_CONNECTIONS {
-                    // Closed at once: the client sees the end of the stream and may ask again later.
                     drop(stream);
                 } else {
                     connections.spawn(serve_connection(stream, Arc::clone(&service)));
@@ -239,15 +242,10 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
         outcome = outcome_name(reply.outcome),
         "hostctl request"
     );
-    let mut line = serde_json::to_string(&reply).map_err(ServeError::Encode)?;
-    line.push('\n');
+    let line = format!("{}\n", serde_json::to_string(&reply).map_err(ServeError::Encode)?);
     if let Err(source) = writer.write_all(line.as_bytes()).await {
         // The client left before its answer: nobody is left to tell, and the request is in the log all the same.
-        tracing::debug!(
-            event = LogEvent::PeerGone.as_str(),
-            error = %source,
-            "the client of hostctl went away before its answer"
-        );
+        tracing::debug!(event = LogEvent::PeerGone.as_str(), error = %source, "the client left before its answer");
     }
     Ok(())
 }
@@ -275,7 +273,7 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
     if read == 0 {
         return Ok(None);
     }
-    // The bound is spent and the line has no newline: the reader stopped at the bound, not at the end of the request.
+    // The reader stopped at the bound, not at the end of the request: the line is refused whole.
     if !line.ends_with('\n') && lines.get_ref().limit() == 0 {
         return Err(RequestError::TooLong { max: REQUEST_MAX_BYTES });
     }
