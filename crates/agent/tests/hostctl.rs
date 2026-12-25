@@ -1357,7 +1357,7 @@ async fn ask_for_restart(socket: &Path, line: &str) -> Result<HostReply, TestErr
 
 /// Starts the daemon of a restart test once the fake `systemctl` has been called: the daemon is dead until the restart
 /// starts it, as it is on a host. Gives up after [`IO_TIMEOUT`] when the restart never calls `systemctl`.
-async fn start_daemon_when_restarted(
+fn start_daemon_when_restarted(
     log: PathBuf,
     socket: PathBuf,
     state: Arc<FakeDaemon>,
@@ -1435,7 +1435,7 @@ async fn restart_revives_a_daemon_that_does_not_answer() -> Result<(), TestError
     let log = bin.join("calls.log");
     fake_systemctl(&bin, &log)?;
     let state = Arc::new(FakeDaemon::default());
-    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state)).await;
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
     let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
     let reply = ask_for_restart(&socket, RESTART).await;
     stop(daemon).await?;
