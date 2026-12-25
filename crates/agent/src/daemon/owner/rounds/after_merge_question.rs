@@ -17,7 +17,7 @@ use agent_core::state::{
 use agent_core::status::TaskStatus;
 use agent_runtime::process::error_chain;
 
-use super::{Owner, OwnerError};
+use super::{Owner, OwnerError, PendingStageObservation};
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
@@ -155,6 +155,14 @@ impl Owner {
         if self.stage_agents.has_pending(team, Some(StageName::AfterPrMerged)) {
             return true;
         }
+        if self
+            .watch
+            .stage_observations
+            .iter()
+            .any(|((_, stage, _, _), p)| p.team == *team && *stage == StageName::AfterPrMerged)
+        {
+            return true;
+        }
         // A team without a lead has no task to ask a question of, so there is nothing to wait for.
         let Ok(lead) = self.lead_of(team) else {
             return false;
@@ -183,7 +191,11 @@ impl Owner {
             && self
                 .stage_checks(team, &lead.repo, StageName::AfterPrMerged)
                 .iter()
-                .any(|check| asks_human(check, follow_up_team) || check.on_fail() == OnFail::FollowUpTask)
+                .any(|check| {
+                    asks_human(check, follow_up_team)
+                        || check.on_fail() == OnFail::FollowUpTask
+                        || check.observe_minutes().is_some()
+                })
     }
 
     /// Asks the first deferred after-merge question of `task` when the lead is at rest and has no other question
@@ -396,6 +408,36 @@ impl Owner {
             return self.drop_after_merge(&lead.task, &question).await;
         }
         let publisher = self.publisher_of(&question.team, &question.publisher)?;
+        let observations = self.parts.store.load_observations(&publisher.task).await?;
+        let observing: Vec<_> = observations
+            .iter()
+            .filter(|entry| {
+                entry.stage == StageName::AfterPrMerged
+                    && entry.commit == question.commit
+                    && question.checks.contains(&entry.check)
+            })
+            .collect();
+        if !observing.is_empty() {
+            // The rerun is already observing: its later tries come from the observation's next try, not from
+            // another look at this sidecar entry.
+            let now = Timestamp::now(&self.parts.clock)?;
+            for entry in observing {
+                self.watch
+                    .stage_observations
+                    .entry((
+                        publisher.task.clone(),
+                        entry.stage,
+                        entry.commit.clone(),
+                        entry.check.clone(),
+                    ))
+                    .or_insert(PendingStageObservation {
+                        team: question.team.clone(),
+                        pr: Some(question.pr),
+                        next_try: now,
+                    });
+            }
+            return Ok(());
+        }
         if !self
             .start_after_merge_rerun(
                 &question.team,
