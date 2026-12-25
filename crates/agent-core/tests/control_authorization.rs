@@ -489,11 +489,10 @@ fn supervisor_authority(name: &SupervisorName) -> Authority {
 }
 
 /// The first baseline request whose command has the given index.
-fn request_of(index: usize) -> Option<Request> {
-    requests()
-        .expect("the baseline requests parse")
+fn request_of(index: usize) -> Result<Option<Request>, ProtocolError> {
+    Ok(requests()?
         .into_iter()
-        .find(|request| command_index(&request.command) == index)
+        .find(|request| command_index(&request.command) == index))
 }
 
 #[test]
@@ -533,7 +532,9 @@ fn a_supervisor_without_answer_cannot_answer() {
     let alpha: SupervisorName = "alpha".parse().unwrap();
     let mut permissions = ALL_PERMISSIONS.to_vec();
     permissions.retain(|permission| *permission != Permission::Answer);
-    let request = request_of(3).expect("the baseline has an answer request");
+    let request = request_of(3)
+        .expect("the baseline parses")
+        .expect("the baseline has an answer request");
     assert!(
         matches!(
             permit_supervisor(supervisor_authority(&alpha), &request, &permissions),
@@ -549,7 +550,9 @@ fn a_supervisor_without_answer_cannot_answer() {
 #[test]
 fn a_supervisor_can_always_read_the_status() {
     let alpha: SupervisorName = "alpha".parse().unwrap();
-    let request = request_of(1).expect("the baseline has a status request");
+    let request = request_of(1)
+        .expect("the baseline parses")
+        .expect("the baseline has a status request");
     assert_eq!(
         permit_supervisor(supervisor_authority(&alpha), &request, &[]),
         Ok(supervisor_authority(&alpha))
@@ -559,7 +562,9 @@ fn a_supervisor_can_always_read_the_status() {
 #[test]
 fn a_supervisor_can_never_ask_for_a_gate() {
     let alpha: SupervisorName = "alpha".parse().unwrap();
-    let request = request_of(10).expect("the baseline has a gate request");
+    let request = request_of(10)
+        .expect("the baseline parses")
+        .expect("the baseline has a gate request");
     assert!(
         matches!(
             permit_supervisor(supervisor_authority(&alpha), &request, &ALL_PERMISSIONS),
