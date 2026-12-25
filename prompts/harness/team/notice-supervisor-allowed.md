@@ -1,0 +1,2 @@
+Supervisor {{supervisor}} allowed {{subjects}} in {{round}}
+The checks before the review of item {{item}} found {{subjects}}; supervisor {{supervisor}} allowed them with the permission checks = "test_changes". Run agent status {{round}} to see them.
