@@ -38,7 +38,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112, item 2.1 (`[resources.NAME]` read and validated) in PR #1114, item 1.2 (a worker's checklist verdict read) in PR #1122, item 2.2 (`agent status` shows the shared devices, `--devices`) in PR #1128, item 1.3 (agent checks done by a pool worker with a checklist) in PR #1133, part 2.3a (`agent resource run <name> -- <command…>`: a run reaches a shared device through the harness) in PR #1139, part 2.3b (the lock events `resource_acquired`, `resource_released`, `resource_wait_refused`) in PR #1147, item 3.1 (observation checks: `observe_minutes` and `every_minutes`, kept across a restart) in PR #1144, item 2.4 (stage checks with `needs = [...]`: a check reaches shared devices) in PR #1150 |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112, item 2.1 (`[resources.NAME]` read and validated) in PR #1114, item 1.2 (a worker's checklist verdict read) in PR #1122, item 2.2 (`agent status` shows the shared devices, `--devices`) in PR #1128, item 1.3 (agent checks done by a pool worker with a checklist) in PR #1133, part 2.3a (`agent resource run <name> -- <command…>`: a run reaches a shared device through the harness) in PR #1139, part 2.3b (the lock events `resource_acquired`, `resource_released`, `resource_wait_refused`) in PR #1147, item 3.1 (observation checks: `observe_minutes` and `every_minutes`, kept across a restart) in PR #1144, item 2.4 (stage checks with `needs = [...]`: a check reaches shared devices) in PR #1150, item 5.1 (a documents repository goes from `agent run` to done through a passing check in each of the six stages) in PR #1167 |
 
 ## Supervisor outside the daemon
 
@@ -55,15 +55,14 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-1-identity.md` … `task-supervisor-5-room.md`; the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-room.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, is in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| 1 | who decided, supervisor tokens, `supervisor.sock`, the permission table | team 0mvy, started 24.12, removed 25.12 with only part 4.1b left (its split asked for an investigator no team member could be, #1154); part 4.1b (a supervisor answers only changed tests, with `checks = "test_changes"`, and the human is told) in team yc9j since 25.12; items 1.1 (who decided, PR #1111), 1.2 (`agent status` names who answered, PR #1119) and 2.1 (`[supervisors.NAME]`, PR #1109) merged; part 3.1a (supervisor token files under `AGENTS_HOME/supervisors/`) in PR #1130, part 3.1b (`supervisor.sock` with the supervisor's own token) in PR #1135, item 3.2 (the permission table) in PR #1138, part 4.1a (a supervisor cannot answer a security question) in PR #1143 |
 | 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110, part 2.1a (`hostctl.toml`) in PR #1127, part 2.1b (`agent hostctl status`) in PR #1131, part 2.1c (`agent hostctl serve`) in PR #1134, part 2.1d (`hostctl serve` runs `notify`) in PR #1141, item 2.2 (`restart`: waits for the blockers, restarts the units, revives a dead daemon) in PR #1148 |
-| 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 1 and 2 |
+| 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 2 |
 
 # Planned
 
@@ -92,7 +91,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What `strict` adds | For | State |
 |---|---|---|---|
-| 1 | programs allowed by name, program folders closed to reading, no removing | coordinators, investigators | task file `task-security-strict-1-readers.md` (4 items, ~1350 lines) |
+| 1 | programs allowed by name, program folders closed to reading, no removing | coordinators, investigators | team lf5v, started 25.12 (4 items, ~1350 lines) |
 | 2 | the git layer: `git` in a run is a shim of the harness | every role | after 1 |
 | 3 | the cargo layer: its own sandbox, the test lock, a warm shared target; reviewers' mutation checks go through it | every role | after 2 and `agent test` |
 | 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |

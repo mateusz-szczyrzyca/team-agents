@@ -1,0 +1,19 @@
+[repo.stages]
+before_task_starts = [
+  { name = "start-mark", run = ["sh", "-c", "printf '%s\\n' before_task_starts > \"@MARKERS_DIR@/before_task_starts\""] },
+]
+before_pr_published = [
+  { name = "publish-mark", run = ["sh", "-c", "printf '%s\\n' before_pr_published > \"@MARKERS_DIR@/before_pr_published\""] },
+]
+after_pr_published = [
+  { name = "published-mark", run = ["sh", "-c", "printf '%s\\n' after_pr_published > \"@MARKERS_DIR@/after_pr_published\""] },
+]
+before_pr_merged = [
+  { name = "merge-mark", run = ["sh", "-c", "printf '%s\\n' before_pr_merged > \"@MARKERS_DIR@/before_pr_merged\""] },
+]
+after_pr_merged = [
+  { name = "merged-mark", run = ["sh", "-c", "printf '%s\\n' after_pr_merged > \"@MARKERS_DIR@/after_pr_merged\""] },
+]
+before_task_closes = [
+  { name = "close-mark", run = ["sh", "-c", "printf '%s\\n' before_task_closes > \"@MARKERS_DIR@/before_task_closes\""] },
+]
