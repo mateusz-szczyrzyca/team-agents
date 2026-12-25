@@ -13,7 +13,7 @@ mod tests;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_core::config::{AbsolutePath, Census, RepoName};
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
@@ -21,7 +21,7 @@ use agent_core::decide::checks::release::{
     ReleaseRound, ReleaseText, VersionRound, reserved_release_issues, version_or_release_issues,
 };
 use agent_core::decide::checks::{
-    Change, DirVersions, FileChange, Issue, Judge, Lines, RoundFacts, Subject, TargetVersion, UnchangedLine,
+    Change, DirVersions, FileChange, Issue, IssueKind, Judge, Lines, RoundFacts, Subject, TargetVersion, UnchangedLine,
     allowance_holds, allowance_kept, assess_pushed, markers,
 };
 use agent_core::decide::checks::{removed_test_issues, versions};
@@ -33,7 +33,9 @@ use agent_core::history::{CheckOutcome, HistoryEvent};
 use agent_core::ids::{BranchName, ItemId, TaskId, TeamId};
 use agent_core::prompt::Variables;
 use agent_core::repo_path::{PathPatterns, RepoPath};
-use agent_core::state::{Asked, Basis, ChecksQuestionIssue, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp};
+use agent_core::state::{
+    Asked, Basis, ChecksQuestionIssue, ChecksQuestionKind, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp,
+};
 use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::Notification;
@@ -57,8 +59,40 @@ use super::super::teams::Look;
 const QUESTIONS_FILE_MODE: u32 = 0o644;
 
 /// Retains every issue kind for a question's subjects; an unclassified subject requires the human.
-fn question_issues(_issues: &[Issue], _subjects: &[Subject]) -> Vec<ChecksQuestionIssue> {
-    Vec::new()
+fn question_issues(issues: &[Issue], subjects: &[Subject]) -> Vec<ChecksQuestionIssue> {
+    let mut known = BTreeSet::new();
+    let mut evidence = Vec::new();
+    for issue in issues {
+        let subject = issue.subject();
+        let kind = match issue.kind() {
+            IssueKind::TestChanged(_) => ChecksQuestionKind::TestChanged,
+            IssueKind::RemovedTest
+            | IssueKind::ProtectedChanged
+            | IssueKind::RedTestEdited
+            | IssueKind::NoTests
+            | IssueKind::CodeBeforeRed
+            | IssueKind::Marker(_)
+            | IssueKind::VersionNotRaised
+            | IssueKind::VersionRaisedWithoutChange
+            | IssueKind::ReleaseFragmentMissing
+            | IssueKind::ReleaseFragmentInvalid
+            | IssueKind::ReleaseFragmentTags
+            | IssueKind::ReleaseFragmentWithoutCode
+            | IssueKind::ReleaseFileTouched => ChecksQuestionKind::HumanOnly,
+        };
+        known.insert(subject.clone());
+        evidence.push(ChecksQuestionIssue { subject, kind });
+    }
+    evidence.extend(
+        subjects
+            .iter()
+            .filter(|subject| !known.contains(*subject))
+            .map(|subject| ChecksQuestionIssue {
+                subject: subject.clone(),
+                kind: ChecksQuestionKind::HumanOnly,
+            }),
+    );
+    evidence
 }
 
 /// A round to check: the items that share the pull request, the branch tip the gate passed on and the pull request with
@@ -400,6 +434,12 @@ impl Owner {
             head: reviewing.ready.tip.clone(),
             covers,
         });
+        // Preserve the old record bytes when no supervisor is configured.
+        record.question_issues = if self.parts.settings.config.supervisors().is_empty() {
+            Vec::new()
+        } else {
+            question_issues(&issues, &asked.subjects)
+        };
         record.asked = Some(Asked {
             number,
             at: now,
