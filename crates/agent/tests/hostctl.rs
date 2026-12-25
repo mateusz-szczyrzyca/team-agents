@@ -691,6 +691,21 @@ async fn a_request_longer_than_64_kib_is_refused() -> Result<(), TestError> {
 }
 
 #[tokio::test]
+async fn a_valid_request_padded_past_64_kib_is_refused_not_served() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    // The request object is complete within the bound; only the padding after it is longer than the bound.
+    let padded = format!("{STATUS}{}", " ".repeat(70 * 1024));
+    let reply = ask(&socket, &padded).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("cannot read the request"), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_daemon_that_holds_its_answer_gives_a_failed_reply_after_the_daemon_timeout() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
