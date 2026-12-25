@@ -948,6 +948,37 @@ async fn hostctl_log_records_a_notify_whose_command_fails_twice() -> Result<(), 
     Ok(())
 }
 
+/// The line of a notify is in the log before its command runs: the command copies the log as it runs, and the copy
+/// holds the `done` line. A service that ran the command first would give a copy without it.
+#[tokio::test]
+async fn the_notify_line_is_logged_before_the_command_runs() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let log = root.join("service").join("hostctl.log");
+    let seen = root.join("seen.txt");
+    let script = root.join("notify.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncp '{}' '{}'\n",
+            log.to_string_lossy(),
+            seen.to_string_lossy()
+        ),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let copy = std::fs::read_to_string(&seen)?;
+    assert!(
+        copy.contains("verb=notify") && copy.contains("outcome=done"),
+        "the log as the command saw it: {copy}"
+    );
+    Ok(())
+}
+
 /// Runs `agent hostctl notify` with the configuration at `config` and the given title and text, and returns its exit
 /// code and its standard output.
 async fn run_notify_client(config: &Path, title: &str, text: &str) -> Result<(Option<i32>, String), TestError> {
