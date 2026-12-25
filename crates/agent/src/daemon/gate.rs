@@ -743,12 +743,6 @@ pub(super) enum GateError {
         /// What the store said.
         source: StoreError,
     },
-    /// The team of a stage check is not in the state.
-    #[error("the team {team} of a stage check is not in the state")]
-    StageTeamMissing {
-        /// The team.
-        team: TeamId,
-    },
     /// A stage check names a token that `[stage_tokens]` of `secrets.toml` does not set.
     #[error(
         "stage check `{check}` of `{stage}` names token `{token}` that secrets.toml does not set in [stage_tokens]"
@@ -802,7 +796,6 @@ impl GateError {
             | Self::Clock(_)
             | Self::Record { .. }
             | Self::StageRecords { .. }
-            | Self::StageTeamMissing { .. }
             | Self::StageTokenMissing { .. }
             | Self::StageCensusMismatch
             | Self::AgentCheckBeforePublishing { .. } => FailureKind::Internal,
@@ -843,7 +836,6 @@ impl GateError {
                 | Self::Clock(_)
                 | Self::Record { .. }
                 | Self::StageRecords { .. }
-                | Self::StageTeamMissing { .. }
                 | Self::StageTokenMissing { .. }
                 | Self::StageCensusMismatch
                 | Self::AgentCheckBeforePublishing { .. } => error_chain(self),
@@ -1418,16 +1410,11 @@ impl Service {
         }
     }
 
-    /// The repository of `job`'s team when the service has settings; `None` for a service without stage tokens.
+    /// The repository of `job`'s team when the stage can name a token and the service has settings.
     async fn stage_repo_for(&self, job: &StageJob) -> Result<Option<RepoName>, GateError> {
-        if self.settings.is_none() {
+        if self.settings.is_none() || !matches!(job.stage, StageName::AfterPrMerged | StageName::BeforeTaskCloses) {
             return Ok(None);
         }
-        self.stage_repo(job).await.map(Some)
-    }
-
-    /// The repository of `job`'s team, from the shared state.
-    async fn stage_repo(&self, job: &StageJob) -> Result<RepoName, GateError> {
         let state = self
             .parts
             .store
@@ -1437,10 +1424,7 @@ impl Service {
                 task: job.task.clone(),
                 source,
             })?;
-        state
-            .team(&job.team)
-            .map(|team| team.repo().clone())
-            .ok_or_else(|| GateError::StageTeamMissing { team: job.team.clone() })
+        Ok(state.team(&job.team).map(|team| team.repo().clone()))
     }
 
     /// The process spec of a stage check, with `AGENT_STAGE_TOKEN` when the check names a token, and the token.
