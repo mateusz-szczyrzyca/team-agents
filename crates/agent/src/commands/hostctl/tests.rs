@@ -179,6 +179,63 @@ awk '{ print $1, $5 }' /proc/$$/stat > "$1.stat"
     Ok(())
 }
 
+/// The state letter of a process from `/proc/<pid>/stat`, or `None` when the process is gone. The state is the first
+/// field after the command name, which is in parentheses and may hold spaces.
+fn process_state(pid: i32) -> Result<Option<char>, Box<dyn std::error::Error>> {
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source.into()),
+    };
+    let (_, after_name) = stat
+        .rsplit_once(')')
+        .ok_or_else(|| format!("no command name in /proc/{pid}/stat: {stat:?}"))?;
+    Ok(after_name
+        .split_whitespace()
+        .next()
+        .and_then(|state| state.chars().next()))
+}
+
+/// A notify command that outlives its bound takes the processes it started with it: a child that is still running
+/// after the timeout is a leak. A zombie has stopped, and the init of a container may leave it unreaped.
+#[tokio::test]
+async fn a_notify_command_that_outlives_its_bound_leaves_no_child_running() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("parent.sh");
+    // The script starts a long child, writes its process ID to `<notification>.child`, and waits for it.
+    std::fs::write(&script, "#!/bin/sh\nsleep 300 &\necho $! > \"$1.child\"\nwait\n")?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let notification = dir.path().join("notification.txt");
+    let result = run_notify(
+        &[script.to_string_lossy().into_owned()],
+        &notification,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(super::serve::NotifyError::Timeout { .. })),
+        "{result:?}"
+    );
+    let child_file = dir.path().join("notification.txt.child");
+    let pid: i32 = std::fs::read_to_string(child_file)?.trim().parse()?;
+    // The kill is sent at the timeout and takes effect a moment later: wait for the child to stop.
+    let stopped = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match process_state(pid) {
+                Ok(None) | Ok(Some('Z' | 'X')) => return Ok::<(), Box<dyn std::error::Error>>(()),
+                Ok(Some(_)) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await;
+    assert!(
+        matches!(stopped, Ok(Ok(()))),
+        "the child {pid} still runs after the timeout: {stopped:?}"
+    );
+    Ok(())
+}
+
 /// A service that accepts a connection and never answers makes the client give up at its bound: `NoAnswer`.
 #[tokio::test]
 async fn a_service_that_gives_no_answer_is_reported_as_no_answer() -> Result<(), Box<dyn std::error::Error>> {
