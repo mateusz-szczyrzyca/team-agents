@@ -306,6 +306,13 @@ async fn status_refuses_a_daemon_that_answers_the_restart_check_with_another_rep
 /// A status request as a client of the service sends it.
 const STATUS: &str = r#"{"verb":"status","from":"tester"}"#;
 
+/// True once the service accepts a connection on `socket` and the socket's mode is 0600. The service creates the socket
+/// file in `bind` and sets its mode afterwards, so a connection alone can precede the mode.
+async fn serves_privately(socket: &Path) -> bool {
+    UnixStream::connect(socket).await.is_ok()
+        && std::fs::metadata(socket).is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600)
+}
+
 /// Starts `agent hostctl serve` with a configuration in `root` that names `agents_home`, and waits until its socket
 /// accepts connections. The socket is in `root/service`, which the service makes itself. The child is killed when the
 /// returned handle is dropped.
@@ -323,7 +330,7 @@ async fn start_service(root: &Path, agents_home: &Path) -> Result<(Child, PathBu
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -558,7 +565,7 @@ async fn start_service_piped(root: &Path, agents_home: &Path) -> Result<(Child, 
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -812,7 +819,7 @@ async fn start_service_with_notify(
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1320,7 +1327,7 @@ async fn start_service_for_restart(
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1693,7 +1700,7 @@ async fn start_service_with(
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2250,7 +2257,7 @@ async fn restart_fails_when_systemctl_cannot_start() -> Result<(), TestError> {
         .kill_on_drop(true)
         .spawn()?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        while UnixStream::connect(&socket).await.is_err() {
+        while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
