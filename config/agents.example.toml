@@ -201,8 +201,6 @@ fix_passes = 5
 check_passes = 2
 replace_after_minutes = 15
 
-
-
 # Plans: every task keeps its plan of steps in `.agent/plan.md` in its worktree (docs/plan.md). The daemon reads it at
 # the end of every run and keeps each new version in the history. A run of a role here that ends `STATUS: DONE` against
 # its plan goes back to the same agent with the reason (no plan, a plan with a line that does not parse, a step still to
@@ -535,6 +533,10 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # extra_readable = []
 
 # [security]
+# Confinement level: "normal" keeps current policies; "strict" requires every agent to use sandbox mode "full".
+# level = "normal"
+# Programs for coordinators and investigators under strict; enforcement follows in the reader-profile item.
+# reader_programs = ["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]
 # Optional security check of approved pull requests, off by default. "always" checks every approved pull request before its merge.
 # "off" disables checks; "always" checks every approved pull request; "paths" checks only an approved pull request whose diff touches a path of "paths" below.
 # check = "off"
@@ -605,6 +607,7 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # agents = []
 # Threat document path relative to AGENTS_HOME unless absolute; empty paths are refused.
 # document = "security/security-threats.md"
+
 # [verify]
 # true: the gate and the checks run in a sandboxed checkout of the judged commit; false: without the sandbox (a kernel without Landlock)
 # sandbox = true
