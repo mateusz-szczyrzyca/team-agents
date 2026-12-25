@@ -443,6 +443,14 @@ supervisor's permissions do not grant is refused with the permission it lacks (`
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
 
+A supervisor cannot decide what only the human may decide. Its answer to a security question, the question that the
+security check of a round asks the human, is refused with a reason that names the question and its task (`question 1
+of task task-… is a security question: only the human may decide it`). The refusal happens before the questions file
+is written and before the state changes, so the question keeps waiting for the human. The human's own answers are not
+changed. A supervisor's answers to `[checks:v1]` questions, the `checks = "test_changes"` permission, the record of who
+allowed a file, and the notice to the human about each allowance are not in this version: they follow in the next part
+of the supervisor item and are not enforced yet.
+
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
