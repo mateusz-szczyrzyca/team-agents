@@ -27,8 +27,8 @@ pub(crate) enum HostctlVerb {
         #[arg(long, value_name = "FILE")]
         config: PathBuf,
     },
-    /// Sends a notification to the service and prints its answer; exits 0 when it is done, 75 when the hourly limit
-    /// refuses it for now, 1 when it failed.
+    /// Sends a notification to the service and prints its answer; exits 0 when it is done, 75 when the hourly limit or
+    /// a request already running in the service refuses it for now, 1 when it failed.
     Notify(NotifyArgs),
 }
 

@@ -1240,8 +1240,9 @@ agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (ho
                                       what a restart would cut now; 0 when it answers, 1 when it does not
 agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 agent hostctl notify --config FILE --title T --text X
-                                      sends a notification to the service: 0 when it is done, 75 when the
-                                      hourly limit refuses it, 1 when it failed (`--socket PATH` overrides the socket)
+                                      sends a notification to the service: 0 when it is done, 75 when the hourly limit
+                                      or another request in the service refuses it, 1 when it failed
+                                      (`--socket PATH` overrides the socket)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
