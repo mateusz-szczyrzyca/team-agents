@@ -203,19 +203,25 @@ async fn update_clone(clone: &Path) -> Result<String, Halt> {
     )
     .await?;
     // A clone that has diverged from origin/main is not a failure of the service: the human decides what to do with it.
-    run(
+    if let Err(error) = run(
         "git merge --ff-only origin/main",
         git(clone, &["merge", "--ff-only", "--quiet", ORIGIN_MAIN]),
         COMMAND_WITHIN,
     )
     .await
-    .map_err(|error| {
-        Halt::Refused(format!(
-            "refused: the clone {} cannot be fast-forwarded to origin/main: {error}",
-            clone.display()
-        ))
-    })?;
+    {
+        return Err(merge_halt(clone, error));
+    }
     Ok(run("git rev-parse HEAD", git(clone, &["rev-parse", "HEAD"]), COMMAND_WITHIN).await?)
+}
+
+/// What a failed fast-forward means: the clone is refused, with the reason, when git ends unsuccessfully; a git that cannot
+/// start or does not end is a failure of the rebuild.
+fn merge_halt(clone: &Path, error: RebuildError) -> Halt {
+    Halt::Refused(format!(
+        "refused: the clone {} cannot be fast-forwarded to origin/main: {error}",
+        clone.display()
+    ))
 }
 
 /// Runs the build command in the clone with `IMAGE` set to the image of `short`.
@@ -505,3 +511,6 @@ pub(in crate::commands::hostctl) async fn send(
     let answer_within = BUILD_WITHIN + Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
     notify::send_request(socket, &request, out, answer_within).await
 }
+
+#[cfg(test)]
+mod tests;
