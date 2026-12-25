@@ -1279,6 +1279,10 @@ agent hostctl notify --config FILE --title T --text X
                                       sends a notification to the service: 0 when it is done, 75 when the hourly limit
                                       or another request in the service refuses it, 1 when it failed
                                       (`--socket PATH` overrides the socket)
+agent hostctl restart --config FILE [--force]
+                                      restarts the daemon's units once no blocker would be cut, or at once when the
+                                      daemon does not answer: 0 when done, 75 when refused for now, 1 when it failed
+                                      (`--force` only when `allow_force` is set; `--socket PATH` overrides the socket)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2075,7 +2079,7 @@ in later versions.
 `agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
 
 - A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
-- `status` answers the report of `agent hostctl status`; `notify` writes the notification (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- `status` answers the report of `agent hostctl status`; `notify` writes the notification and `restart` restarts the daemon's units (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
 - Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
 
 The service exits `1` with the reason when it cannot serve its socket.
@@ -2083,6 +2087,14 @@ The service exits `1` with the reason when it cannot serve its socket.
 ### `agent hostctl notify`
 
 `agent hostctl notify --config FILE --title T --text X` sends a notification to the service on the socket of `FILE` (`--socket PATH` names another). The title is one line of at most 120 characters; the text is plain text of at most 8192 bytes, with line breaks and tabs allowed. A title or text outside its bound fails and the answer names the bound; nothing is written and the notify command does not run. The service admits 30 notifications an hour: the 31st is `refused` (exit `75`) until the hour has passed. An admitted notification is written to a new file in the socket's directory as its title on the first line and its text after it, and the `notify` command of `FILE` runs with that file's path as its last argument. The command has 60 seconds; a command that fails, or does not end in time, fails the notification. The file is removed when the command has ended. The exit status of the client is `0` for `done`, `75` for `refused` and `1` for `failed` or for no answer within 90 seconds. Each notification is logged as the other requests are.
+
+### `agent hostctl restart`
+
+`agent hostctl restart --config FILE` asks the service to restart the daemon's units, the `units` of `FILE` in their order, with `systemctl --user restart <unit>`. The program and its arguments are fixed; no shell runs. `--force` asks for a restart at once, cutting whatever runs; the service refuses it (`failed`, exit `1`) unless `allow_force = true` in `FILE`. Without `--force` the service first asks the daemon, every 10 seconds, what a restart would cut, and waits until nothing would be cut, for at most `wait_minutes`; when the blockers are still there at the end of the wait, the answer is `refused` (exit `75`) and names them. A daemon that does not answer at all is restarted at once: that is the revive of a dead daemon. After the units are restarted, the service asks the daemon for its report for up to 60 seconds; the answer names the versions of the new daemon, and a daemon that does not answer in that time is `failed`.
+
+A restart is admitted by `restarts_per_hour` of `FILE` (default `4` in the template): the restarts beyond it are `refused` (exit `75`) until the hour has passed, and a refused one restarts nothing. A request is logged when it is admitted, as a notify is, and logged again with its outcome when it does not end done. Every restart the service carries out notifies the human with a notification titled `hostctl restart: <outcome>`, whose text says who asked (`from`), the mode (`wait` or `force`) and the result, through the `notify` command of `FILE`. A notification that cannot be delivered is logged; the restart stands either way. One request runs at a time: a restart that comes while another request runs is `refused`, naming the verb that runs.
+
+The client waits for the answer for the configured `wait_minutes` plus ten minutes. The exit status is `0` for `done`, `75` for `refused` and `1` for `failed`.
 
 ### Snapshots, restarts and disk
 
