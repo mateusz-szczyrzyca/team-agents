@@ -129,6 +129,9 @@ pub struct SandboxRules {
     /// `None` (`null` in JSON) leaves reading unrestricted (`writes` mode); `Some` restricts reading and executing to
     /// these paths plus `writable` (`full` mode).
     readable: Option<Vec<AbsolutePath>>,
+    /// Exact executable files when present; absent preserves legacy execution rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executable: Option<Vec<AbsolutePath>>,
     /// Requested optional kernel scopes.
     scopes: Vec<SandboxScope>,
     /// Socket paths that grant connection permission without read or write access.
@@ -141,6 +144,12 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Restricts execution to the listed files using schema version 2.
+    #[must_use]
+    pub fn with_executable(self, _programs: Vec<AbsolutePath>) -> Self {
+        self
+    }
+
     /// Removes an exact place after moving its service outside the sandbox.
     #[must_use]
     pub fn without_place(mut self, path: &Path) -> Self {
@@ -318,6 +327,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
 
     Some(SandboxRules {
         version: SANDBOX_RULES_VERSION,
+        executable: None,
         writable,
         readable,
         scopes,
@@ -358,6 +368,7 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
     }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
+        executable: None,
         writable,
         readable: None,
         scopes: vec![

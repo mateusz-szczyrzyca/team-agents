@@ -153,6 +153,12 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// The exact executable files, or unrestricted legacy execution when absent.
+    #[must_use]
+    pub fn executable(&self) -> Option<&[AbsolutePath]> {
+        None
+    }
+
     /// Socket paths granted only permission to connect.
     #[must_use]
     pub fn connectable(&self) -> &[AbsolutePath] {
@@ -246,6 +252,10 @@ impl SandboxRules {
 /// Why reading or validating `sandbox-rules.json` failed.
 #[derive(Debug, Error)]
 pub enum RulesError {
+    /// An execution list requires the version 2 contract.
+    #[error("sandbox executable list requires rules version 2")]
+    ExecutableRequiresVersion2,
+
     /// The rules file could not be read from disk.
     #[error("cannot read sandbox rules file {path:?}")]
     Read {

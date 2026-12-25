@@ -719,3 +719,65 @@ fn cli_state_rules_reject_relative_paths() {
             .expect_err("relative CLI state");
     assert!(matches!(error, RulesError::RelativePath { field: "cli_state", path } if path == ".gemini"));
 }
+
+#[test]
+fn a_version_1_rules_file_keeps_legacy_paths_and_execution() {
+    let parsed = SandboxRules::parse(include_str!("../../tests/fixtures/sandbox-rules-v1.json")).unwrap();
+    assert_eq!(
+        parsed.writable(),
+        &[AbsolutePath::try_from("/work".to_owned()).unwrap()]
+    );
+    assert_eq!(
+        parsed.readable(),
+        Some([AbsolutePath::try_from("/usr".to_owned()).unwrap()].as_slice())
+    );
+    assert_eq!(parsed.executable(), None);
+}
+
+#[test]
+fn version_2_preserves_absent_empty_and_populated_executable_lists() {
+    for (field, expected) in [
+        ("", None),
+        (",\"executable\":[]", Some(vec![])),
+        (
+            ",\"executable\":[\"/usr/bin/zażółć\"]",
+            Some(vec![AbsolutePath::try_from("/usr/bin/zażółć".to_owned()).unwrap()]),
+        ),
+    ] {
+        let parsed = SandboxRules::parse(&format!(
+            r#"{{"version":2,"writable":[],"readable":null,"scopes":[]{field}}}"#
+        ));
+        assert!(
+            matches!(&parsed, Ok(rules) if rules.executable() == expected.as_deref()),
+            "{parsed:?}"
+        );
+    }
+}
+
+#[test]
+fn executable_paths_are_validated_at_the_rules_boundary() {
+    for (raw, relative) in [("relative", true), ("/bad\\u0000path", false)] {
+        let error = SandboxRules::parse(&format!(
+            r#"{{"version":2,"writable":[],"readable":[],"scopes":[],"executable":["{raw}"]}}"#
+        ))
+        .unwrap_err();
+        if relative {
+            assert!(matches!(error, RulesError::RelativePath { field: "executable", path } if path == raw));
+        } else {
+            assert!(matches!(
+                error,
+                RulesError::InvalidPath {
+                    field: "executable",
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn version_1_refuses_the_version_2_executable_field() {
+    let error =
+        SandboxRules::parse(r#"{"version":1,"writable":[],"readable":null,"scopes":[],"executable":[]}"#).unwrap_err();
+    assert!(matches!(error, RulesError::ExecutableRequiresVersion2));
+}
