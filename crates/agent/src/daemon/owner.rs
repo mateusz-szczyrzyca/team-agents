@@ -564,6 +564,14 @@ pub(crate) enum OwnerError {
     /// A message for the bus cannot be made from its text.
     #[error("a message for the bus cannot be made")]
     Notice(#[from] NoticeRenderError),
+    /// A supervisor allowance notice could not be prepared before applying its answer.
+    #[error("cannot prepare supervisor allowance notice for task {task}")]
+    SupervisorAllowanceNotice {
+        /// The task whose checks remain unanswered.
+        task: TaskId,
+        /// Why the rendered text cannot be a notification.
+        source: agent_runtime::notify::InvalidNotification,
+    },
     /// The notification that a team is finished cannot be made.
     #[error("the notification that a team is finished cannot be made")]
     TeamDone(#[from] DoneNoticeError),
