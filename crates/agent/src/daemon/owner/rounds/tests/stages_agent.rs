@@ -15,7 +15,7 @@ use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Comma
 use agent_core::questions::Verdict;
 use agent_core::state::Acceptance;
 use agent_core::state::{ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
-use agent_runtime::agentbus::AgentBus;
+use agent_runtime::agentbus::{AgentBus, DelegationStatus};
 use agent_runtime::history::Reader;
 
 use super::rig::{ONE, PATIENCE, Rig, investigator, normal};
@@ -169,6 +169,27 @@ async fn wait_for_stage_request(rig: &Rig) {
     })
     .await
     .expect("a stage-check request on the bus");
+}
+
+/// Waits until a worker has taken the stage-check request on the bus.
+async fn wait_for_taken_stage_request(rig: &Rig) {
+    let bus = bus(rig);
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let taken = bus
+                .helper_list(true)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .any(|entry| entry.request.starts_with("Stage check ") && entry.status == DelegationStatus::Running);
+            if taken {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a stage-check request taken by a worker");
 }
 
 /// Writes the rules `stages` and, after them, `[workers]` with the lines `workers`; `file` is the checklist `text`.
@@ -667,13 +688,19 @@ async fn a_worker_that_runs_out_of_time_is_given_to_another_provider() {
     write_stage_rules(
         &rig,
         "[repo.stages]\nbefore_pr_merged = [{ name = \"judge\", kind = \"agent\", checklist = \"cl.md\" }]\n",
-        "seconds = 1",
+        "seconds = 86400",
         "cl.md",
         "does the changelog read?\n",
     );
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
+
+    // The rig's clock ticks on every reading, so a short limit can stop the second worker before it starts under
+    // load. The first worker is held until it is running, then the clock is pushed past the day-long limit; the
+    // second worker keeps that limit, which it cannot reach.
+    wait_for_taken_stage_request(&rig).await;
+    rig.advance_history_days(1);
 
     rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
         .await;
