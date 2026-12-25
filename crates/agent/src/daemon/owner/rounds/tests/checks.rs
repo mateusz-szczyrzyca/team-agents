@@ -2984,8 +2984,19 @@ async fn a_failed_base_census_keeps_the_round_draft_and_records_a_publication_fa
 async fn question_evidence_created_for_supervisor_can_authorize_an_allowance() {
     use agent_core::state::{ChecksQuestionIssue, ChecksQuestionKind, SubjectDecidedBy};
 
-    let mut rig = checking_rig("script:edit-test,questions,done", 2, SILENT, SILENT).await;
+    let mut rig = checking_rig("script:edit-test", 2, SILENT, SILENT).await;
     let config = tokio::fs::read_to_string(rig.home.config_file()).await.unwrap();
+    let checks =
+        "[repos.example.checks]\ntest_paths = [\"tests/\"]\ncode_paths = [\"src/\"]\nprotected_paths = [\"ci/\"]\n";
+    assert!(config.contains(checks));
+    tokio::fs::write(rig.home.config_file(), config.replace(checks, ""))
+        .await
+        .unwrap();
+    scripts(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
     tokio::fs::write(
         rig.home.config_file(),
         format!(
@@ -2994,11 +3005,12 @@ async fn question_evidence_created_for_supervisor_can_authorize_an_allowance() {
     )
     .await
     .unwrap();
-    scripts(&rig);
-    rig.start().await;
-    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    rig.status_is(&tasks[0], TaskStatus::Questions).await;
-    rig.stop().await.unwrap();
+    let Stepped {
+        mut owner,
+        writer,
+        _notices: mut notices,
+        _events,
+    } = generated_supervisor_question(&rig, &team, &tasks[0]).await;
 
     let subject = Subject::Path("tests/existing.txt".parse().unwrap());
     let before = record(&rig, &tasks[0]).await;
@@ -3010,12 +3022,6 @@ async fn question_evidence_created_for_supervisor_can_authorize_an_allowance() {
             kind: ChecksQuestionKind::TestChanged
         }]
     );
-    let Stepped {
-        mut owner,
-        writer,
-        _notices: mut notices,
-        _events,
-    } = stepped(&rig).await;
     let decider = DecidedBy::Supervisor {
         name: "alpha".parse().unwrap(),
     };
@@ -3069,4 +3075,56 @@ async fn question_evidence_is_omitted_when_no_supervisor_is_configured() {
     let bytes = tokio::fs::read(rig.home.checks_file(&tasks[0])).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json.get("question_issues"), None);
+}
+
+/// Creates a real checks question without launching a sandboxed stand-in from the unit-test binary.
+async fn generated_supervisor_question(rig: &Rig, team: &agent_core::ids::TeamId, task: &TaskId) -> Stepped {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::git::{CommitIdentity, Git};
+
+    use crate::daemon::owner::rounds::checks::{Held, Reviewing};
+    use crate::daemon::owner::rounds::publish::{Ready, Site};
+
+    let mut stepped = stepped(rig).await;
+    let owner = &mut stepped.owner;
+    let lead = owner.lead_of(team).unwrap();
+    let tree = rig.worktree(task);
+    let identity = CommitIdentity::new("Fixture Author".to_owned(), "fixture@example.com".to_owned(), None);
+    let record = owner.parts.store.load_gate_record(task).await.unwrap().unwrap();
+    let ready = Ready {
+        git: Git::new(AbsolutePath::from_str(tree.to_str().unwrap()).unwrap(), identity),
+        tip: record.result.head.clone(),
+        record,
+    };
+    let remote = rig.github.pulls().into_iter().next().unwrap();
+    let branch = remote.head.parse().unwrap();
+    let items = ["1.1".parse().unwrap()];
+    let pulls = owner.pulls.clone().unwrap();
+    let site = Site {
+        pulls: &pulls,
+        team,
+        lead: &lead,
+    };
+    let reviewing = Reviewing {
+        items: &items,
+        ready: &ready,
+        branch: &branch,
+        pr: agent_core::state::PrNumber::new(NonZeroU32::new(remote.number).unwrap()),
+        description: &remote.body,
+    };
+    let now = "2026-12-07T10:00:00Z".parse().unwrap();
+    assert_eq!(
+        owner.check_before_review(site, &reviewing, now).await.unwrap(),
+        Some(Held::WakeLead)
+    );
+    let located = owner.locate(task).unwrap();
+    let origin = owner.questions_origin(task).await.unwrap();
+    assert!(matches!(
+        owner.ask(task, &located, now, &mut Vec::new(), origin).await.unwrap(),
+        crate::daemon::owner::Asked::Recorded(_)
+    ));
+    let mut wire: serde_json::Value = serde_json::from_str(&owner.parts.state.to_json().unwrap()).unwrap();
+    wire["teams"][0]["crew"]["member"]["status"] = serde_json::json!("questions");
+    owner.parts.state = agent_core::state::State::from_json(&wire.to_string()).unwrap();
+    stepped
 }
