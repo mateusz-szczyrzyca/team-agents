@@ -1756,7 +1756,7 @@ async fn a_fix_pass_look_tells_the_item_is_back_at_work() {
 
 #[tokio::test]
 async fn a_supervisor_cannot_answer_a_security_question() {
-    use agent_core::decide::control::DecidedBy;
+    use agent_core::decide::control::{DecidedBy, Refusal};
     use agent_core::protocol::FailureKind;
 
     let (mut owner, _sinks, _tip) = running_check().await;
@@ -1776,16 +1776,21 @@ async fn a_supervisor_cannot_answer_a_security_question() {
         name: "alpha".parse().unwrap(),
     };
 
-    let reply = owner.answer_request(&Client::Cli, request, decider).await.unwrap();
+    let reply = owner
+        .answer_request(&Client::Cli, request, decider.clone())
+        .await
+        .unwrap();
 
     let Err(failure) = reply else {
         panic!("a supervisor's answer to a security question is refused");
     };
     assert_eq!(failure.kind, FailureKind::Refused);
     assert!(
-        failure.message.contains("security question") && failure.message.contains("only the human"),
-        "the refusal names the human-only reason: {}",
-        failure.message
+        matches!(
+            owner.security_refusal(&located, &task(20), question, &decider),
+            Some(Refusal::HumanOnly { .. })
+        ),
+        "the refusal of a supervisor's security answer is Refusal::HumanOnly"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before, "the questions file is unchanged");
     assert_eq!(owner.parts.state, state_before, "the whole state is unchanged");
