@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
 use agent_core::protocol::{Command, Reply, StatusRequest, Versions};
@@ -35,30 +36,51 @@ struct DaemonReport {
     blockers: Vec<RestartBlocker>,
 }
 
-/// Asks the daemon at `socket` for its report and writes it to `out`. The exit status is success when the daemon
-/// answers, whatever it says about a restart, and failure when it does not; the reason it does not is written too.
+/// How long the daemon may take to answer before it counts as not answering.
+const DAEMON_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the service tells of the daemon when it is asked for its report.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The daemon answered; the text is its report, with each line ended by a newline.
+    Answering(String),
+    /// The daemon did not answer in time or at all; the text names its socket and the reason.
+    Silent(String),
+}
+
+/// Asks the daemon at `socket` for its report. A daemon that does not answer in [`DAEMON_TIMEOUT`] is an answer too.
+pub(crate) async fn answer(socket: &Path) -> Answer {
+    let reason = match tokio::time::timeout(DAEMON_TIMEOUT, query(socket)).await {
+        Ok(Ok(report)) => return Answer::Answering(report_text(&report)),
+        Ok(Err(error)) => agent_runtime::process::error_chain(&error),
+        Err(_elapsed) => format!("no answer within {DAEMON_TIMEOUT:?}"),
+    };
+    Answer::Silent(format!("daemon does not answer at {}: {reason}\n", socket.display()))
+}
+
+/// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
+/// whatever it says about a restart, and failure when it does not; the reason it does not is written too.
 ///
 /// # Errors
 /// [`HostctlError::Output`] when the report cannot be written.
 pub(crate) async fn report(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
-    let report = match query(socket).await {
-        Ok(report) => report,
-        Err(error) => {
-            let chain = agent_runtime::process::error_chain(&error);
-            writeln!(out, "daemon does not answer at {}: {chain}", socket.display()).map_err(HostctlError::Output)?;
-            out.flush().map_err(HostctlError::Output)?;
-            return Ok(ExitCode::FAILURE);
-        }
+    let (exit, text) = match answer(socket).await {
+        Answer::Answering(text) => (ExitCode::SUCCESS, text),
+        Answer::Silent(text) => (ExitCode::FAILURE, text),
     };
-    writeln!(out, "{}", daemon_line(report.versions.as_ref())).map_err(HostctlError::Output)?;
-    if report.blockers.is_empty() {
-        writeln!(out, "nothing would be cut").map_err(HostctlError::Output)?;
-    }
-    for blocker in &report.blockers {
-        writeln!(out, "{}", restart_check::line(blocker)).map_err(HostctlError::Output)?;
-    }
+    out.write_all(text.as_bytes()).map_err(HostctlError::Output)?;
     out.flush().map_err(HostctlError::Output)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(exit)
+}
+
+/// The lines of the report of a daemon that answers, each ended by a newline.
+fn report_text(report: &DaemonReport) -> String {
+    let nothing_cut = report.blockers.is_empty().then(|| "nothing would be cut".to_owned());
+    std::iter::once(daemon_line(report.versions.as_ref()))
+        .chain(nothing_cut)
+        .chain(report.blockers.iter().map(restart_check::line))
+        .map(|line| line + "\n")
+        .collect()
 }
 
 /// Asks the daemon at `socket` for its versions, then for what a restart would cut. The versions are read before the

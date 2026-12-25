@@ -1,5 +1,6 @@
 //! `agent hostctl`: the host side of the supervisor. `status` asks the daemon of the configured `AGENTS_HOME` what it is
-//! and what a restart would cut now; it reads the configuration `hostctl.toml` that the human writes.
+//! and what a restart would cut now; `serve` runs the service that answers the verbs on a private socket. Both read the
+//! configuration `hostctl.toml` that the human writes.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -7,17 +8,24 @@ use std::process::ExitCode;
 
 use agent_core::hostctl::{HostConfig, HostConfigError};
 
+pub(crate) mod serve;
 pub(crate) mod status;
 
 #[cfg(test)]
 mod tests;
 
-/// The verbs of `agent hostctl`. The service that answers them is a later part; the verbs here run on this host alone.
+/// The verbs of `agent hostctl`.
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum HostctlVerb {
     /// Asks the daemon of the configuration's `AGENTS_HOME` for its versions and for what a restart would cut now; exits
     /// 0 when the daemon answers, 1 when it does not.
     Status(StatusArgs),
+    /// Serves the configuration's socket, one request at a time, until the service is stopped.
+    Serve {
+        /// The configuration file, `hostctl.toml`: the socket to serve and the `AGENTS_HOME` of the daemon.
+        #[arg(long, value_name = "FILE")]
+        config: PathBuf,
+    },
 }
 
 /// The arguments of `agent hostctl status`.
@@ -55,6 +63,9 @@ pub(crate) enum HostctlError {
     /// The report cannot be written.
     #[error("cannot write the report")]
     Output(#[source] io::Error),
+    /// The service stopped because it could not serve its socket.
+    #[error("the hostctl service stopped")]
+    Serve(#[source] serve::ServeError),
 }
 
 /// Carries out `verb`, writing its report to `out`, and gives the exit status it earns.
@@ -72,6 +83,21 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .build()
                 .map_err(HostctlError::Runtime)?;
             runtime.block_on(status::report(&socket, out))
+        }
+        HostctlVerb::Serve { config } => {
+            let config = read_config(&config)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            // The service's tracing lines go to stderr, which its journal keeps, at `info` and above.
+            let log = tracing_subscriber::fmt()
+                .with_writer(io::stderr)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            tracing::subscriber::with_default(log, || runtime.block_on(serve::run(&config)))
+                .map_err(HostctlError::Serve)?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
