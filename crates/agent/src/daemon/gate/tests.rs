@@ -6784,8 +6784,8 @@ async fn a_symlinked_stage_log_is_refused_when_running_after_resource_wait() {
 
     let result = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap();
     assert!(
-        matches!(&result, Err(failure) if failure.kind == agent_core::protocol::FailureKind::Internal),
-        "expected internal failure on symlinked stage log when spawning check, got: {result:?}"
+        matches!(&result, Err(failure) if failure.kind == agent_core::protocol::FailureKind::Refused),
+        "expected refused failure on symlinked stage log when spawning check, got: {result:?}"
     );
     assert_eq!(
         std::fs::read_to_string(&victim).unwrap(),
