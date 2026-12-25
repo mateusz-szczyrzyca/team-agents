@@ -173,6 +173,11 @@ impl Owner {
         if let Some(worktree) = self.worktree_of_repo(repo).await {
             return Some(worktree);
         }
+        self.recorded_checkout_of_repo(repo).await
+    }
+
+    /// The checkout the daemon recorded for `repo` (see `remember_checkout`), when it is still on disk.
+    pub(super) async fn recorded_checkout_of_repo(&self, repo: &RepoName) -> Option<AbsolutePath> {
         let file = self.parts.store.home().snapshot_checkout_file(repo);
         let text = match tokio::fs::read_to_string(&file).await {
             Ok(text) => text,
