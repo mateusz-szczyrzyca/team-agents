@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{AgentConfig, ConfigError, InvestigatorConfig, Program, Sandbox};
+use super::{AgentConfig, ConfigError, InvestigatorConfig, Program, Sandbox, SandboxMode};
 use crate::ids::{AgentName, InvestigatorName};
 use crate::repo_path::PathPatterns;
 
@@ -158,10 +158,24 @@ impl Security {
     /// Returns [`ConfigError::StrictRequiresFullSandbox`] naming the first weaker agent.
     pub(super) fn check_level(
         &self,
-        _agents: &BTreeMap<AgentName, AgentConfig>,
-        _investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
-        _sandbox: &Sandbox,
+        agents: &BTreeMap<AgentName, AgentConfig>,
+        investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+        sandbox: &Sandbox,
     ) -> Result<(), ConfigError> {
+        if self.level == SecurityLevel::Normal {
+            return Ok(());
+        }
+        let modes = agents.iter().map(|(name, agent)| (name.clone(), agent.sandbox)).chain(
+            investigators
+                .iter()
+                .map(|(name, agent)| (AgentName::from(name), agent.sandbox)),
+        );
+        for (name, override_mode) in modes {
+            let mode = override_mode.unwrap_or(sandbox.mode());
+            if mode != SandboxMode::Full {
+                return Err(ConfigError::StrictRequiresFullSandbox { name, mode });
+            }
+        }
         Ok(())
     }
 
