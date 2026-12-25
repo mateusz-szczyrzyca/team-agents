@@ -82,6 +82,42 @@ async fn stderr_of_exactly_the_capture_limit_is_kept_whole() {
 }
 
 #[tokio::test]
+async fn masked_capture_does_not_stop_at_the_capture_limit_or_keep_raw_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stdout, mut writer) = stream_pair();
+    let (stderr, stderr_writer) = stream_pair();
+    drop(stderr_writer);
+    let token = b"mask-me-7a1b";
+    let secret = Secret::try_from(String::from_utf8(token.to_vec()).unwrap()).unwrap();
+    let mut bytes = vec![b'x'; CAPTURE_BYTES + 1];
+    for line in bytes.chunks_mut(4096) {
+        if let Some(last) = line.last_mut() {
+            *last = b'\n';
+        }
+    }
+    bytes[..token.len()].copy_from_slice(token);
+    let feeding = tokio::spawn(async move { writer.write_all(&bytes).await });
+    let log_path = dir.path().join("stdout.log");
+
+    let output = capture_halting_masked(
+        CancellationToken::new(),
+        std::future::ready(Ok(GateOutcome::Passed)),
+        (stdout, &log_path),
+        (stderr, &dir.path().join("stderr.log")),
+        Some(&secret),
+    )
+    .await
+    .unwrap();
+
+    feeding.await.unwrap().unwrap();
+    assert!(output.stdout.is_empty(), "masked capture keeps no raw bytes");
+    assert!(output.stderr.is_empty(), "masked capture keeps no raw stderr");
+    let log = std::fs::read(&log_path).unwrap();
+    assert_eq!(log.len(), CAPTURE_BYTES + 1 - token.len() + 3);
+    assert!(!log.windows(token.len()).any(|window| window == token));
+}
+
+#[tokio::test]
 async fn output_over_the_capture_limit_is_refused_and_halts_its_command() {
     for over_stdout in [true, false] {
         let dir = tempfile::tempdir().unwrap();
