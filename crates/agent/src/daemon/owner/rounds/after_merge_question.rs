@@ -191,7 +191,11 @@ impl Owner {
             && self
                 .stage_checks(team, &lead.repo, StageName::AfterPrMerged)
                 .iter()
-                .any(|check| asks_human(check, follow_up_team) || check.on_fail() == OnFail::FollowUpTask)
+                .any(|check| {
+                    asks_human(check, follow_up_team)
+                        || check.on_fail() == OnFail::FollowUpTask
+                        || check.observe_minutes().is_some()
+                })
     }
 
     /// Asks the first deferred after-merge question of `task` when the lead is at rest and has no other question

@@ -896,8 +896,10 @@ pub(super) async fn open_observation_log(
     check: &CheckName,
     commit: &CommitId,
 ) -> io::Result<(PathBuf, AbsolutePath)> {
+    let dir = home.task_dir(task);
+    tokio::fs::create_dir_all(&dir).await?;
     let name = format!("stage-{}-{}-{}.log", stage.as_str(), check.as_str(), commit.as_str());
-    let path = home.task_dir(task).join(name);
+    let path = dir.join(name);
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::other("a stage log path is not UTF-8"))?;
@@ -1342,9 +1344,19 @@ impl Service {
                 })?;
         let kept = observations.len();
         observations.retain(|entry| {
-            !records
+            match records
                 .iter()
-                .any(|record| is_record_of(record, entry.stage, &entry.commit, &entry.check))
+                .find(|record| is_record_of(record, entry.stage, &entry.commit, &entry.check))
+            {
+                None => true,
+                // Keep an observation whose check this job reruns, so the rerun is observed again.
+                Some(record) => {
+                    entry.stage == job.stage
+                        && entry.commit == job.commit
+                        && job.checks.iter().any(|check| check.name == entry.check)
+                        && job.again.reruns(record.outcome)
+                }
+            }
         });
         if observations.len() != kept {
             self.parts
@@ -1401,6 +1413,21 @@ impl Service {
                     cancel: &job.cancel,
                     lock_watch: None,
                 };
+                // The shared observation log keeps its name across tries, so its sandbox transcript is removed before
+                // each try; `checkout_command` creates the transcript with `create_new`.
+                if observed && checkout.sandbox_plan().is_some() {
+                    let diagnostics = log_path.as_path().with_extension("sandbox");
+                    match tokio::fs::remove_file(&diagnostics).await {
+                        Ok(()) => {}
+                        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                        Err(source) => {
+                            return Err(GateError::Log {
+                                path: diagnostics,
+                                source,
+                            });
+                        }
+                    }
+                }
                 let outcome = self.checkout_command(run, &log, &checkout, spec).await?.outcome;
                 let finished_at = Timestamp::now(&self.parts.clock)?;
                 let result = stage_result_of(outcome)?;
