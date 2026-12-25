@@ -1767,3 +1767,47 @@ async fn an_observed_after_merge_check_keeps_its_team_open_while_running() {
         "a running observed after-merge check keeps the team open"
     );
 }
+
+#[tokio::test]
+async fn an_observation_timeout_refuses_a_symlinked_log_and_leaves_the_target_unchanged() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], observe_minutes = 1, every_minutes = 1 }]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let observation = StageObservation {
+        stage: StageName::BeforeTaskCloses,
+        check: "site".parse().unwrap(),
+        commit: commit.clone(),
+        started_at: now,
+    };
+    let mut owner = owner;
+    owner
+        .parts
+        .store
+        .save_observations(&lead.task, std::slice::from_ref(&observation))
+        .await
+        .unwrap();
+    let log = daemon
+        .home
+        .records_dir(&lead.task)
+        .join(format!("stage-before_task_closes-site-{}.log", commit.as_str()));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let target = daemon.home.root().join("observation-timeout-target");
+    std::fs::write(&target, "untouched\n").unwrap();
+    std::os::unix::fs::symlink(&target, &log).unwrap();
+    daemon.clock.advance(time::Duration::minutes(5));
+
+    let error = owner
+        .recover_stage_observations()
+        .await
+        .expect_err("a symlinked observation log is refused");
+    assert!(matches!(error, OwnerError::WriteRecord { .. }), "{error:?}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+    let records = owner.parts.store.load_stage_records(&lead.task).await.unwrap();
+    assert!(
+        records.is_empty(),
+        "no timed_out record is written when the log cannot be opened: {records:?}"
+    );
+}
