@@ -2095,3 +2095,7 @@ mod rules_shifts_tests;
 #[cfg(test)]
 #[path = "status/tests/deciders.rs"]
 mod deciders_tests;
+
+#[cfg(test)]
+#[path = "status/tests/security_level.rs"]
+mod security_level_tests;
