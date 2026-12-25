@@ -191,13 +191,12 @@ The machine-wide `[security] level` defaults to `"normal"`, preserving existing 
 every configured agent and investigator's effective sandbox mode to be `"full"`, after per-agent overrides; an
 invalid configuration names the agent. `agent status` and `agent status --running` then show `security: strict` in
 their headers. `[security] reader_programs` accepts program names or absolute paths for future strict coordinator
-and investigator policies. Program resolution and enforcement are deferred. 
+and investigator policies. Program resolution and enforcement are deferred. See the
+[security configuration reference](docs/configuration.md#security) for both keys and their defaults. Existing
+configurations need no changes.
 
-See the [security configuration reference](docs/configuration.md#security) for both keys and their defaults. 
-Existing configurations need no changes.
-
-Project-specific security settings include `[repo] check`, `[repo] paths`, and `[repo] document`, which override 
-their machine-wide counterparts for that specific repository.
+The `[security] check`, `paths` and `document` settings may be overridden in `rules/<repo>.toml`. The `agents`,
+`level` and `reader_programs` keys stay machine-wide.
 
 - **Three modes.** `off` (default, no restriction), `writes` (writes only in the run's places, reads unchanged), and
   `full` (writes as in `writes`, and reads/executes only in the run's readable places). Turn it on in steps: enable

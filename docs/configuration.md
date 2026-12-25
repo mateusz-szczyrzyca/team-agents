@@ -151,9 +151,9 @@ session bounds, `max_turns`, and the dashboard and `agent status` lead-shift dis
 `[split]`, `[workers]` (everything but `judge_last` and `poor_percent`), `[replacement]` (everything but `agents`,
 `limit_retries` and `limit_wait_minutes`), `[commit_reminder]`, `[serena]` and `[investigations]` are read for the
 repository a decision is made for — see [`rules-keys.md`](rules-keys.md) for which sites and which keys. Security
-checker selection from `[security] agents` stays machine-wide, and a repository without a rules file keeps the global
-defaults in `agents.toml`. `agent debug` copies `agents.toml` and every `rules/*.toml` file raw into its bundle; the
-bundle's summary still parses `agents.toml` alone and ignores rules files. A sandboxed run in `writes` or `full` mode
+checker selection (`[security] agents`) and confinement (`[security] level` and `reader_programs`) stay machine-wide.
+A repository without a rules file keeps the global defaults in `agents.toml`. `agent debug` copies `agents.toml` and
+every `rules/*.toml` file raw into its bundle; the bundle's summary still parses `agents.toml` alone and ignores rules files. A sandboxed run in `writes` or `full` mode
 cannot create, change or remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names
 them; in `full` mode
 it can read the copies under `run-config/rules/` but not `rules/`.
@@ -176,7 +176,7 @@ Top-level key and tables:
 | `[watchdog]` | table | see below | when a silent run is hung |
 | `[limits]` | table | see below | pauses for quotas and rate limits |
 | `[review]` | table | `fix_passes = 5`, `check_passes = 2`, `replace_after_minutes = 15` | the review loop, the checks before it and the reviewers that cannot work |
-| `[security]` | table | `check = "off"`, `agents = []`, `document = "security/security-threats.md"` | optional security review policy for approved pull requests; see [security](#security) |
+| `[security]` | table | `level = "normal"`, `reader_programs` = [listed programs](#security), `check = "off"`, `agents = []`, `document = "security/security-threats.md"` | machine-wide confinement settings and optional security review policy for approved pull requests; see [security](#security) |
 | `[split]` | table | `part_limit = 1500`, `corrections = 2`, `unit = "lines"` | automatic coordinator proposal policy |
 | `[plan]` | table | `roles = ["solo", "member", "coordinator"]`, `bounces = 3` | whose runs keep a plan of their task, and how often one goes back for it |
 | `[replacement]` | table | `new_sessions = 1`, `replacements = 1`, `mode = "auto"`, `agents = []` | how a task whose runs went bad is kept going: in a new session, then by another agent, by the team's lead, or by the human |
@@ -482,8 +482,9 @@ to have an effective sandbox mode of `"full"`; configuration loading refuses `"o
 agent. Each agent's or investigator's `sandbox` override takes precedence over `[sandbox] mode`. Set the global
 mode to `"full"` to cover agents without overrides.
 
-This release validates the level and displays `security: strict` in the headers of `agent status` and
-`agent status --running`. Reader program enforcement is deferred: setting `strict` or `reader_programs` does not yet
+The level is validated when the configuration is read. Under `strict`, the headers of `agent status` and
+`agent status --running` display `security: strict`; targeted team and task status omit installation headers.
+Reader program enforcement is deferred: setting `strict` or `reader_programs` does not yet
 restrict which programs a run can execute. Existing configurations without these keys continue to load, and
 `normal` adds no status header.
 
