@@ -23,7 +23,7 @@ pub use findings::{Findings, FindingsKey, InvalidFindings};
 mod commit_reminder;
 pub use commit_reminder::{CommitReminder, DEFAULT_CONTEXT_PERCENT, DEFAULT_CUT_AFTER, DEFAULT_LINES, DEFAULT_MINUTES};
 mod security;
-pub use security::{Security, SecurityCheck};
+pub use security::{Security, SecurityCheck, SecurityLevel};
 mod replacement;
 #[cfg(test)]
 mod replacement_limit_tests;
@@ -350,6 +350,16 @@ pub enum ConfigError {
         /// The shared name.
         name: SupervisorName,
     },
+    /// Strict confinement needs a full sandbox for every configured run identity.
+    #[error(
+        "[security] level = \"strict\" requires sandbox = \"full\" for agent {name}, but its effective mode is \"{mode}\""
+    )]
+    StrictRequiresFullSandbox {
+        /// The agent or investigator whose effective mode is too weak.
+        name: AgentName,
+        /// The effective sandbox mode of that agent.
+        mode: SandboxMode,
+    },
     /// The threat document path is empty.
     #[error("[security] document must not be empty")]
     SecurityDocumentEmpty,
@@ -460,6 +470,7 @@ impl ConfigError {
             | Self::SupervisorsRequireFullSandbox { .. }
             | Self::SupervisorNameIsAgent { .. }
             | Self::SupervisorNameIsInvestigator { .. }
+            | Self::StrictRequiresFullSandbox { .. }
             | Self::SecurityDocumentEmpty
             | Self::ReplacementAgentUnknown { .. }
             | Self::ReplacementAgentTwice { .. } => None,
@@ -1982,6 +1993,7 @@ impl RawConfig {
         let worker_settings = check_workers(worker_settings)?;
         replacement::check(replacement.agents(), &agents, &investigators)?;
         security.check_agents(&agents, &investigators)?;
+        security.check_level(&agents, &investigators, &sandbox)?;
         check_list(Tier::Normal, &normal, &agents)?;
         check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
