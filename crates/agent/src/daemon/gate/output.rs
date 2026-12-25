@@ -39,11 +39,21 @@ fn pipe() -> io::Result<(tokio::net::UnixStream, Stdio)> {
 /// Copies an output stream to its log while retaining bounded bytes for the decision.
 async fn collect(mut reader: tokio::net::UnixStream, path: &Path) -> Result<Vec<u8>, GateError> {
     let capture = async {
+        let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed();
         let mut log = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .custom_flags(flags)
             .open(path)
             .await?;
+        if !log.metadata().await?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "output path is not a regular file",
+            ));
+        }
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
         loop {

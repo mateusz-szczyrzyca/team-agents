@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.450.0 · agent-core 0.379.0 · agent-runtime 0.298.0 — 25.12.2026 — PR #1150
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check key `needs` (resource names) — the check takes those shared devices before it runs and frees them after.
+
 ## agent 0.449.0 · agent-core 0.378.0 — 25.12.2026 — PR #1158
 
 ### Enhancements
