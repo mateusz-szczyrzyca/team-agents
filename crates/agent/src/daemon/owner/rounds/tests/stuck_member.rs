@@ -3,7 +3,7 @@
 
 use agent_core::ids::{Clock, TaskId, TeamId};
 use agent_core::kinds::Role;
-use agent_core::protocol::{Client, Command, Reply, StatusRequest};
+use agent_core::protocol::{Client, Command, GateRequest, Reply, StatusRequest};
 use agent_core::state::{MergeMode, RunEnd, RunState};
 use agent_core::status::{RunOutcome, TaskStatus};
 
@@ -102,6 +102,16 @@ fn let_a_sleep_pass(rig: &Rig) {
     for _ in 0..(MAY_SLEEP_MINUTES * 60) {
         rig.clock_of().now();
     }
+}
+
+/// Makes the gate of `rig` wait for `marker` before it ends, so that a gate asked for stays open while the test looks.
+fn gate_waits_for(rig: &Rig, marker: &std::path::Path) {
+    let script = format!("while [ ! -f {} ]; do sleep 0.05; done", marker.display());
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let old_gate = "gate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]";
+    let new_gate = format!("gate = [\"sh\", \"-c\", {script:?}]");
+    assert!(config.contains(old_gate), "{config}");
+    std::fs::write(rig.home.config_file(), config.replace(old_gate, &new_gate)).unwrap();
 }
 
 /// A team of a lead that works and two members of the given scenarios, each with an item of its own, and the reviewers
@@ -438,6 +448,55 @@ fn stuck_notices(rig: &Rig) -> Vec<String> {
         .into_iter()
         .filter(|text| text.contains("is stuck with item"))
         .collect()
+}
+
+// Rule: a member whose own gate runs is not stuck, however long it sleeps: nobody wakes it, its lead is not told and the
+// human is not told that the team sleeps.
+#[tokio::test]
+async fn a_member_whose_gate_runs_is_not_woken_nor_reported() {
+    let mut rig = crew("gate-sleep", "work").await;
+    may_sleep_long(&rig);
+    let gate_marker = rig.home.root().join("gate-release");
+    gate_waits_for(&rig, &gate_marker);
+    let (_, tasks) = started(&mut rig).await;
+    let worktree = rig.worktree(&tasks[1]);
+    rig.wait_for("the member asked for its gate", || {
+        worktree.join(".fake-gate-asked-1").exists()
+    })
+    .await;
+    let socket = rig.home.socket_file();
+    let gate_task = tasks[1].clone();
+    let gate_handle = tokio::spawn(async move {
+        crate::client::Connection::connect(&socket)
+            .await
+            .unwrap()
+            .request(Client::Cli, Command::Gate(GateRequest { task: gate_task }))
+            .await
+    });
+    rig.wait_for("the gate to be accepted by the gate service", || {
+        rig.home.gate_log(&tasks[1], std::num::NonZeroU32::MIN).is_file()
+    })
+    .await;
+    // Twice the time a member may sleep, while its gate runs.
+    let_a_sleep_pass(&rig);
+    let_a_sleep_pass(&rig);
+    looked_again(&rig).await;
+    let stuck = rig.state().escalations().stuck_wakes(&tasks[1]);
+    let member_told = told(&rig, "claude-1", MEMBER_TOLD);
+    let lead_told = told(&rig, "claude-lead", &format!("claude-1{LEAD_TOLD}"));
+    let notices = stuck_notices(&rig);
+    let runs = rig.runs(&tasks[1]);
+
+    std::fs::write(&gate_marker, "go\n").unwrap();
+    let reply = gate_handle.await.unwrap().unwrap();
+    assert!(matches!(reply, Reply::GateRecorded { .. }), "{reply:?}");
+    rig.stop().await.unwrap();
+
+    assert_eq!(member_told, 0);
+    assert_eq!(lead_told, 0);
+    assert_eq!(stuck, 0);
+    assert_eq!(runs, 1, "woken while its gate ran");
+    assert_eq!(notices, Vec::<String>::new());
 }
 
 // Rule: a member that reported DONE for its item has finished it while its lead has not taken it yet: woken by a message
