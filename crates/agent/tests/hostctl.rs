@@ -1023,3 +1023,154 @@ async fn notify_client_exits_1_when_no_service_answers() -> Result<(), TestError
     assert_eq!(code, Some(1), "{out}");
     Ok(())
 }
+
+/// The names of the notification files left in `service`, the directory of the service's socket.
+fn leftover_notifications(service: &Path) -> Result<Vec<String>, TestError> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(service)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with("notification-") {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+#[tokio::test]
+async fn notify_leaves_no_notification_file_behind() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = root.join("received.txt");
+    let script = notify_script(&root, &received)?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(received.exists(), "the notify command did not run");
+    assert_eq!(leftover_notifications(&root.join("service"))?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_leaves_no_notification_file_when_the_command_fails() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let script = root.join("notify.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 3\n")?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert_eq!(leftover_notifications(&root.join("service"))?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_reports_a_notify_command_that_cannot_start() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let missing = root.join("missing-notify.sh");
+    let (_service, socket) = start_service_with_notify(&root, &home, &missing).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("cannot start the notify command"), "{}", reply.text);
+    assert_eq!(leftover_notifications(&root.join("service"))?, Vec::<String>::new());
+    Ok(())
+}
+
+/// Runs `agent hostctl notify` with the configuration at `config`, and with `socket` instead of the socket it names when
+/// `socket` is given; returns its exit code and its standard output.
+async fn run_notify_client_on(
+    config: &Path,
+    socket: Option<&Path>,
+    title: &str,
+    text: &str,
+) -> Result<(Option<i32>, String), TestError> {
+    let mut command = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"));
+    command.arg("hostctl").arg("notify").arg("--config").arg(config);
+    if let Some(socket) = socket {
+        command.arg("--socket").arg(socket);
+    }
+    let output = command
+        .arg("--title")
+        .arg(title)
+        .arg("--text")
+        .arg(text)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    ))
+}
+
+#[tokio::test]
+async fn notify_client_reaches_the_service_at_the_socket_it_is_given() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = root.join("received.txt");
+    let script = notify_script(&root, &received)?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    // The configuration names a socket that nothing serves: only `--socket` reaches the service.
+    let config = root.join("elsewhere.toml");
+    std::fs::write(&config, configuration(&root.join("nowhere"), &home))?;
+    let (code, out) = run_notify_client_on(&config, Some(&socket), "Merge done", "line one").await?;
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(std::fs::read_to_string(&received)?, "Merge done\nline one");
+    Ok(())
+}
+
+/// Serves one connection of a client: reads its request line, writes `answer` and closes the connection.
+async fn answer_once(listener: UnixListener, answer: &'static str) -> Result<(), TestError> {
+    let (stream, _) = listener.accept().await?;
+    let (reader, mut writer) = stream.into_split();
+    let mut line = String::new();
+    BufReader::new(reader).read_line(&mut line).await?;
+    writer.write_all(answer.as_bytes()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_client_exits_1_when_the_service_closes_without_answer() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let silent = root.join("silent");
+    std::fs::create_dir(&silent)?;
+    let fake = tokio::spawn(answer_once(UnixListener::bind(silent.join("hostctl.sock"))?, ""));
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&silent, &home))?;
+    let (code, out) = run_notify_client(&config, "t", "x").await?;
+    stop(fake).await?;
+    assert_eq!(code, Some(1), "{out}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_client_exits_1_when_the_answer_is_not_a_reply() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let garbled = root.join("garbled");
+    std::fs::create_dir(&garbled)?;
+    let fake = tokio::spawn(answer_once(
+        UnixListener::bind(garbled.join("hostctl.sock"))?,
+        "this is not a reply\n",
+    ));
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&garbled, &home))?;
+    let (code, out) = run_notify_client(&config, "t", "x").await?;
+    stop(fake).await?;
+    assert_eq!(code, Some(1), "{out}");
+    Ok(())
+}
