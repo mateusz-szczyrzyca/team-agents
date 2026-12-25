@@ -427,6 +427,17 @@ impl Owner {
                 }));
             }
         };
+        // A supervisor may not allow what a round's checks found. Until the checks permission exists (part b), every
+        // such answer is refused: the file is only read here, and nothing is applied or written.
+        if matches!(decided_by, DecidedBy::Supervisor { .. }) && loaded.file.is_checks() {
+            let refusal = Refusal::HumanOnly {
+                reason: format!("question {} of task {task} is a checks question", open.number),
+            };
+            return Ok(Err(Failure {
+                kind: FailureKind::Refused,
+                message: refusal.to_string(),
+            }));
+        }
         let answered = match questions::apply(&loaded.file, &answers) {
             Ok(answered) => answered,
             Err(refusal) => return Ok(Err(refusal.failure(&loaded.file))),
