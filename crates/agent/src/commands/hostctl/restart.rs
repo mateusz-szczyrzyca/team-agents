@@ -27,6 +27,9 @@ const RESTART_POLL: Duration = Duration::from_secs(10);
 const DAEMON_BACK_WITHIN: Duration = Duration::from_secs(60);
 /// How long a restart waits between two asks of the daemon after its restart.
 const DAEMON_BACK_POLL: Duration = Duration::from_secs(1);
+/// How long one `systemctl --user restart` may take: a unit that does not finish in it is given up, so a stuck job does
+/// not hold the service's one slot for ever. The job itself may go on in systemd.
+const SYSTEMCTL_WITHIN: Duration = Duration::from_secs(60);
 /// The time the client allows beyond the wait for the blockers: the restarts and the wait for the daemon.
 const CLIENT_MARGIN: Duration = Duration::from_mins(10);
 /// The `from` the client gives: the service logs it and notifies the human with it.
@@ -63,9 +66,14 @@ impl Settings {
         })
     }
 
-    /// Whether a restart that comes at `now` is admitted by the hourly limit; a refused one is not counted.
-    fn admit(&self, now: Instant) -> bool {
+    /// Whether a restart that comes at `now` would be admitted by the hourly limit; nothing is charged.
+    fn has_room(&self, now: Instant) -> bool {
         // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
+        self.limit.lock().unwrap_or_else(PoisonError::into_inner).has_room(now)
+    }
+
+    /// Charges the hourly limit with the restart that runs at `now`; false when the window is full.
+    fn charge(&self, now: Instant) -> bool {
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
     }
 }
@@ -81,6 +89,14 @@ enum Stop {
 /// Why a restart failed after it was admitted.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RestartError {
+    /// The restart program did not end in time for a unit; it is stopped, and the unit may be left half restarted.
+    #[error("systemctl --user restart {unit:?} did not end within {seconds} seconds")]
+    Hung {
+        /// The unit that was to be restarted.
+        unit: String,
+        /// The bound in seconds.
+        seconds: u64,
+    },
     /// The restart program cannot be started for a unit.
     #[error("cannot start systemctl for the unit {unit:?}")]
     Spawn {
@@ -117,22 +133,18 @@ pub(super) enum RestartError {
 pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) -> Carried {
     let settings = &service.restart;
     if mode == RestartMode::Force && !settings.allow_force {
-        return Carried::unlogged(HostReply {
-            outcome: HostOutcome::Failed,
-            text: "refused: force is not allowed: the configuration says allow_force = false; restart without force"
-                .to_owned(),
-        });
+        let text = "refused: force is not allowed: the configuration says allow_force = false; restart without force";
+        return refuse(mode, from, HostOutcome::Failed, text.to_owned(), service).await;
     }
-    if !settings.admit(Instant::now()) {
-        return Carried::unlogged(HostReply {
-            outcome: HostOutcome::Refused,
-            text: format!(
-                "refused: {} restarts an hour is the most; ask again when the hour has passed",
-                settings.per_hour
-            ),
-        });
+    if !settings.has_room(Instant::now()) {
+        let text = format!(
+            "refused: {} restarts an hour is the most; ask again when the hour has passed",
+            settings.per_hour
+        );
+        return refuse(mode, from, HostOutcome::Refused, text, service).await;
     }
     // The line comes before the restart, as a notify's does: a request whose line cannot be written does nothing.
+    // Its first line means admitted: it says done before anything ran, and a second line gives the real outcome.
     if let Err(error) = service.record(HostVerb::Restart.name(), from, HostOutcome::Done).await {
         return Carried::unlogged(serve::failure(&error));
     }
@@ -148,6 +160,13 @@ pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) 
     }
     notify_human(mode, from, &reply, service).await;
     Carried::logged(reply)
+}
+
+/// Answers a restart that is not carried out and tells the human why: every request that is refused is notified too.
+async fn refuse(mode: RestartMode, from: &str, outcome: HostOutcome, text: String, service: &Service) -> Carried {
+    let reply = HostReply { outcome, text };
+    notify_human(mode, from, &reply, service).await;
+    Carried::unlogged(reply)
 }
 
 /// Waits for the blockers as `mode` asks, restarts the units and waits for the daemon; the reply says how it ended.
@@ -172,6 +191,13 @@ async fn restart_in_order(mode: RestartMode, service: &Service) -> Result<String
         RestartMode::Wait => wait_for_blockers(service).await?,
         RestartMode::Force => None,
     };
+    // The hourly limit is charged when the restart runs, so a wait for the blockers does not use up the window.
+    if !settings.charge(Instant::now()) {
+        return Err(Stop::Refused(format!(
+            "refused: {} restarts an hour is the most; ask again when the hour has passed",
+            settings.per_hour
+        )));
+    }
     restart_each(&settings.units).await?;
     let report = wait_for_daemon(&service.daemon_socket).await?;
     let units = settings.units.join(", ");
@@ -191,21 +217,22 @@ async fn wait_for_blockers(service: &Service) -> Result<Option<String>, Stop> {
     let minutes = service.restart.wait_minutes;
     let deadline = Instant::now() + Duration::from_secs(60 * u64::from(minutes));
     loop {
-        let blockers = match status::check_restart(&service.daemon_socket)
+        let waiting = match status::check_restart(&service.daemon_socket)
             .await
             .map_err(|error| Stop::Failed(RestartError::Probe(error)))?
         {
             Check::Silent(reason) => return Ok(Some(reason)),
-            Check::Blockers(blockers) => blockers,
-        };
-        if blockers.is_empty() {
-            return Ok(None);
-        }
-        if Instant::now() >= deadline {
-            let lines: Vec<String> = blockers.iter().map(restart_check::line).collect();
-            return Err(Stop::Refused(format!(
-                "refused: still blocked after {minutes} minutes: {}; ask again when they are done",
+            Check::Blockers(blockers) if blockers.is_empty() => return Ok(None),
+            Check::Blockers(blockers) => {
+                let lines: Vec<String> = blockers.iter().map(restart_check::line).collect();
                 lines.join("; ")
+            }
+            // A daemon that is slow to answer may be busy, not dead: it is asked again, and not restarted.
+            Check::Unknown(reason) => reason,
+        };
+        if Instant::now() >= deadline {
+            return Err(Stop::Refused(format!(
+                "refused: still blocked after {minutes} minutes: {waiting}; ask again when they are done"
             )));
         }
         tokio::time::sleep(RESTART_POLL).await;
@@ -218,19 +245,28 @@ async fn wait_for_blockers(service: &Service) -> Result<Option<String>, Stop> {
 /// [`Stop::Failed`] when a unit cannot be restarted.
 async fn restart_each(units: &[String]) -> Result<(), Stop> {
     for unit in units {
-        let output = ProcessCommand::new(SYSTEMCTL)
+        let mut command = ProcessCommand::new(SYSTEMCTL);
+        command
             .arg("--user")
             .arg("restart")
             .arg(unit)
             .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|source| {
+            .kill_on_drop(true);
+        // Dropping the timed-out future kills the program, so a stuck job does not outlive the service's bound.
+        let output = match tokio::time::timeout(SYSTEMCTL_WITHIN, command.output()).await {
+            Ok(result) => result.map_err(|source| {
                 Stop::Failed(RestartError::Spawn {
                     unit: unit.clone(),
                     source,
                 })
-            })?;
+            })?,
+            Err(_elapsed) => {
+                return Err(Stop::Failed(RestartError::Hung {
+                    unit: unit.clone(),
+                    seconds: SYSTEMCTL_WITHIN.as_secs(),
+                }));
+            }
+        };
         if !output.status.success() {
             // The message shows what the program wrote; bytes that are not text show as replacement characters.
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -249,23 +285,27 @@ async fn restart_each(units: &[String]) -> Result<(), Stop> {
 /// # Errors
 /// [`Stop::Failed`] when the daemon does not answer in time.
 async fn wait_for_daemon(socket: &Path) -> Result<String, Stop> {
-    let deadline = Instant::now() + DAEMON_BACK_WITHIN;
-    loop {
-        if let status::Answer::Answering(report) = status::answer(socket).await {
-            return Ok(report.trim_end().to_owned());
+    // The bound covers the asks too: an ask that is still in flight when the bound ends is not an answer.
+    let answer = tokio::time::timeout(DAEMON_BACK_WITHIN, async {
+        loop {
+            if let status::Answer::Answering(report) = status::answer(socket).await {
+                return report;
+            }
+            tokio::time::sleep(DAEMON_BACK_POLL).await;
         }
-        if Instant::now() >= deadline {
-            return Err(Stop::Failed(RestartError::NoAnswer {
-                seconds: DAEMON_BACK_WITHIN.as_secs(),
-            }));
-        }
-        tokio::time::sleep(DAEMON_BACK_POLL).await;
+    })
+    .await;
+    match answer {
+        Ok(report) => Ok(report.trim_end().to_owned()),
+        Err(_elapsed) => Err(Stop::Failed(RestartError::NoAnswer {
+            seconds: DAEMON_BACK_WITHIN.as_secs(),
+        })),
     }
 }
 
 /// Tells the human what was asked, by whom, and how it ended. A notice that cannot be delivered is logged: the restart
 /// has happened or not whatever the notice says.
-async fn notify_human(mode: RestartMode, from: &str, reply: &HostReply, service: &Service) {
+pub(super) async fn notify_human(mode: RestartMode, from: &str, reply: &HostReply, service: &Service) {
     let title = format!("hostctl restart: {}", serve::outcome_name(reply.outcome));
     let text = format!("asked by: {from}\nmode: {}\nresult: {}", mode_name(mode), reply.text);
     if let Err(error) = serve::deliver(&title, &text, service).await {

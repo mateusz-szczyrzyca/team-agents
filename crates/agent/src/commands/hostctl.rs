@@ -106,8 +106,9 @@ pub(crate) enum HostctlError {
     /// The service stopped because it could not serve its socket.
     #[error("the hostctl service stopped")]
     Serve(#[source] serve::ServeError),
-    /// The notification could not be sent to the service, or no answer came.
-    #[error("cannot send the notification")]
+    /// The request could not be sent to the service, or no answer came. The variant keeps its name, which the tests of
+    /// `commands/hostctl/tests.rs` match; the message covers every request the client sends.
+    #[error("cannot send the request to the hostctl service")]
     Notify(#[source] notify::NotifyError),
 }
 

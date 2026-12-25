@@ -323,13 +323,18 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
-            return Carried::unlogged(HostReply {
+            let reply = HostReply {
                 outcome: HostOutcome::Refused,
                 text: format!(
                     "refused: a {} request is running; ask again when it is done",
                     holder.name()
                 ),
-            });
+            };
+            // A restart that is refused for the slot is a restart the human is told about, as every restart is.
+            if let HostRequest::Restart { mode, from } = request {
+                restart::notify_human(*mode, from, &reply, service).await;
+            }
+            return Carried::unlogged(reply);
         }
     };
     match request {
