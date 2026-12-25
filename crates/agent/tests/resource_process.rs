@@ -657,4 +657,23 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
         assert_eq!(code_of(&output), 0, "{}", stderr(&output));
         assert_eq!(std::fs::read_to_string(&outside).unwrap().trim(), "ok");
     }
+
+    #[test]
+    fn derived_resource_rules_file_is_removed_after_command_ends() {
+        let mut world = World::new();
+        world.start();
+        let (task, worktree) = world.solo("claude-1");
+        let output = world.resource_run(&worktree, "rp2350", &["true"]).output().unwrap();
+        assert_eq!(code_of(&output), 0, "{}", stderr(&output));
+        let prefix = format!("{task}-");
+        let leftover: Vec<_> = std::fs::read_dir(world.home.join("resources"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "derived resource rules file was left behind after command ended: {leftover:?}"
+        );
+    }
 }
