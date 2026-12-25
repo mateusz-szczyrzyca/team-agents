@@ -2965,6 +2965,13 @@ any other answer refuses it, and the refused pull request goes back to its team 
 A checker run that fails, is refused or waits too long is replaced by another agent; with no free agent the item waits, and
 `agent status` says so.
 
+Every readable verdict is posted on the pull request as a comment of its own, so that it is not mistaken for a review: it
+starts with ``### 🛡️ Security review by `<checker>` ``, then `SECURITY PASS`, `SECURITY BLOCK` or `SECURITY: ASK HUMAN`, the
+checked commit and the checker's report. A comment that cannot be posted is logged as `github_call_failed`; the verdict
+counts all the same. The checker's findings are filed under the rule `security <threat>` (for example `security T13`), so
+the pull request's findings list and the fix-pass prompt show that they come from the security check. The report file in
+the checker's records directory keeps the reviews' name, `review-pr<N>-pass<M>.md`, and starts with `SECURITY VERDICT:`.
+
 A verdict belongs to the reviewed tip: when the approval is redone (a fix pass, a new review), the verdict goes with it,
 and the next approval asks for a new check. Commits that keep the approval, such as the harness's release commits, keep
 the verdict.

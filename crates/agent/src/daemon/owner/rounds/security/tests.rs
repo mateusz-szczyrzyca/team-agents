@@ -1822,3 +1822,22 @@ async fn the_humans_answer_to_a_security_question_is_applied() {
         "the human's answer is applied: {reply:?}"
     );
 }
+
+// A blocking finding of the security check is named as one wherever the findings are listed (the pull request's list,
+// the fix-pass prompt): its rule is `security` and the threat.
+#[tokio::test]
+async fn a_security_finding_is_marked_as_one_in_the_findings() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    let [recorded] = item_1_1(&owner).findings().unwrap().entries() else {
+        panic!("one finding, got {:?}", item_1_1(&owner).findings().unwrap().entries());
+    };
+    assert_eq!(recorded.finding.rule, "security T2");
+}
