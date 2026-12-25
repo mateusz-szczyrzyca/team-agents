@@ -1646,3 +1646,55 @@ async fn review_markerless_checks_allowance_must_notify() {
             .collect::<Vec<_>>()
     );
 }
+
+#[tokio::test]
+async fn a_supervisor_allowance_notice_names_the_round_of_the_latest_run() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::ids::RoundId;
+    use agent_core::state::{ChecksQuestionKind::TestChanged, NewRun, Timestamp};
+
+    use crate::fixtures::{run, team_id};
+
+    let (daemon, mut owner, _sinks, _notices) = supervisor_checks_fixture("test_changes", &[TestChanged]).await;
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let at = Timestamp::now(&daemon.clock).unwrap();
+    owner
+        .parts
+        .state
+        .open_round(&team_id(0), round.clone(), Some("1.1".parse().unwrap()), at)
+        .unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run(2),
+                at,
+                session: None,
+                rounds: vec![round.clone()],
+            },
+        )
+        .unwrap();
+    let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let subjects = &record.asked.as_ref().unwrap().subjects;
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+
+    let notice = owner
+        .supervisor_allowance_notice(&task(1), &record, subjects, &decider)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        notice.title(),
+        format!("Supervisor alpha allowed `tests/zażółć-0.rs` in {round}")
+    );
+    assert_eq!(
+        notice.body(),
+        format!(
+            "The checks before the review of item 1.1 found `tests/zażółć-0.rs`; supervisor alpha allowed them with the permission checks = \"test_changes\". Run agent status {round} to see them."
+        )
+    );
+}
