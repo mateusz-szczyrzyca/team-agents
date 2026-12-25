@@ -888,7 +888,15 @@ async fn claim_log(
     }
 }
 
-/// The shared log of an observed check: one file per stage, check and commit, created with a header on the first try.
+/// The open flags of an observation log: never follow a symlink at its path, and never block on a FIFO.
+fn observation_log_flags() -> io::Result<i32> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    i32::try_from(flags.bits()).map_err(io::Error::other)
+}
+
+/// The shared log of an observed check: one file per stage, check and commit in the daemon-owned records
+/// directory, created with a header on the first try. An existing file must be a regular file and is opened without
+/// following a symlink.
 pub(super) async fn open_observation_log(
     home: &Home,
     task: &TaskId,
@@ -896,7 +904,7 @@ pub(super) async fn open_observation_log(
     check: &CheckName,
     commit: &CommitId,
 ) -> io::Result<(PathBuf, AbsolutePath)> {
-    let dir = home.task_dir(task);
+    let dir = home.records_dir(task);
     tokio::fs::create_dir_all(&dir).await?;
     let name = format!("stage-{}-{}-{}.log", stage.as_str(), check.as_str(), commit.as_str());
     let path = dir.join(name);
@@ -904,21 +912,33 @@ pub(super) async fn open_observation_log(
         .to_str()
         .ok_or_else(|| io::Error::other("a stage log path is not UTF-8"))?;
     let absolute = AbsolutePath::from_str(text).map_err(io::Error::other)?;
-    let mut options = tokio::fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    match options.open(&path).await {
-        Ok(mut file) => {
-            let header = format!(
-                "== stage {} check {} at {} ==\n",
-                stage.as_str(),
-                check.as_str(),
-                commit.as_str()
-            );
-            file.write_all(header.as_bytes()).await?;
-            file.flush().await?;
+    let flags = observation_log_flags()?;
+    let mut create = tokio::fs::OpenOptions::new();
+    create.write(true).append(true).create_new(true).custom_flags(flags);
+    let (mut file, created) = match create.open(&path).await {
+        Ok(file) => (file, true),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            let mut existing = tokio::fs::OpenOptions::new();
+            existing.append(true).custom_flags(flags);
+            (existing.open(&path).await?, false)
         }
-        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
         Err(source) => return Err(source),
+    };
+    if !file.metadata().await?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an observation log is not a regular file",
+        ));
+    }
+    if created {
+        let header = format!(
+            "== stage {} check {} at {} ==\n",
+            stage.as_str(),
+            check.as_str(),
+            commit.as_str()
+        );
+        file.write_all(header.as_bytes()).await?;
+        file.flush().await?;
     }
     Ok((path, absolute))
 }
@@ -1402,7 +1422,7 @@ impl Service {
                     open_observation_log(self.parts.store.home(), &job.task, job.stage, &check.name, &job.commit)
                         .await
                         .map_err(|source| GateError::Log {
-                            path: self.parts.store.home().task_dir(&job.task),
+                            path: self.parts.store.home().records_dir(&job.task),
                             source,
                         })?
                 } else {
@@ -2498,11 +2518,12 @@ fn refusal_note(texts: &HarnessPrompts, steps: &[String]) -> Result<String, Refu
         .map_err(RefusalNoteError::Render)
 }
 
-/// Appends `note` to the gate log at `log`.
+/// Appends `note` to the log at `log`, refusing to follow a symlink.
 pub(super) async fn append_note(log: &Path, note: &str) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt as _;
-
-    let mut file = tokio::fs::OpenOptions::new().append(true).open(log).await?;
+    let flags = observation_log_flags()?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.append(true).custom_flags(flags);
+    let mut file = options.open(log).await?;
     file.write_all(note.as_bytes()).await?;
     file.flush().await
 }

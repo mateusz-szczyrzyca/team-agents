@@ -925,7 +925,7 @@ impl Owner {
         let (log, log_path) = open_observation_log(self.parts.store.home(), task, stage, check, commit)
             .await
             .map_err(|source| OwnerError::WriteRecord {
-                path: self.parts.store.home().task_dir(task),
+                path: self.parts.store.home().records_dir(task),
                 source,
             })?;
         let note = format!("\nnot seen within {} minutes\n", observe_minutes.whole_minutes());
