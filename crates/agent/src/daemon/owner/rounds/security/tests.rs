@@ -10,7 +10,7 @@ use crate::fixtures::{at, task, team_id, team_state};
 use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::RoundId;
 use agent_core::kinds::Role;
-use agent_core::protocol::{AnswerRequest, Client};
+use agent_core::protocol::{AnswerRequest, Client, Command};
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, SecurityState};
 use agent_core::status::TaskStatus;
 use agent_runtime::settings::Settings;
@@ -1752,4 +1752,35 @@ async fn a_fix_pass_look_tells_the_item_is_back_at_work() {
         panic!("the event is the item's status");
     };
     assert_eq!(*status, agent_core::status::ItemStatus::InProgress);
+}
+
+#[tokio::test]
+async fn a_supervisor_cannot_answer_a_security_question() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::protocol::FailureKind;
+
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+    let path = owner.parts.store.home().questions_file(&task(20), question);
+    let before = std::fs::read(&path).unwrap();
+    let Command::Answer(request) = crate::daemon::owner::fixture::answer(20, question.get(), &[(1, "a")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+
+    let reply = owner.answer_request(&Client::Cli, request, decider).await.unwrap();
+
+    let Err(failure) = reply else {
+        panic!("a supervisor's answer to a security question is refused");
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the questions file is unchanged");
+    assert!(matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }));
 }
