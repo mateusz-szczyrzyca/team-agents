@@ -573,3 +573,25 @@ fn a_supervisor_can_never_ask_for_a_gate() {
         "no permission grants a gate to a supervisor"
     );
 }
+
+#[test]
+fn permit_supervisor_leaves_the_authority_of_other_listeners_unchanged() {
+    let gate = request_of(10)
+        .expect("the baseline parses")
+        .expect("the baseline has a gate request");
+    let answer = request_of(3)
+        .expect("the baseline parses")
+        .expect("the baseline has an answer request");
+    for authority in [Authority::Owner, Authority::Legacy] {
+        assert_eq!(
+            permit_supervisor(authority.clone(), &gate, &[]),
+            Ok(authority.clone()),
+            "a gate request of {authority:?} is not a supervisor's to refuse"
+        );
+        assert_eq!(
+            permit_supervisor(authority.clone(), &answer, &[]),
+            Ok(authority.clone()),
+            "an answer of {authority:?} is not a supervisor's to refuse"
+        );
+    }
+}
