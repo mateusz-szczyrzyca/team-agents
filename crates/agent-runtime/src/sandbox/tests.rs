@@ -119,9 +119,9 @@ fn parse_invalid_rules_table() {
             Expected::UnsupportedVersion(0),
         ),
         (
-            "version 2",
-            r#"{"version":2,"writable":[],"readable":null,"scopes":[]}"#,
-            Expected::UnsupportedVersion(2),
+            "version 3",
+            r#"{"version":3,"writable":[],"readable":null,"scopes":[]}"#,
+            Expected::UnsupportedVersion(3),
         ),
         (
             "relative writable path",
