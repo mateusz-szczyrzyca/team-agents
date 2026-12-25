@@ -5315,11 +5315,13 @@ async fn a_stage_check_past_its_timeout_is_recorded_as_timed_out() {
             name: "slow".parse().unwrap(),
             run: sh("sleep 5"),
             timeout: Duration::from_secs(1),
+            needs: Vec::new(),
         },
         StageCheckJob {
             name: "next".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            needs: Vec::new(),
         },
     ];
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -5402,11 +5404,13 @@ async fn stage_check_rows_record_their_outcome_level_and_timed_out_has_no_exit_c
             name: "pass".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            needs: Vec::new(),
         },
         StageCheckJob {
             name: "slow".parse().unwrap(),
             run: sh("sleep 5"),
             timeout: Duration::from_secs(1),
+            needs: Vec::new(),
         },
     ];
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -5459,6 +5463,7 @@ async fn a_stage_job_with_a_task_worktree_source_whose_identity_record_is_missin
         name: "head".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (job, answer) = stage_job(&rig, 1, checks);
     queue.enqueue_stage(job).unwrap();
@@ -5482,6 +5487,7 @@ async fn a_recorded_check_is_not_run_again_at_the_same_commit() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5519,6 +5525,7 @@ async fn a_failed_check_is_not_run_again_when_never_asked() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5563,6 +5570,7 @@ async fn a_failed_check_runs_again_when_asked_and_its_record_is_replaced() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5612,6 +5620,7 @@ async fn a_timed_out_check_runs_again_when_asked_and_its_record_is_replaced() {
         name: "slow".parse().unwrap(),
         run: sh(&script),
         timeout: Duration::from_secs(1),
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5662,11 +5671,13 @@ async fn a_passed_check_is_not_run_again_even_when_failed_ones_are() {
             name: "ok".parse().unwrap(),
             run: sh(&ok_script),
             timeout: LONG,
+            needs: Vec::new(),
         },
         StageCheckJob {
             name: "bad".parse().unwrap(),
             run: sh(&bad_script),
             timeout: LONG,
+            needs: Vec::new(),
         },
     ];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5721,11 +5732,13 @@ async fn the_reply_lists_skipped_checks_too() {
             name: "first".parse().unwrap(),
             run: sh(&script),
             timeout: LONG,
+            needs: Vec::new(),
         },
         StageCheckJob {
             name: "second".parse().unwrap(),
             run: sh(&script),
             timeout: LONG,
+            needs: Vec::new(),
         },
     ];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5770,6 +5783,7 @@ async fn the_reply_lists_only_checks_of_the_job() {
         name: "wanted".parse().unwrap(),
         run: sh(&format!("echo run >> {counter:?}")),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
     let commit = job.commit.clone();
@@ -5838,6 +5852,7 @@ async fn a_cancelled_stage_job_writes_nothing() {
         name: "count".parse().unwrap(),
         run: sh(&format!("echo run >> {counter:?}")),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5869,6 +5884,7 @@ async fn a_stage_job_writes_no_gate_record_and_does_not_count_as_a_gate_for_reus
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -5921,6 +5937,7 @@ async fn a_stage_job_adds_no_gate_history_event() {
         name: "head".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (job, answer) = stage_job(&rig, 1, checks);
     queue.enqueue_stage(job).unwrap();
@@ -5964,6 +5981,7 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
         name: "head".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let service = start_stage_service(&rig, lanes, stage_jobs);
@@ -6085,6 +6103,7 @@ async fn a_stage_job_of_a_round_is_counted_until_the_service_answers_it() {
         name: "pass".parse().unwrap(),
         run: sh("true"),
         timeout: LONG,
+        needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -6127,4 +6146,365 @@ fn a_stage_job_takes_command_checks_and_leaves_agent_checks_out() {
     let jobs: Vec<StageCheckJob> = [command, agent].iter().filter_map(StageCheckJob::from_check).collect();
     assert_eq!(jobs.len(), 1, "only the command check is queued");
     assert_eq!(jobs[0].name.as_str(), "site");
+}
+
+/// Starts a stage lane service wired to `resources`.
+fn start_stage_service_with_resources(
+    rig: &Rig,
+    lanes: GateLanes,
+    stage_jobs: mpsc::Receiver<StageJob>,
+    resources: Arc<crate::daemon::resources::Board>,
+) -> JoinHandle<()> {
+    let (_, census) = mpsc::channel(QUEUE);
+    let task_git = agent_runtime::git::task::TaskGit::new(rig.home.clone());
+    let history = History::disabled();
+    tokio::spawn(run_lanes_with_resources(
+        lanes,
+        census,
+        rig.parts(),
+        ServiceSupport {
+            history,
+            task_git,
+            texts: None,
+            stage_jobs,
+        },
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        resources,
+        rig.shutdown.clone(),
+    ))
+}
+
+/// Waits until `board` reports at least `expected` waiters on `name`, or panics after `PATIENCE`.
+async fn wait_for_resource_waiter(
+    board: &crate::daemon::resources::Board,
+    name: &agent_core::config::CheckName,
+    expected: u32,
+) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        if board
+            .statuses()
+            .iter()
+            .any(|status| &status.name == name && status.waiting >= expected)
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {expected} waiter(s) on {name}: {:?}",
+            board.statuses()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_needs_a_resource_waits_for_its_holder() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(rp2350.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+    let holder = agent_core::decide::resources::Caller {
+        task: task(2),
+        what: agent_core::decide::resources::Use::Command("flash".to_owned()),
+        at: crate::fixtures::at(0),
+    };
+    assert!(matches!(
+        board.acquire(&rp2350, holder).unwrap(),
+        agent_core::decide::resources::Acquisition::Holds
+    ));
+
+    let marker = rig.home.root().join("flash-ran");
+    let checks = vec![StageCheckJob {
+        name: "flash-test".parse().unwrap(),
+        run: sh(&format!("touch {marker:?}")),
+        // Shorter than the wait below so this also proves the check's own timeout starts when it runs.
+        timeout: Duration::from_millis(600),
+        needs: vec![rp2350.clone()],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    wait_for_resource_waiter(&board, &rp2350, 1).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!marker.exists(), "check must not run while another task holds rp2350");
+
+    board.release(&rp2350, &task(2), crate::fixtures::at(1)).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert!(marker.exists(), "check must run after rp2350 is released");
+    assert!(
+        board.statuses()[0].holder.is_none(),
+        "rp2350 must be released after the check finishes"
+    );
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_check_waiting_past_wait_minutes_is_timed_out() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_millis(250));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(rp2350.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+    let holder = agent_core::decide::resources::Caller {
+        task: task(2),
+        what: agent_core::decide::resources::Use::Command("flash".to_owned()),
+        at: crate::fixtures::at(0),
+    };
+    assert!(matches!(
+        board.acquire(&rp2350, holder).unwrap(),
+        agent_core::decide::resources::Acquisition::Holds
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "flash-test".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+        needs: vec![rp2350.clone()],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
+    assert_eq!(records[0].exit_code, None);
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(
+        log.contains("waited for resource rp2350 past 0 minutes"),
+        "expected wait timeout line in stage log, got: {log:?}"
+    );
+    assert_eq!(board.statuses()[0].waiting, 0, "timed-out waiter must leave the queue");
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_check_without_needs_runs_as_before() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(rp2350.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+    let holder = agent_core::decide::resources::Caller {
+        task: task(2),
+        what: agent_core::decide::resources::Use::Command("flash".to_owned()),
+        at: crate::fixtures::at(0),
+    };
+    assert!(matches!(
+        board.acquire(&rp2350, holder).unwrap(),
+        agent_core::decide::resources::Acquisition::Holds
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "plain".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+        needs: Vec::new(),
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(
+        board.statuses()[0].holder.as_ref().map(|h| &h.task),
+        Some(&task(2)),
+        "unrelated resource holder must be untouched"
+    );
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_check_with_multiple_needs_acquires_locks_in_name_order() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let alpha: agent_core::config::CheckName = "alpha".parse().unwrap();
+    let beta: agent_core::config::CheckName = "beta".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(alpha.clone(), limits), (beta.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+    let holder = agent_core::decide::resources::Caller {
+        task: task(2),
+        what: agent_core::decide::resources::Use::Command("hold-alpha".to_owned()),
+        at: crate::fixtures::at(0),
+    };
+    assert!(matches!(
+        board.acquire(&alpha, holder).unwrap(),
+        agent_core::decide::resources::Acquisition::Holds
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "both".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+        // Listed in reverse order: stage lane must still acquire `alpha` before `beta`.
+        needs: vec![beta.clone(), alpha.clone()],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, Arc::clone(&board));
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    wait_for_resource_waiter(&board, &alpha, 1).await;
+    let beta_status = board.statuses().into_iter().find(|s| s.name == beta).unwrap();
+    assert!(
+        beta_status.holder.is_none(),
+        "beta must not be acquired before alpha is acquired"
+    );
+
+    board.release(&alpha, &task(2), crate::fixtures::at(1)).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    for status in board.statuses() {
+        assert!(status.holder.is_none(), "{} must be released after check", status.name);
+    }
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_check_with_needs_gets_its_device_paths_in_its_verification_sandbox() {
+    let support = probe_kernel();
+    let landlock = matches!(
+        support,
+        agent_runtime::sandbox::KernelSupport::Landlock(capabilities) if capabilities.fs_write
+    );
+    if !landlock {
+        return;
+    }
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    let capture_dir = rig.home.root().join("captured-rules");
+    std::fs::create_dir_all(&capture_dir).unwrap();
+    let dummy_rules = agent_runtime::sandbox::SandboxRules::parse(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["signals","abstract_sockets","unix_paths"],"connectable":[]}"#,
+    )
+    .unwrap();
+    let status_line = agent_runtime::sandbox::decide(&dummy_rules, support)
+        .unwrap()
+        .status_line();
+
+    let bin_dir = tempfile::tempdir().unwrap();
+    let wrapper = bin_dir.path().join("agent");
+    let wrapper_script = format!(
+        "#!/bin/sh\nset -eu\n# Expected args: sandbox-exec --rules <file> -- <cmd...>\nshift\nshift\nrules=\"$1\"\nshift\nshift\nseq=1\nwhile [ -e \"{cap}/$seq.json\" ]; do seq=$((seq + 1)); done\ncp \"$rules\" \"{cap}/$seq.json\"\nprintf '%s\\n' \"{status}\" > \"$AGENT_VERIFY_DIAGNOSTICS\"\nexec \"$@\"\n",
+        cap = capture_dir.display(),
+        status = status_line,
+    );
+    std::fs::write(&wrapper, wrapper_script).unwrap();
+    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.agent_binary_dir = abs(bin_dir.path());
+
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(
+        crate::daemon::resources::Board::new(BTreeMap::from([(rp2350.clone(), limits)]), BTreeMap::new())
+            .with_devices(BTreeMap::from([(rp2350.clone(), vec![PathBuf::from("/dev/ttyACM0")])])),
+    );
+
+    let checks = vec![
+        StageCheckJob {
+            name: "with-dev".parse().unwrap(),
+            run: sh("exit 0"),
+            timeout: LONG,
+            needs: vec![rp2350],
+        },
+        StageCheckJob {
+            name: "no-dev".parse().unwrap(),
+            run: sh("exit 0"),
+            timeout: LONG,
+            needs: Vec::new(),
+        },
+    ];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, board);
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(records[1].outcome, StageCheckOutcome::Passed);
+
+    let with_dev_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(capture_dir.join("1.json")).unwrap()).unwrap();
+    let with_dev_writable = with_dev_json["writable"].as_array().unwrap();
+    assert!(
+        with_dev_writable.iter().any(|v| v.as_str() == Some("/dev/ttyACM0")),
+        "check with needs must get device path in sandbox writable list: {with_dev_writable:?}"
+    );
+
+    let no_dev_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(capture_dir.join("2.json")).unwrap()).unwrap();
+    let no_dev_writable = no_dev_json["writable"].as_array().unwrap();
+    assert!(
+        !no_dev_writable.iter().any(|v| v.as_str() == Some("/dev/ttyACM0")),
+        "check without needs must not get device path in sandbox writable list: {no_dev_writable:?}"
+    );
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_check_that_needs_an_unusable_resource_fails_with_its_missing_path() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let rp2350: agent_core::config::CheckName = "rp2350".parse().unwrap();
+    let limits = agent_core::decide::resources::Limits::new(Duration::from_secs(60), Duration::from_secs(60));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(rp2350.clone(), limits)]),
+        BTreeMap::from([(rp2350.clone(), "/dev/ttyACM0".to_owned())]),
+    ));
+
+    let checks = vec![StageCheckJob {
+        name: "flash-test".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+        needs: vec![rp2350],
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service_with_resources(&rig, lanes, stage_jobs, board);
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed);
+    assert_eq!(records[0].exit_code, Some(1));
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(
+        log.contains("/dev/ttyACM0"),
+        "expected missing device path in stage log, got: {log:?}"
+    );
+    service.abort();
 }

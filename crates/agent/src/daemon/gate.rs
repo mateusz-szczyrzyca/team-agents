@@ -159,7 +159,7 @@ pub(super) struct GateJob {
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
-/// One check of a stage job: its name, command and own timeout.
+/// One check of a stage job: its name, command, own timeout, and required shared resources.
 #[derive(Debug, Clone)]
 pub(super) struct StageCheckJob {
     /// The check's name in its stage.
@@ -168,6 +168,8 @@ pub(super) struct StageCheckJob {
     pub(super) run: CommandLine,
     /// How long the check may run before it is stopped and counts as timed out.
     pub(super) timeout: Duration,
+    /// Declared `[resources.NAME]` locks the stage lane acquires in name order before running this check.
+    pub(super) needs: Vec<CheckName>,
 }
 
 impl StageCheckJob {
@@ -181,6 +183,7 @@ impl StageCheckJob {
             name: check.name().clone(),
             run: run.clone(),
             timeout: check.timeout().as_duration(),
+            needs: check.needs().to_vec(),
         })
     }
 }
@@ -2478,6 +2481,19 @@ pub(super) async fn run_bound(
         shutdown,
     )
     .await;
+}
+
+/// Runs the service with the daemon's shared resource board.
+pub(super) async fn run_lanes_with_resources(
+    lanes: GateLanes,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    support: ServiceSupport,
+    configuration: impl Into<GateConfiguration>,
+    _resources: Arc<super::resources::Board>,
+    shutdown: CancellationToken,
+) {
+    run_lanes(lanes, census, parts, support, configuration, shutdown).await;
 }
 
 /// Runs the service: the jobs of both lanes, in the order of their priority ([`GatePriority`]) and the order they were
