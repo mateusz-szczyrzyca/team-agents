@@ -1,0 +1,2 @@
+### New features
+- [agent] [agent-core] A supervisor cannot answer a security question or allow a protected file, a removed test or a marker; with `checks = "test_changes"` it may allow a changed test, and you are told each time.
