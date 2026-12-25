@@ -2347,6 +2347,43 @@ async fn restart_notices_are_limited_per_hour() -> Result<(), TestError> {
 }
 
 #[tokio::test]
+async fn restart_outcome_notices_are_not_used_up_by_refusals() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let received = root.join("notices.log");
+    let notify = notice_log_script(&root, &received)?;
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
+    // No daemon listens until the restart has run: the restart revives it, and its outcome is what the human is told.
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
+    for sent in 1..=30 {
+        let reply = ask(&socket, FORCE).await?;
+        assert_eq!(reply.outcome, HostOutcome::Failed, "refusal {sent}: {}", reply.text);
+    }
+    let reply = ask_long(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let notices = std::fs::read_to_string(&received)?;
+    assert_eq!(
+        notices.matches("asked by: tester").count(),
+        31,
+        "the outcome of the restart is notified after 30 refusals: {notices}"
+    );
+    assert!(notices.contains("result: done"), "{notices}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn restart_does_not_revive_a_daemon_whose_backlog_is_full() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
