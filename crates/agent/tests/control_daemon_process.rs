@@ -1079,12 +1079,16 @@ mod control_daemon_process {
         request
     }
 
-    /// The bytes of the history database and its write-ahead log, when they exist.
-    fn history_bytes(home: &Home) -> Vec<Vec<u8>> {
-        ["history.db", "history.db-wal"]
-            .iter()
-            .filter_map(|name| std::fs::read(home.root().join(name)).ok())
-            .collect()
+    /// The bytes of the history database and, when it exists, its write-ahead log.
+    /// The database must be readable; only a missing write-ahead log is not an error.
+    fn history_bytes(home: &Home) -> std::io::Result<Vec<Vec<u8>>> {
+        let mut files = vec![std::fs::read(home.root().join("history.db"))?];
+        match std::fs::read(home.root().join("history.db-wal")) {
+            Ok(bytes) => files.push(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        Ok(files)
     }
 
     #[test]
@@ -1101,8 +1105,9 @@ mod control_daemon_process {
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
         assert!(matches!(response.result, Outcome::Ok { .. }), "{response:?}");
         let needle = br#""decided_by":{"kind":"supervisor","name":"alpha"}"#;
+        let history = history_bytes(&home).expect("the history database is readable");
         assert!(
-            history_bytes(&home)
+            history
                 .iter()
                 .any(|bytes| bytes.windows(needle.len()).any(|window| window == needle)),
             "the control is recorded with its supervisor"
@@ -1130,8 +1135,9 @@ mod control_daemon_process {
             "the refusal is logged as request_refused: {log}"
         );
         let needle = br#""decided_by":{"kind":"supervisor""#;
+        let history = history_bytes(&home).expect("the history database is readable");
         assert!(
-            history_bytes(&home)
+            history
                 .iter()
                 .all(|bytes| !bytes.windows(needle.len()).any(|window| window == needle)),
             "a refused control is recorded nowhere"
