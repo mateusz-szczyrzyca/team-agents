@@ -657,6 +657,418 @@ Integrate the documentation update.
         }
     }
 
+    /// Calls `check` until it returns true, for at most `patience`.
+    fn eventually_within(patience: Duration, what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + patience;
+        while !check() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The lead task of the team whose coordinator is `claude-lead`, or `None` while it does not exist yet.
+    fn docs_team_lead_task(state: &State) -> Option<String> {
+        state
+            .teams()
+            .iter()
+            .find(|team| {
+                team.crew()
+                    .coordinator()
+                    .is_some_and(|lead| lead.agent().name() == "claude-lead")
+            })
+            .and_then(|team| team.crew().coordinator())
+            .map(|lead| lead.task().as_str().to_owned())
+    }
+
+    impl World {
+        /// Writes the repository's rules file for this test.
+        fn write_rules(&self, text: &str) {
+            std::fs::write(self.home.join("rules/example.toml"), text).unwrap();
+        }
+
+        /// Writes a checklist file under `rules/example/` for an agent check.
+        fn write_checklist(&self, name: &str, text: &str) {
+            let dir = self.home.join("rules/example");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+
+        /// Appends `extra` to the secrets file, keeping its private mode.
+        fn append_secrets(&self, extra: &str) {
+            let path = self.home.join("secrets.toml");
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str(extra);
+            std::fs::write(&path, text).unwrap();
+        }
+
+        /// Adds a pool worker named `claude-worker` with the scenario `scenario` to the configuration.
+        fn add_pool_worker(&self, scenario: &str) {
+            let path = self.home.join("agents.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let quoted = serde_json::to_string(scenario).unwrap();
+            let updated = text.replace(
+                "[tiers]\nnormal = [\"claude-lead\", \"claude-1\"]",
+                "[tiers]\nworkers = [\"claude-worker\"]\nnormal = [\"claude-lead\", \"claude-1\"]",
+            );
+            assert_ne!(updated, text, "agents.toml must have the normal tier");
+            let updated = format!(
+                "{updated}\n[agents.claude-worker]\ncli = \"claude\"\nargs = [\"--scenario\", {quoted}, \"--as\", \"claude-worker\", \"--bus-bin\", \"{bus}\", \"--bus-dir\", \"{home}/bus\", \"--home\", \"{home}\"]\n",
+                bus = agentbus_binary().display(),
+                home = self.home.display(),
+            );
+            std::fs::write(&path, updated).unwrap();
+        }
+
+        /// Adds a normal agent `claude-holder` that ends each run with `STATUS: SLEEPING`, for a task that holds a device.
+        fn add_holder_agent(&self) {
+            let path = self.home.join("agents.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let updated = text.replace(
+                "[tiers]\nnormal = [\"claude-lead\", \"claude-1\"]",
+                "[tiers]\nnormal = [\"claude-lead\", \"claude-1\", \"claude-holder\"]",
+            );
+            assert_ne!(updated, text, "agents.toml must have the normal tier");
+            let updated = format!(
+                "{updated}\n[agents.claude-holder]\ncli = \"claude\"\nargs = [\"--scenario\", \"sleep\", \"--as\", \"claude-holder\", \"--bus-bin\", \"{bus}\", \"--bus-dir\", \"{home}/bus\", \"--home\", \"{home}\"]\n",
+                bus = agentbus_binary().display(),
+                home = self.home.display(),
+            );
+            std::fs::write(&path, updated).unwrap();
+        }
+
+        /// Runs a solo task of `claude-holder` and returns its worktree.
+        fn start_holder_task(&self) -> PathBuf {
+            let output = self
+                .command()
+                .args(["run", "claude-holder", "Hold the shared device."])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "holder run failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let text = stdout(&output);
+            let line = text
+                .lines()
+                .nth(1)
+                .unwrap_or_else(|| panic!("agent run output has no task line:\n{text}"));
+            let worktree = PathBuf::from(
+                line.split_whitespace()
+                    .last()
+                    .unwrap_or_else(|| panic!("agent run task line has no worktree: {line}")),
+            );
+            eventually("the holder task worktree", || worktree.is_dir());
+            worktree
+        }
+
+        /// Spawns `agent resource run name -- command` in `worktree`.
+        fn spawn_resource_run(&self, worktree: &Path, name: &str, command: &[String]) -> Child {
+            Command::new(env!("CARGO_BIN_EXE_agent"))
+                .args(["resource", "run", name, "--"])
+                .args(command)
+                .current_dir(worktree)
+                .env("AGENTS_HOME", &self.home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        }
+
+        /// The resources as `agent status --devices --json` reports them.
+        fn resource_statuses(&self) -> Vec<serde_json::Value> {
+            let output = self.command().args(["status", "--devices", "--json"]).output().unwrap();
+            assert!(
+                output.status.success(),
+                "agent status --devices failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let value: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+            value["resources"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| panic!("status --devices has no resources array: {value}"))
+        }
+    }
+
+    #[test]
+    fn docs_agent_check_fail_sends_a_fix_pass_with_the_reason() {
+        let mut world = World::new();
+        world.add_pool_worker("done:FAIL: missing changelog entry");
+        world.write_checklist("changelog-checklist.md", "Does the changelog read for a new user?\n");
+        world.write_rules(
+            "[repo.stages]\nafter_pr_published = [\n  { name = \"changelog-reads\", kind = \"agent\", checklist = \"changelog-checklist.md\" },\n]\n",
+        );
+        world.append_sleep_after_scenarios();
+        world.start();
+        let before = world.origin_main();
+        world.run();
+
+        eventually("agent check failure sends a fix pass with its reason", || {
+            let Some(state) = world.load_state() else {
+                return false;
+            };
+            let Some(team) = state.teams().first() else {
+                return false;
+            };
+            let Some(item) = team.items().first() else {
+                return false;
+            };
+            if item.review_requested_fix_passes() < 1 {
+                return false;
+            }
+            world
+                .read_any_fix_pass_findings()
+                .iter()
+                .any(|text| text.contains("changelog-reads") && text.contains("missing changelog entry"))
+        });
+
+        let state = world.load_state().expect("state.json must be readable");
+        let lead_task = docs_team_lead_task(&state).expect("the docs team must have a lead task");
+        let records = world.load_stage_records(&lead_task);
+        let record = records
+            .iter()
+            .find(|r| r.stage == StageName::AfterPrPublished && r.check.as_str() == "changelog-reads")
+            .unwrap_or_else(|| panic!("missing after_pr_published record; records: {records:#?}"));
+        assert_eq!(record.outcome, StageCheckOutcome::Failed);
+        assert_eq!(record.exit_code, Some(1));
+
+        let log = std::fs::read_to_string(record.log.as_path()).unwrap();
+        assert!(
+            log.contains("missing changelog entry"),
+            "the stage log must hold the worker's reason:\n{log}"
+        );
+        let findings = world.read_any_fix_pass_findings();
+        assert!(
+            findings.iter().any(|text| text.contains("after_pr_published")
+                && text.contains("changelog-reads")
+                && text.contains("missing changelog entry")),
+            "fix pass findings must carry the stage, check name, and reason:\n{findings:#?}"
+        );
+        assert_eq!(
+            world.origin_main(),
+            before,
+            "main must not advance when an agent check fails"
+        );
+    }
+
+    #[test]
+    fn docs_observation_passes_on_its_second_try() {
+        let mut world = World::new();
+        let counter = world.markers.join("observation-tries");
+        let script = format!(
+            "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {counter:?}; \
+             echo \"try $n\"; if [ \"$n\" -lt 2 ]; then exit 9; fi"
+        );
+        let quoted = serde_json::to_string(&script).unwrap();
+        world.write_rules(&format!(
+            "[repo.stages]\nafter_pr_merged = [{{ name = \"site-up\", run = [\"sh\", \"-c\", {quoted}], observe_minutes = 15, every_minutes = 1 }}]\n"
+        ));
+        world.start();
+        let before = world.origin_main();
+        world.run();
+
+        eventually_within(
+            Duration::from_secs(180),
+            "the observation to pass on its second try",
+            || {
+                if world.origin_main() == before {
+                    return false;
+                }
+                let Some(state) = world.load_state() else {
+                    return false;
+                };
+                let Some(lead_task) = docs_team_lead_task(&state) else {
+                    return false;
+                };
+                world.load_stage_records(&lead_task).iter().any(|record| {
+                    record.stage == StageName::AfterPrMerged
+                        && record.check.as_str() == "site-up"
+                        && record.outcome == StageCheckOutcome::Passed
+                })
+            },
+        );
+
+        let state = world.load_state().expect("state.json must be readable");
+        let lead_task = docs_team_lead_task(&state).expect("the docs team must have a lead task");
+        let records = world.load_stage_records(&lead_task);
+        let record = records
+            .iter()
+            .find(|r| r.stage == StageName::AfterPrMerged && r.check.as_str() == "site-up")
+            .unwrap_or_else(|| panic!("missing after_pr_merged record; records: {records:#?}"));
+        assert_eq!(record.outcome, StageCheckOutcome::Passed);
+        assert_eq!(record.exit_code, Some(0));
+        assert_eq!(
+            std::fs::read_to_string(&counter).unwrap().trim(),
+            "2",
+            "the observation must pass on its second try"
+        );
+        let log = std::fs::read_to_string(record.log.as_path()).unwrap();
+        assert!(
+            log.contains("try 1"),
+            "the observation log must keep the first try:\n{log}"
+        );
+        assert!(
+            log.contains("try 2"),
+            "the observation log must hold the passing try:\n{log}"
+        );
+        assert!(
+            !world
+                .home
+                .join("records")
+                .join(&lead_task)
+                .join("observations.json")
+                .exists(),
+            "observations.json must be removed when empty"
+        );
+    }
+
+    #[test]
+    fn docs_token_check_gets_its_token_masked() {
+        let mut world = World::new();
+        let token = "stage-token-value-7f3a9c";
+        world.append_secrets(&format!("\n[stage_tokens]\ndeploy = \"{token}\"\n"));
+        let seen = world.markers.join("token-seen.txt");
+        let script =
+            format!("printf '%s' \"$AGENT_STAGE_TOKEN\" > {seen:?}; printf 'token=%s\\n' \"$AGENT_STAGE_TOKEN\"");
+        let quoted = serde_json::to_string(&script).unwrap();
+        world.write_rules(&format!(
+            "[repo.stages]\nbefore_task_closes = [{{ name = \"deploy-ok\", run = [\"sh\", \"-c\", {quoted}], token = \"deploy\" }}]\n"
+        ));
+        world.start();
+        world.run();
+
+        eventually("the token check to record passed", || {
+            let Some(state) = world.load_state() else {
+                return false;
+            };
+            let Some(lead_task) = docs_team_lead_task(&state) else {
+                return false;
+            };
+            world.load_stage_records(&lead_task).iter().any(|record| {
+                record.stage == StageName::BeforeTaskCloses
+                    && record.check.as_str() == "deploy-ok"
+                    && record.outcome == StageCheckOutcome::Passed
+            })
+        });
+
+        let state = world.load_state().expect("state.json must be readable");
+        let lead_task = docs_team_lead_task(&state).expect("the docs team must have a lead task");
+        let records = world.load_stage_records(&lead_task);
+        let record = records
+            .iter()
+            .find(|r| r.stage == StageName::BeforeTaskCloses && r.check.as_str() == "deploy-ok")
+            .unwrap_or_else(|| panic!("missing before_task_closes record; records: {records:#?}"));
+        assert_eq!(record.outcome, StageCheckOutcome::Passed);
+        assert_eq!(record.exit_code, Some(0));
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            token,
+            "the check must see the token in AGENT_STAGE_TOKEN"
+        );
+        let log = std::fs::read_to_string(record.log.as_path()).unwrap();
+        assert!(log.contains("token=***"), "the stage log must mask the token:\n{log}");
+        assert!(
+            !log.contains(token),
+            "the raw token must never appear in the stage log:\n{log}"
+        );
+    }
+
+    #[test]
+    fn docs_device_check_waits_for_the_device_holder() {
+        let mut world = World::new();
+        world.add_holder_agent();
+        let device = world.home.join("fake-rp2350");
+        std::fs::write(&device, "").unwrap();
+        let log_path = world.markers.join("device-log");
+        let close_started = world.markers.join("close-started");
+        let holder_ready = world.markers.join("holder-ready");
+        let holder_release = world.markers.join("holder-release");
+        let signal_script = format!("touch {close_started:?}; while [ ! -f {holder_ready:?} ]; do sleep 0.05; done");
+        let check_script = format!("echo check-ran >> {log_path:?}");
+        world.write_rules(&format!(
+            "[repo.stages]\nbefore_task_closes = [\n  {{ name = \"signal-holder\", run = [\"sh\", \"-c\", {signal}] }},\n  {{ name = \"device-check\", run = [\"sh\", \"-c\", {check}], needs = [\"rp2350\"] }},\n]\n\n[resources.rp2350]\ndevices = [\"{device}\"]\nhold_minutes = 3\nwait_minutes = 1\n",
+            signal = serde_json::to_string(&signal_script).unwrap(),
+            check = serde_json::to_string(&check_script).unwrap(),
+            device = device.display(),
+        ));
+        world.start();
+        let holder_worktree = world.start_holder_task();
+        world.run();
+
+        eventually("the closing stage to wait for the holder", || close_started.is_file());
+        let holder_script = format!(
+            "echo holder-start >> {log_path:?}; touch {holder_ready:?}; \
+             while [ ! -f {holder_release:?} ]; do sleep 0.05; done; echo holder-end >> {log_path:?}"
+        );
+        let command = vec!["sh".to_owned(), "-c".to_owned(), holder_script];
+        let mut holder = world.spawn_resource_run(&holder_worktree, "rp2350", &command);
+
+        eventually("the holder to acquire the fake device", || holder_ready.is_file());
+        eventually("the stage check to wait behind the holder", || {
+            world.resource_statuses().iter().any(|resource| {
+                resource["name"] == "rp2350"
+                    && resource["holder"].is_object()
+                    && resource["waiting"].as_u64().is_some_and(|waiting| waiting >= 1)
+            })
+        });
+        let before_release = std::fs::read_to_string(&log_path).unwrap();
+        assert_eq!(
+            before_release.lines().collect::<Vec<_>>(),
+            vec!["holder-start"],
+            "the stage check must not run while the holder holds the device"
+        );
+
+        std::fs::write(&holder_release, "").unwrap();
+        eventually("the holder to release the fake device", || {
+            holder.try_wait().unwrap().is_some()
+        });
+        let holder_output = holder.wait_with_output().unwrap();
+        assert!(
+            holder_output.status.success(),
+            "holder resource run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&holder_output.stdout),
+            String::from_utf8_lossy(&holder_output.stderr)
+        );
+
+        eventually("the device check to pass after the holder releases", || {
+            let Some(state) = world.load_state() else {
+                return false;
+            };
+            let Some(lead_task) = docs_team_lead_task(&state) else {
+                return false;
+            };
+            world.load_stage_records(&lead_task).iter().any(|record| {
+                record.stage == StageName::BeforeTaskCloses
+                    && record.check.as_str() == "device-check"
+                    && record.outcome == StageCheckOutcome::Passed
+            })
+        });
+
+        let state = world.load_state().expect("state.json must be readable");
+        let lead_task = docs_team_lead_task(&state).expect("the docs team must have a lead task");
+        let records = world.load_stage_records(&lead_task);
+        let record = records
+            .iter()
+            .find(|r| r.stage == StageName::BeforeTaskCloses && r.check.as_str() == "device-check")
+            .unwrap_or_else(|| panic!("missing before_task_closes record; records: {records:#?}"));
+        assert_eq!(record.outcome, StageCheckOutcome::Passed);
+        assert_eq!(record.exit_code, Some(0));
+        let lines: Vec<String> = std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            lines,
+            vec!["holder-start", "holder-end", "check-ran"],
+            "the stage check must run after the holder releases the device"
+        );
+    }
+
     #[test]
     fn docs_before_task_starts_failure_refuses_the_run() {
         let mut world = World::new();
