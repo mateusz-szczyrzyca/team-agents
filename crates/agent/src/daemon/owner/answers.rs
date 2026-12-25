@@ -24,7 +24,7 @@ use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKin
 use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::history::log_decision;
-use agent_runtime::notify::Notification;
+use agent_runtime::notify::{MAX_TITLE_BYTES, Notification};
 use agent_runtime::process::error_chain;
 use agent_runtime::text_file::replace_text_file;
 
@@ -586,6 +586,11 @@ impl Owner {
             .team_texts
             .render(TeamPrompt::NoticeSupervisorAllowed, &values)?;
         let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+        // The body retains every subject even when the phone's title limit cuts the heading short.
+        let title = match title.split_at_checked(title.floor_char_boundary(MAX_TITLE_BYTES)) {
+            Some((head, _)) => head,
+            None => title,
+        };
         match Notification::new(title, body.trim()) {
             Ok(notification) => self.notify(Timestamp::now(&self.parts.clock)?, &open.located, task, notification),
             Err(error) => {
