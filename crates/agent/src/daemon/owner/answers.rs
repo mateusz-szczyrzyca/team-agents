@@ -446,43 +446,11 @@ impl Owner {
             Ok(answered) => answered,
             Err(refusal) => return Ok(Err(refusal.failure(&loaded.file))),
         };
-        let allowed = if let Some(asked) = supervisor_checks.as_ref().and_then(|record| record.asked.as_ref()) {
-            let granted = match answered.allowed_check_subjects(&asked.subjects) {
-                Ok(granted) => granted,
-                Err(error) => {
-                    return Ok(Err(Failure {
-                        kind: FailureKind::Invalid,
-                        message: error.to_string(),
-                    }));
-                }
+        let (allowed, notice) =
+            match self.prepare_supervisor_allowance(&task, supervisor_checks.as_ref(), &answered, &decided_by) {
+                Ok(prepared) => prepared,
+                Err(failure) => return Ok(Err(failure)),
             };
-            asked
-                .subjects
-                .iter()
-                .filter(|subject| granted.contains(*subject))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let notice = if let Some(record) = supervisor_checks.as_ref()
-            && !allowed.is_empty()
-        {
-            match self.supervisor_allowance_notice(&task, record, &allowed, &decided_by) {
-                Ok(notice) => notice,
-                Err(error) => {
-                    return Ok(Err(Failure {
-                        kind: FailureKind::Invalid,
-                        message: format!(
-                            "cannot prepare the supervisor allowance notice: {}",
-                            error_chain(&error)
-                        ),
-                    }));
-                }
-            }
-        } else {
-            None
-        };
         // The file keeps the answers that were given, as the one place they are.
         if let Err(error) = replace_text_file(&open.path, &answered.render(), loaded.mode).await {
             return Ok(Err(Failure {
@@ -516,6 +484,54 @@ impl Owner {
             self.notify(Timestamp::now(&self.parts.clock)?, &open.located, &task, notification);
         }
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
+    }
+
+    /// Resolves recorded allowance subjects and validates their notice before any answer is written.
+    fn prepare_supervisor_allowance(
+        &self,
+        task: &TaskId,
+        record: Option<&ChecksRecord>,
+        answered: &agent_core::questions::QuestionsFile,
+        decided_by: &DecidedBy,
+    ) -> Result<(Vec<agent_core::decide::checks::Subject>, Option<Notification>), Failure> {
+        let allowed = if let Some(asked) = record.and_then(|record| record.asked.as_ref()) {
+            let granted = match answered.allowed_check_subjects(&asked.subjects) {
+                Ok(granted) => granted,
+                Err(error) => {
+                    return Err(Failure {
+                        kind: FailureKind::Invalid,
+                        message: error.to_string(),
+                    });
+                }
+            };
+            asked
+                .subjects
+                .iter()
+                .filter(|subject| granted.contains(*subject))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let notice = if let Some(record) = record
+            && !allowed.is_empty()
+        {
+            match self.supervisor_allowance_notice(task, record, &allowed, decided_by) {
+                Ok(notice) => notice,
+                Err(error) => {
+                    return Err(Failure {
+                        kind: FailureKind::Invalid,
+                        message: format!(
+                            "cannot prepare the supervisor allowance notice: {}",
+                            error_chain(&error)
+                        ),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        Ok((allowed, notice))
     }
 
     /// Checks the daemon's recorded question evidence before a supervisor answers.
