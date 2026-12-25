@@ -884,11 +884,18 @@ Integrate the documentation update.
                 let Some(lead_task) = docs_team_lead_task(&state) else {
                     return false;
                 };
-                world.load_stage_records(&lead_task).iter().any(|record| {
+                let passed = world.load_stage_records(&lead_task).iter().any(|record| {
                     record.stage == StageName::AfterPrMerged
                         && record.check.as_str() == "site-up"
                         && record.outcome == StageCheckOutcome::Passed
-                })
+                });
+                passed
+                    && !world
+                        .home
+                        .join("records")
+                        .join(&lead_task)
+                        .join("observations.json")
+                        .exists()
             },
         );
 
