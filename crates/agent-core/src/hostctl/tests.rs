@@ -265,7 +265,8 @@ fn a_restart_request_reads_its_mode() {
 
 #[test]
 fn a_restart_request_with_an_unknown_mode_is_refused() {
-    let result = serde_json::from_str::<HostRequest>(r#"{"verb":"restart","mode":"now"}"#);
+    let error = serde_json::from_str::<HostRequest>(r#"{"verb":"restart","mode":"now"}"#)
+        .expect_err("a mode that is not wait or force is refused");
 
-    assert!(result.is_err());
+    assert!(error.is_data(), "{error}");
 }
