@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_core::config::{AbsolutePath, CheckName};
-use agent_core::decide::resources::{Acquisition, Caller, Limits, Use};
+use agent_core::decide::resources::{Acquisition, Caller, Limits, Release, Use};
 use agent_core::ids::TaskId;
+use agent_core::log::LogEvent;
 use agent_core::protocol::{Failure, FailureKind, Reply, ResourceOutcome, ResourceRunResult};
 use agent_core::state::Timestamp;
 use agent_runtime::clock::SharedClock;
@@ -47,6 +48,42 @@ pub(super) struct Job {
     pub(super) clock: SharedClock,
     /// Reply channel back to the client.
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
+}
+
+/// Whether releasing a resource lock should emit [`LogEvent::ResourceReleased`].
+#[derive(Clone, Copy)]
+enum LogRelease {
+    /// Emit `resource_released` (only on the path where `resource_acquired` was emitted).
+    Emit,
+    /// Release silently (for a waiter promoted between polls before `resource_acquired` was emitted).
+    Silent,
+}
+
+/// Releases the resource lock and records [`LogEvent::ResourceReleased`] on drop, including when the task is aborted.
+struct LockGuard {
+    /// Shared device lock board.
+    board: Arc<Board>,
+    /// Daemon clock used to compute the held duration.
+    clock: SharedClock,
+    /// Held resource name.
+    name: CheckName,
+    /// Task holding the resource.
+    task: TaskId,
+    /// Acquisition timestamp used if the clock fails on release.
+    fallback_at: Timestamp,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        release_lock(
+            &self.board,
+            &self.clock,
+            &self.name,
+            &self.task,
+            self.fallback_at,
+            LogRelease::Emit,
+        );
+    }
 }
 
 /// Kills the command's process group and removes any derived rules file on drop.
@@ -129,12 +166,25 @@ async fn carry_out(job: &mut Job) -> Option<Result<Reply, Failure>> {
             Err(failure) => return Some(Err(failure)),
         },
     }
+    tracing::info!(
+        event = LogEvent::ResourceAcquired.as_str(),
+        resource = job.name.as_str(),
+        task = %job.task,
+        command = %job.command.join(" "),
+        "acquired shared resource lock"
+    );
+    let lock_guard = LockGuard {
+        board: Arc::clone(&job.board),
+        clock: job.clock.clone(),
+        name: job.name.clone(),
+        task: job.task.clone(),
+        fallback_at: caller.at,
+    };
     if job.reply.is_closed() {
-        release_lock(job, caller.at);
         return None;
     }
     let ran = execute(job, limits).await;
-    release_lock(job, caller.at);
+    drop(lock_guard);
     ran.transpose().map(|r| r.map(|result| Reply::ResourceRun { result }))
 }
 
@@ -156,6 +206,13 @@ async fn wait_in_line(job: &mut Job, caller: &Caller, limits: Limits) -> Result<
         if started.elapsed() >= limits.wait() {
             leave_or_release(job, caller.at);
             let secs = limits.wait().as_secs();
+            tracing::warn!(
+                event = LogEvent::ResourceWaitRefused.as_str(),
+                resource = job.name.as_str(),
+                task = %job.task,
+                wait_minutes = secs / 60,
+                "refused shared resource wait after limit elapsed"
+            );
             let reason = format!(
                 "waited {secs} seconds for resource {}, held by another task; try again when free",
                 job.name
@@ -165,24 +222,49 @@ async fn wait_in_line(job: &mut Job, caller: &Caller, limits: Limits) -> Result<
     }
 }
 
-/// Leaves the wait queue, or releases the lock if the task was promoted between polls.
+/// Leaves the wait queue, or releases the lock silently if the task was promoted between polls.
 fn leave_or_release(job: &Job, fallback_at: Timestamp) {
     match job.board.leave(&job.name, &job.task) {
         Ok(true) => {}
-        Ok(false) => release_lock(job, fallback_at),
+        Ok(false) => release_lock(
+            &job.board,
+            &job.clock,
+            &job.name,
+            &job.task,
+            fallback_at,
+            LogRelease::Silent,
+        ),
         Err(error) => tracing::warn!(task = %job.task, %error, "failed to leave resource queue"),
     }
 }
 
-/// Releases the resource lock held by `job.task`.
-fn release_lock(job: &Job, fallback_at: Timestamp) {
-    let at = Timestamp::now(&job.clock).unwrap_or_else(|error| {
+/// Releases the resource lock held by `task` and logs [`LogEvent::ResourceReleased`] when `log` is [`LogRelease::Emit`].
+fn release_lock(
+    board: &Board,
+    clock: &SharedClock,
+    name: &CheckName,
+    task: &TaskId,
+    fallback_at: Timestamp,
+    log: LogRelease,
+) {
+    let at = Timestamp::now(clock).unwrap_or_else(|error| {
         // Fall back to the acquisition timestamp so the lock is always released even if the clock fails.
-        tracing::warn!(task = %job.task, %error, "clock failed when releasing resource lock");
+        tracing::warn!(%task, %error, "clock failed when releasing resource lock");
         fallback_at
     });
-    if let Err(error) = job.board.release(&job.name, &job.task, at) {
-        tracing::warn!(task = %job.task, %error, "failed to release resource lock");
+    match board.release(name, task, at) {
+        Ok(Release::Released { held_for, .. }) => match log {
+            LogRelease::Emit => tracing::info!(
+                event = LogEvent::ResourceReleased.as_str(),
+                resource = name.as_str(),
+                %task,
+                held_seconds = held_for.as_secs(),
+                "released shared resource lock"
+            ),
+            LogRelease::Silent => {}
+        },
+        Ok(Release::NotHeld) => {}
+        Err(error) => tracing::warn!(%task, %error, "failed to release resource lock"),
     }
 }
 
@@ -332,3 +414,6 @@ fn internal(error: &dyn std::fmt::Display) -> Failure {
         message: format!("the resource run failed: {error}"),
     }
 }
+
+#[cfg(test)]
+mod tests;

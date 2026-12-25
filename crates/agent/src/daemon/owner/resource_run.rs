@@ -30,16 +30,20 @@ impl Owner {
             Participant::Normal(name) | Participant::Worker(name) => name.clone(),
             Participant::Investigator(name) => AgentName::from(name),
         };
-        self.resource_runs.spawn(resource_run::run(Job {
-            home: home.clone(),
-            sandboxed: self.parts.settings.config.sandbox_mode_of(&agent) != SandboxMode::Off,
-            worktree: home.worktree_dir(found.team.repo(), &request.task),
-            task: request.task,
-            name: request.name,
-            command: request.command,
-            board: std::sync::Arc::clone(&self.resources),
-            clock: self.parts.clock.clone(),
-            reply,
-        }));
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        self.resource_runs.spawn(agent_runtime::history::Scoped::new(
+            resource_run::run(Job {
+                home: home.clone(),
+                sandboxed: self.parts.settings.config.sandbox_mode_of(&agent) != SandboxMode::Off,
+                worktree: home.worktree_dir(found.team.repo(), &request.task),
+                task: request.task,
+                name: request.name,
+                command: request.command,
+                board: std::sync::Arc::clone(&self.resources),
+                clock: self.parts.clock.clone(),
+                reply,
+            }),
+            dispatch,
+        ));
     }
 }

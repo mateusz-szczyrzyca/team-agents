@@ -307,6 +307,15 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
                 .env("AGENTS_HOME", &self.home);
             run
         }
+
+        /// Stops the running daemon cleanly with `SIGTERM` and waits for it to exit.
+        fn stop(&mut self) {
+            if let Some(mut daemon) = self.daemon.take() {
+                let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
+                rustix::process::kill_process(pid, Signal::TERM).unwrap();
+                daemon.wait().unwrap();
+            }
+        }
     }
 
     impl Drop for World {
@@ -762,5 +771,112 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             !lines.iter().any(|line| line == "waiter2"),
             "killed waiter's command must never run: {lines:?}"
         );
+    }
+
+    #[test]
+    fn a_restart_frees_a_held_device_and_the_command_ends_as_cut() {
+        let mut world = World::new();
+        world.start();
+        let (first_task, first) = world.solo("claude-1");
+        let (_, second) = world.solo("claude-2");
+
+        let pid_file = first.join(".holder-pid");
+        let holder = world
+            .resource_run(
+                &first,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo $$ > \"$2\"; echo held >> \"$1\"; sleep 60",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                    pid_file.to_str().unwrap(),
+                ],
+            )
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        eventually("holder to acquire device and write its pid", || {
+            device_lines(&world).iter().any(|line| line == "held") && pid_file.is_file()
+        });
+        let child_pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+        // Restart the daemon while the device is held.
+        world.stop();
+        let cut = holder.wait_with_output().unwrap();
+        assert_ne!(code_of(&cut), 0, "interrupted resource run must exit non-zero");
+        assert!(
+            stderr(&cut).contains("closed the connection"),
+            "expected cut/closed error on daemon stop, got: {}",
+            stderr(&cut)
+        );
+        eventually("interrupted command process to exit on daemon stop", || {
+            !Path::new(&format!("/proc/{child_pid}")).exists()
+        });
+
+        world.start();
+        let status = world.agent_in(&world.repo, &["status", "--devices"]).output().unwrap();
+        assert!(status.status.success(), "{}", stderr(&status));
+        assert!(
+            stdout(&status).contains("resource rp2350: free"),
+            "device must be free after restart: {}",
+            stdout(&status)
+        );
+
+        // Before any new command runs, history must already hold resource_released for the interrupted task.
+        eventually("resource_released for interrupted task before next command", || {
+            let log = world
+                .agent_in(&world.repo, &["log", "--event", "resource_released", "--json"])
+                .output()
+                .unwrap();
+            let out = stdout(&log);
+            log.status.success()
+                && out.contains("\"resource_released\"")
+                && out.contains(&first_task)
+                && out.contains("\"held_seconds\"")
+        });
+
+        // Another task can immediately use the freed device, and daemon history records acquire/release.
+        let after = world
+            .resource_run(
+                &second,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo after-restart >> \"$1\"",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                ],
+            )
+            .output()
+            .unwrap();
+        assert_eq!(code_of(&after), 0, "{}", stderr(&after));
+        assert!(
+            device_lines(&world).iter().any(|line| line == "after-restart"),
+            "device lines: {:?}",
+            device_lines(&world)
+        );
+
+        eventually("resource_acquired in daemon history", || {
+            let log = world
+                .agent_in(&world.repo, &["log", "--event", "resource_acquired", "--json"])
+                .output()
+                .unwrap();
+            log.status.success() && stdout(&log).contains("\"resource_acquired\"")
+        });
+
+        eventually("resource_released with held_seconds in daemon history", || {
+            let log = world
+                .agent_in(&world.repo, &["log", "--event", "resource_released", "--json"])
+                .output()
+                .unwrap();
+            log.status.success()
+                && stdout(&log).contains("\"resource_released\"")
+                && stdout(&log).contains("\"held_seconds\"")
+        });
     }
 }
