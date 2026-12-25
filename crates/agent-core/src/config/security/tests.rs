@@ -227,3 +227,78 @@ fn the_template_has_the_security_section_at_its_defaults() {
         &Security::default()
     );
 }
+
+#[test]
+fn the_security_level_is_normal_by_default() {
+    let configured = Config::from_toml_str(CONFIG).unwrap();
+    assert_eq!(configured.security().level(), SecurityLevel::Normal);
+    assert_eq!(config("").unwrap().security().level(), SecurityLevel::Normal);
+    assert_eq!(
+        config("level = \"normal\"").unwrap().security().level(),
+        SecurityLevel::Normal
+    );
+}
+
+#[test]
+fn reader_programs_have_their_default() {
+    let expected = [
+        "sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find",
+        "sed", "od", "date", "git",
+    ];
+    for configured in [Config::from_toml_str(CONFIG).unwrap(), config("").unwrap()] {
+        let programs = configured.security().reader_programs();
+        assert_eq!(
+            programs.iter().map(Program::as_path).collect::<Vec<_>>(),
+            expected.map(Path::new)
+        );
+        for program in programs {
+            assert_eq!(
+                program.as_path().to_str().unwrap().parse::<Program>().unwrap(),
+                *program
+            );
+        }
+    }
+}
+
+#[test]
+fn reader_programs_accept_names_absolute_paths_unicode_and_an_empty_list() {
+    let configured = config(r#"reader_programs = ["git", "/opt/tools/żółw"]"#).unwrap();
+    assert_eq!(
+        configured
+            .security()
+            .reader_programs()
+            .iter()
+            .map(Program::as_path)
+            .collect::<Vec<_>>(),
+        [Path::new("git"), Path::new("/opt/tools/żółw")]
+    );
+    assert_eq!(
+        config("reader_programs = []").unwrap().security().reader_programs(),
+        &[]
+    );
+}
+
+#[test]
+fn security_level_and_reader_programs_refuse_invalid_values() {
+    for table in [
+        r#"level = "STRICT""#,
+        r#"level = "other""#,
+        r#"reader_programs = [""]"#,
+        r#"reader_programs = ["./git"]"#,
+        r#"reader_programs = ["bin/git"]"#,
+    ] {
+        assert!(matches!(config(table), Err(ConfigError::Parse(_))), "{table}");
+    }
+}
+
+#[test]
+fn configuration_before_security_levels_still_loads() {
+    let configured = Config::from_toml_str(include_str!(
+        "../../../tests/fixtures/config-before-security-level.toml"
+    ))
+    .unwrap();
+    assert_eq!(configured.security().level(), SecurityLevel::Normal);
+    assert_eq!(configured.security().check(), SecurityCheck::Paths);
+    assert_eq!(configured.security().agents(), &["audit".parse::<AgentName>().unwrap()]);
+    assert_eq!(configured.security().document(), Path::new("security/threats.md"));
+}

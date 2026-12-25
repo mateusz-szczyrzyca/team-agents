@@ -23,7 +23,7 @@ pub use findings::{Findings, FindingsKey, InvalidFindings};
 mod commit_reminder;
 pub use commit_reminder::{CommitReminder, DEFAULT_CONTEXT_PERCENT, DEFAULT_CUT_AFTER, DEFAULT_LINES, DEFAULT_MINUTES};
 mod security;
-pub use security::{Security, SecurityCheck};
+pub use security::{Security, SecurityCheck, SecurityLevel};
 mod replacement;
 #[cfg(test)]
 mod replacement_limit_tests;
