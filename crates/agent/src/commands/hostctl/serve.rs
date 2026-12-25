@@ -18,6 +18,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
+use super::restart::{self, Settings as RestartSettings};
 use super::status;
 
 #[cfg(test)]
@@ -42,7 +43,7 @@ const NO_REQUESTER: &str = "-";
 /// The most notifications the service admits in an hour; the ones after it are refused until the hour has passed.
 const NOTIFY_PER_HOUR: usize = 30;
 /// The period that [`NOTIFY_PER_HOUR`] counts in.
-const HOUR: Duration = Duration::from_secs(3600);
+pub(super) const HOUR: Duration = Duration::from_secs(3600);
 /// How long the notify command may run before it is killed and the notification fails.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -84,6 +85,9 @@ pub(crate) enum ServeError {
     /// A reply cannot be encoded as a line.
     #[error("cannot encode a reply")]
     Encode(#[source] serde_json::Error),
+    /// `restarts_per_hour` is too large to be counted, so the restarts cannot be limited.
+    #[error("restarts_per_hour cannot be counted")]
+    RestartLimit(#[source] std::num::TryFromIntError),
 }
 
 /// Why a connection did not bring a request.
@@ -104,15 +108,17 @@ enum RequestError {
 }
 
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
-struct Service {
+pub(super) struct Service {
     /// The daemon's socket: `agent.sock` in its `AGENTS_HOME`.
-    daemon_socket: PathBuf,
+    pub(super) daemon_socket: PathBuf,
     /// The log of the requests, beside the socket.
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
     /// The notify command, its program first; the path of the notification file is its last argument.
     notify: Vec<String>,
+    /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
+    pub(super) restart: RestartSettings,
     /// The directory of the notification files: the socket's directory, which only the owner may enter.
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
@@ -128,11 +134,13 @@ struct Service {
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     let socket = config.socket();
     let listener = bind(socket).await?;
+    let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
     let service = Arc::new(Service {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
         notify: config.notify().to_vec(),
+        restart,
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
         files: AtomicU64::new(0),
@@ -281,7 +289,7 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
 }
 
 /// The answer that reports `error` as a failure, with its cause chain.
-fn failure(error: &dyn std::error::Error) -> HostReply {
+pub(super) fn failure(error: &dyn std::error::Error) -> HostReply {
     HostReply {
         outcome: HostOutcome::Failed,
         text: agent_runtime::process::error_chain(error),
@@ -336,26 +344,27 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             },
         }),
         HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
+        HostRequest::Restart { mode, from } => restart::carry_out(*mode, from, service).await,
     }
 }
 
 /// An answer, and whether its request has already been written to the log: a notify logs itself before its command runs,
 /// so that a failure after the command cannot leave the request unlogged.
-struct Carried {
+pub(super) struct Carried {
     /// The answer to the client.
-    reply: HostReply,
+    pub(super) reply: HostReply,
     /// True when the log line of the request is already written, so the connection must not write another.
     logged: bool,
 }
 
 impl Carried {
     /// An answer whose request is still to be logged by the connection.
-    fn unlogged(reply: HostReply) -> Self {
+    pub(super) fn unlogged(reply: HostReply) -> Self {
         Self { reply, logged: false }
     }
 
     /// An answer whose request is already logged.
-    fn logged(reply: HostReply) -> Self {
+    pub(super) fn logged(reply: HostReply) -> Self {
         Self { reply, logged: true }
     }
 }
@@ -468,7 +477,7 @@ pub(super) enum NotifyError {
 
 /// Writes the notification to a new file in the service's directory, runs the notify command with its path and removes
 /// the file once the command has ended.
-async fn deliver(title: &str, text: &str, service: &Service) -> Result<(), NotifyError> {
+pub(super) async fn deliver(title: &str, text: &str, service: &Service) -> Result<(), NotifyError> {
     let number = service.files.fetch_add(1, Ordering::Relaxed);
     let path = service
         .directory
@@ -575,7 +584,7 @@ impl Service {
     ///
     /// # Errors
     /// [`ServeError::Socket`] when the log cannot be written.
-    async fn record(&self, verb: &str, requester: &str, outcome: HostOutcome) -> Result<(), ServeError> {
+    pub(super) async fn record(&self, verb: &str, requester: &str, outcome: HostOutcome) -> Result<(), ServeError> {
         // The seconds since the Unix epoch; a clock before the epoch is written as the epoch.
         let when = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -598,7 +607,7 @@ impl Service {
 }
 
 /// The outcome as the log and the tracing line write it.
-fn outcome_name(outcome: HostOutcome) -> &'static str {
+pub(super) fn outcome_name(outcome: HostOutcome) -> &'static str {
     match outcome {
         HostOutcome::Done => "done",
         HostOutcome::Refused => "refused",

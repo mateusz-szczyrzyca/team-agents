@@ -18,7 +18,7 @@ pub(crate) const SOCKET_FILE: &str = "agent.sock";
 
 /// Why the daemon could not be asked for its report.
 #[derive(Debug, thiserror::Error)]
-enum QueryError {
+pub(crate) enum QueryError {
     /// The daemon cannot be reached or does not answer.
     #[error(transparent)]
     Client(#[from] ClientError),
@@ -38,6 +38,15 @@ struct DaemonReport {
 
 /// How long the daemon may take to answer before it counts as not answering.
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a restart check of the daemon found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// The daemon answered: these are the blockers a restart would cut, empty when nothing would be cut.
+    Blockers(Vec<RestartBlocker>),
+    /// The daemon does not answer: no run can be cut, so there is nothing to wait for. The text says why.
+    Silent(String),
+}
 
 /// What the service tells of the daemon when it is asked for its report.
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +90,49 @@ fn report_text(report: &DaemonReport) -> String {
         .chain(report.blockers.iter().map(restart_check::line))
         .map(|line| line + "\n")
         .collect()
+}
+
+/// Asks the daemon at `socket` what a restart would cut. A daemon that is not running, refuses the connection or does not
+/// answer in [`DAEMON_TIMEOUT`] is [`Check::Silent`]; a daemon that answers with another reply is an error, because a
+/// restart must not go ahead on a daemon whose state is unknown.
+///
+/// # Errors
+/// [`QueryError`] when the daemon answers with another reply than the restart check, or the connection fails otherwise.
+pub(crate) async fn check_restart(socket: &Path) -> Result<Check, QueryError> {
+    match tokio::time::timeout(DAEMON_TIMEOUT, ask_blockers(socket)).await {
+        Ok(Ok(blockers)) => Ok(Check::Blockers(blockers)),
+        Ok(Err(QueryError::Client(error))) if unreachable(&error) => Ok(Check::Silent(format!(
+            "daemon does not answer at {}: {}",
+            socket.display(),
+            agent_runtime::process::error_chain(&error)
+        ))),
+        Ok(Err(error)) => Err(error),
+        Err(_elapsed) => Ok(Check::Silent(format!(
+            "daemon does not answer at {}: no answer within {DAEMON_TIMEOUT:?}",
+            socket.display()
+        ))),
+    }
+}
+
+/// Whether a request failed because no daemon listens on the socket, as opposed to a daemon that answers badly.
+fn unreachable(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::NotRunning { .. } | ClientError::Connect { .. } | ClientError::ConnectTimeout { .. }
+    )
+}
+
+/// Asks the daemon at `socket` for what a restart would cut.
+///
+/// # Errors
+/// [`QueryError`] when the daemon cannot be reached or answers with another reply than the restart check.
+async fn ask_blockers(socket: &Path) -> Result<Vec<RestartBlocker>, QueryError> {
+    let mut connection = Connection::connect(socket).await?;
+    let reply = connection.request(CLIENT, Command::RestartCheck).await?;
+    let Reply::RestartCheck { blockers } = reply else {
+        return Err(unexpected(&reply).into());
+    };
+    Ok(blockers)
 }
 
 /// Asks the daemon at `socket` for its versions, then for what a restart would cut. The versions are read before the

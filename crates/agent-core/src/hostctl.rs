@@ -309,6 +309,8 @@ pub enum HostVerb {
     Status,
     /// Notifies the human: a file with the title and the text is given to the notify command.
     Notify,
+    /// Restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
+    Restart,
 }
 
 impl HostVerb {
@@ -318,6 +320,7 @@ impl HostVerb {
         match self {
             Self::Status => "status",
             Self::Notify => "notify",
+            Self::Restart => "restart",
         }
     }
 }
@@ -342,6 +345,26 @@ pub enum HostRequest {
         #[serde(default)]
         from: String,
     },
+    /// Restarts the daemon's units, waiting for the blockers to clear unless `mode` is [`RestartMode::Force`].
+    Restart {
+        /// Whether the blockers are waited for; `force` is refused unless the configuration allows it.
+        #[serde(default)]
+        mode: RestartMode,
+        /// Who asks, as free text: the service logs it and notifies the human with it.
+        #[serde(default)]
+        from: String,
+    },
+}
+
+/// How a restart treats the blockers: it waits for them to clear, or it restarts at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartMode {
+    /// Waits until no blocker would be cut, up to `wait_minutes`; the default.
+    #[default]
+    Wait,
+    /// Restarts at once, cutting whatever runs; accepted only when the configuration sets `allow_force`.
+    Force,
 }
 
 impl HostRequest {
@@ -351,6 +374,7 @@ impl HostRequest {
         match self {
             Self::Status { .. } => HostVerb::Status,
             Self::Notify { .. } => HostVerb::Notify,
+            Self::Restart { .. } => HostVerb::Restart,
         }
     }
 
@@ -358,7 +382,7 @@ impl HostRequest {
     #[must_use]
     pub fn from(&self) -> &str {
         match self {
-            Self::Status { from } | Self::Notify { from, .. } => from,
+            Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } => from,
         }
     }
 }
