@@ -48,6 +48,7 @@ while [ $# -gt 0 ]; do
 done
 printf '1\\n' > .fake-runs
 printf 'AGENT_RUN_TOKEN=%s\\nAGENT_RUN_TASK=%s\\n' \"${AGENT_RUN_TOKEN:-}\" \"${AGENT_RUN_TASK:-}\" > \"$home/env-seen-$name.txt\"
+while [ -f \"$home/hold-$name\" ]; do sleep 0.1; done
 printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"%s\",\"model\":\"fake-model\"}\\n' \"$session\"
 printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Nothing to do now.\\\\nSTATUS: SLEEPING\",\"session_id\":\"%s\"}\\n' \"$session\"
 ";
@@ -242,6 +243,23 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             (task, worktree)
         }
 
+        /// Starts a solo task of `agent_name` and waits until its run writes its token while staying alive.
+        fn solo_running(&self, agent_name: &str) -> (String, PathBuf) {
+            std::fs::write(self.env_dir.join(format!("hold-{agent_name}")), "").unwrap();
+            let output = self
+                .agent_in(&self.repo, &["run", agent_name, "Fix the typo."])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", stderr(&output));
+            let text = stdout(&output);
+            let line = text.lines().nth(1).unwrap();
+            let task = line.split_whitespace().next().unwrap().to_owned();
+            let worktree = PathBuf::from(line.split_whitespace().last().unwrap());
+            let env_file = self.env_dir.join(format!("env-seen-{agent_name}.txt"));
+            eventually("the stand-in to write its token", || env_file.is_file());
+            (task, worktree)
+        }
+
         /// The run token that the first run of `task` was given, which the stand-in wrote to the home.
         fn run_token_of(&self, agent_name: &str) -> String {
             let seen = std::fs::read_to_string(self.env_dir.join(format!("env-seen-{agent_name}.txt"))).unwrap();
@@ -422,9 +440,9 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
     fn a_run_cannot_use_a_device_for_another_task() {
         let mut world = World::new();
         world.start();
-        let (first_task, _) = world.solo("claude-1");
+        let (first_task, _) = world.solo_running("claude-1");
         let (_, second) = world.solo("claude-2");
-        // The credential of the run of the first task asks for the second task's worktree: the daemon refuses it.
+        // The live credential of the first task asks for the second task's worktree: the daemon refuses it.
         let token = world.run_token_of("claude-1");
         let asked = world
             .resource_run(
@@ -443,7 +461,13 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             .env("AGENT_RUN_HOME", &world.home)
             .output()
             .unwrap();
-        assert_ne!(code_of(&asked), 0, "{}", stderr(&asked));
+        std::fs::remove_file(world.env_dir.join("hold-claude-1")).unwrap();
+        assert_eq!(code_of(&asked), REFUSED, "{}", stderr(&asked));
+        assert!(
+            stderr(&asked).contains("only for the gate of its own task"),
+            "{}",
+            stderr(&asked)
+        );
         assert!(device_lines(&world).is_empty(), "a run used the device of another task");
     }
 
