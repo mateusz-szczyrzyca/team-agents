@@ -300,3 +300,69 @@ async fn apply_sandbox_and_cgroup_with_git_full_mode_wraps_cgroup_and_excludes_c
         "sandbox-rules.json must not grant write access to cgroup_dir or /sys/fs/cgroup: {writable:?}"
     );
 }
+
+#[tokio::test]
+async fn sandbox_without_declared_resources_creates_no_resources_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home_dir = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    let work = dir.path().join("work");
+    let claude_cfg = dir.path().join("claude-cfg");
+    std::fs::create_dir_all(&work).expect("mkdir work");
+    std::fs::create_dir_all(&claude_cfg).expect("mkdir claude cfg");
+
+    let parts = make_full_sandbox_parts(&home_dir, &bin, &claude_cfg).await;
+    let task = agent_core::ids::TaskId::from_str("task-20261225-100000-nors").expect("task");
+    let run = agent_core::ids::RunId::from_str("run-20261225-100000-nors").expect("run");
+    let identity = crate::run::CommitIdentity::new("Agent".to_owned(), "agent@example.com".to_owned(), None);
+    let job = RunJob {
+        task: task.clone(),
+        run,
+        cli: agent_core::kinds::CliKind::Claude,
+        model: None,
+        extra_args: agent_core::config::CliArgs::try_from(Vec::<String>::new()).expect("args"),
+        mode: crate::run::RunMode::New {
+            session_id: agent_core::cli::SessionId::from_str("0c4e9a52-7a11-4d0b-8f3e-5b2c6d1e9a08").expect("sid"),
+        },
+        prompt: "say done".to_owned(),
+        working_dir: abs(&work),
+        identity: identity.clone(),
+        mcp_servers: BTreeMap::new(),
+        context: None,
+        output: None,
+    };
+
+    let mut spec = sample_spec(&work);
+    spec.env.insert(
+        EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+        claude_cfg.to_str().expect("utf8").to_owned(),
+    );
+    let git = crate::git::Git::new(abs(&work), identity);
+    let kernel = KernelSupport::Landlock(crate::sandbox::LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev: false,
+        scopes: crate::sandbox::SupportedScopes {
+            signals: false,
+            abstract_sockets: false,
+            unix_paths: false,
+        },
+    });
+    let sandbox_ctx = SandboxRunContext {
+        agent: agent_core::ids::AgentName::from_str("test-claude-1").expect("agent"),
+        teammate_places: Vec::new(),
+        repo_checkout: None,
+        base_branch: None,
+    };
+
+    let _plan =
+        apply_sandbox_and_cgroup_with_git(&parts, &job, &git, Some(&sandbox_ctx), Some(kernel), None, &mut spec)
+            .await
+            .expect("apply sandbox without declared resources");
+
+    assert!(parts.store.home().sandbox_rules_file(&task).exists());
+    assert!(
+        !parts.store.home().root().join("resources").exists(),
+        "a home without declared [resources] must not create AGENTS_HOME/resources/"
+    );
+}

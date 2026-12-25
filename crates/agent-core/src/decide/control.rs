@@ -141,6 +141,13 @@ pub enum Refusal {
         /// The supervisor whose credential was presented.
         name: SupervisorName,
     },
+    /// A supervisor asked the daemon for a decision that only the human may make, such as the answer to a security
+    /// question. The request changes nothing.
+    #[error("{reason}: only the human may decide it")]
+    HumanOnly {
+        /// The decision that is refused, in words for the reply: the question and its task.
+        reason: String,
+    },
     /// A supervisor asked for a command that its permissions do not grant, or for a gate, which no supervisor may ask for.
     #[error("this supervisor may not send `{command}`{}", permission_clause(.permission.as_ref()))]
     NotPermitted {
@@ -174,7 +181,7 @@ enum SupervisorRule {
 const fn supervisor_rule(command: &Command) -> SupervisorRule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
-        Command::Gate(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => SupervisorRule::Never,
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
@@ -292,7 +299,7 @@ fn authorize_control(
             Client::Cli | Client::Dashboard { .. } => true,
             Client::Run { task } => task == live.task,
         };
-        if matches_identity && asks_own_gate(&request.command, live.task) {
+        if matches_identity && asks_own_task_command(&request.command, live.task) {
             return Ok(Authority::Run {
                 task: live.task.clone(),
                 run: live.run.clone(),
@@ -318,9 +325,10 @@ fn authorize_control(
 }
 
 /// Keeps newly added commands subject to an explicit authorization decision.
-fn asks_own_gate(command: &Command, task: &TaskId) -> bool {
+fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
     match command {
         Command::Gate(gate) => &gate.task == task,
+        Command::ResourceRun(request) => &request.task == task,
         Command::Run(_)
         | Command::Status(_)
         | Command::Show(_)

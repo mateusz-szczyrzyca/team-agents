@@ -1722,7 +1722,7 @@ pub struct Config {
 /// Effective configurations attached to a global [`Config`] by the runtime settings, compared equal so that attached
 /// metadata does not change the equality of configuration values.
 #[derive(Clone, Default)]
-struct RepositoryConfigs(BTreeMap<RepoName, Config>);
+struct RepositoryConfigs(BTreeMap<RepoName, Config>, bool);
 
 impl PartialEq for RepositoryConfigs {
     fn eq(&self, _other: &Self) -> bool {
@@ -1736,6 +1736,7 @@ impl std::fmt::Debug for RepositoryConfigs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RepositoryConfigs")
             .field("repositories", &self.0.keys().collect::<Vec<_>>())
+            .field("has_resources", &self.1)
             .finish()
     }
 }
@@ -2279,9 +2280,15 @@ impl Config {
         self.repository_configs.0.get(repo)
     }
 
-    /// Attaches `effective` to this global configuration for [`Config::repository_config`].
-    pub(super) fn attach_repository_configs(&mut self, effective: BTreeMap<RepoName, Config>) {
-        self.repository_configs = RepositoryConfigs(effective);
+    /// Whether any rules file in the installation declares a `[resources.NAME]`.
+    #[must_use]
+    pub const fn has_resources(&self) -> bool {
+        self.repository_configs.1
+    }
+
+    /// Attaches `effective` and `has_resources` to this global configuration.
+    pub(super) fn attach_repository_configs(&mut self, effective: BTreeMap<RepoName, Config>, has_resources: bool) {
+        self.repository_configs = RepositoryConfigs(effective, has_resources);
     }
 
     /// The language of the texts only the human reads.

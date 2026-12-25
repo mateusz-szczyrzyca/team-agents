@@ -9,6 +9,34 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.446.0 · agent-core 0.376.0 — 25.12.2026 — PR #1143
+
+### New features
+- [agent] [agent-core] A supervisor cannot answer a security question or a checks question, so a protected file, a removed test or a marker stays the human's to allow. A supervisor's allowance of a changed test with `checks = "test_changes"` comes in a later release.
+
+## agent 0.445.0 · agent-runtime 0.296.0 — 25.12.2026 — PR #1153
+
+### Bug fixes
+- [agent] [agent-runtime] An approved pull request no longer waits forever when its holder left a finished cherry-pick or revert in its worktree: the harness clears it before merging the base into the branch, as it does before the next item, and `merge_base_updated` says so in `cleared`.
+
+## agent 0.444.0 · agent-core 0.375.0 · agent-runtime 0.295.0 — 25.12.2026 — PR #1147
+
+### New features
+- [agent] [agent-core] `agent resource run <name> -- <command>` runs a command with a shared device, one task at a time, under the lock of the harness.
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] Record `resource_acquired`, `resource_released` (with `held_seconds`), and `resource_wait_refused` in daemon history (migration 098) and document them under `Shared devices` in `README.long.md`.
+
+## agent 0.443.0 — 25.12.2026 — PR #1141
+
+### New features
+- [agent] `agent hostctl notify --config hostctl.toml --title T --text X` sends a notification through the host service; the owner's notify command gets the file with the title and the text. At most 30 an hour; a title of more than 120 characters or a text of more than 8192 bytes is refused.
+
+## agent 0.442.0 · agent-core 0.374.0 · agent-runtime 0.294.0 — 25.12.2026 — PR #1139
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent resource run <name> -- <command>` runs a command with a shared device, one task at a time, under the lock of the harness.
+
 ## agent 0.441.0 · agent-core 0.373.0 · agent-runtime 0.293.0 — 25.12.2026 — PR #1133
 
 ### New features

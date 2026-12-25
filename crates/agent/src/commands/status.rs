@@ -1186,6 +1186,7 @@ pub(super) const fn kind_of(reply: &Reply) -> &'static str {
         Reply::ResumedOutsideRound { .. } => "resumed_outside_round",
         Reply::Gate { .. } => "gate",
         Reply::GateRecorded { .. } => "gate_recorded",
+        Reply::ResourceRun { .. } => "resource_run",
         Reply::Subscribed { .. } => "subscribed",
         Reply::Removed { .. } => "removed",
         Reply::Added { .. } => "added",

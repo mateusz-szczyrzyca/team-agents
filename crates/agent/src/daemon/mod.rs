@@ -72,6 +72,7 @@ mod owner;
 mod pr;
 mod questions;
 mod recovery;
+mod resource_run;
 mod resources;
 mod review;
 #[cfg(test)]
@@ -692,7 +693,10 @@ async fn run_with_rng_and_log_layer(
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
     let unusable = resources::check_devices(&resources, &dispatch).await;
-    let board = Arc::new(resources::Board::new(resources::limits_of(&resources), unusable));
+    let board = Arc::new(
+        resources::Board::new(resources::limits_of(&resources), unusable)
+            .with_devices(resources::devices_of(&resources)),
+    );
     let listener = server::bind(&setup.home).await?;
     let supervisor_listener = if settings.config.supervisors().is_empty() {
         server::remove_supervisor(&setup.home)
@@ -727,7 +731,14 @@ async fn run_with_rng_and_log_layer(
         ));
     }
     sides.spawn(Scoped::new(
-        server::serve_gated(listener, inbox, Arc::clone(&access), Listener::Control, board, serving),
+        server::serve_gated(
+            listener,
+            inbox,
+            Arc::clone(&access),
+            Listener::Control,
+            Arc::clone(&board),
+            serving,
+        ),
         dispatch.clone(),
     ));
     let emergency_notifier = notifier.clone();
@@ -788,6 +799,7 @@ async fn run_with_rng_and_log_layer(
         shutdown.clone(),
     )
     .with_gate(gates.with_census(census))
+    .with_resources(Arc::clone(&board))
     .with_history(opened.history.clone())
     .with_task_git(task_git)
     .with_commit_looks(surroundings.commit_looks.clone());
