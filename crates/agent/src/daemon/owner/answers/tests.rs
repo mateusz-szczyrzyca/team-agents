@@ -1187,3 +1187,329 @@ async fn a_run_authority_answer_through_dispatch_records_the_decider() {
     let event: serde_json::Value = serde_json::from_str(&payloads[0]).unwrap();
     assert_eq!(event["by"], serde_json::to_value(&decider).unwrap());
 }
+
+/// A stopped daemon with one grouped checks question and trusted issue evidence.
+async fn supervisor_checks_fixture(
+    permission: &str,
+    kinds: &[agent_core::state::ChecksQuestionKind],
+) -> (
+    Daemon,
+    super::super::Owner,
+    super::super::fixture::Sinks,
+    tokio::sync::mpsc::Receiver<crate::daemon::notifier::Delivery>,
+) {
+    use agent_core::decide::checks::Subject;
+    use agent_core::questions::Entry;
+    use agent_core::state::{Asked, ChecksQuestionIssue, ChecksRecord, Timestamp};
+
+    let mut daemon = waiting_for_answers().await;
+    daemon.stop().await.unwrap();
+    daemon.configure(&format!(
+        "[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"codex\"\nchecks = \"{permission}\"\npermissions = [\"answer\"]"
+    ));
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    let subjects: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Subject::Path(format!("tests/zażółć-{i}.rs").parse().unwrap()))
+        .collect();
+    let entry = Entry::new(n(1), "Changed tests only, according to this editable text")
+        .unwrap()
+        .with_check_subjects(&subjects);
+    let file = QuestionsFile::new("Checks [checks:v1]", vec![entry]).unwrap();
+    std::fs::write(daemon.questions_file(1, 1), file.render()).unwrap();
+    let record = ChecksRecord {
+        asked: Some(Asked {
+            number: n(1),
+            at: Timestamp::now(&daemon.clock).unwrap(),
+            items: vec!["1.1".parse().unwrap()],
+            subjects: subjects.clone(),
+            relays: 0,
+        }),
+        question_issues: subjects
+            .into_iter()
+            .zip(kinds)
+            .map(|(subject, kind)| ChecksQuestionIssue { subject, kind: *kind })
+            .collect(),
+        ..ChecksRecord::default()
+    };
+    owner.parts.store.save_checks_record(&task(1), &record).await.unwrap();
+    let (notices, received) = tokio::sync::mpsc::channel(16);
+    owner.parts.notices = notices;
+    (daemon, owner, sinks, received)
+}
+
+/// A refused checks answer leaves every persisted byte and the in-memory state alone.
+async fn assert_supervisor_checks_refused(
+    permission: &str,
+    kinds: &[agent_core::state::ChecksQuestionKind],
+    verdict: &str,
+) {
+    use agent_core::decide::control::{DecidedBy, Refusal};
+
+    let (daemon, mut owner, _sinks, mut notices) = supervisor_checks_fixture(permission, kinds).await;
+    let path = daemon.questions_file(1, 1);
+    let file_before = std::fs::read(&path).unwrap();
+    let state_before = owner.parts.state.to_json().unwrap();
+    let checks_before = std::fs::read(daemon.home.checks_file(&task(1))).unwrap();
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    assert!(matches!(
+        owner.checks_refusal(&task(1), n(1), &decider).await.unwrap(),
+        Some(Refusal::HumanOnly { reason }) if reason == format!("question 1 of task {} is a checks question", task(1))
+    ));
+    let Command::Answer(request) = answer(1, 1, &[(1, verdict)]) else {
+        panic!("answer command")
+    };
+    let failure = owner
+        .answer_request(&Client::Cli, request, decider)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert_eq!(std::fs::read(&path).unwrap(), file_before);
+    assert_eq!(owner.parts.state.to_json().unwrap(), state_before);
+    assert_eq!(std::fs::read(daemon.home.checks_file(&task(1))).unwrap(), checks_before);
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+}
+
+#[tokio::test]
+async fn a_supervisor_without_test_changes_cannot_answer_checks() {
+    use agent_core::state::ChecksQuestionKind::TestChanged;
+    assert_supervisor_checks_refused("none", &[TestChanged], "allow").await;
+}
+
+#[tokio::test]
+async fn a_supervisor_cannot_allow_a_protected_path() {
+    use agent_core::state::ChecksQuestionKind::HumanOnly;
+    assert_supervisor_checks_refused("test_changes", &[HumanOnly], "allow").await;
+}
+
+#[tokio::test]
+async fn a_supervisor_cannot_allow_a_removed_test() {
+    use agent_core::state::ChecksQuestionKind::HumanOnly;
+    let (daemon, mut owner, _sinks, _notices) = supervisor_checks_fixture("test_changes", &[HumanOnly]).await;
+    let mut record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let subject = agent_core::decide::checks::Subject::RemovedTest {
+        name: "removed_test".into(),
+    };
+    record.asked.as_mut().unwrap().subjects = vec![subject.clone()];
+    record.question_issues[0].subject = subject.clone();
+    owner.parts.store.save_checks_record(&task(1), &record).await.unwrap();
+    let entry = agent_core::questions::Entry::new(n(1), "A changed test?")
+        .unwrap()
+        .with_check_subjects(&[subject]);
+    std::fs::write(
+        daemon.questions_file(1, 1),
+        QuestionsFile::new("Checks [checks:v1]", vec![entry]).unwrap().render(),
+    )
+    .unwrap();
+    let before = std::fs::read(daemon.questions_file(1, 1)).unwrap();
+    let state_before = owner.parts.state.to_json().unwrap();
+    let decider = agent_core::decide::control::DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    assert!(matches!(
+        owner.checks_refusal(&task(1), n(1), &decider).await.unwrap(),
+        Some(agent_core::decide::control::Refusal::HumanOnly { .. })
+    ));
+    let Command::Answer(request) = answer(1, 1, &[(1, "allow")]) else {
+        panic!("answer command")
+    };
+    assert_eq!(
+        owner
+            .answer_request(&Client::Cli, request, decider)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .kind,
+        FailureKind::Refused
+    );
+    assert_eq!(std::fs::read(daemon.questions_file(1, 1)).unwrap(), before);
+    assert_eq!(owner.parts.state.to_json().unwrap(), state_before);
+    assert_eq!(
+        owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap(),
+        record
+    );
+}
+
+#[tokio::test]
+async fn a_supervisor_cannot_refuse_a_mixed_question() {
+    use agent_core::state::ChecksQuestionKind::{HumanOnly, TestChanged};
+    assert_supervisor_checks_refused("test_changes", &[TestChanged, HumanOnly], "refuse").await;
+}
+
+#[tokio::test]
+async fn a_supervisor_may_allow_a_changed_test_and_the_human_is_told() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::state::{ChecksQuestionKind::TestChanged, SubjectDecidedBy};
+    let (_daemon, mut owner, _sinks, mut notices) =
+        supervisor_checks_fixture("test_changes", &[TestChanged, TestChanged]).await;
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let before = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let subjects = before.asked.as_ref().unwrap().subjects.clone();
+    assert_eq!(owner.checks_refusal(&task(1), n(1), &decider).await.unwrap(), None);
+    let Command::Answer(request) = answer(1, 1, &[(1, "allow")]) else {
+        panic!("answer command")
+    };
+    let (reply, split) = owner
+        .answer_request(&Client::Cli, request, decider.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(split, None);
+    let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let item = record.items.get(&"1.1".parse().unwrap()).unwrap();
+    assert_eq!(item.allowed, subjects.iter().cloned().collect());
+    assert_eq!(
+        item.allowed_by,
+        subjects
+            .into_iter()
+            .map(|subject| SubjectDecidedBy {
+                subject,
+                by: decider.clone()
+            })
+            .collect::<Vec<_>>()
+    );
+    let notice = notices.try_recv().unwrap();
+    let names = "`tests/zażółć-0.rs`, `tests/zażółć-1.rs`";
+    assert_eq!(
+        notice.notification.title(),
+        format!("Supervisor alpha allowed {names} in {}", task(1))
+    );
+    assert_eq!(
+        notice.notification.body(),
+        format!(
+            "The checks before the review of item 1.1 found {names}; supervisor alpha allowed them with the permission checks = \"test_changes\". Run agent status {} to see them.",
+            task(1)
+        )
+    );
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+}
+
+#[tokio::test]
+async fn the_humans_checks_answer_is_as_before() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::state::ChecksQuestionKind::HumanOnly;
+    let (daemon, mut owner, _sinks, mut notices) = supervisor_checks_fixture("none", &[HumanOnly]).await;
+    let before = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let loaded = crate::daemon::questions::read(&daemon.questions_file(1, 1))
+        .await
+        .unwrap();
+    let Command::Answer(request) = answer(1, 1, &[(1, "allow")]) else {
+        panic!("answer command")
+    };
+    let expected = crate::daemon::questions::apply(&loaded.file, &request.answers)
+        .unwrap()
+        .render();
+    assert_eq!(
+        owner.checks_refusal(&task(1), n(1), &DecidedBy::Human).await.unwrap(),
+        None
+    );
+    let (reply, split) = owner
+        .answer_request(&Client::Cli, request, DecidedBy::Human)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(split, None);
+    assert_eq!(std::fs::read_to_string(daemon.questions_file(1, 1)).unwrap(), expected);
+    assert_eq!(
+        owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap(),
+        before
+    );
+    assert!(matches!(
+        daemon.state().find_task(&task(1)).unwrap().member.questions()[0].state(),
+        QuestionState::Answered {
+            via: AnsweredVia::Command,
+            by: None,
+            ..
+        }
+    ));
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+}
+
+#[tokio::test]
+async fn a_supervisors_checks_permission_requires_complete_current_evidence() {
+    use agent_core::decide::control::{DecidedBy, Refusal};
+    use agent_core::state::{ChecksQuestionIssue, ChecksQuestionKind};
+    let (daemon, owner, _sinks, _notices) =
+        supervisor_checks_fixture("test_changes", &[ChecksQuestionKind::TestChanged]).await;
+    let original = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let mut cases = Vec::new();
+    let mut missing = original.clone();
+    missing.question_issues.clear();
+    cases.push(missing);
+    let mut mixed = original.clone();
+    mixed.question_issues.push(ChecksQuestionIssue {
+        subject: mixed.asked.as_ref().unwrap().subjects[0].clone(),
+        kind: ChecksQuestionKind::HumanOnly,
+    });
+    cases.push(mixed);
+    let mut stale = original.clone();
+    stale.asked.as_mut().unwrap().number = n(2);
+    cases.push(stale);
+    let mut absent = original.clone();
+    absent.asked = None;
+    cases.push(absent);
+    let mut empty = original.clone();
+    empty.asked.as_mut().unwrap().subjects.clear();
+    cases.push(empty);
+    for record in cases {
+        owner.parts.store.save_checks_record(&task(1), &record).await.unwrap();
+        let before = std::fs::read(daemon.home.checks_file(&task(1))).unwrap();
+        assert!(
+            matches!(
+                owner.checks_refusal(&task(1), n(1), &decider).await.unwrap(),
+                Some(Refusal::HumanOnly { .. })
+            ),
+            "{record:?}"
+        );
+        assert_eq!(std::fs::read(daemon.home.checks_file(&task(1))).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn a_supervisor_may_refuse_changed_tests_without_an_allowance_notice() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::state::ChecksQuestionKind::TestChanged;
+    let (_daemon, mut owner, _sinks, mut notices) = supervisor_checks_fixture("test_changes", &[TestChanged]).await;
+    let Command::Answer(request) = answer(1, 1, &[(1, "refuse")]) else {
+        panic!("answer command")
+    };
+    let (reply, split) = owner
+        .answer_request(
+            &Client::Cli,
+            request,
+            DecidedBy::Supervisor {
+                name: "alpha".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(split, None);
+    let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    assert!(record.items.values().all(|item| item.allowed_by.is_empty()));
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+}

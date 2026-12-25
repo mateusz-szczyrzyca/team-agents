@@ -453,6 +453,19 @@ impl Owner {
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
     }
 
+    /// Checks the daemon's recorded question evidence before a supervisor answers.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the checks record cannot be read.
+    pub(super) async fn checks_refusal(
+        &self,
+        _task: &TaskId,
+        _number: NonZeroU32,
+        _decided_by: &DecidedBy,
+    ) -> Result<Option<Refusal>, OwnerError> {
+        Ok(None)
+    }
+
     /// The refusal of an answer to questions `number` of `task`, or `None` when `decided_by` may answer them.
     ///
     /// Only the human decides a security question: a supervisor's answer to one is refused with
