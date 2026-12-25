@@ -2979,3 +2979,94 @@ async fn a_failed_base_census_keeps_the_round_draft_and_records_a_publication_fa
     assert!(rig.github.pulls()[0].draft);
     assert_eq!(state.team(&team).unwrap().items()[0].publish_tries(), 1);
 }
+
+#[tokio::test]
+async fn question_evidence_created_for_supervisor_can_authorize_an_allowance() {
+    use agent_core::state::{ChecksQuestionIssue, ChecksQuestionKind, SubjectDecidedBy};
+
+    let mut rig = checking_rig("script:edit-test,questions,done", 2, SILENT, SILENT).await;
+    let config = tokio::fs::read_to_string(rig.home.config_file()).await.unwrap();
+    tokio::fs::write(
+        rig.home.config_file(),
+        format!(
+            "{config}\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"codex\"\nchecks = \"test_changes\"\npermissions = [\"answer\"]\n"
+        ),
+    )
+    .await
+    .unwrap();
+    scripts(&rig);
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+
+    let subject = Subject::Path("tests/existing.txt".parse().unwrap());
+    let before = record(&rig, &tasks[0]).await;
+    assert_eq!(before.asked.as_ref().unwrap().subjects, vec![subject.clone()]);
+    assert_eq!(
+        before.question_issues,
+        vec![ChecksQuestionIssue {
+            subject: subject.clone(),
+            kind: ChecksQuestionKind::TestChanged
+        }]
+    );
+    let Stepped {
+        mut owner,
+        writer,
+        _notices: mut notices,
+        _events,
+    } = stepped(&rig).await;
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let (reply, split) = owner
+        .answer_request(&Client::Cli, allow_answer(&tasks[0]), decider.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![tasks[0].clone()]
+        }
+    );
+    assert_eq!(split, None);
+    let after = record(&rig, &tasks[0]).await;
+    let item = after.items.get(&"1.1".parse().unwrap()).unwrap();
+    assert_eq!(item.allowed, [subject.clone()].into_iter().collect());
+    assert_eq!(item.allowed_by, vec![SubjectDecidedBy { subject, by: decider }]);
+    let notice = notices.try_recv().unwrap();
+    assert!(
+        notice
+            .notification
+            .title()
+            .contains("Supervisor alpha allowed `tests/existing.txt`")
+    );
+    assert!(notice.notification.body().contains("checks = \"test_changes\""));
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+#[tokio::test]
+async fn question_evidence_is_omitted_when_no_supervisor_is_configured() {
+    let mut rig = checking_rig("script:edit-test,questions,done", 2, SILENT, SILENT).await;
+    scripts(&rig);
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+
+    let kept = record(&rig, &tasks[0]).await;
+    assert_eq!(
+        kept.asked.as_ref().unwrap().subjects,
+        vec![Subject::Path("tests/existing.txt".parse().unwrap())]
+    );
+    assert_eq!(kept.question_issues, Vec::new());
+    let bytes = tokio::fs::read(rig.home.checks_file(&tasks[0])).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json.get("question_issues"), None);
+}
