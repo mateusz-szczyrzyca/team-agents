@@ -3083,6 +3083,7 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
     ));
     let task_one = TaskId::try_from("task-20261119-091500-aaaa".to_owned()).unwrap();
     let task_two = TaskId::try_from("task-20261119-091500-bbbb".to_owned()).unwrap();
+    std::fs::create_dir_all(home.task_dir(&task_one)).unwrap();
 
     // 1. Run a command under the lock: emits resource_acquired and resource_released (with held_seconds).
     run_resource_job(
