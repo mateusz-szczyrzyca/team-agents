@@ -262,6 +262,30 @@ pub enum CheckKind {
     },
 }
 
+/// Observation settings of a command stage check: how long it may keep failing before it times out, and how often it
+/// is tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Observation {
+    /// How long after the first run the observation times out.
+    observe: Minutes,
+    /// How long to wait after a failed try before the check is tried again.
+    every: Minutes,
+}
+
+impl Observation {
+    /// How long after the first run the observation times out.
+    #[must_use]
+    pub fn observe(self) -> Minutes {
+        self.observe
+    }
+
+    /// How long to wait after a failed try before the check is tried again.
+    #[must_use]
+    pub fn every(self) -> Minutes {
+        self.every
+    }
+}
+
 /// One check of a stage: a command judged by its exit code, or an agent judged by its answer to a checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageCheck {
@@ -277,6 +301,8 @@ pub struct StageCheck {
     on_fail: OnFail,
     /// The file under `rules/<repo>/` whose text is the follow-up task.
     follow_up: Option<RulesFileName>,
+    /// The observation settings of an observed command check; `None` for a check that runs once.
+    observation: Option<Observation>,
 }
 
 impl<'de> Deserialize<'de> for StageCheck {
@@ -312,6 +338,7 @@ impl StageCheck {
             wait: false,
             on_fail: OnFail::AskHuman,
             follow_up: None,
+            observation: None,
         })
     }
 
@@ -374,6 +401,12 @@ impl StageCheck {
     pub fn follow_up(&self) -> Option<&RulesFileName> {
         self.follow_up.as_ref()
     }
+
+    /// The observation settings of an observed command check, or `None` for a check that runs once.
+    #[must_use]
+    pub fn observation(&self) -> Option<Observation> {
+        self.observation
+    }
 }
 
 /// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
@@ -430,6 +463,12 @@ struct RawStageCheck {
     /// The `follow_up` key; required with `on_fail = "follow_up_task"`.
     #[serde(default)]
     follow_up: Option<RulesFileName>,
+    /// The `observe_minutes` key of an observed command check.
+    #[serde(default)]
+    observe_minutes: Option<i64>,
+    /// The `every_minutes` key of an observed command check.
+    #[serde(default)]
+    every_minutes: Option<i64>,
 }
 
 /// The default of `timeout_minutes` in a stage check.
@@ -458,8 +497,24 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait,
         on_fail,
         follow_up,
+        observe_minutes,
+        every_minutes,
     } = raw;
     let stage_key = stage.as_str();
+    let observation = observe_minutes.map(|minutes| {
+        let observe = u32::try_from(minutes)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .unwrap_or(NonZeroU32::MIN);
+        let every = every_minutes
+            .and_then(|minutes| u32::try_from(minutes).ok())
+            .and_then(NonZeroU32::new)
+            .unwrap_or(NonZeroU32::MIN);
+        Observation {
+            observe: Minutes::literal(observe),
+            every: Minutes::literal(every),
+        }
+    });
     let kind = match kind {
         RawCheckKind::Command => {
             if checklist.is_some() {
@@ -528,6 +583,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait: wait.unwrap_or(false),
         on_fail,
         follow_up,
+        observation,
     })
 }
 

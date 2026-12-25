@@ -1713,6 +1713,9 @@ mod stages_follow_up_tests;
 #[path = "rounds/tests/stages_merge.rs"]
 mod stages_merge_tests;
 #[cfg(test)]
+#[path = "rounds/tests/stages_observe.rs"]
+mod stages_observe_tests;
+#[cfg(test)]
 #[path = "rounds/tests/stages_publish.rs"]
 mod stages_publish_tests;
 #[cfg(test)]
