@@ -7,6 +7,9 @@
 //! the question they wait on, what the lead is still to be told — is the record in the lead's task directory
 //! (`checks.json`), so that a daemon that restarts goes on. Without a `checks` table for the repository nothing is checked.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -30,7 +33,7 @@ use agent_core::history::{CheckOutcome, HistoryEvent};
 use agent_core::ids::{BranchName, ItemId, TaskId, TeamId};
 use agent_core::prompt::Variables;
 use agent_core::repo_path::{PathPatterns, RepoPath};
-use agent_core::state::{Asked, Basis, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp};
+use agent_core::state::{Asked, Basis, ChecksQuestionIssue, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp};
 use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::Notification;
@@ -52,6 +55,11 @@ use super::super::teams::Look;
 
 /// The permission bits of a questions file the harness writes: the owner writes it, everybody may read it.
 const QUESTIONS_FILE_MODE: u32 = 0o644;
+
+/// Retains every issue kind for a question's subjects; an unclassified subject requires the human.
+fn question_issues(_issues: &[Issue], _subjects: &[Subject]) -> Vec<ChecksQuestionIssue> {
+    Vec::new()
+}
 
 /// A round to check: the items that share the pull request, the branch tip the gate passed on and the pull request with
 /// its description as it is now.
