@@ -918,6 +918,36 @@ async fn hostctl_log_records_a_failed_request() -> Result<(), TestError> {
     Ok(())
 }
 
+/// A notify whose command fails is logged twice: first the line that is written before the command runs, which says
+/// `done` because the request is admitted, then the line of its failure, so the log tells what became of it.
+#[tokio::test]
+async fn hostctl_log_records_a_notify_whose_command_fails_twice() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let script = root.join("notify.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 3\n")?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(
+        lines[0].contains("verb=notify") && lines[0].contains("outcome=done"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("verb=notify") && lines[1].contains("outcome=failed"),
+        "{}",
+        lines[1]
+    );
+    Ok(())
+}
+
 /// Runs `agent hostctl notify` with the configuration at `config` and the given title and text, and returns its exit
 /// code and its standard output.
 async fn run_notify_client(config: &Path, title: &str, text: &str) -> Result<(Option<i32>, String), TestError> {
