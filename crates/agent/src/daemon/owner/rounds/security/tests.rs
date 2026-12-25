@@ -1784,3 +1784,29 @@ async fn a_supervisor_cannot_answer_a_security_question() {
     assert_eq!(std::fs::read(&path).unwrap(), before, "the questions file is unchanged");
     assert!(matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }));
 }
+
+#[tokio::test]
+async fn the_humans_answer_to_a_security_question_is_applied() {
+    use agent_core::decide::control::DecidedBy;
+
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+    let Command::Answer(request) = crate::daemon::owner::fixture::answer(20, question.get(), &[(1, "a")]) else {
+        panic!("the fixture builds an answer command");
+    };
+
+    let reply = owner
+        .answer_request(&Client::Cli, request, DecidedBy::Human)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(reply, Ok((agent_core::protocol::Reply::Applied { .. }, _))),
+        "the human's answer is applied: {reply:?}"
+    );
+}
