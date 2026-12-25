@@ -2273,7 +2273,10 @@ fn notice_log_script(root: &Path, received: &Path) -> Result<PathBuf, TestError>
     let script = root.join("notice-log.sh");
     std::fs::write(
         &script,
-        format!("#!/bin/sh\ncat \"$1\" >> '{0}'\necho >> '{0}'\n", received.to_string_lossy()),
+        format!(
+            "#!/bin/sh\ncat \"$1\" >> '{0}'\necho >> '{0}'\n",
+            received.to_string_lossy()
+        ),
     )?;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
     Ok(script)
@@ -2297,12 +2300,15 @@ async fn restart_refuses_a_requester_that_is_not_plain_text() -> Result<(), Test
     let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
     // The `from` of a request is text the requester chose: an escape sequence, or more than 120 characters, is refused.
     let escape = r#"{"verb":"restart","mode":"force","from":"\u001b[2Jsupervisor"}"#;
-    let long = format!(r#"{{"verb":"restart","mode":"force","from":"{}"}}"#, "x".repeat(121));
-    for line in [escape.to_owned(), long] {
+    let too_long = format!(r#"{{"verb":"restart","mode":"force","from":"{}"}}"#, "x".repeat(121));
+    for line in [escape.to_owned(), too_long] {
         let reply = ask(&socket, &line).await?;
         assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
     }
-    assert!(!received.exists(), "no notice is sent for a requester that is not plain text");
+    assert!(
+        !received.exists(),
+        "no notice is sent for a requester that is not plain text"
+    );
     assert!(systemctl_calls(&log)?.is_empty(), "no unit is restarted");
     Ok(())
 }
@@ -2364,6 +2370,9 @@ async fn restart_does_not_revive_a_daemon_whose_backlog_is_full() -> Result<(), 
     drop(listener);
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(systemctl_calls(&log)?.is_empty(), "no unit is restarted while the daemon is busy");
+    assert!(
+        systemctl_calls(&log)?.is_empty(),
+        "no unit is restarted while the daemon is busy"
+    );
     Ok(())
 }
