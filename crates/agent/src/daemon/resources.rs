@@ -90,20 +90,14 @@ impl Board {
 
     /// Removes `task` from `name`'s wait queue; returns `true` if it was waiting.
     pub(crate) fn leave(&self, name: &CheckName, task: &TaskId) -> Result<bool, Refusal> {
-        Ok(self
-            .lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .leave(name, task)?)
+        let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(lock.leave(name, task)?)
     }
 
     /// Releases `name` held by `task` at `at`.
     pub(crate) fn release(&self, name: &CheckName, task: &TaskId, at: Timestamp) -> Result<Release, Refusal> {
-        Ok(self
-            .lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .release(name, task, at)?)
+        let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(lock.release(name, task, at)?)
     }
 
     /// The state of each resource, in name order: its holder and waiting callers, and the missing path when unusable.

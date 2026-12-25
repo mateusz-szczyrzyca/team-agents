@@ -214,7 +214,9 @@ async fn prepare_sandbox(
 
     let rules_path = parts.store.home().sandbox_rules_file(&job.task);
     write_file(&rules_path, &rules_json).await?;
-    write_file(&parts.store.home().resource_base_rules_file(&job.task), &rules_json).await?;
+    if parts.config.has_resources() {
+        write_file(&parts.store.home().resource_base_rules_file(&job.task), &rules_json).await?;
+    }
     let status_line = plan.status_line();
     let status_path = parts.store.home().sandbox_status_file(&job.task);
     write_file(&status_path, &format!("{status_line}\n")).await?;

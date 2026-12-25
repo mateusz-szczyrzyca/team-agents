@@ -1509,9 +1509,7 @@ async fn execute_resource(
     let directory = environment.directory()?;
     let task = task_in(&home, directory)
         .await
-        .ok_or_else(|| ResourceRunError::NoTask {
-            directory: directory.to_path_buf(),
-        })?;
+        .ok_or_else(|| ResourceRunError::NoTask(directory.to_path_buf()))?;
     let mut connection = Connection::connect(&home.socket_file()).await?;
     Ok(resource_run(&mut connection, task, args.name, args.command, out).await?)
 }

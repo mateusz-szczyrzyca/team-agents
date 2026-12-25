@@ -391,7 +391,7 @@ impl Owner {
             Err(failure) => return Ok(Err(failure)),
         };
         let RemovalState { plan, removal, git } = state;
-        let removal = delete_local(git, plan, removal).await;
+        let removal = delete_local(self.parts.store.home().clone(), git, plan, removal).await;
         log_team_removed(&removal, &reason);
         self.removal_notice(&removal, &reason).await;
         Ok(Ok(removal))
@@ -507,10 +507,11 @@ impl Owner {
     /// starts on a directory that is being deleted.
     pub(super) fn start_removal_job(&mut self, state: RemovalState, reason: String) {
         let RemovalState { plan, removal, git } = state;
+        let home = self.parts.store.home().clone();
         let tasks = removal.tasks.clone();
         let job = self.disk_jobs.spawn(async move {
             super::disk::DiskJob::Removal {
-                removal: Box::new(delete_local(git, plan, removal).await),
+                removal: Box::new(delete_local(home, git, plan, removal).await),
                 reason,
             }
         });
@@ -1225,7 +1226,7 @@ impl Owner {
 /// the bytes read for it before the team left the state, or a fresh walk right before its removal when there are none.
 /// A step that fails is named in `removal.left_behind`; nothing is ever deleted before its commits are in the bundle or
 /// on GitHub. It runs off the owner's loop, so `git` for the plan's checkout is built before the job starts.
-async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Removal {
+async fn delete_local(home: agent_runtime::store::Home, git: Option<Git>, plan: Plan, mut removal: Removal) -> Removal {
     for (task, dir, measured) in &plan.worktrees {
         let dir_path = dir.as_path().to_path_buf();
         // A directory without a `.git` entry is not a worktree of the repository (a document or art work kept
@@ -1319,6 +1320,16 @@ async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Rem
                 dir.display(),
                 error_chain(&error)
             )),
+        }
+        let base = home.resource_base_rules_file(task);
+        if let Err(error) = tokio::fs::remove_file(&base).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            removal.left_behind.push(format!(
+                "resource rules of {task} at {}: {}",
+                base.display(),
+                error_chain(&error)
+            ));
         }
     }
     removal

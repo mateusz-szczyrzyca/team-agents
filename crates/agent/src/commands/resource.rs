@@ -24,41 +24,20 @@ pub(crate) enum ResourceRunError {
     #[error(transparent)]
     Client(#[from] ClientError),
     /// Invoked outside any task worktree.
-    #[error("not in a task's worktree ({directory:?}): run from the task's worktree")]
-    NoTask {
-        /// Working directory.
-        directory: PathBuf,
-    },
+    #[error("not in a task's worktree ({0:?}): run from the task's worktree")]
+    NoTask(PathBuf),
     /// Daemon returned an unexpected reply kind.
-    #[error("the daemon answered with {kind}, not resource_run")]
-    UnexpectedReply {
-        /// Reply kind name.
-        kind: &'static str,
-    },
+    #[error("the daemon answered with {0}, not resource_run")]
+    UnexpectedReply(&'static str),
     /// Resource was undeclared, unusable, or wait expired.
-    #[error("resource {name} was not used: {reason}")]
-    Refused {
-        /// Resource name.
-        name: CheckName,
-        /// Reason text.
-        reason: String,
-    },
+    #[error("resource {0} was not used: {1}")]
+    Refused(CheckName, String),
     /// Command exceeded `hold_minutes` and was stopped.
-    #[error("the command ran past the hold of resource {name}; output: {log:?}")]
-    TimedOut {
-        /// Resource name.
-        name: CheckName,
-        /// Log file path, if any.
-        log: Option<PathBuf>,
-    },
+    #[error("the command ran past the hold of resource {0}; output: {1:?}")]
+    TimedOut(CheckName, Option<PathBuf>),
     /// Command exited non-zero.
-    #[error("the command exited with code {code}; output: {log:?}")]
-    Exited {
-        /// Command exit code.
-        code: i32,
-        /// Log file path, if any.
-        log: Option<PathBuf>,
-    },
+    #[error("the command exited with code {0}; output: {1:?}")]
+    Exited(i32, Option<PathBuf>),
     /// Failed to write tail output.
     #[error("cannot write resource run output: {0}")]
     Output(#[source] io::Error),
@@ -69,10 +48,10 @@ impl ResourceRunError {
     #[must_use]
     pub(crate) fn exit_code(&self) -> u8 {
         match self {
-            Self::Refused { .. } | Self::Client(ClientError::Refused(_)) => REFUSED_STATUS,
-            Self::TimedOut { .. } => TIMED_OUT_STATUS,
-            Self::Exited { code, .. } => u8::try_from(*code).unwrap_or(1),
-            Self::Client(_) | Self::NoTask { .. } | Self::UnexpectedReply { .. } | Self::Output(_) => 1,
+            Self::Refused(..) | Self::Client(ClientError::Refused(_)) => REFUSED_STATUS,
+            Self::TimedOut(..) => TIMED_OUT_STATUS,
+            Self::Exited(code, _) => u8::try_from(*code).unwrap_or(1),
+            Self::Client(_) | Self::NoTask(_) | Self::UnexpectedReply(_) | Self::Output(_) => 1,
         }
     }
 }
@@ -94,22 +73,17 @@ pub(crate) async fn resource_run(
         .request_until_answered(Client::Cli, Command::ResourceRun(request))
         .await?;
     let Reply::ResourceRun { result } = reply else {
-        return Err(ResourceRunError::UnexpectedReply { kind: kind_of(&reply) });
+        return Err(ResourceRunError::UnexpectedReply(kind_of(&reply)));
     };
+    if let ResourceOutcome::Refused { reason } = result.outcome {
+        return Err(ResourceRunError::Refused(name, reason));
+    }
+    let log = show_tail(out, result.log).await?;
     match result.outcome {
-        ResourceOutcome::Refused { reason } => Err(ResourceRunError::Refused { name, reason }),
-        ResourceOutcome::TimedOut => {
-            let log = show_tail(out, result.log).await?;
-            Err(ResourceRunError::TimedOut { name, log })
-        }
-        ResourceOutcome::Exited { code: 0 } => {
-            show_tail(out, result.log).await?;
-            Ok(())
-        }
-        ResourceOutcome::Exited { code } => {
-            let log = show_tail(out, result.log).await?;
-            Err(ResourceRunError::Exited { code, log })
-        }
+        ResourceOutcome::TimedOut => Err(ResourceRunError::TimedOut(name, log)),
+        ResourceOutcome::Exited { code: 0 } => Ok(()),
+        ResourceOutcome::Exited { code } => Err(ResourceRunError::Exited(code, log)),
+        ResourceOutcome::Refused { reason } => Err(ResourceRunError::Refused(name, reason)),
     }
 }
 

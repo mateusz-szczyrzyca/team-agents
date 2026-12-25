@@ -46,12 +46,8 @@ impl Owner {
             Participant::Investigator(name) => AgentName::from(name),
         };
         self.resource_runs.spawn(resource_run::run(Job {
-            home_root: home.root().to_path_buf(),
-            task_dir: home.task_dir(&request.task),
-            resources_dir: home.root().join("resources"),
-            base_rules: home.resource_base_rules_file(&request.task),
+            home: home.clone(),
             sandboxed: self.parts.settings.config.sandbox_mode_of(&agent) != SandboxMode::Off,
-            devices: self.resources.devices(&request.name),
             task: request.task,
             name: request.name,
             command: request.command,

@@ -15,6 +15,7 @@ use agent_core::ids::TaskId;
 use agent_core::protocol::{Failure, FailureKind, Reply, ResourceOutcome, ResourceRunResult};
 use agent_core::state::Timestamp;
 use agent_runtime::clock::SharedClock;
+use agent_runtime::store::Home;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::sync::oneshot;
@@ -28,8 +29,8 @@ const SAFE_ENV: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
 
 /// Inputs for one `agent resource run` job.
 pub(super) struct Job {
-    /// Daemon home directory (`AGENTS_HOME`).
-    pub(super) home_root: PathBuf,
+    /// Daemon home directory layout (`AGENTS_HOME`).
+    pub(super) home: Home,
     /// Requesting task.
     pub(super) task: TaskId,
     /// Declared `[resources.NAME]`.
@@ -38,16 +39,8 @@ pub(super) struct Job {
     pub(super) command: Vec<String>,
     /// Task worktree used as working directory.
     pub(super) worktree: AbsolutePath,
-    /// Task directory for `resource-<n>.log`.
-    pub(super) task_dir: PathBuf,
-    /// Daemon-owned directory (`AGENTS_HOME/resources`) for derived sandbox rules.
-    pub(super) resources_dir: PathBuf,
-    /// Daemon-owned base sandbox rules file outside the task directory.
-    pub(super) base_rules: PathBuf,
     /// Whether the task runs under a Landlock sandbox (`mode != off`).
     pub(super) sandboxed: bool,
-    /// Device paths granted writable in the derived rules only.
-    pub(super) devices: Vec<PathBuf>,
     /// Shared device lock board.
     pub(super) board: Arc<Board>,
     /// Daemon clock.
@@ -56,13 +49,18 @@ pub(super) struct Job {
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
-/// Kills the command's process group on drop or explicit stop so child processes cannot outlive the lock.
-struct ProcessGroup(Option<Pid>);
+/// Kills the command's process group and removes any derived rules file on drop.
+struct RunGuard {
+    /// Child process group leader, if still running.
+    pid: Option<Pid>,
+    /// Derived rules file under `AGENTS_HOME/resources/`, if created.
+    rules: Option<PathBuf>,
+}
 
-impl ProcessGroup {
+impl RunGuard {
     /// Sends `SIGKILL` to the whole process group, if not already stopped.
     fn kill(&mut self) {
-        let Some(pid) = self.0.take() else { return };
+        let Some(pid) = self.pid.take() else { return };
         if let Err(error) = kill_process_group(pid, Signal::KILL)
             && error != Errno::SRCH
         {
@@ -71,9 +69,15 @@ impl ProcessGroup {
     }
 }
 
-impl Drop for ProcessGroup {
+impl Drop for RunGuard {
     fn drop(&mut self) {
         self.kill();
+        if let Some(path) = self.rules.take()
+            && let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), %error, "cannot remove derived resource rules");
+        }
     }
 }
 
@@ -105,13 +109,17 @@ async fn carry_out(job: &mut Job) -> Option<Result<Reply, Failure>> {
     };
     match job.board.acquire(&job.name, caller.clone()) {
         Err(refusal) => return Some(Ok(refused(refusal.to_string()))),
-        Ok(acq @ (Acquisition::AlreadyHolds | Acquisition::AlreadyWaits)) => {
-            let state = if matches!(acq, Acquisition::AlreadyHolds) {
-                "already holds"
-            } else {
-                "is already waiting for"
-            };
-            return Some(Ok(refused(format!("task {} {state} resource {}", job.task, job.name))));
+        Ok(Acquisition::AlreadyHolds) => {
+            return Some(Ok(refused(format!(
+                "task {} already holds resource {}",
+                job.task, job.name
+            ))));
+        }
+        Ok(Acquisition::AlreadyWaits) => {
+            return Some(Ok(refused(format!(
+                "task {} is already waiting for resource {}",
+                job.task, job.name
+            ))));
         }
         Ok(Acquisition::Holds) => {}
         Ok(Acquisition::Waits { .. }) => match wait_in_line(job, &caller, limits).await {
@@ -180,7 +188,7 @@ fn release_lock(job: &Job, fallback_at: Timestamp) {
 /// Runs the command under derived sandbox rules (or directly when unsandboxed), enforcing `limits.hold()`.
 async fn execute(job: &mut Job, limits: Limits) -> Result<Option<ResourceRunResult>, Failure> {
     let base_rules = if job.sandboxed {
-        match tokio::fs::read_to_string(&job.base_rules).await {
+        match tokio::fs::read_to_string(job.home.resource_base_rules_file(&job.task)).await {
             Ok(text) => Some(serde_json::from_str::<serde_json::Value>(&text).map_err(|e| internal(&e))?),
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 let reason = format!("task {} has no daemon sandbox rules", job.task);
@@ -195,7 +203,8 @@ async fn execute(job: &mut Job, limits: Limits) -> Result<Option<ResourceRunResu
         None
     };
     let (number, log_path, log_file) = create_log(job).await?;
-    let mut cmd = build_command(job, number, base_rules).await?;
+    let (mut cmd, rules) = build_command(job, number, base_rules).await?;
+    let mut guard = RunGuard { pid: None, rules };
     let stderr_file = log_file.try_clone().map_err(|e| internal(&e))?;
     let mut child = cmd
         .current_dir(job.worktree.as_path())
@@ -206,27 +215,24 @@ async fn execute(job: &mut Job, limits: Limits) -> Result<Option<ResourceRunResu
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| internal(&format!("cannot start {:?}: {e}", job.command)))?;
-    let mut group = ProcessGroup(child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw));
+    guard.pid = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
     let outcome = tokio::select! {
         status = child.wait() => {
-            group.kill();
+            guard.kill();
             let status = status.map_err(|e| internal(&e))?;
-            ResourceOutcome::Exited { code: status.code().unwrap_or_else(|| status.signal().map_or(1, |s| 128 + s)) }
+            Some(ResourceOutcome::Exited { code: status.code().unwrap_or_else(|| status.signal().map_or(1, |s| 128 + s)) })
         }
-        () = tokio::time::sleep(limits.hold()) => {
-            group.kill();
-            if let Err(error) = child.wait().await {
-                tracing::warn!(task = %job.task, %error, "failed to reap timed-out resource command");
-            }
-            ResourceOutcome::TimedOut
+        () = tokio::time::sleep(limits.hold()) => Some(ResourceOutcome::TimedOut),
+        () = job.reply.closed() => None,
+    };
+    if !matches!(outcome, Some(ResourceOutcome::Exited { .. })) {
+        guard.kill();
+        if let Err(error) = child.wait().await {
+            tracing::warn!(task = %job.task, %error, "failed to reap stopped resource command");
         }
-        () = job.reply.closed() => {
-            group.kill();
-            if let Err(error) = child.wait().await {
-                tracing::warn!(task = %job.task, %error, "failed to reap cancelled resource command");
-            }
-            return Ok(None);
-        }
+    }
+    let Some(outcome) = outcome else {
+        return Ok(None);
     };
     let log = AbsolutePath::from_str(&log_path.display().to_string()).map_err(|e| internal(&e))?;
     Ok(Some(ResourceRunResult {
@@ -240,15 +246,15 @@ async fn build_command(
     job: &Job,
     number: u32,
     base_rules: Option<serde_json::Value>,
-) -> Result<tokio::process::Command, Failure> {
-    let mut cmd = if let Some(rules_json) = base_rules {
+) -> Result<(tokio::process::Command, Option<PathBuf>), Failure> {
+    let (mut cmd, rules) = if let Some(rules_json) = base_rules {
         let rules = write_rules(job, number, rules_json).await?;
         let mut cmd = tokio::process::Command::new(std::env::current_exe().map_err(|e| internal(&e))?);
         cmd.args(["sandbox-exec", "--rules"])
             .arg(&rules)
             .arg("--")
             .args(&job.command);
-        cmd
+        (cmd, Some(rules))
     } else {
         let (program, args) = job
             .command
@@ -256,7 +262,7 @@ async fn build_command(
             .ok_or_else(|| internal(&"empty resource command"))?;
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args);
-        cmd
+        (cmd, None)
     };
     cmd.env_clear();
     for key in SAFE_ENV {
@@ -265,15 +271,16 @@ async fn build_command(
         }
     }
     cmd.env("PWD", job.worktree.as_path())
-        .env("AGENTS_HOME", &job.home_root)
+        .env("AGENTS_HOME", job.home.root())
         .env("AGENT_RUN_TASK", job.task.as_str());
-    Ok(cmd)
+    Ok((cmd, rules))
 }
 
 /// Atomically creates the next unused `tasks/<task>/resource-<n>.log`.
 async fn create_log(job: &Job) -> Result<(u32, PathBuf, std::fs::File), Failure> {
+    let task_dir = job.home.task_dir(&job.task);
     for number in 1_u32.. {
-        let path = job.task_dir.join(format!("resource-{number}.log"));
+        let path = task_dir.join(format!("resource-{number}.log"));
         match tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -294,17 +301,16 @@ async fn write_rules(job: &Job, number: u32, mut rules: serde_json::Value) -> Re
         .get_mut("writable")
         .and_then(serde_json::Value::as_array_mut)
         .ok_or_else(|| internal(&"task sandbox rules have no writable list"))?;
-    for device in &job.devices {
+    for device in job.board.devices(&job.name) {
         let text = device.display().to_string();
         if !writable.iter().any(|entry| entry.as_str() == Some(text.as_str())) {
             writable.push(serde_json::Value::String(text));
         }
     }
     let text = serde_json::to_string_pretty(&rules).map_err(|e| internal(&e))?;
-    tokio::fs::create_dir_all(&job.resources_dir)
-        .await
-        .map_err(|e| internal(&e))?;
-    let path = job.resources_dir.join(format!("{}-{number}.json", job.task));
+    let dir = job.home.root().join("resources");
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| internal(&e))?;
+    let path = dir.join(format!("{}-{number}.json", job.task));
     tokio::fs::write(&path, text).await.map_err(|e| internal(&e))?;
     Ok(path)
 }
