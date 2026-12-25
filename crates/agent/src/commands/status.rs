@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use std::num::NonZeroUsize;
 
 use agent_core::cli::RunUsage;
+use agent_core::config::SecurityLevel;
 use agent_core::decide::checks::Subject;
 use agent_core::decide::control::DecidedBy;
 use agent_core::history::HistoryHealth;
@@ -233,6 +234,9 @@ impl Activity {
             (Some(config), Some((state, now))) => shifts(config, state, *now, teams),
             (None, _) | (_, None) => BTreeMap::new(),
         };
+        let security_level = config
+            .as_ref()
+            .map_or(SecurityLevel::Normal, |config| config.security().level());
         let (cli_runs, accounts) = config.map_or_else(
             || (None, BTreeMap::new()),
             |config| {
@@ -243,6 +247,7 @@ impl Activity {
             },
         );
         Ok(Reads {
+            security_level,
             cli_runs,
             accounts,
             provider_lines,
@@ -368,6 +373,8 @@ pub(crate) enum Detail {
 /// What a list of `agent status` says, before it is written: its text, the versions of the daemon that answered and
 /// what the history says when it is not whole.
 struct Shown {
+    /// The machine-wide confinement level shown in the header.
+    security_level: SecurityLevel,
     /// The lines of the list, with what the rounds say after their lines.
     text: String,
     /// The line of runs going per configured CLI, when at least one run is going.
@@ -614,6 +621,7 @@ async fn listing_text(
     };
     Ok(Shown {
         text: format!("{text}{}", told.unread()),
+        security_level: reads.security_level,
         cli_runs: reads.cli_runs,
         refused: reads.provider_lines,
         pool,
@@ -704,6 +712,7 @@ async fn running_text(
     };
     Ok(Shown {
         text,
+        security_level: reads.security_level,
         cli_runs: reads.cli_runs,
         refused: reads.provider_lines,
         pool,
@@ -899,9 +908,13 @@ fn write_shown(out: &mut impl Write, prefix: &str, shown: &Shown, activity: &Act
     let refused = shown.refused.as_deref().unwrap_or_default();
     let pool = shown.pool.as_deref().unwrap_or_default();
     let devices = devices::lines(&shown.resources, activity.zone);
+    let security = match shown.security_level {
+        SecurityLevel::Normal => "",
+        SecurityLevel::Strict => "security: strict\n",
+    };
     write(
         out,
-        &format!("{prefix}{}{devices}{cli_runs}{refused}{pool}", shown.text),
+        &format!("{prefix}{security}{}{devices}{cli_runs}{refused}{pool}", shown.text),
         shown.history.as_ref(),
         activity.disk_line().as_deref(),
     )
@@ -1633,6 +1646,8 @@ pub(crate) fn render_history(history: Option<&HistoryHealth>) -> String {
 /// What one render of the status takes from the configuration and the state of the daemon, as [`Activity::reads`] reads
 /// them.
 pub(crate) struct Reads {
+    /// The configured confinement level, or normal when no configuration exists.
+    security_level: SecurityLevel,
     /// The line counting the runs going per configured CLI, when at least one run is going.
     cli_runs: Option<String>,
     /// The account each agent and investigator of the configuration runs with.
