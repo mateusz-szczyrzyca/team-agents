@@ -218,10 +218,13 @@ async fn update_clone(clone: &Path) -> Result<String, Halt> {
 /// What a failed fast-forward means: the clone is refused, with the reason, when git ends unsuccessfully; a git that cannot
 /// start or does not end is a failure of the rebuild.
 fn merge_halt(clone: &Path, error: RebuildError) -> Halt {
-    Halt::Refused(format!(
-        "refused: the clone {} cannot be fast-forwarded to origin/main: {error}",
-        clone.display()
-    ))
+    match error {
+        error @ RebuildError::Ended { .. } => Halt::Refused(format!(
+            "refused: the clone {} cannot be fast-forwarded to origin/main: {error}",
+            clone.display()
+        )),
+        error => Halt::Failed(error),
+    }
 }
 
 /// Runs the build command in the clone with `IMAGE` set to the image of `short`.
