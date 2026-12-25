@@ -1051,23 +1051,21 @@ cannot be read when the daemon starts is logged as `resource_device_missing`, an
 path exists. The lock of a resource lives in the daemon's memory, one holder at a time and the other callers in line
 in the order they asked; a restart of the daemon frees every lock.
 
-`agent resource run <name> -- <command…>` runs a command with the device of `<name>` held for the caller's task. The
-daemon gives the lock when the resource is free and queues the caller behind the holder and the callers before it
-otherwise; the command runs with the device writable, `agent resource run` shows its output and ends with the
-command's exit code, and the daemon releases the lock when the command ends, to the first caller in line. A caller
-that waits longer than `wait_minutes` is refused, and a resource that no rules file declares or whose device is
-missing refuses the call before the lock, without a queue. A `[repo.stages]` check that sets `needs = "<name>"`
-runs under the lock of the resource it names, like a command, so stage checks and `agent resource run` take a shared
-device one at a time.
+`agent resource run <name> -- <command…>` runs a command in the caller's task worktree with the device of `<name>`
+held for that task. The daemon gives the lock when the resource is free and queues the caller in first-come order
+otherwise; a task that already holds or waits for `<name>` is refused. When the task runs under a sandbox, the daemon
+derives `AGENTS_HOME/resources/<task>-<n>.json` from its daemon-owned copy of the run's sandbox rules plus the device
+paths as writable and wraps the command with `agent sandbox-exec`; when the task's sandbox mode is `off`, the command
+runs directly under the lock without a sandbox. Output is written to `tasks/<task>/resource-<n>.log`, and the CLI
+prints the log's tail (the last 60 lines) and exits with the command's exit code, `124` when stopped at
+`hold_minutes`, or `75` when refused (undeclared or unusable resource, wait past `wait_minutes`, own-task refusal, or
+already held/waiting). The daemon releases the lock when the command ends or the caller disconnects.
 
 `agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
 `resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
-(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Every call for a lock is an event of the
-daemon history ([`docs/log.md`](docs/log.md)): `resource_acquired` (`info`; a task got the lock and runs its
-command or stage check with it — `resource`, `task`, `what`), `resource_released` (`info`; a task released the lock
-after holding it — `resource`, `task`, `held_seconds`) and `resource_wait_refused` (`warn`; a caller waited longer
-than `wait_minutes` and is refused — `resource`, `task`, `wait_seconds`).
+(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Stage-check `needs` and daemon-history
+lock events come in a later version.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
