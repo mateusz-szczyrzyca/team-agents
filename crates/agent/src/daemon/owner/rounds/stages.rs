@@ -993,11 +993,8 @@ impl Owner {
                     .retain(|(pending_task, _, _, _), _| pending_task != &task);
                 continue;
             };
-            let again = if stage == StageName::BeforeTaskCloses {
-                RunAgain::Failed
-            } else {
-                RunAgain::Never
-            };
+            // A retry of an observation may follow a timed-out record of its previous observation: the job must run
+            // the check again rather than skip it because that stale record is still on file.
             if !self
                 .queue_stage_of(
                     &team,
@@ -1005,7 +1002,7 @@ impl Owner {
                     pr,
                     stage,
                     Some(&commit),
-                    again,
+                    RunAgain::Failed,
                     Some(std::slice::from_ref(&check)),
                 )
                 .await
