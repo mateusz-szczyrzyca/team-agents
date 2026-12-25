@@ -1111,13 +1111,13 @@ async fn a_supervisor_cannot_answer_a_checks_question() {
     use agent_core::decide::control::DecidedBy;
 
     let mut daemon = waiting_for_answers().await;
-    let path = daemon.run_questions_file(1, 1);
     daemon.stop().await.unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = owner.parts.store.home().questions_file(&task(1), n(1));
     let text = std::fs::read_to_string(&path).unwrap();
     let title = text.lines().find(|line| line.starts_with("# ")).unwrap().to_owned();
     std::fs::write(&path, text.replacen(&title, "# Checks [checks:v1]", 1)).unwrap();
     let before = std::fs::read(&path).unwrap();
-    let (mut owner, _sinks) = daemon.bare_owner().await;
     let Command::Answer(request) = answer(1, 1, &[(1, "ok")]) else {
         panic!("the fixture builds an answer command");
     };
