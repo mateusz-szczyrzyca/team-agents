@@ -268,7 +268,8 @@ mod protocol_findings_maps {
                 | Reply::Removed { .. }
                 | Reply::Added { .. }
                 | Reply::Accepted { .. }
-                | Reply::RestartCheck { .. } => {}
+                | Reply::RestartCheck { .. }
+                | Reply::ResourceRun { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

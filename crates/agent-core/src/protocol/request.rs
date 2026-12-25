@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, MAX_REQUEST_BYTES, ProtocolError, ProtocolVersion, decode, encode};
-use crate::config::{AbsolutePath, RepoName, TailscaleLogin};
+use crate::config::{AbsolutePath, CheckName, RepoName, TailscaleLogin};
 use crate::ids::{AgentName, RoundId, TaskId, TeamId};
 use crate::questions::Verdict;
 use crate::state::{MergeMode, TaskListText};
@@ -176,6 +176,8 @@ pub enum Command {
     Say(SayRequest),
     /// Run the repository's gate for a task.
     Gate(GateRequest),
+    /// Run a command with a shared device declared by a `[resources.NAME]`, one task at a time.
+    ResourceRun(ResourceRunRequest),
     /// Receive the events of the state until the connection closes.
     Subscribe(SubscribeRequest),
     /// Take a team out of the daemon with what is only its own, after its unmerged work is bundled.
@@ -319,6 +321,20 @@ pub struct SayRequest {
 pub struct GateRequest {
     /// The task whose worktree the gate runs in.
     pub task: TaskId,
+}
+
+/// `resource_run`: run a command with a shared device, for the task that asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceRunRequest {
+    /// The task whose worktree the command runs in; a run may ask only for its own task.
+    pub task: TaskId,
+    /// The `[resources.NAME]` the command needs.
+    pub name: CheckName,
+    /// The command and its arguments, run as given, without a shell. On the wire it is `argv`: the tag of the command
+    /// is `command`, and a second key of that name would make the line ambiguous.
+    #[serde(rename = "argv")]
+    pub command: Vec<String>,
 }
 
 /// `subscribe`: receive events.
@@ -537,6 +553,7 @@ impl Command {
             Command::Accept(_) => "accept",
             Command::RestartCheck => "restart_check",
             Command::Gate(_) => "gate",
+            Command::ResourceRun(_) => "resource_run",
         }
     }
 }

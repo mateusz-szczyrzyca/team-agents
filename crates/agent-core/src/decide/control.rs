@@ -174,7 +174,7 @@ enum SupervisorRule {
 const fn supervisor_rule(command: &Command) -> SupervisorRule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
-        Command::Gate(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => SupervisorRule::Never,
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
@@ -292,7 +292,7 @@ fn authorize_control(
             Client::Cli | Client::Dashboard { .. } => true,
             Client::Run { task } => task == live.task,
         };
-        if matches_identity && asks_own_gate(&request.command, live.task) {
+        if matches_identity && asks_own_task_command(&request.command, live.task) {
             return Ok(Authority::Run {
                 task: live.task.clone(),
                 run: live.run.clone(),
@@ -318,9 +318,10 @@ fn authorize_control(
 }
 
 /// Keeps newly added commands subject to an explicit authorization decision.
-fn asks_own_gate(command: &Command, task: &TaskId) -> bool {
+fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
     match command {
         Command::Gate(gate) => &gate.task == task,
+        Command::ResourceRun(request) => &request.task == task,
         Command::Run(_)
         | Command::Status(_)
         | Command::Show(_)
