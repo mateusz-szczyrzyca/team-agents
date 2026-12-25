@@ -410,18 +410,42 @@ async fn serve_runs_a_notify_request() -> Result<(), TestError> {
     Ok(())
 }
 
-/// A restart is not a request of the service yet: the line is refused as a request that cannot be read, which names
-/// the verb it does not know.
+/// A restart request is served: the service restarts the daemon unit with the fake `systemctl` of its `PATH`, and the
+/// test daemon starts when it is called.
 #[tokio::test]
-async fn serve_fails_a_restart_request_it_does_not_serve_yet() -> Result<(), TestError> {
+async fn serve_runs_a_restart_request() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let log = bin.join("calls.log");
+    fake_systemctl(&bin, &log)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = start_daemon_when_restarted(log.clone(), home.join("agent.sock"), Arc::clone(&state));
+    let (_service, socket) = start_service_for_restart(&root, &home, &bin, &root.join("notify.sh"), false, 4).await?;
+    let reply = ask_for_restart(&socket, RESTART).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        systemctl_calls(&log)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+/// A line whose verb is not one of the service's verbs is refused, and the refusal names the verb.
+#[tokio::test]
+async fn serve_fails_a_request_with_an_unknown_verb() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
     let (_service, socket) = start_service(&root, &home).await?;
-    let reply = ask(&socket, r#"{"verb":"restart"}"#).await?;
+    let reply = ask(&socket, r#"{"verb":"reboot"}"#).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed);
-    assert!(reply.text.contains("restart"), "{}", reply.text);
+    assert!(reply.text.contains("reboot"), "{}", reply.text);
     Ok(())
 }
 
@@ -906,7 +930,7 @@ async fn hostctl_log_records_a_failed_request() -> Result<(), TestError> {
     let home = root.join("home");
     std::fs::create_dir(&home)?;
     let (_service, socket) = start_service(&root, &home).await?;
-    let reply = ask(&socket, r#"{"verb":"restart"}"#).await?;
+    let reply = ask(&socket, r#"{"verb":"reboot"}"#).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed);
     let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     let lines: Vec<&str> = log.lines().collect();
@@ -1260,9 +1284,10 @@ fn systemctl_calls(log: &Path) -> Result<Vec<String>, TestError> {
     }
 }
 
-/// Starts `agent hostctl serve` for the restart tests: the fake `systemctl` in `bin` comes first on its `PATH`,
-/// `allow_force` and `restarts_per_hour` are written as given, and `notify` is its notify command. Waits until the socket
-/// accepts connections; the child is killed when the returned handle is dropped.
+/// Starts `agent hostctl serve` for the restart tests. Its `PATH` is the fake `systemctl` directory `bin` followed by the
+/// system directories, never the inherited `PATH`, so the real `systemctl` is not reached. `allow_force` and
+/// `restarts_per_hour` are written as given, and `notify` is its notify command. Waits until the socket accepts
+/// connections; the child is killed when the returned handle is dropped.
 async fn start_service_for_restart(
     root: &Path,
     agents_home: &Path,
@@ -1285,13 +1310,12 @@ async fn start_service_for_restart(
             &format!("restarts_per_hour = {restarts_per_hour}"),
         );
     std::fs::write(&config, text)?;
-    let path = format!("{}:{}", bin.to_string_lossy(), std::env::var("PATH")?);
     let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
         .arg("hostctl")
         .arg("serve")
         .arg("--config")
         .arg(&config)
-        .env("PATH", path)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
         .current_dir(root)
         .kill_on_drop(true)
         .spawn()?;
