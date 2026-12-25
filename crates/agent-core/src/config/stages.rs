@@ -374,6 +374,12 @@ impl StageCheck {
     pub fn follow_up(&self) -> Option<&RulesFileName> {
         self.follow_up.as_ref()
     }
+
+    /// The shared device resources this command check must hold while it runs, in name order.
+    #[must_use]
+    pub fn needs(&self) -> &[CheckName] {
+        &[]
+    }
 }
 
 /// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
