@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RateLimit, RestartMode};
 use tokio::process::Command as ProcessCommand;
 
+use super::{self as serve, Carried, Service};
 use crate::commands::hostctl::HostctlError;
 use crate::commands::hostctl::notify;
-use super::{self as serve, Carried, Service};
 use crate::commands::hostctl::status::{self, Check, QueryError};
 use crate::commands::restart_check;
 

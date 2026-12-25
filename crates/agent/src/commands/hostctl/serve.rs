@@ -20,8 +20,8 @@ use tokio::time::timeout;
 
 pub(super) mod restart;
 
-use restart::Settings as RestartSettings;
 use super::status;
+use restart::Settings as RestartSettings;
 
 #[cfg(test)]
 mod tests;
