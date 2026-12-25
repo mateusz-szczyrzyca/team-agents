@@ -929,6 +929,14 @@ a worker runs it at the stages the check belongs to. A `stages` table under
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
+| `token` | string | only on command checks of `after_pr_merged` and `before_task_closes`, refused elsewhere and on an `"agent"` check: the name of an entry in `[stage_tokens]` of `secrets.toml`; the check's process gets its value as `AGENT_STAGE_TOKEN`, and every occurrence of the value in its output is replaced with `***` before it is written to the stage log; a name absent from `[stage_tokens]` stops the start, naming the rules file, the stage and the check |
+
+**Stage tokens.** A command check of `after_pr_merged` or `before_task_closes` may name a token with `token = "NAME"`.
+The value is read from `[stage_tokens]` of `secrets.toml`; only that check's process gets it, as `AGENT_STAGE_TOKEN`,
+and it is replaced with `***` in every line of its stage log before it is written. The value never appears in a
+record, a notice, the history or an `agent debug` bundle. A check that names a token missing from `[stage_tokens]`
+stops the daemon start, naming the rules file, the stage and the check; a check in any other stage or an agent check
+that names one is refused when the rules file is read.
 
 **Agent checks.** A check with `kind = "agent"` names a checklist file in `rules/<repo>/` instead of a command. The daemon reads the checklist at its start and validates it; a pool worker then gets the checklist's text, the stage and the commit, in a checkout of that commit, and answers on its first line `PASS` or `FAIL: <reason>`. Agent checks are allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`; they are refused in `before_task_starts` (no team owns a worker request yet) and in `before_pr_published` (the check runs inside the gate's own process). A `PASS` is recorded as a passed check (exit code 0), a `FAIL` as a failed one (exit code 1). A worker that fails, runs out of time or answers anything else is replaced once by a worker of another provider, and a second such answer is recorded as failed with exit code 2. The stage log `stage-<n>.log` holds the worker's report (both reports for exit code 2). The worker's checkout is its own and is thrown away: nothing it changes reaches any branch. From the record on the stage acts as it does for a failed command check — a fix pass, a question, a notice or a follow-up.
 

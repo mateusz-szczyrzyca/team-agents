@@ -100,14 +100,19 @@ default `false`), `on_fail` (only in `before_task_closes`, default `ask_human`, 
 otherwise: a bare file name under `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts) and
 `checklist` (required with `kind = "agent"`, refused otherwise: a bare file name under `rules/<repo>/`, which must
 exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to
-`run-config`). An `"agent"` check names a checklist a pool worker runs over the checkout of the commit instead of a
-command; it is read and validated at the daemon's start, and a worker runs it at each stage the check belongs to (it is
-allowed in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`, refused in
-`before_task_starts` and `before_pr_published`). `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
+`run-config`) and `token` (only on command checks of `after_pr_merged` and `before_task_closes`, refused elsewhere and
+on an `"agent"` check: the name of an entry in `[stage_tokens]` of `secrets.toml`; the check's process gets its value
+as `AGENT_STAGE_TOKEN` in its environment, and every occurrence of the value in its output is replaced with `***`
+before it is written to the stage log). An `"agent"` check names a checklist a pool worker runs over the checkout of
+the commit instead of a command; it is read and validated at the daemon's start, and a worker runs it at each stage the
+check belongs to (it is allowed in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`,
+refused in `before_task_starts` and `before_pr_published`). `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
 is a boolean (default `true`). An unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up`
 without `on_fail = "follow_up_task"` or the reverse, `checklist` without `kind = "agent"` or missing from an
-`"agent"` check, `run` in an `"agent"` check, a `kind` other than `"command"` and `"agent"`, and `retry_minutes`
-outside 1 to 1440 are refused naming `rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The
+`"agent"` check, `run` in an `"agent"` check, `token` in another stage or on an `"agent"` check, a `kind` other than
+`"command"` and `"agent"`, and `retry_minutes` outside 1 to 1440 are refused naming `rules/<repo>.toml`, the stage
+and the key. A check naming a token absent from `[stage_tokens]` stops the daemon start, naming `rules/<repo>.toml`,
+the stage and the check. A stage left out has no checks. The
 daemon reads these keys and checks the `follow_up` and `checklist` files at its start, and acts on
 `before_task_starts`: `agent run` runs those checks on the tip of the local
 base branch before creating anything, and a failed or timed-out check refuses the run with its name, outcome, commit
@@ -926,6 +931,9 @@ NTFY_TOKEN = "..."
 
 [account_env.comp-claude]            # secret variables of the account [accounts.comp-claude] of agents.toml
 CLAUDE_CODE_OAUTH_TOKEN = "..."
+
+[stage_tokens]                       # named tokens for stage checks that name them with `token`
+deploy = "…"
 ```
 
 - The file must be readable by its owner only: `Secrets::parse` takes the file's mode (`st_mode`, file type bits
@@ -941,6 +949,11 @@ CLAUDE_CODE_OAUTH_TOKEN = "..."
   `Metadata`, given to the agents' runs when `[github] agent_access = "read"`; it is never logged.
 - `[account_env.NAME]` holds the secret variables of the account `NAME` of `agents.toml` (see
   [`[accounts.NAME]`](#accountsname)); a table without an account is refused when the home is loaded.
+- `[stage_tokens]` holds named tokens for stage checks: a key is a check name (1 to 40 characters of `a-z`, `0-9` and
+  `-`, starting with a letter or digit). Only a command check of `after_pr_merged` or `before_task_closes` that names
+  the token with `token = "NAME"` gets its value, as `AGENT_STAGE_TOKEN` in its environment; every occurrence of the
+  value in its output is replaced with `***` in every line of its stage log, and the value never appears in a record,
+  notice, history row or `agent debug` bundle. A check naming a token absent from this table stops the daemon start.
 - Secrets reach a process only through its environment, never its arguments.
 
 ## Decisions to review
