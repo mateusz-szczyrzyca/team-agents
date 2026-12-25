@@ -598,3 +598,17 @@ fn permit_supervisor_leaves_the_authority_of_other_listeners_unchanged() {
         );
     }
 }
+
+#[test]
+fn a_refused_gate_says_that_no_supervisor_may_send_it() {
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let gate = request_of(10)
+        .expect("the baseline parses")
+        .expect("the baseline has a gate request");
+    let refusal = permit_supervisor(supervisor_authority(&alpha), &gate, &ALL_PERMISSIONS)
+        .expect_err("no permission grants a gate to a supervisor");
+    assert_eq!(
+        refusal.to_string(),
+        "this supervisor may not send `gate`: no supervisor may send it, whatever its permissions"
+    );
+}
