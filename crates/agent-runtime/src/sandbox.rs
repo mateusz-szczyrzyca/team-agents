@@ -18,8 +18,11 @@ mod linux;
 #[cfg(test)]
 mod tests;
 
-/// The only supported schema version of `sandbox-rules.json`.
-pub const RULES_VERSION: u32 = 1;
+/// Latest supported schema version of `sandbox-rules.json`; version 1 remains readable.
+pub const RULES_VERSION: u32 = 2;
+
+/// Schema version before executable-file lists were introduced.
+const LEGACY_RULES_VERSION: u32 = 1;
 
 /// Exit status of `agent sandbox-exec` when the host OS or kernel lacks the Landlock support required by the rules
 /// file (POSIX/GNU wrapper convention, distinct from the wrapped program's own exit codes).
@@ -96,13 +99,16 @@ where
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRules {
-    /// Schema version (must equal [`RULES_VERSION`]).
+    /// Schema version (legacy or the latest supported version).
     version: u32,
     /// Raw writable path strings.
     writable: Vec<String>,
     /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode); key must be present.
     #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
+    /// Exact executable file paths, absent in legacy documents.
+    #[serde(default)]
+    executable: Option<Vec<String>>,
     /// Socket paths that grant only connection rights.
     #[serde(default)]
     connectable: Vec<String>,
@@ -141,6 +147,8 @@ pub struct SandboxRules {
     /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading/executing to these plus `writable`
     /// (`full` mode).
     readable: Option<Vec<AbsolutePath>>,
+    /// Exact executable files, or legacy execution grants when absent.
+    executable: Option<Vec<AbsolutePath>>,
     /// Socket paths granted only permission to connect.
     connectable: Vec<AbsolutePath>,
     /// Deduplicated optional kernel scopes in canonical order.
@@ -156,7 +164,7 @@ impl SandboxRules {
     /// The exact executable files, or unrestricted legacy execution when absent.
     #[must_use]
     pub fn executable(&self) -> Option<&[AbsolutePath]> {
-        None
+        self.executable.as_deref()
     }
 
     /// Socket paths granted only permission to connect.
@@ -181,12 +189,19 @@ impl SandboxRules {
     ///
     /// # Errors
     /// [`RulesError`] when the JSON is malformed, uses an unsupported `version`, contains a relative or invalid path,
-    /// or names an unknown scope.
+    /// names an unknown scope, or attaches an executable list to version 1.
     pub fn parse(json: &str) -> Result<Self, RulesError> {
         let raw: RawRules = serde_json::from_str(json).map_err(|source| RulesError::Parse { source })?;
-        if raw.version != RULES_VERSION {
+        if raw.version != LEGACY_RULES_VERSION && raw.version != RULES_VERSION {
             return Err(RulesError::UnsupportedVersion { version: raw.version });
         }
+        if raw.version == LEGACY_RULES_VERSION && raw.executable.is_some() {
+            return Err(RulesError::ExecutableRequiresVersion2);
+        }
+        let executable = raw
+            .executable
+            .map(|paths| validate_paths("executable", paths))
+            .transpose()?;
         let connectable = validate_paths("connectable", raw.connectable)?;
         let cli_state = validate_paths("cli_state", raw.cli_state)?;
         let writable = validate_paths("writable", raw.writable)?;
@@ -200,6 +215,7 @@ impl SandboxRules {
             scope_set.insert(SandboxScope::parse(scope)?);
         }
         Ok(Self {
+            executable,
             writable,
             readable,
             connectable,
@@ -272,24 +288,24 @@ pub enum RulesError {
         #[source]
         source: serde_json::Error,
     },
-    /// The `version` field is not [`RULES_VERSION`].
-    #[error("unsupported sandbox rules version {version} (expected {RULES_VERSION})")]
+    /// The `version` field is neither legacy nor the latest supported version.
+    #[error("unsupported sandbox rules version {version} (expected {LEGACY_RULES_VERSION} or {RULES_VERSION})")]
     UnsupportedVersion {
         /// Version number found in the file.
         version: u32,
     },
-    /// A path in `writable`, `readable` or `connectable` is not absolute.
+    /// A path in a rules path list is not absolute.
     #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
     RelativePath {
-        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
+        /// Field name such as `"writable"` or `"executable"`.
         field: &'static str,
         /// The offending raw path string.
         path: String,
     },
-    /// A path in `writable`, `readable` or `connectable` failed path validation (for example, contains NUL or exceeds length limit).
+    /// A path in a path list failed path validation (for example, contains NUL or exceeds length limit).
     #[error("invalid sandbox rules {field} entry {path:?}")]
     InvalidPath {
-        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
+        /// Field name such as `"writable"` or `"executable"`.
         field: &'static str,
         /// The offending raw path string.
         path: String,

@@ -19,6 +19,9 @@ use crate::kinds::CliKind;
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
 pub const SANDBOX_RULES_VERSION: u32 = 1;
 
+/// Schema version supporting exact executable-file grants.
+const EXECUTABLE_RULES_VERSION: u32 = 2;
+
 /// Subdirectory of the repository's git common directory that a sandboxed run may write, for new objects. Refs and
 /// reflogs are not granted as a whole: all worktrees share one ref store, so a run could move any branch, the base's
 /// remote ref or the harness's refs (see [`AGENT_BRANCH_REF_DIR`]). `config`, `hooks`, `info`, `packed-refs.d` and the
@@ -122,7 +125,7 @@ impl SandboxScope {
 /// Portable `sandbox-rules.json` specification for one sandboxed run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SandboxRules {
-    /// Schema version (always [`SANDBOX_RULES_VERSION`]).
+    /// Schema version: legacy unless an executable list is attached.
     version: u32,
     /// Deduplicated absolute paths writable (and readable) with everything beneath them.
     writable: Vec<AbsolutePath>,
@@ -146,7 +149,9 @@ pub struct SandboxRules {
 impl SandboxRules {
     /// Restricts execution to the listed files using schema version 2.
     #[must_use]
-    pub fn with_executable(self, _programs: Vec<AbsolutePath>) -> Self {
+    pub fn with_executable(mut self, programs: Vec<AbsolutePath>) -> Self {
+        self.version = EXECUTABLE_RULES_VERSION;
+        self.executable = Some(programs);
         self
     }
 
