@@ -167,6 +167,19 @@ impl State {
             .any(|meta| &meta.team == team && meta.stage == stage && &meta.commit == commit)
     }
 
+    /// Whether the agent check `check` of `team`, `stage` and `commit` is still out with the pool.
+    pub(in crate::daemon::owner) fn has_pending_check(
+        &self,
+        team: &TeamId,
+        stage: StageName,
+        commit: &CommitId,
+        check: &CheckName,
+    ) -> bool {
+        self.by_request
+            .values()
+            .any(|meta| &meta.team == team && meta.stage == stage && &meta.commit == commit && &meta.check == check)
+    }
+
     /// Forgets the request `request`, if this daemon made it.
     fn forget(&mut self, request: RequestId) {
         if let Some(meta) = self.by_request.remove(&request) {

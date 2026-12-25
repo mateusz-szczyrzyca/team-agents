@@ -15,7 +15,7 @@ use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
     AcceptanceQuestion, AfterMergeQuestion, ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError,
-    StageCheckRecord, StageQuestion, State, StateError, Timestamp,
+    StageCheckRecord, StageObservation, StageQuestion, State, StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
@@ -94,6 +94,8 @@ const CHECKS_RECORD_FILE: &str = "checks.json";
 
 /// The name of the file with the stage check results of a task, in its protected records directory.
 const STAGES_RECORD_FILE: &str = "stages.json";
+/// The name of the file with the running observation checks of a task, beside the stage check results.
+const OBSERVATIONS_FILE: &str = "observations.json";
 /// The file of the stage questions of a task, beside the stage check results.
 const STAGE_QUESTIONS_FILE: &str = "stage-questions.json";
 
@@ -395,6 +397,12 @@ impl Home {
     #[must_use]
     pub fn stages_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(STAGES_RECORD_FILE)
+    }
+
+    /// The file with the running observation checks of `task`, in its protected records directory.
+    #[must_use]
+    pub fn observations_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join(OBSERVATIONS_FILE)
     }
 
     /// The file of the stage questions of `task`, in its protected records directory.
@@ -889,6 +897,14 @@ pub enum StoreError {
         /// The read limit in bytes.
         limit: usize,
     },
+    /// The running observation checks of a task cannot be removed.
+    #[error("cannot remove the running observation checks {path:?}")]
+    RemoveObservations {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
     /// The record of the checks of a task is not one.
     #[error("the record of the checks {path:?} cannot be used")]
     ParseChecksRecord {
@@ -1377,6 +1393,48 @@ impl StateStore {
     /// [`StoreError::ParseStagesRecord`] when it is not a list of stage check records.
     pub async fn load_stage_records(&self, task: &TaskId) -> Result<Vec<StageCheckRecord>, StoreError> {
         let path = self.home.stages_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseStagesRecord { path, source })
+    }
+
+    /// Saves the running observation checks of `task`, replacing the list before; an empty list removes the file.
+    /// # Errors
+    /// [`StoreError::RenderStagesRecord`], [`StoreError::StageRecordsTooLarge`] or a write error of the records directory.
+    pub async fn save_observations(&self, task: &TaskId, observations: &[StageObservation]) -> Result<(), StoreError> {
+        let target = self.home.observations_file(task);
+        if observations.is_empty() {
+            return match tokio::fs::remove_file(&target).await {
+                Ok(()) => Ok(()),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(StoreError::RemoveObservations { path: target, source }),
+            };
+        }
+        let text =
+            serde_json::to_vec_pretty(observations).map_err(|source| StoreError::RenderStagesRecord { source })?;
+        if text.len() > MAX_TASK_FILE_BYTES {
+            return Err(StoreError::StageRecordsTooLarge {
+                path: target,
+                bytes: text.len(),
+                limit: MAX_TASK_FILE_BYTES,
+            });
+        }
+        let dir = self.home.records_dir(task);
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
+    }
+
+    /// The running observation checks of `task`; an empty list when there are none.
+    /// # Errors
+    /// [`StoreError::ReadTaskFile`] or [`StoreError::ParseStagesRecord`] when the file cannot be read or parsed.
+    pub async fn load_observations(&self, task: &TaskId) -> Result<Vec<StageObservation>, StoreError> {
+        let path = self.home.observations_file(task);
         let Some(file) = read_task_file(&path).await? else {
             return Ok(Vec::new());
         };
