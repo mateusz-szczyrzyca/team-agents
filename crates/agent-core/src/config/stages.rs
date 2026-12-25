@@ -253,25 +253,11 @@ enum InvalidStages {
         /// The name of the check.
         name: CheckName,
     },
-    /// An observation key is set where it cannot be used.
-    #[error("check `{name}` of [repo.stages] `{stage}` {problem}")]
-    ObservationKey {
-        /// The key of the stage of the check.
-        stage: &'static str,
-        /// The name of the check.
-        name: CheckName,
-        /// What is wrong with the key.
-        problem: &'static str,
-    },
-    /// An observation key is outside its bounds.
-    #[error("`{key}` in a [repo.stages] check must be from 1 to {max}, not {value}")]
-    ObservationRange {
-        /// The refused key.
-        key: &'static str,
-        /// The refused number of minutes.
-        value: i64,
-        /// The largest allowed number of minutes.
-        max: u32,
+    /// Observation keys are set where they cannot be used or outside their bounds.
+    #[error("{message}")]
+    Observation {
+        /// What is wrong with the observation keys.
+        message: String,
     },
 }
 
@@ -500,19 +486,17 @@ const fn default_task_checks() -> bool {
     true
 }
 
-/// Validates one observation key in 1 to `max` minutes and returns it as [`Minutes`].
 fn observation_minutes(key: &'static str, value: i64, max: u32) -> Result<Minutes, InvalidStages> {
-    if !(1..=i64::from(max)).contains(&value) {
-        return Err(InvalidStages::ObservationRange { key, value, max });
-    }
-    let minutes = u32::try_from(value)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or(InvalidStages::ObservationRange { key, value, max })?;
+    let minutes = (1..=i64::from(max))
+        .contains(&value)
+        .then(|| u32::try_from(value).ok().and_then(NonZeroU32::new))
+        .flatten()
+        .ok_or_else(|| InvalidStages::Observation {
+            message: format!("`{key}` in a [repo.stages] check must be from 1 to {max}, not {value}"),
+        })?;
     Ok(Minutes::literal(minutes))
 }
 
-/// Builds and validates the observation settings of a check.
 fn build_observation(
     stage: StageName,
     name: &CheckName,
@@ -524,17 +508,19 @@ fn build_observation(
         && (matches!(kind, CheckKind::Agent { .. })
             || !matches!(stage, StageName::AfterPrMerged | StageName::BeforeTaskCloses))
     {
-        return Err(InvalidStages::ObservationKey {
-            stage: stage.as_str(),
-            name: name.clone(),
-            problem: "sets `observe_minutes` or `every_minutes`; observation checks are command checks of `after_pr_merged` and `before_task_closes` only",
+        return Err(InvalidStages::Observation {
+            message: format!(
+                "check `{name}` of [repo.stages] `{}` sets `observe_minutes` or `every_minutes`; observation checks are command checks of `after_pr_merged` and `before_task_closes` only",
+                stage.as_str()
+            ),
         });
     }
     if every_minutes.is_some() && observe_minutes.is_none() {
-        return Err(InvalidStages::ObservationKey {
-            stage: stage.as_str(),
-            name: name.clone(),
-            problem: "sets `every_minutes` without `observe_minutes`",
+        return Err(InvalidStages::Observation {
+            message: format!(
+                "check `{name}` of [repo.stages] `{}` sets `every_minutes` without `observe_minutes`",
+                stage.as_str()
+            ),
         });
     }
     let Some(minutes) = observe_minutes else {

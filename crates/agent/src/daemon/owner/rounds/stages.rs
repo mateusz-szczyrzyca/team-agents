@@ -673,7 +673,6 @@ impl Owner {
         .await
     }
 
-    /// Starts observations for observed checks without one and records `timed_out` for those whose time is up.
     async fn prepare_observed_checks(
         &mut self,
         team: &TeamId,
@@ -682,12 +681,9 @@ impl Owner {
         commit: &CommitId,
         checks: Vec<StageCheck>,
     ) -> Result<(Vec<StageCheck>, bool), OwnerError> {
-        if !checks.iter().any(|check| check.observe_minutes().is_some()) {
-            return Ok((checks, false));
-        }
         let mut observations = self.parts.store.load_observations(task).await?;
         let now = Timestamp::now(&self.parts.clock)?;
-        let (mut keep, mut changed, mut timed_out) = (Vec::with_capacity(checks.len()), false, false);
+        let (mut keep, mut timed_out) = (Vec::with_capacity(checks.len()), false);
         for check in checks {
             let Some(observe_minutes) = check.observe_minutes() else {
                 keep.push(check);
@@ -704,7 +700,6 @@ impl Owner {
                     commit: commit.clone(),
                     started_at: now,
                 });
-                changed = true;
                 keep.push(check);
                 continue;
             };
@@ -735,15 +730,12 @@ impl Owner {
                 self.watch
                     .stage_observations
                     .remove(&(task.clone(), stage, commit.clone(), check.name().clone()));
-                changed = true;
                 timed_out = true;
             } else {
                 keep.push(check);
             }
         }
-        if changed {
-            self.parts.store.save_observations(task, &observations).await?;
-        }
+        self.parts.store.save_observations(task, &observations).await?;
         Ok((keep, timed_out))
     }
 

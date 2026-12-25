@@ -896,22 +896,15 @@ pub(super) async fn open_observation_log(
     check: &CheckName,
     commit: &CommitId,
 ) -> io::Result<(PathBuf, AbsolutePath)> {
-    let path = home.task_dir(task).join(format!(
-        "stage-{}-{}-{}.log",
-        stage.as_str(),
-        check.as_str(),
-        commit.as_str()
-    ));
+    let name = format!("stage-{}-{}-{}.log", stage.as_str(), check.as_str(), commit.as_str());
+    let path = home.task_dir(task).join(name);
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::other("a stage log path is not UTF-8"))?;
     let absolute = AbsolutePath::from_str(text).map_err(io::Error::other)?;
-    match tokio::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-        .await
-    {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    match options.open(&path).await {
         Ok(mut file) => {
             let header = format!(
                 "== stage {} check {} at {} ==\n",
@@ -1412,7 +1405,6 @@ impl Service {
                 let finished_at = Timestamp::now(&self.parts.clock)?;
                 let result = stage_result_of(outcome)?;
                 if observed && result != StageCheckResult::Passed {
-                    // The owner tries it again or records its timeout once the observation time is up.
                     continue;
                 }
                 let record = StageCheckRecord::new(

@@ -284,8 +284,7 @@ impl TryFrom<RawStageCheckRecord> for StageCheckRecord {
     }
 }
 
-/// One running observation check of a task, kept in `records/<task>/observations.json`: the first run time of a check
-/// that is tried again until it passes or its observation time is up.
+/// One running observation check of a task, kept in `records/<task>/observations.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageObservation {
