@@ -302,3 +302,71 @@ fn configuration_before_security_levels_still_loads() {
     assert_eq!(configured.security().agents(), &["audit".parse::<AgentName>().unwrap()]);
     assert_eq!(configured.security().document(), Path::new("security/threats.md"));
 }
+
+#[test]
+fn strict_with_an_agent_not_in_full_is_refused() {
+    for (table, name) in [("agents.normal", "normal"), ("investigators.audit", "audit")] {
+        for (word, mode) in [
+            ("off", super::super::SandboxMode::Off),
+            ("writes", super::super::SandboxMode::Writes),
+        ] {
+            let base = CONFIG.replace(&format!("[{table}]"), &format!("[{table}]\nsandbox = \"{word}\""));
+            let text = format!("{base}\n[sandbox]\nmode = \"full\"\n[security]\nlevel = \"strict\"");
+            let error = Config::from_toml_str(&text).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::StrictRequiresFullSandbox { name: actual, mode: actual_mode }
+                if actual.as_str() == name && actual_mode == mode)
+            );
+        }
+    }
+    for (table, name) in [("agents.normal", "normal"), ("investigators.audit", "audit")] {
+        let other = if name == "normal" {
+            "investigators.audit"
+        } else {
+            "agents.normal"
+        };
+        let base = CONFIG.replace(&format!("[{other}]"), &format!("[{other}]\nsandbox = \"full\""));
+        for (word, mode) in [
+            ("off", super::super::SandboxMode::Off),
+            ("writes", super::super::SandboxMode::Writes),
+        ] {
+            let text = format!("{base}\n[sandbox]\nmode = \"{word}\"\n[security]\nlevel = \"strict\"");
+            let error = Config::from_toml_str(&text).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::StrictRequiresFullSandbox { name: actual, mode: actual_mode }
+                if actual.as_str() == name && actual_mode == mode),
+                "{table}"
+            );
+        }
+    }
+    let worker = CONFIG
+        .replace("normal = [\"normal\"]", "normal = []")
+        .replace("workers = []", "workers = [\"normal\"]");
+    let error = Config::from_toml_str(&format!("{worker}\n[security]\nlevel = \"strict\"")).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::StrictRequiresFullSandbox { name, mode: super::super::SandboxMode::Off }
+        if name.as_str() == "normal")
+    );
+}
+
+#[test]
+fn strict_accepts_full_sandboxes_and_normal_accepts_every_sandbox_mode() {
+    for level in ["normal", "strict"] {
+        let configured = config(&format!("level = \"{level}\"\n[sandbox]\nmode = \"full\"")).unwrap();
+        assert_eq!(
+            configured.security().level(),
+            if level == "normal" {
+                SecurityLevel::Normal
+            } else {
+                SecurityLevel::Strict
+            }
+        );
+    }
+    for word in ["off", "writes", "full"] {
+        let configured = config(&format!("level = \"normal\"\n[sandbox]\nmode = \"{word}\"")).unwrap();
+        assert_eq!(configured.security().level(), SecurityLevel::Normal);
+    }
+    let overrides = CONFIG.replace("cli = ", "sandbox = \"full\"\ncli = ");
+    let configured = Config::from_toml_str(&format!("{overrides}\n[security]\nlevel = \"strict\"")).unwrap();
+    assert_eq!(configured.security().level(), SecurityLevel::Strict);
+}

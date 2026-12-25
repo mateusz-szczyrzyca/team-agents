@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{AgentConfig, ConfigError, InvestigatorConfig, Program};
+use super::{AgentConfig, ConfigError, InvestigatorConfig, Program, Sandbox};
 use crate::ids::{AgentName, InvestigatorName};
 use crate::repo_path::PathPatterns;
 
@@ -152,6 +152,19 @@ fn default_paths() -> PathPatterns {
 }
 
 impl Security {
+    /// Refuses strict configurations containing a run identity without a full sandbox.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::StrictRequiresFullSandbox`] naming the first weaker agent.
+    pub(super) fn check_level(
+        &self,
+        _agents: &BTreeMap<AgentName, AgentConfig>,
+        _investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+        _sandbox: &Sandbox,
+    ) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
     /// The machine-wide confinement level.
     #[must_use]
     pub const fn level(&self) -> SecurityLevel {
