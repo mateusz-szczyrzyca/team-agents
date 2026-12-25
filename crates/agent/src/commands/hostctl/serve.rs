@@ -18,7 +18,10 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
+pub(super) mod restart;
+
 use super::status;
+use restart::Settings as RestartSettings;
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +46,19 @@ const NO_REQUESTER: &str = "-";
 const NOTIFY_PER_HOUR: usize = 30;
 /// The period that [`NOTIFY_PER_HOUR`] counts in.
 const HOUR: Duration = Duration::from_secs(3600);
+/// The most notices of refused restarts in an hour; a refused restart can be asked for at any rate.
+const RESTART_REFUSAL_NOTICES_PER_HOUR: usize = 30;
+/// The most notices of restarts that ran in an hour, apart from the refusals so that these cannot use it up.
+const RESTART_OUTCOME_NOTICES_PER_HOUR: usize = 30;
+
+/// Which budget of restart notices a notice is charged to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestartNotice {
+    /// A restart that was refused, or never got to run: the force policy, the hourly limit, the slot, or a blocker.
+    Refusal,
+    /// A restart that ran, and how it ended.
+    Outcome,
+}
 /// How long the notify command may run before it is killed and the notification fails.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -84,6 +100,9 @@ pub(crate) enum ServeError {
     /// A reply cannot be encoded as a line.
     #[error("cannot encode a reply")]
     Encode(#[source] serde_json::Error),
+    /// `restarts_per_hour` is too large to be counted, so the restarts cannot be limited.
+    #[error("restarts_per_hour cannot be counted")]
+    RestartLimit(#[source] std::num::TryFromIntError),
 }
 
 /// Why a connection did not bring a request.
@@ -113,10 +132,16 @@ struct Service {
     slot: Slot,
     /// The notify command, its program first; the path of the notification file is its last argument.
     notify: Vec<String>,
+    /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
+    restart: RestartSettings,
     /// The directory of the notification files: the socket's directory, which only the owner may enter.
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
     limit: Mutex<RateLimit>,
+    /// The refusal notices admitted in the last hour; a mutex that is never held across an await.
+    refusal_notices: Mutex<RateLimit>,
+    /// The outcome notices admitted in the last hour; a mutex that is never held across an await.
+    outcome_notices: Mutex<RateLimit>,
     /// How many notification files were made, which keeps their names apart in one service.
     files: AtomicU64,
 }
@@ -128,13 +153,17 @@ struct Service {
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     let socket = config.socket();
     let listener = bind(socket).await?;
+    let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
     let service = Arc::new(Service {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
         notify: config.notify().to_vec(),
+        restart,
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
+        refusal_notices: Mutex::new(RateLimit::new(RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),
+        outcome_notices: Mutex::new(RateLimit::new(RESTART_OUTCOME_NOTICES_PER_HOUR, HOUR)),
         files: AtomicU64::new(0),
     });
     let mut connections = JoinSet::new();
@@ -312,16 +341,31 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
 async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
+    // A requester that is not plain text is refused before anything else. It is not sent to the human, but it is logged:
+    // `Carried::unlogged` leaves the record to `serve_connection`, which writes it with the requester escaped by `{:?}`.
+    if let HostRequest::Restart { from, .. } = request
+        && let Err(error) = restart::check_requester(from)
+    {
+        return Carried::unlogged(HostReply {
+            outcome: HostOutcome::Failed,
+            text: error.to_string(),
+        });
+    }
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
-            return Carried::unlogged(HostReply {
+            let reply = HostReply {
                 outcome: HostOutcome::Refused,
                 text: format!(
                     "refused: a {} request is running; ask again when it is done",
                     holder.name()
                 ),
-            });
+            };
+            // A restart that is refused for the slot is a restart the human is told about, as every restart is.
+            if let HostRequest::Restart { mode, from } = request {
+                restart::notify_human(*mode, from, &reply, RestartNotice::Refusal, service).await;
+            }
+            return Carried::unlogged(reply);
         }
     };
     match request {
@@ -336,6 +380,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             },
         }),
         HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
+        HostRequest::Restart { mode, from } => restart::carry_out(*mode, from, service).await,
     }
 }
 
@@ -569,6 +614,17 @@ impl Service {
     fn admit(&self, now: Instant) -> bool {
         // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
+    }
+
+    /// Whether a restart notice of `kind` that comes at `now` is admitted by the hourly limit of its budget; a refused
+    /// one is not counted.
+    fn admit_restart_notice(&self, kind: RestartNotice, now: Instant) -> bool {
+        let budget = match kind {
+            RestartNotice::Refusal => &self.refusal_notices,
+            RestartNotice::Outcome => &self.outcome_notices,
+        };
+        // The same poison rule as `admit`: the limit's state is written in whole steps.
+        budget.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
     }
 
     /// Appends the line of a request to the log.

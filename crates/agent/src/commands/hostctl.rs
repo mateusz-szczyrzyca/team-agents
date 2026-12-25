@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use agent_core::hostctl::{HostConfig, HostConfigError};
+use agent_core::hostctl::{HostConfig, HostConfigError, RestartMode};
 
 pub(crate) mod notify;
 pub(crate) mod serve;
@@ -30,6 +30,24 @@ pub(crate) enum HostctlVerb {
     /// Sends a notification to the service and prints its answer; exits 0 when it is done, 75 when the hourly limit or
     /// a request already running in the service refuses it for now, 1 when it failed.
     Notify(NotifyArgs),
+    /// Asks the service to restart the daemon's units once no blocker would be cut, or at once when the daemon does not
+    /// answer, and prints its answer; exits 0 when it is done, 75 when it is refused for now (blockers still there, the
+    /// hourly limit, or a request already running in the service), 1 when it failed.
+    Restart(RestartArgs),
+}
+
+/// The arguments of `agent hostctl restart`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct RestartArgs {
+    /// The configuration file, `hostctl.toml`, whose socket the service listens on and whose wait the answer allows.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
+    /// The socket of the service, instead of the one the configuration names.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
+    /// Restarts at once, without waiting for the blockers to clear; the configuration must allow it (`allow_force`).
+    #[arg(long)]
+    force: bool,
 }
 
 /// The arguments of `agent hostctl notify`.
@@ -87,8 +105,9 @@ pub(crate) enum HostctlError {
     /// The service stopped because it could not serve its socket.
     #[error("the hostctl service stopped")]
     Serve(#[source] serve::ServeError),
-    /// The notification could not be sent to the service, or no answer came.
-    #[error("cannot send the notification")]
+    /// The request could not be sent to the service, or no answer came. The variant keeps its name, which the tests of
+    /// `commands/hostctl/tests.rs` match; the message covers every request the client sends.
+    #[error("cannot send the request to the hostctl service")]
     Notify(#[source] notify::NotifyError),
 }
 
@@ -122,6 +141,20 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
             tracing::subscriber::with_default(log, || runtime.block_on(serve::run(&config)))
                 .map_err(HostctlError::Serve)?;
             Ok(ExitCode::SUCCESS)
+        }
+        HostctlVerb::Restart(args) => {
+            let config = read_config(&args.config)?;
+            let socket = args.socket.unwrap_or_else(|| config.socket().to_owned());
+            let mode = if args.force {
+                RestartMode::Force
+            } else {
+                RestartMode::Wait
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), out))
         }
         HostctlVerb::Notify(args) => {
             let config = read_config(&args.config)?;
