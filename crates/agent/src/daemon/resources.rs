@@ -2,12 +2,15 @@
 //! unusable; the daemon starts anyway.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use agent_core::config::{CheckName, Resources};
-use agent_core::decide::resources::{Acquisition, Caller, Limits, Lock, UnknownResource, Use};
+use agent_core::decide::resources::{Acquisition, Caller, Limits, Lock, Release, UnknownResource, Use};
+use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{ResourceHolder, ResourceStatus};
+use agent_core::state::Timestamp;
 
 #[cfg(test)]
 mod tests;
@@ -19,16 +22,16 @@ pub(crate) struct Board {
     lock: Mutex<Lock>,
     /// The resources in name order, which is the order of the status answers.
     names: Vec<CheckName>,
+    /// The hold and wait of each resource, read by the commands that wait for or hold its lock.
+    limits: BTreeMap<CheckName, Limits>,
+    /// The device paths of each resource, which a run's derived rules make writable.
+    devices: BTreeMap<CheckName, Vec<PathBuf>>,
     /// The path of the first device that cannot be read, for each unusable resource.
     missing: BTreeMap<CheckName, String>,
 }
 
 /// Why the board refuses a use of a resource before it touches the lock.
 #[derive(Debug, thiserror::Error)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the owner asks for the lock from agent resource run, item 2.3")
-)]
 pub(crate) enum Refusal {
     /// The device of the resource cannot be read at start: the caller is refused with the path, and no caller queues.
     #[error("resource {name} is unusable: {path} cannot be read")]
@@ -48,18 +51,32 @@ impl Board {
     pub(crate) fn new(limits: BTreeMap<CheckName, Limits>, missing: BTreeMap<CheckName, String>) -> Self {
         let names = limits.keys().cloned().collect();
         Self {
-            lock: Mutex::new(Lock::new(limits)),
+            lock: Mutex::new(Lock::new(limits.clone())),
             names,
+            limits,
+            devices: BTreeMap::new(),
             missing,
         }
     }
 
+    /// Attaches each resource's declared device paths.
+    pub(crate) fn with_devices(mut self, devices: BTreeMap<CheckName, Vec<PathBuf>>) -> Self {
+        self.devices = devices;
+        self
+    }
+
+    /// Hold and wait limits of `name`, if declared.
+    pub(crate) fn limits(&self, name: &CheckName) -> Option<Limits> {
+        self.limits.get(name).copied()
+    }
+
+    /// Device paths of `name`, empty if undeclared.
+    pub(crate) fn devices(&self, name: &CheckName) -> Vec<PathBuf> {
+        self.devices.get(name).cloned().unwrap_or_default()
+    }
+
     /// Asks for the lock of `name` for `caller`. An unusable resource is refused with its missing path before the lock
     /// changes, so no caller queues behind a device that cannot be used.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the owner asks for the lock from agent resource run, item 2.3")
-    )]
     pub(crate) fn acquire(&self, name: &CheckName, caller: Caller) -> Result<Acquisition, Refusal> {
         if let Some(path) = self.missing.get(name) {
             return Err(Refusal::Unusable {
@@ -69,6 +86,18 @@ impl Board {
         }
         let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(lock.acquire(name, caller)?)
+    }
+
+    /// Removes `task` from `name`'s wait queue; returns `true` if it was waiting.
+    pub(crate) fn leave(&self, name: &CheckName, task: &TaskId) -> Result<bool, Refusal> {
+        let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(lock.leave(name, task)?)
+    }
+
+    /// Releases `name` held by `task` at `at`.
+    pub(crate) fn release(&self, name: &CheckName, task: &TaskId, at: Timestamp) -> Result<Release, Refusal> {
+        let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(lock.release(name, task, at)?)
     }
 
     /// The state of each resource, in name order: its holder and waiting callers, and the missing path when unusable.
@@ -110,6 +139,19 @@ pub(crate) fn limits_of(resources: &Resources) -> BTreeMap<CheckName, Limits> {
     resources
         .iter()
         .map(|(name, resource)| (name.clone(), Limits::new(resource.hold(), resource.wait())))
+        .collect()
+}
+
+/// The device paths of each resource of `resources`, for the board.
+pub(crate) fn devices_of(resources: &Resources) -> BTreeMap<CheckName, Vec<PathBuf>> {
+    resources
+        .iter()
+        .map(|(n, r)| {
+            (
+                n.clone(),
+                r.devices().iter().map(|d| d.as_path().to_path_buf()).collect(),
+            )
+        })
         .collect()
 }
 

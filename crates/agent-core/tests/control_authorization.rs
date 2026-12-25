@@ -28,6 +28,7 @@ fn requests() -> Result<Vec<Request>, ProtocolError> {
         json!({"command":"add", "round":"round-20261111-193001-a1b2", "agent":"codex-1"}),
         json!({"command":"restart_check"}),
         json!({"command":"accept", "team":"team-20261111-193000-a1b2"}),
+        json!({"command":"resource_run", "task":TASK, "name":"rp2350", "argv":["true"]}),
     ] {
         requests.push(Request::from_line(
             &json!({"protocol":3,"id":1,"client":{"kind":"cli"},"request":command}).to_string(),
@@ -56,6 +57,7 @@ fn command_index(command: &Command) -> usize {
         Command::Add(_) => 14,
         Command::Accept(_) => 15,
         Command::RestartCheck => 16,
+        Command::ResourceRun(_) => 17,
     }
 }
 
@@ -69,7 +71,7 @@ fn human_credentials_and_legacy_mode_are_checked_for_every_command() {
             .iter()
             .map(|r| command_index(&r.command))
             .collect::<BTreeSet<_>>(),
-        (0..17).collect()
+        (0..18).collect()
     );
     for mut request in requests {
         for requirement in [TokenRequirement::Optional, TokenRequirement::Required] {
@@ -144,7 +146,7 @@ fn a_live_run_can_request_only_its_gate_for_every_client_and_command() {
                     });
                 request.client = client;
                 request.token = Some(token.clone());
-                let expected = if command_index(&request.command) == 10 && own_identity {
+                let expected = if matches!(command_index(&request.command), 10 | 17) && own_identity {
                     Ok(Authority::Run {
                         task: task.clone(),
                         run: run.clone(),
@@ -467,7 +469,7 @@ enum Rule {
 fn rule_of(command: &Command) -> Rule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => Rule::Always,
-        Command::Gate(_) | Command::RestartCheck => Rule::Never,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => Rule::Never,
         Command::Run(_) => Rule::Needs(Permission::Run),
         Command::Answer(_) => Rule::Needs(Permission::Answer),
         Command::Stop(_) => Rule::Needs(Permission::Stop),
@@ -524,7 +526,7 @@ fn every_command_has_a_supervisor_decision() {
             }
         }
     }
-    assert_eq!(seen, (0..17).collect());
+    assert_eq!(seen, (0..18).collect());
 }
 
 #[test]

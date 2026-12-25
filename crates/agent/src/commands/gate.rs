@@ -136,7 +136,7 @@ fn say(out: &mut impl Write, text: &str) -> Result<(), GateError> {
 }
 
 /// The last [`TAIL_LINES`] lines of the file at `path`, reading no more than its last [`TAIL_BYTES`] bytes.
-async fn tail(path: &Path) -> Result<Vec<String>, io::Error> {
+pub(crate) async fn tail(path: &Path) -> Result<Vec<String>, io::Error> {
     let mut file = tokio::fs::File::open(path).await?;
     let length = file.metadata().await?.len();
     let start = length.saturating_sub(TAIL_BYTES);

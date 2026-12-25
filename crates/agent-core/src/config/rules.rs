@@ -128,7 +128,7 @@ impl RepoConfigs {
     #[must_use]
     pub fn into_config_with_effective(self) -> Config {
         let mut global = self.global;
-        global.attach_repository_configs(self.effective);
+        global.attach_repository_configs(self.effective, !self.resources.is_empty());
         global
     }
 }

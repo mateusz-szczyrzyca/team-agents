@@ -379,8 +379,8 @@ async fn exchange(
             event = next_event(&mut subscription) => Step::Event(event),
         };
         let sent = match step {
-            Step::Line(Ok(Some(line))) => {
-                answer_gated(
+            Step::Line(Ok(Some(line))) => tokio::select! {
+                sent = answer_gated(
                     &line,
                     inbox,
                     access,
@@ -388,9 +388,9 @@ async fn exchange(
                     board,
                     &mut subscription,
                     &mut write,
-                )
-                .await
-            }
+                ) => sent,
+                () = peer_closed(&reader) => return,
+            },
             Step::Line(Ok(None)) => return,
             Step::Line(Err(LineError::TooLong { max })) => {
                 let failure = Failure {
@@ -439,6 +439,39 @@ async fn exchange(
             );
             return;
         }
+    }
+}
+
+/// Poll interval when unread bytes sit in the kernel receive buffer.
+const PEER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Waits until the peer closes the socket (EOF or read error) without consuming pipelined bytes.
+async fn peer_closed(reader: &BufReader<tokio::net::unix::OwnedReadHalf>) {
+    let stream: &UnixStream = reader.get_ref().as_ref();
+    match stream.ready(tokio::io::Interest::READABLE).await {
+        Ok(ready) if ready.is_read_closed() => return,
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!(%error, "unix stream readiness failed while watching for peer close");
+            return;
+        }
+    }
+    let closed = rustix::event::PollFlags::RDHUP
+        | rustix::event::PollFlags::HUP
+        | rustix::event::PollFlags::ERR
+        | rustix::event::PollFlags::NVAL;
+    let zero = rustix::event::Timespec::default();
+    loop {
+        let mut fds = [rustix::event::PollFd::new(stream, rustix::event::PollFlags::RDHUP)];
+        match rustix::event::poll(&mut fds, Some(&zero)) {
+            Ok(_) if fds.first().is_some_and(|fd| fd.revents().intersects(closed)) => return,
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => {
+                tracing::debug!(%error, "unix stream poll failed while watching for peer close");
+                return;
+            }
+        }
+        tokio::time::sleep(PEER_POLL_INTERVAL).await;
     }
 }
 
@@ -802,5 +835,76 @@ mod request_span_tests {
             events.iter().any(|spans| spans.contains(&"request".to_owned())),
             "server refusal has no request span: {events:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn peer_closed_observes_disconnect_with_pipelined_bytes_buffered() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (read, _write) = server.into_split();
+        let mut reader = BufReader::new(read);
+
+        client.write_all(b"first\nsecond\n").await.unwrap();
+        let mut first = String::new();
+        reader.read_line(&mut first).await.unwrap();
+        assert_eq!(first, "first\n");
+        assert_eq!(reader.buffer(), b"second\n");
+
+        // Still connected: peer_closed must stay pending and leave buffered bytes intact.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), super::peer_closed(&reader))
+                .await
+                .is_err(),
+            "peer_closed returned while client was still connected"
+        );
+        assert_eq!(reader.buffer(), b"second\n");
+
+        // Peer disconnects while pipelined bytes remain in BufReader: peer_closed must return.
+        drop(client);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), super::peer_closed(&reader))
+                .await
+                .is_ok(),
+            "peer_closed did not observe disconnect with pipelined bytes buffered"
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_closed_observes_disconnect_with_kernel_buffered_bytes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (read, _write) = server.into_split();
+        let mut reader = BufReader::new(read);
+
+        // Leave unread bytes in the kernel receive buffer (never read into BufReader).
+        client.write_all(b"pipelined\n").await.unwrap();
+        {
+            let watcher = super::peer_closed(&reader);
+            tokio::pin!(watcher);
+
+            // Still connected: the active watcher must stay pending.
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), &mut watcher)
+                    .await
+                    .is_err(),
+                "peer_closed returned while client was still connected"
+            );
+
+            // Peer disconnects while the same watcher is active and bytes remain in the kernel buffer.
+            drop(client);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), &mut watcher)
+                    .await
+                    .is_ok(),
+                "peer_closed missed disconnect with unread kernel-buffered bytes"
+            );
+        }
+
+        // The unread kernel-buffered bytes must remain intact for the reader.
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "pipelined\n");
     }
 }
