@@ -49,8 +49,8 @@ const ORIGIN_MAIN: &str = "origin/main";
 const MAX_PASSES: u32 = 3;
 
 /// Whether a rebuild that has made `passes` passes may start over once more, with the newer commit of origin/main.
-fn may_start_over(_passes: u32) -> bool {
-    true
+fn may_start_over(passes: u32) -> bool {
+    passes < MAX_PASSES
 }
 
 /// What `rebuild` keeps for itself: the clone it updates, the image it tags, and the build command it runs in the clone.
