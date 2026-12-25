@@ -2424,6 +2424,30 @@ async fn restart_does_not_revive_a_daemon_whose_backlog_is_full() -> Result<(), 
 /// A requester that is not plain text is refused, and the refusal is logged with the requester escaped: the log keeps the
 /// audit trail of every request, and no raw control character reaches the file.
 #[tokio::test]
+async fn restart_logs_a_refused_requester_that_is_too_long() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    // 121 characters: one more than the 120 a requester may have.
+    let long = "s".repeat(121);
+    let line = format!(r#"{{"verb":"restart","mode":"force","from":"{long}"}}"#);
+    let reply = ask(&socket, &line).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(
+        lines[0].contains("verb=restart") && lines[0].contains("outcome=failed"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains(&format!("from=\"{long}\"")), "{}", lines[0]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn restart_logs_a_refused_requester_by_its_escaped_text() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
