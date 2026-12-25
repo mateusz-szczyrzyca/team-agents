@@ -878,103 +878,65 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 
 ## The host helper
 
-The host helper is a lightweight service that runs on the host to perform privileged operations that the containerized
-daemon cannot do directly, such as sending desktop notifications, restarting system services, or checking system status.
-It exposes a fixed set of verbs through a local socket, allowing the daemon to delegate host-level tasks while maintaining
-security isolation.
+`agent hostctl` is a small service that runs on the host, outside the container, as the human's user. The daemon
+and a sandboxed supervisor cannot restart the daemon or rebuild its image; the host helper does it for them, through a
+fixed set of verbs on a private socket. It has no model in it and takes no program, path or shell command from a
+client.
 
-### Installation
+### Install
 
-The host helper is built and installed as part of the container image. No separate installation steps are required beyond
-running `make container-build` and deploying the image via Quadlet as described in the [Installation with Podman](#installation-with-podman)
-section.
-
-The helper runs automatically when the `team-agents-daemon` container starts. It listens on a Unix socket at
-`$AGENTS_HOME/hostctl.sock` inside the container, which is bind-mounted from the host's `$AGENTS_HOME/hostctl.sock`.
+Install the `agent` binary once on the host, from the clone: `cargo install --path crates/agent --locked --root ~/.local`.
+`agent hostctl` never updates itself. Then run the service with the unit `config/systemd/agent-hostctl.service`, which
+starts `agent hostctl serve --config <file>` under `systemd --user`.
 
 ### hostctl.toml
 
-The helper's behavior is configured via `hostctl.toml` in `AGENTS_HOME`. This file defines which verbs are enabled and
-their respective rate limits. The file must be present for the helper to start; if missing, the daemon logs an error and
-continues without host helper functionality.
-
-Example `hostctl.toml`:
-
-```toml
-[verb "status"]
-enabled = true
-rate_limit_per_hour = 10
-
-[verb "notify"]
-enabled = true
-rate_limit_per_hour = 100
-
-[verb "restart"]
-enabled = true
-rate_limit_per_hour = 4
-allow_force = false
-```
-
-Each verb section supports:
-- `enabled`: whether the verb is available (default: false)
-- `rate_limit_per_hour`: maximum invocations per hour (default: 0, meaning disabled if not set)
-- For the `restart` verb only: `allow_force`: whether to permit forced restarts (default: false)
+The human writes `hostctl.toml`; the template is `config/hostctl.example.toml`. Every value is fixed by the file, and
+the client never sends one. The keys are `socket`, `agents_home`, `units` (restarted in this order), `clone` (the clone
+that `rebuild` updates; it must be clean), `image`, `build` (run in `clone` with `IMAGE` set), `notify` (given the path
+of a file with the title and the text), `wait_minutes`, `restarts_per_hour`, and `allow_force`. See
+[`agent hostctl restart`](#agent-hostctl-restart) and [`agent hostctl rebuild`](#agent-hostctl-rebuild) for what
+each one does.
 
 ### Verbs
 
-The host helper currently implements three verbs:
-
-**status**
-: Returns basic host system information such as uptime, load average, and memory usage. Intended for monitoring and
-  diagnostics.
-
-**notify**
-: Sends a desktop notification to the logged-in user via the host's notification daemon (requires `libnotify` or
-  equivalent on the host). Used by the daemon to alert about task completions, checkpoints, or errors requiring
-  attention.
-
-**restart**
-: Restarts specified systemd user services via `systemctl --user`. Used primarily to restart the `team-agents-daemon`
-  and `team-agents-web` services after updates. The verb accepts a list of service names to restart; if none are
-  provided, it defaults to restarting the team-agents target.
-
-All verbs reject any client-supplied values beyond their defined parameters. For example, the `notify` verb only accepts
-a title and message body; it does not allow setting urgency, category, or other notification properties that could be
-abused.
+- `status` asks the daemon for its version and for what a restart would cut now; it changes nothing. See
+  [`agent hostctl status`](#agent-hostctl-status).
+- `notify` sends the human a notification: a title of at most 120 characters and a text of at most 8 KiB, both plain
+  text. See [`agent hostctl notify`](#agent-hostctl-notify).
+- `restart` restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
+  `--force` is accepted only with `allow_force = true`. See [`agent hostctl restart`](#agent-hostctl-restart).
+- `rebuild` fast-forwards the clone to `origin/main`, builds the image, tags it `latest` (the old one becomes
+  `previous`), restarts the daemon and prunes old images. See [`agent hostctl rebuild`](#agent-hostctl-rebuild).
 
 ### Security model
 
-The host helper is designed with a strict security model to prevent privilege escalation or abuse:
-
-- **Fixed verbs**: Only the three predefined verbs (`status`, `notify`, `restart`) are available. No mechanism exists to
-  add or execute arbitrary commands.
-- **No client values**: All verb parameters are strictly validated and typed. The helper does not pass through raw
-  strings or unstructured data from clients.
-- **Rate limits**: Each verb enforces an hourly rate limit configured in `hostctl.toml`. Exceeding the limit returns an
-  error without performing the action.
-- **Logging**: Every verb invocation is logged to `hostctl.log` in `AGENTS_HOME`, including success/failure, caller
-  information (when available via the MCP bus), and timestamps.
-- **No privileged escalation**: The helper runs as the same user as the daemon and only performs operations permitted
-  to that user (e.g., `systemctl --user` for user services, not system-wide services).
+- **Fixed verbs.** The service knows these four verbs and no others; an unknown verb is `failed`. The programs it runs
+  (`systemctl --user`, `git`, `podman`, the build command and the notify command of the file) have fixed arguments,
+  and none runs through a shell.
+- **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and a
+  free-text `from` that is logged and shown in the notice. `from` of a restart or a rebuild must be plain text of at
+  most 120 characters.
+- **Private socket.** The directory of the socket is `0700` and the socket is `0600`.
+- **Rate limits.** `restarts_per_hour` admits the restarts and rebuilds of an hour; more are refused (exit 75). Notices
+  are limited too: 30 an hour for `notify`, and 30 an hour apiece for the notices of refused restarts and of restarts
+  that ran. One request runs at a time; a second one is refused (exit 75) while it runs.
+- **Log and notice.** Every request is written to `hostctl.log` beside the socket. A restart or a rebuild notifies the
+  human with what was asked, by whom and how it ended, including a refusal.
 
 ### Rollback
 
-To roll back to a previous version of the container image while preserving the ability to restart services:
+A rebuilt image that does not work is replaced by the one before it, which `rebuild` keeps as `previous`:
 
-1. Tag the current running image as previous:
-   ```sh
-   podman tag localhost/team-agents:latest localhost/team-agents:previous
-   ```
-2. Restart the helper (and dependent services) using the host helper itself:
-   ```sh
-   agent hostctl restart
-   ```
-   This command invokes the `restart` verb on the host helper, which will restart the team-agents target using the
-   currently deployed image. To actually run the previous image, update the Quadlet container files to reference
-   `localhost/team-agents:previous` instead of `latest`, then run the restart command above.
+```sh
+podman tag localhost/team-agents:previous localhost/team-agents:latest
+agent hostctl restart --config ~/.config/team-agents/hostctl.toml
+```
 
-If the new image is problematic, you can switch back by updating the Quadlet files to use `localhost/team-agents:previous`
-and restarting the target again.
+The first command makes `latest` the previous image again; the restart runs the daemon's units on it. Replace the path
+of the configuration with the one you use.
+
+## Configuration
 
 `agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
 notifications, the repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
@@ -1396,6 +1358,7 @@ agent hostctl notify --config FILE --title T --text X
                                       or another request in the service refuses it, 1 when it failed
                                       (`--socket PATH` overrides the socket)
 agent hostctl restart --config FILE [--force]
+agent hostctl rebuild --config FILE   the clone fast-forwarded to origin/main, the image built and tagged, the daemon restarted on it
                                       restarts the daemon's units once no blocker would be cut, or at once when the
                                       daemon does not answer: 0 when done, 75 when refused for now, 1 when it failed
                                       (`--force` only when `allow_force` is set; `--socket PATH` overrides the socket)
@@ -2211,6 +2174,14 @@ The service exits `1` with the reason when it cannot serve its socket.
 A restart is admitted by `restarts_per_hour` of `FILE` (default `4` in the template): the restarts beyond it are `refused` (exit `75`) until the hour has passed, and a refused one restarts nothing. The limit is charged when the restart runs, after its wait for the blockers. A request is logged in `hostctl.log` when it is admitted, as a notify is: that first line says `outcome=done` and means admitted, not that the units were restarted; a second line with the real outcome follows when the restart does not end done. Every restart notifies the human with a notification titled `hostctl restart: <outcome>`, whose text says who asked (`from`), the mode (`wait` or `force`) and the result, through the `notify` command of `FILE`. That includes a restart the service refuses: `force` without `allow_force`, the hourly limit, and a restart that comes while another request runs. The restart notices have two budgets of their own, apart from the 30 notifications an hour of `notify`: 30 an hour for refused restarts and 30 an hour for restarts that ran, so refusals cannot use up the notice of a restart that really happened. A notice past its budget is logged and not sent. The requester (`from`) of a restart must be plain text of at most 120 characters with no control character; otherwise the request is `failed` (exit `1`), nothing is notified, and the request is logged with the requester escaped. A notification that cannot be delivered is logged; the restart stands either way. One request runs at a time: a restart that comes while another request runs is `refused`, naming the verb that runs.
 
 The client waits for the answer for the configured `wait_minutes` plus ten minutes. The exit status is `0` for `done`, `75` for `refused` and `1` for `failed`.
+
+### `agent hostctl rebuild`
+
+`agent hostctl rebuild --config FILE` asks the service to rebuild the image from `origin/main` and restart the daemon on it. The service does, in order: it refuses a clone with changes that are not committed (`refused`, exit `75`, nothing else runs); it fetches `origin` and fast-forwards the clone to `origin/main` with `git merge --ff-only`, and a clone that cannot be fast-forwarded (it has diverged) is `refused` with the reason, nothing is built; it runs the `build` command of `FILE` in the clone with `IMAGE=<image>:main-<short sha>` in its environment, the short sha being the first twelve characters of the commit; it tags that image `latest`, and the image `latest` was before as `previous` when there was one; it restarts the daemon's units as `agent hostctl restart` does, waiting for the blockers for at most `wait_minutes`; and it prunes the `main-*` images of `image` beyond the newest two, so `latest` and `previous` stay. Each `git`, `podman` and restart call that does not end in time is stopped and the rebuild fails naming it; the build command is given two hours.
+
+While a rebuild waits for the blockers, the service asks origin once a minute whether `origin/main` moved; when it did, the rebuild starts over with the newer commit: fetch, fast-forward, build, tags, restart. A prune that fails is reported in the reply, and the rebuild is `done`: the new image is in place already. There is no `--force`; a rebuild waits for the blockers as a restart does. A rebuild counts against `restarts_per_hour` and is refused before its build when the hour is full.
+
+The reply is `done`, `refused` or `failed`, and the client exits `0`, `75` and `1` for them. The rebuild is logged in `hostctl.log` as a restart is, and the human is notified with a notice titled `hostctl rebuild: <outcome>`. The rollback is in [the host helper](#the-host-helper).
 
 ### Snapshots, restarts and disk
 
