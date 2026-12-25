@@ -1558,10 +1558,12 @@ async fn a_long_supervisor_allowance_still_sends_one_complete_notice() {
 async fn oversized_supervisor_notice_leaves_the_question_unanswered() {
     use agent_core::decide::control::DecidedBy;
     use agent_core::state::ChecksQuestionKind::TestChanged;
-    use agent_runtime::notify::{InvalidNotification, MAX_BODY_BYTES};
+    use agent_runtime::notify::MAX_BODY_BYTES;
     let (daemon, mut owner, _sinks, mut notices) =
         supervisor_checks_fixture("test_changes", &vec![TestChanged; 5000]).await;
     let file = std::fs::read(daemon.questions_file(1, 1)).unwrap();
+    assert!(file.len() > MAX_BODY_BYTES);
+    assert!(file.len() < agent_core::questions::MAX_QUESTIONS_BYTES);
     let checks = std::fs::read(daemon.home.checks_file(&task(1))).unwrap();
     let state = owner.parts.state.to_json().unwrap();
     let Command::Answer(request) = answer(1, 1, &[(1, "allow")]) else {
@@ -1576,10 +1578,9 @@ async fn oversized_supervisor_notice_leaves_the_question_unanswered() {
             },
         )
         .await
+        .unwrap()
         .unwrap_err();
-    assert!(matches!(error, super::super::OwnerError::SupervisorAllowanceNotice {
-        task: id, source: InvalidNotification::BodyTooLong { len, max: MAX_BODY_BYTES },
-    } if id == task(1) && len > MAX_BODY_BYTES));
+    assert_eq!(error.kind, FailureKind::Invalid);
     assert_eq!(std::fs::read(daemon.questions_file(1, 1)).unwrap(), file);
     assert_eq!(std::fs::read(daemon.home.checks_file(&task(1))).unwrap(), checks);
     assert_eq!(owner.parts.state.to_json().unwrap(), state);
