@@ -1408,13 +1408,12 @@ async fn serve_daemon(listener: UnixListener, state: Arc<FakeDaemon>) -> Result<
                 _ => {}
             }
             let blockers = state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let response = if matches!(request.command, Command::RestartCheck)
-                && state.wrong_check_reply.load(Ordering::SeqCst)
-            {
-                Response::ok(request.id, Reply::Teams { teams: vec![] })
-            } else {
-                answer(&request, &blockers)?
-            };
+            let response =
+                if matches!(request.command, Command::RestartCheck) && state.wrong_check_reply.load(Ordering::SeqCst) {
+                    Response::ok(request.id, Reply::Teams { teams: vec![] })
+                } else {
+                    answer(&request, &blockers)?
+                };
             let text = Frame::Response(response).to_line_for(format)?;
             match writer.write_all(text.as_bytes()).await {
                 Ok(()) => {}
