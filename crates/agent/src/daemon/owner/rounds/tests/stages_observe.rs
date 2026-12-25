@@ -14,6 +14,9 @@ use agent_core::ids::TeamId;
 use agent_core::protocol::{AcceptRequest, Client, Command, Reply, StatusRequest};
 use agent_core::state::StageObservation;
 use agent_runtime::history::Reader;
+use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest};
+use agent_core::questions::Verdict;
+use agent_core::status::TaskStatus;
 
 use super::rig::{ONE, Rig, investigator, normal};
 use crate::client::Connection;
@@ -482,6 +485,47 @@ async fn two_observed_checks_with_different_every_minutes_pass_on_different_trie
     assert_eq!(std::fs::read_to_string(&second).unwrap().trim(), "2");
 }
 
+/// Waits until question `number` of `lead` is written and open, and returns its text.
+async fn wait_for_question(rig: &Rig, lead: &TaskId, number: u32) -> String {
+    let path = rig.home.questions_file(lead, std::num::NonZeroU32::new(number).unwrap());
+    rig.wait_for(&format!("question {number} of {lead}"), || path.exists())
+        .await;
+    rig.state_where(&format!("the lead {lead} to wait for question {number}"), |state| {
+        state.find_task(lead).is_some_and(|found| {
+            found.member.status() == TaskStatus::Questions
+                && found
+                    .member
+                    .open_question()
+                    .is_some_and(|question| question.number().get() == number)
+        })
+    })
+    .await;
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// Sends the answer `text` to question `number` of `task` through the socket.
+async fn answer_question(rig: &Rig, task: &TaskId, number: u32, text: &str) {
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: std::num::NonZeroU32::MIN,
+        verdict: Verdict::from_text(text).unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Answer(AnswerRequest {
+                task: task.clone(),
+                number: std::num::NonZeroU32::new(number).unwrap(),
+                answers,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
 #[tokio::test]
 async fn rerunning_a_timed_out_observed_check_observes_it_again() {
     let mut rig = autopilot_rig().await;
@@ -492,28 +536,22 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
          if [ -f {pass:?} ]; then exit 0; fi; exit 3"
     );
     rig.write_rules(&observation_rules(
-        StageName::BeforeTaskCloses,
+        StageName::AfterPrMerged,
         "site",
         &script,
         240,
         5,
-        Some("notify"),
+        Some("ask_human"),
     ));
     rig.start().await;
-    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
     rig.wait_for("the first try", || lines(&counter) >= 1).await;
     advance_minutes(&rig, 241);
     let timed_out = stage_records(&rig, &lead, 1).await;
     assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
-    rig.state_where("the acceptance to fail after the timeout", |state| {
-        state
-            .team(&team)
-            .and_then(|found| found.acceptance())
-            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. }))
-    })
-    .await;
-    advance_minutes(&rig, 2);
+    wait_for_question(&rig, &lead, 1).await;
+    answer_question(&rig, &lead, 1, "a").await;
     rig.wait_for("the rerun's first try", || lines(&counter) >= 2).await;
     std::fs::write(&pass, "").unwrap();
     advance_minutes(&rig, 5);
