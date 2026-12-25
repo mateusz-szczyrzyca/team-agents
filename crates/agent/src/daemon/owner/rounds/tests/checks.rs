@@ -10,9 +10,11 @@ use std::sync::Arc;
 use agent_core::decide::checks::Subject;
 use agent_core::decide::control::DecidedBy;
 use agent_core::ids::TaskId;
-use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply, ShowRequest, Target};
+use agent_core::protocol::{
+    AnswerInput, AnswerList, AnswerRequest, Client, Command, FailureKind, Reply, ShowRequest, Target,
+};
 use agent_core::questions::{QuestionsFile, Verdict};
-use agent_core::state::{ChecksRecord, ItemPhase, MergeMode, PhaseKind, SubjectDecidedBy};
+use agent_core::state::{ChecksRecord, ItemPhase, MergeMode, PhaseKind};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
@@ -412,24 +414,22 @@ async fn a_checks_answer_with_a_non_human_authority_records_the_decider_in_allow
     };
     let reply = stepped
         .owner
-        .answer_request(&Client::Cli, allow_answer(&tasks[0]), decider.clone())
+        .answer_request(&Client::Cli, allow_answer(&tasks[0]), decider)
         .await
         .unwrap();
-    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    assert!(
+        matches!(&reply, Err(failure) if failure.kind == FailureKind::Refused),
+        "{reply:?}"
+    );
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 
-    rig.start().await;
-    reviews_asked(&rig).await;
-    rig.stop().await.unwrap();
     let kept = record(&rig, &tasks[0]).await;
 
-    assert_eq!(
-        kept.items.get(&"1.1".parse().unwrap()).unwrap().allowed_by,
-        [SubjectDecidedBy {
-            subject: Subject::Path("ci/gate.sh".parse().unwrap()),
-            by: decider,
-        }]
+    assert!(
+        kept.items
+            .get(&"1.1".parse().unwrap())
+            .is_none_or(|held| held.allowed_by.is_empty())
     );
 }
 
@@ -495,23 +495,18 @@ async fn a_per_item_round_status_before_the_pr_reads_the_holders_checks_record()
     };
     let reply = stepped
         .owner
-        .answer_request(&Client::Cli, allow_answer(&holder), decider.clone())
+        .answer_request(&Client::Cli, allow_answer(&holder), decider)
         .await
         .unwrap();
-    assert!(matches!(reply, Ok((Reply::Applied { .. }, _))), "{reply:?}");
+    assert!(
+        matches!(&reply, Err(failure) if failure.kind == FailureKind::Refused),
+        "{reply:?}"
+    );
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 
     rig.start().await;
     let item: agent_core::ids::ItemId = "1.1".parse().unwrap();
-    rig.wait_for("the holder's checks record to name the supervisor", || {
-        std::fs::read_to_string(rig.home.checks_file(&holder))
-            .ok()
-            .and_then(|text| serde_json::from_str::<ChecksRecord>(&text).ok())
-            .and_then(|record| record.items.get(&item).map(|held| held.allowed_by.clone()))
-            .is_some_and(|allowed_by| !allowed_by.is_empty())
-    })
-    .await;
     let reply = crate::client::Connection::connect(&rig.home.socket_file())
         .await
         .unwrap()
@@ -532,14 +527,8 @@ async fn a_per_item_round_status_before_the_pr_reads_the_holders_checks_record()
     rig.stop().await.unwrap();
 
     assert!(detail.pr.is_none(), "the pull request is not recorded yet");
-    assert_eq!(
-        detail.allowed_by,
-        [SubjectDecidedBy {
-            subject: Subject::Path("ci/gate.sh".parse().unwrap()),
-            by: decider,
-        }]
-    );
-    assert_eq!(kept.items.get(&item).unwrap().allowed_by, detail.allowed_by);
+    assert_eq!(detail.allowed_by, Vec::new());
+    assert!(kept.items.get(&item).is_none_or(|held| held.allowed_by.is_empty()));
     assert!(matches!(
         state.teams()[0].item(item).unwrap().phase(),
         ItemPhase::InProgress { .. }

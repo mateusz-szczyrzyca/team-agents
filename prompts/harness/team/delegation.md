@@ -33,6 +33,10 @@ to spend its own tokens on it. You work unattended.
 
 ## What you need to know
 
+The requester wrote this part. Its `Working directory:` line names the requester's worktree: read files and run
+read-only commands there when the steps ask for it, but make every change, and every commit, in your own worktree
+(rule 3), at the same relative paths. A `Permission denied` when you write there means you are in the wrong worktree.
+
 {{context}}
 
 ## Your result

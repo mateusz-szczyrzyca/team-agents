@@ -103,10 +103,10 @@ exist, be UTF-8 and stay within the size limit when the daemon starts; the daemo
 `run-config`) and `token` (only on command checks of `after_pr_merged` and `before_task_closes`, refused elsewhere and
 on an `"agent"` check: the name of an entry in `[stage_tokens]` of `secrets.toml`; the check's process gets its value
 as `AGENT_STAGE_TOKEN` in its environment, and every occurrence of the value in its output is replaced with `***`
-before it is written to the stage log). An `"agent"` check names a checklist a pool worker runs over the checkout of
-the commit instead of a command; it is read and validated at the daemon's start, and a worker runs it at each stage the
-check belongs to (it is allowed in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`,
-refused in `before_task_starts` and `before_pr_published`). `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
+before it is written to the stage log). `observe_minutes` (1 to 1440, only on a command check of `after_pr_merged` or `before_task_closes`) runs the check every `every_minutes` (1 to 60, default 5) until it passes or its time is up; both are refused elsewhere, on an `"agent"` check, and `every_minutes` without `observe_minutes`. An `"agent"` check names a checklist a pool worker runs over the checkout of the commit instead of a
+command; it is read and validated at the daemon's start, and a worker runs it at each stage the check belongs to (it is
+allowed in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`, refused in
+`before_task_starts` and `before_pr_published`). `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
 is a boolean (default `true`). An unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up`
 without `on_fail = "follow_up_task"` or the reverse, `checklist` without `kind = "agent"` or missing from an
 `"agent"` check, `run` in an `"agent"` check, `token` in another stage or on an `"agent"` check, a `kind` other than

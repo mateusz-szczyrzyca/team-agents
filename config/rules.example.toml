@@ -176,7 +176,7 @@ session = "new"
 # the team instead: its tasks stay queued and the failed checks run again every retry_minutes on origin's base tip. It
 # acts on before_task_closes and retry_minutes for the acceptance of a finished team: the checks run on origin's base
 # tip, a failure is told and the tip is polled again after retry_minutes, and the team closes only when they pass. It
-# reads on_fail, follow_up and task_checks but does not act on them yet.
+# reads on_fail, follow_up and task_checks but does not act on them yet. Observed checks (observe_minutes 1 to 1440, every_minutes 1 to 60, default 5) run again until they pass or their time is up, resumed from records/<task>/observations.json.
 # A command check of after_pr_merged or before_task_closes may set token = "NAME" to receive the value of
 # [stage_tokens] NAME of secrets.toml as AGENT_STAGE_TOKEN; only that check gets it, and every occurrence of the value
 # in its output is replaced with *** in its stage log before it is written. token is refused in the other stages and

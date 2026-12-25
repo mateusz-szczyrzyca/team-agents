@@ -1680,3 +1680,57 @@ async fn per_item_review_asked_again_keeps_its_head_as_the_reviewed_tip() {
 
 #[path = "base_ref_update.rs"]
 mod base_ref_update;
+
+/// Whether git keeps `name` (such as `CHERRY_PICK_HEAD`) for the checkout at `tree`, in its own git directory.
+fn git_keeps(tree: &Path, name: &str) -> bool {
+    let path = super::rig::git(tree, &["rev-parse", "--git-path", name]);
+    tree.join(path).exists()
+}
+
+// The holder of an approved item left a cherry-pick that stopped at an empty commit: its tree is clean, but git refuses
+// to merge while `CHERRY_PICK_HEAD` is there (#1151). The harness clears the finished pick, as it does before a switch,
+// and merges the base.
+#[tokio::test]
+async fn per_item_base_merge_clears_a_finished_cherry_pick_of_the_holder() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *stepped.owner.watch.merge_queue.values().next().unwrap();
+    let pr = stepped
+        .owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = stepped.owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let old_head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    let picked = std::process::Command::new("git")
+        .current_dir(&tree)
+        .args(["cherry-pick", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!picked.status.success(), "a pick of the change the branch has stops");
+    assert!(
+        git_keeps(&tree, "CHERRY_PICK_HEAD"),
+        "the stopped pick leaves its state"
+    );
+    let base_head = advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut stepped.owner, &teams).await.unwrap();
+
+    assert!(!git_keeps(&tree, "CHERRY_PICK_HEAD"), "the finished pick is cleared");
+    assert_eq!(
+        super::rig::git(&tree, &["show", "-s", "--format=%P", "HEAD"]),
+        format!("{old_head} {base_head}"),
+        "the base is merged into the holder's branch"
+    );
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}

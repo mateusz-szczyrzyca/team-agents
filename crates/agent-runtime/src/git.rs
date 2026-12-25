@@ -1850,10 +1850,35 @@ impl Git {
     /// # Errors
     /// [`GitError::Run`], [`GitError::Failed`], [`GitError::PathCheck`] and the errors of [`Git::tree_state`].
     pub async fn quit_finished_pick(&self) -> Result<PickCleared, GitError> {
+        self.quit_pick(false).await
+    }
+
+    /// Clears a revert or cherry-pick that git has finished, as [`Git::quit_finished_pick`] does, when no tracked file
+    /// has a change: files git does not track or ignores, which the agents' tools leave behind, do not keep the state.
+    /// `--quit` touches neither the tree nor those files. Never aborts.
+    ///
+    /// # Errors
+    /// The errors of [`Git::quit_finished_pick`].
+    pub async fn quit_finished_pick_beside_untracked(&self) -> Result<PickCleared, GitError> {
+        self.quit_pick(true).await
+    }
+
+    /// Quits a finished revert or cherry-pick on a tree without changes; with `untracked_aside`, untracked and ignored
+    /// files are not changes.
+    async fn quit_pick(&self, untracked_aside: bool) -> Result<PickCleared, GitError> {
         let Some(kind) = self.pick_under_way().await? else {
             return Ok(PickCleared::Nothing);
         };
-        if matches!(self.tree_state().await?, TreeState::Dirty(_)) {
+        let changed = match self.tree_state().await? {
+            TreeState::Clean => false,
+            TreeState::Dirty(entries) => {
+                !untracked_aside
+                    || !entries
+                        .iter()
+                        .all(|entry| matches!(entry.index, '?' | '!') && matches!(entry.worktree, '?' | '!'))
+            }
+        };
+        if changed {
             return Ok(PickCleared::Kept(kind));
         }
         let verb = match kind {
@@ -2937,6 +2962,43 @@ mod tests {
             std::fs::read_to_string(fixture.repo.join("notes.txt")).unwrap(),
             "scratch\n"
         );
+    }
+
+    // The base merge's variant: an untracked file beside a finished cherry-pick does not keep its state (#1151).
+    #[tokio::test]
+    async fn quit_finished_pick_beside_untracked_clears_a_pick_with_an_untracked_file() {
+        let fixture = Fixture::new();
+        topic_branch(&fixture);
+        fixture.commit("topic.txt", "topic\n", "Same topic work on main");
+        stop_in(&fixture.repo, &["cherry-pick", "topic"]);
+        std::fs::write(fixture.repo.join("scratch.txt"), "tool output\n").unwrap();
+        let git = fixture.git();
+
+        assert_eq!(
+            git.quit_finished_pick_beside_untracked().await.unwrap(),
+            PickCleared::Quit(PickKind::CherryPick)
+        );
+        assert!(!fixture.repo.join(".git/CHERRY_PICK_HEAD").exists());
+        assert_eq!(
+            std::fs::read_to_string(fixture.repo.join("scratch.txt")).unwrap(),
+            "tool output\n"
+        );
+    }
+
+    // A revert that stopped at a conflict has a tracked change: the variant keeps it and its state, like the original.
+    #[tokio::test]
+    async fn quit_finished_pick_beside_untracked_keeps_a_revert_with_a_tracked_conflict() {
+        let fixture = Fixture::new();
+        change_a(&fixture, "two\n");
+        change_a(&fixture, "three\n");
+        stop_in(&fixture.repo, &["revert", "--no-edit", "HEAD~1"]);
+        let git = fixture.git();
+
+        assert_eq!(
+            git.quit_finished_pick_beside_untracked().await.unwrap(),
+            PickCleared::Kept(PickKind::Revert)
+        );
+        assert!(fixture.repo.join(".git/REVERT_HEAD").exists());
     }
 
     #[tokio::test]

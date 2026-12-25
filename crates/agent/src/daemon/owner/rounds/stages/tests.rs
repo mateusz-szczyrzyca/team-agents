@@ -1529,3 +1529,285 @@ async fn a_stage_job_of_a_lead_in_a_round_is_a_stage_blocker_of_that_round() {
         }
     );
 }
+
+/// Rules with the two observed `after_pr_merged` checks `first` and `second`, retried every 5 and 7 minutes.
+const TWO_OBSERVED_RULES: &str = "[repo.stages]\nafter_pr_merged = [\n  { name = \"first\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 },\n  { name = \"second\", run = [\"true\"], observe_minutes = 60, every_minutes = 7 },\n]\n";
+
+#[tokio::test]
+async fn a_stage_answer_updates_only_the_checks_that_ran() {
+    let (daemon, owner, _sinks) = closing_owner(TWO_OBSERVED_RULES).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let observations: Vec<StageObservation> = ["first", "second"]
+        .iter()
+        .map(|name| StageObservation {
+            stage: StageName::AfterPrMerged,
+            check: name.parse().unwrap(),
+            commit: commit.clone(),
+            started_at: now,
+        })
+        .collect();
+    let mut owner = owner;
+    owner
+        .parts
+        .store
+        .save_observations(&lead.task, &observations)
+        .await
+        .unwrap();
+    let later = Timestamp::from_utc(now.as_utc() + time::Duration::minutes(50)).unwrap();
+    let second = (
+        lead.task.clone(),
+        StageName::AfterPrMerged,
+        commit.clone(),
+        "second".parse::<CheckName>().unwrap(),
+    );
+    owner.watch.stage_observations.insert(
+        second.clone(),
+        PendingStageObservation {
+            team: team.clone(),
+            pr: None,
+            next_try: later,
+        },
+    );
+    let handle = tokio::spawn(async {});
+    let task_id = handle.id();
+    drop(handle.await);
+    let answer = StageAnswer {
+        task: lead.task.clone(),
+        team: team.clone(),
+        pr: None,
+        stage: StageName::AfterPrMerged,
+        commit: commit.clone(),
+        result: Ok(Vec::new()),
+    };
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+
+    let first = (
+        lead.task.clone(),
+        StageName::AfterPrMerged,
+        commit,
+        "first".parse::<CheckName>().unwrap(),
+    );
+    assert_eq!(
+        owner
+            .watch
+            .stage_observations
+            .get(&second)
+            .map(|pending| pending.next_try),
+        Some(later),
+        "a check that did not run in the job keeps its next try"
+    );
+    assert!(
+        !owner.watch.stage_observations.contains_key(&first),
+        "a check that did not run in the job is not queued again"
+    );
+}
+
+#[tokio::test]
+async fn observed_check_preparation_skips_checks_already_recorded() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [\n  { name = \"first\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 },\n  { name = \"second\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 },\n]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let record = closing_record(&owner, &commit, "first", agent_core::state::StageCheckResult::Passed);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    lane.try_recv().expect("the closing job is queued");
+    let observations: Vec<StageObservation> =
+        serde_json::from_slice(&std::fs::read(owner.parts.store.home().observations_file(&lead.task)).unwrap())
+            .unwrap();
+    let names: Vec<&str> = observations.iter().map(|entry| entry.check.as_str()).collect();
+    assert_eq!(names, ["second"], "a check already passed is not observed again");
+}
+
+#[tokio::test]
+async fn an_observed_check_started_with_no_stage_lane_leaves_no_observation() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 }]\n";
+    let (_daemon, owner, _sinks) = closing_owner(rules).await;
+    let (queue, _no_lane) = GateQueue::new();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert_eq!(acceptance_of(&owner, &team), Some(Acceptance::Pending));
+    let lead = owner.lead_of(&team).unwrap();
+    assert!(
+        !owner.parts.store.home().observations_file(&lead.task).exists(),
+        "a refused enqueue leaves no observation start time"
+    );
+}
+
+#[tokio::test]
+async fn an_observed_check_beside_a_pending_agent_check_waits() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [\n  { name = \"site\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 },\n  { name = \"judge\", kind = \"agent\", checklist = \"cl.md\" },\n]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let observation = StageObservation {
+        stage: StageName::BeforeTaskCloses,
+        check: "site".parse().unwrap(),
+        commit: commit.clone(),
+        started_at: now,
+    };
+    let mut owner = owner;
+    owner
+        .parts
+        .store
+        .save_observations(&lead.task, std::slice::from_ref(&observation))
+        .await
+        .unwrap();
+    owner.watch.stage_observations.insert(
+        (
+            lead.task.clone(),
+            StageName::BeforeTaskCloses,
+            commit.clone(),
+            "site".parse().unwrap(),
+        ),
+        PendingStageObservation {
+            team: team.clone(),
+            pr: None,
+            next_try: Timestamp::from_utc(now.as_utc() + time::Duration::minutes(5)).unwrap(),
+        },
+    );
+    let mut found = owner.parts.state.team_mut(&team).unwrap();
+    found.record_acceptance(Acceptance::Checking {
+        commit: commit.clone(),
+        since: now,
+    });
+    let request = agent_runtime::agentbus::RequestId::new(std::num::NonZeroU64::new(1).unwrap());
+    owner.stage_agents.by_request.insert(
+        request,
+        crate::daemon::owner::rounds::stages_agent::StageAgentRequest {
+            team: team.clone(),
+            task: lead.task.clone(),
+            pr: None,
+            stage: StageName::BeforeTaskCloses,
+            commit: commit.clone(),
+            check: "judge".parse().unwrap(),
+            source: AbsolutePath::from_str(daemon.home.root().to_str().unwrap()).unwrap(),
+            last_ending: None,
+            earlier: Vec::new(),
+        },
+    );
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    owner.acceptance_done(&team, &commit, &[]).await.unwrap();
+    lane.try_recv()
+        .expect_err("no job is queued while the agent check is pending");
+}
+
+#[tokio::test]
+async fn recovery_keeps_a_passed_record_over_an_expired_observation() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], observe_minutes = 1, every_minutes = 1 }]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let passed = closing_record(&owner, &commit, "site", agent_core::state::StageCheckResult::Passed);
+    let mut owner = owner;
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&passed))
+        .await
+        .unwrap();
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let observation = StageObservation {
+        stage: StageName::BeforeTaskCloses,
+        check: "site".parse().unwrap(),
+        commit: commit.clone(),
+        started_at: now,
+    };
+    owner
+        .parts
+        .store
+        .save_observations(&lead.task, std::slice::from_ref(&observation))
+        .await
+        .unwrap();
+    daemon.clock.advance(time::Duration::minutes(5));
+    owner.recover_stage_observations().await.unwrap();
+
+    let records = owner.parts.store.load_stage_records(&lead.task).await.unwrap();
+    assert_eq!(
+        records,
+        vec![passed],
+        "recovery keeps a passed record over an expired observation"
+    );
+    let observations = owner.parts.store.load_observations(&lead.task).await.unwrap();
+    assert!(observations.is_empty(), "the stale observation entry is removed");
+}
+
+#[tokio::test]
+async fn an_observed_after_merge_check_keeps_its_team_open_while_running() {
+    let rules = "[repo.stages]\nafter_pr_merged = [{ name = \"site\", run = [\"true\"], observe_minutes = 60, every_minutes = 5 }]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let mut owner = owner;
+    owner
+        .watch
+        .stage_runs
+        .insert((lead.task.clone(), StageName::AfterPrMerged, commit));
+    assert!(
+        owner.after_merge_question_open(&team),
+        "a running observed after-merge check keeps the team open"
+    );
+}
+
+#[tokio::test]
+async fn an_observation_timeout_refuses_a_symlinked_log_and_leaves_the_target_unchanged() {
+    let rules = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], observe_minutes = 1, every_minutes = 1 }]\n";
+    let (daemon, owner, _sinks) = closing_owner(rules).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let observation = StageObservation {
+        stage: StageName::BeforeTaskCloses,
+        check: "site".parse().unwrap(),
+        commit: commit.clone(),
+        started_at: now,
+    };
+    let mut owner = owner;
+    owner
+        .parts
+        .store
+        .save_observations(&lead.task, std::slice::from_ref(&observation))
+        .await
+        .unwrap();
+    let log = daemon
+        .home
+        .records_dir(&lead.task)
+        .join(format!("stage-before_task_closes-site-{}.log", commit.as_str()));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let target = daemon.home.root().join("observation-timeout-target");
+    std::fs::write(&target, "untouched\n").unwrap();
+    std::os::unix::fs::symlink(&target, &log).unwrap();
+    daemon.clock.advance(time::Duration::minutes(5));
+
+    let error = owner
+        .recover_stage_observations()
+        .await
+        .expect_err("a symlinked observation log is refused");
+    assert!(matches!(error, OwnerError::WriteRecord { .. }), "{error:?}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+    let records = owner.parts.store.load_stage_records(&lead.task).await.unwrap();
+    assert!(
+        records.is_empty(),
+        "no timed_out record is written when the log cannot be opened: {records:?}"
+    );
+}

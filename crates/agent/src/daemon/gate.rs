@@ -43,13 +43,14 @@ use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, 
 use agent_runtime::run::HoldGuard;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 use agent_runtime::settings::Settings;
-use agent_runtime::store::{StateStore, StoreError};
+use agent_runtime::store::{Home, StateStore, StoreError};
 use agent_runtime::test_lock::{
     Expired, TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE, TimeoutTracker, WaitMark,
     read_wait_mark,
 };
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use agent_runtime::verification::{VERIFY_DIAGNOSTICS, VerificationCheckout, VerificationError, VerificationRequest};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -172,8 +173,8 @@ pub(super) struct StageCheckJob {
 }
 
 impl StageCheckJob {
-    /// The job of `check`, or `None` for an agent check: agent checks are read and validated, but not run yet, so they
-    /// are left out of every stage job and record nothing.
+    /// The job of `check`, or `None` for an agent check: agent checks run through the pool, so they are left out of
+    /// every command stage job and record nothing here.
     pub(super) fn from_check(check: &StageCheck) -> Option<Self> {
         let CheckKind::Command { run } = check.kind() else {
             return None;
@@ -905,6 +906,61 @@ async fn claim_log(
     }
 }
 
+/// The open flags of an observation log: never follow a symlink at its path, and never block on a FIFO.
+fn observation_log_flags() -> io::Result<i32> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    i32::try_from(flags.bits()).map_err(io::Error::other)
+}
+
+/// The shared log of an observed check: one file per stage, check and commit in the daemon-owned records
+/// directory, created with a header on the first try. An existing file must be a regular file and is opened without
+/// following a symlink.
+pub(super) async fn open_observation_log(
+    home: &Home,
+    task: &TaskId,
+    stage: StageName,
+    check: &CheckName,
+    commit: &CommitId,
+) -> io::Result<(PathBuf, AbsolutePath)> {
+    let dir = home.records_dir(task);
+    tokio::fs::create_dir_all(&dir).await?;
+    let name = format!("stage-{}-{}-{}.log", stage.as_str(), check.as_str(), commit.as_str());
+    let path = dir.join(name);
+    let text = path
+        .to_str()
+        .ok_or_else(|| io::Error::other("a stage log path is not UTF-8"))?;
+    let absolute = AbsolutePath::from_str(text).map_err(io::Error::other)?;
+    let flags = observation_log_flags()?;
+    let mut create = tokio::fs::OpenOptions::new();
+    create.write(true).append(true).create_new(true).custom_flags(flags);
+    let (mut file, created) = match create.open(&path).await {
+        Ok(file) => (file, true),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            let mut existing = tokio::fs::OpenOptions::new();
+            existing.append(true).custom_flags(flags);
+            (existing.open(&path).await?, false)
+        }
+        Err(source) => return Err(source),
+    };
+    if !file.metadata().await?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an observation log is not a regular file",
+        ));
+    }
+    if created {
+        let header = format!(
+            "== stage {} check {} at {} ==\n",
+            stage.as_str(),
+            check.as_str(),
+            commit.as_str()
+        );
+        file.write_all(header.as_bytes()).await?;
+        file.flush().await?;
+    }
+    Ok((path, absolute))
+}
+
 /// Logs a finished stage check at info when it passed and at warn otherwise, with its result fields.
 fn log_stage_check_finished(job: &StageJob, record: &StageCheckRecord, result: StageCheckResult) {
     macro_rules! finished {
@@ -1306,7 +1362,11 @@ impl Service {
         }
     }
 
-    /// Runs the checks of `job` in order in one verification checkout and records each finished one.
+    /// Runs the checks of `job` in order; a failed try of an observed check records nothing and appends to its log.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the observed-check branch shares the stage job's single checkout and loop"
+    )]
     async fn execute_stage(&mut self, job: &StageJob) -> Result<Vec<StageCheckRecord>, GateError> {
         if job.cancel.is_cancelled() {
             return Err(GateError::Cancelled);
@@ -1320,6 +1380,43 @@ impl Service {
                     task: job.task.clone(),
                     source,
                 })?;
+        let mut observations =
+            self.parts
+                .store
+                .load_observations(&job.task)
+                .await
+                .map_err(|source| GateError::StageRecords {
+                    task: job.task.clone(),
+                    source,
+                })?;
+        let kept = observations.len();
+        observations.retain(|entry| {
+            let in_job = entry.stage == job.stage
+                && entry.commit == job.commit
+                && job.checks.iter().any(|check| check.name == entry.check);
+            if !in_job {
+                // Another job's active observation: this job neither runs nor settles it.
+                return true;
+            }
+            match records
+                .iter()
+                .find(|record| is_record_of(record, entry.stage, &entry.commit, &entry.check))
+            {
+                None => true,
+                // Keep an observation whose check this job reruns, so the rerun is observed again.
+                Some(record) => job.again.reruns(record.outcome),
+            }
+        });
+        if observations.len() != kept {
+            self.parts
+                .store
+                .save_observations(&job.task, &observations)
+                .await
+                .map_err(|source| GateError::StageRecords {
+                    task: job.task.clone(),
+                    source,
+                })?;
+        }
         let pending: Vec<StageCheckJob> = job
             .checks
             .iter()
@@ -1338,17 +1435,24 @@ impl Service {
             return Ok(stage_reply(job, &records, Vec::new()));
         }
         let repo = self.stage_repo_for(job).await?;
-        let (first_log, first_path, first_number) = self.open_stage_log(&job.task).await?;
-        let checkout = self.prepare_stage_verification(job, first_number).await?;
-        let mut next_log = Some((first_log, first_path));
+        let number = self.next_stage_log.get(&job.task).copied().unwrap_or(NonZeroU32::MIN);
+        let checkout = self.prepare_stage_verification(job, number).await?;
         let mut newly = Vec::with_capacity(pending.len());
         let executed: Result<(), GateError> = async {
             for check in pending {
                 if job.cancel.is_cancelled() {
                     return Err(GateError::Cancelled);
                 }
-                let (log, log_path) = if let Some(pair) = next_log.take() {
-                    pair
+                let observed = observations
+                    .iter()
+                    .any(|entry| entry.stage == job.stage && entry.commit == job.commit && entry.check == check.name);
+                let (log, log_path) = if observed {
+                    open_observation_log(self.parts.store.home(), &job.task, job.stage, &check.name, &job.commit)
+                        .await
+                        .map_err(|source| GateError::Log {
+                            path: self.parts.store.home().records_dir(&job.task),
+                            source,
+                        })?
                 } else {
                     let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
                     (path, absolute)
@@ -1359,14 +1463,38 @@ impl Service {
                     cancel: &job.cancel,
                     lock_watch: None,
                 };
+                // The shared observation log keeps its name across tries, so its sandbox transcript is removed before
+                // each try; `checkout_command` creates the transcript with `create_new`.
+                if observed && checkout.sandbox_plan().is_some() {
+                    let diagnostics = log_path.as_path().with_extension("sandbox");
+                    match tokio::fs::remove_file(&diagnostics).await {
+                        Ok(()) => {}
+                        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                        Err(source) => {
+                            return Err(GateError::Log {
+                                path: diagnostics,
+                                source,
+                            });
+                        }
+                    }
+                }
                 let outcome = self
                     .checkout_command(run, &log, &checkout, spec, token.as_ref())
                     .await?
                     .outcome;
                 let finished_at = Timestamp::now(&self.parts.clock)?;
                 let result = stage_result_of(outcome)?;
-                let record =
-                    StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
+                if observed && result != StageCheckResult::Passed {
+                    continue;
+                }
+                let record = StageCheckRecord::new(
+                    job.stage,
+                    check.name.clone(),
+                    job.commit.clone(),
+                    result,
+                    log_path,
+                    finished_at,
+                );
                 if let Some(existing) = records
                     .iter_mut()
                     .find(|existing| is_record_of(existing, record.stage, &record.commit, &record.check))
@@ -1387,6 +1515,20 @@ impl Service {
                     })?;
                 log_stage_check_finished(job, &record, result);
                 newly.push(record);
+                let before = observations.len();
+                observations.retain(|entry| {
+                    !(entry.stage == job.stage && entry.commit == job.commit && entry.check == check.name)
+                });
+                if observations.len() != before {
+                    self.parts
+                        .store
+                        .save_observations(&job.task, &observations)
+                        .await
+                        .map_err(|source| GateError::StageRecords {
+                            task: job.task.clone(),
+                            source,
+                        })?;
+                }
             }
             Ok(())
         }
@@ -2488,11 +2630,12 @@ fn refusal_note(texts: &HarnessPrompts, steps: &[String]) -> Result<String, Refu
         .map_err(RefusalNoteError::Render)
 }
 
-/// Appends `note` to the gate log at `log`.
-async fn append_note(log: &Path, note: &str) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt as _;
-
-    let mut file = tokio::fs::OpenOptions::new().append(true).open(log).await?;
+/// Appends `note` to the log at `log`, refusing to follow a symlink.
+pub(super) async fn append_note(log: &Path, note: &str) -> io::Result<()> {
+    let flags = observation_log_flags()?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.append(true).custom_flags(flags);
+    let mut file = options.open(log).await?;
     file.write_all(note.as_bytes()).await?;
     file.flush().await
 }

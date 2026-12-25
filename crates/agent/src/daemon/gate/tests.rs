@@ -6277,3 +6277,235 @@ async fn the_token_value_is_masked_in_the_stage_log() {
     assert!(log.lines().any(|line| line.ends_with(" ***")), "{log}");
     assert!(!format!("{:?}", records[0]).contains("mask-me-9f3a"));
 }
+
+#[tokio::test]
+async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_file() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let tree = rig.home.worktree_dir(&repo(), &task(1));
+    let commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    let started_at = Timestamp::now(&rig.clock).unwrap();
+    rig.store
+        .save_observations(
+            &task(1),
+            &[agent_core::state::StageObservation {
+                stage: StageName::AfterPrMerged,
+                check: "site".parse().unwrap(),
+                commit: commit.clone(),
+                started_at,
+            }],
+        )
+        .await
+        .unwrap();
+    let pass = rig.home.root().join("site-pass");
+    let script = format!("if [ -f {pass:?} ]; then echo passed-now; exit 0; else echo not-yet; exit 3; fi");
+    let check = StageCheckJob {
+        name: "site".parse().unwrap(),
+        run: sh(&script),
+        timeout: LONG,
+    };
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    let (first_job, first_answer) = stage_job(&rig, 1, vec![check.clone()]);
+    queue.enqueue_stage(first_job).unwrap();
+    let first = tokio::time::timeout(PATIENCE, first_answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(first.is_empty(), "a failed observed try records nothing: {first:?}");
+    std::fs::write(&pass, "").unwrap();
+    let (mut second_job, second_answer) = stage_job(&rig, 1, vec![check]);
+    second_job.again = RunAgain::Failed;
+    queue.enqueue_stage(second_job).unwrap();
+    let second = tokio::time::timeout(PATIENCE, second_answer).await.unwrap().unwrap();
+    let records = second.expect("the second observed try passes under the sandbox");
+    service.abort();
+
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(log.contains("not-yet") && log.contains("passed-now"), "{log}");
+}
+
+#[tokio::test]
+async fn a_single_check_retry_keeps_another_checks_active_observation() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let tree = rig.home.worktree_dir(&repo(), &task(1));
+    let commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    let started_at = Timestamp::now(&rig.clock).unwrap();
+    let log = abs(&rig.home.root().join("observation-fixture.log"));
+    let timed_out = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        "second".parse().unwrap(),
+        commit.clone(),
+        StageCheckResult::TimedOut,
+        log,
+        crate::fixtures::at(20),
+    );
+    rig.store
+        .save_stage_records(&task(1), std::slice::from_ref(&timed_out))
+        .await
+        .unwrap();
+    let observations = vec![
+        agent_core::state::StageObservation {
+            stage: StageName::BeforeTaskCloses,
+            check: "first".parse().unwrap(),
+            commit: commit.clone(),
+            started_at,
+        },
+        agent_core::state::StageObservation {
+            stage: StageName::BeforeTaskCloses,
+            check: "second".parse().unwrap(),
+            commit: commit.clone(),
+            started_at,
+        },
+    ];
+    rig.store.save_observations(&task(1), &observations).await.unwrap();
+    let checks = vec![StageCheckJob {
+        name: "first".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+    }];
+    let (mut job, answer) = stage_job(&rig, 1, checks);
+    job.stage = StageName::BeforeTaskCloses;
+    job.again = RunAgain::Failed;
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    queue.enqueue_stage(job).unwrap();
+    let reply = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    service.abort();
+
+    assert_eq!(reply.len(), 1, "{reply:?}");
+    assert_eq!(reply[0].check.as_str(), "first");
+    let saved = rig.store.load_observations(&task(1)).await.unwrap();
+    assert_eq!(
+        saved,
+        vec![observations[1].clone()],
+        "the active observation of a check outside this job is kept"
+    );
+}
+
+#[tokio::test]
+async fn a_single_check_retry_keeps_another_checks_timed_out_observation_when_never_again() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let tree = rig.home.worktree_dir(&repo(), &task(1));
+    let commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    let started_at = Timestamp::now(&rig.clock).unwrap();
+    let log = abs(&rig.home.root().join("observation-fixture.log"));
+    let timed_out = StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        "second".parse().unwrap(),
+        commit.clone(),
+        StageCheckResult::TimedOut,
+        log,
+        crate::fixtures::at(20),
+    );
+    rig.store
+        .save_stage_records(&task(1), std::slice::from_ref(&timed_out))
+        .await
+        .unwrap();
+    let observations = vec![
+        agent_core::state::StageObservation {
+            stage: StageName::BeforeTaskCloses,
+            check: "first".parse().unwrap(),
+            commit: commit.clone(),
+            started_at,
+        },
+        agent_core::state::StageObservation {
+            stage: StageName::BeforeTaskCloses,
+            check: "second".parse().unwrap(),
+            commit: commit.clone(),
+            started_at,
+        },
+    ];
+    rig.store.save_observations(&task(1), &observations).await.unwrap();
+    let checks = vec![StageCheckJob {
+        name: "first".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+    }];
+    let (mut job, answer) = stage_job(&rig, 1, checks);
+    job.stage = StageName::BeforeTaskCloses;
+    job.again = RunAgain::Never;
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    queue.enqueue_stage(job).unwrap();
+    let reply = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    service.abort();
+
+    assert_eq!(reply.len(), 1, "{reply:?}");
+    assert_eq!(reply[0].check.as_str(), "first");
+    let saved = rig.store.load_observations(&task(1)).await.unwrap();
+    assert_eq!(
+        saved,
+        vec![observations[1].clone()],
+        "a RunAgain::Never job keeps the timed-out observation of a check outside its checks"
+    );
+}
+
+#[tokio::test]
+async fn an_observed_check_refuses_a_symlinked_log_and_leaves_the_target_unchanged() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let tree = rig.home.worktree_dir(&repo(), &task(1));
+    let commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    let started_at = Timestamp::now(&rig.clock).unwrap();
+    rig.store
+        .save_observations(
+            &task(1),
+            &[agent_core::state::StageObservation {
+                stage: StageName::AfterPrMerged,
+                check: "site".parse().unwrap(),
+                commit: commit.clone(),
+                started_at,
+            }],
+        )
+        .await
+        .unwrap();
+    let check = StageCheckJob {
+        name: "site".parse().unwrap(),
+        run: sh("echo try; exit 3"),
+        timeout: LONG,
+    };
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    let (first_job, first_answer) = stage_job(&rig, 1, vec![check.clone()]);
+    queue.enqueue_stage(first_job).unwrap();
+    let first = tokio::time::timeout(PATIENCE, first_answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(first.is_empty(), "a failed observed try records nothing: {first:?}");
+    let log = rig
+        .home
+        .records_dir(&task(1))
+        .join(format!("stage-after_pr_merged-site-{}.log", commit.as_str()));
+    assert!(
+        log.is_file(),
+        "the observation log lives in the daemon-owned records: {}",
+        log.display()
+    );
+    let target = rig.home.root().join("observation-symlink-target");
+    std::fs::write(&target, "untouched\n").unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::os::unix::fs::symlink(&target, &log).unwrap();
+    let (mut second_job, second_answer) = stage_job(&rig, 1, vec![check]);
+    second_job.again = RunAgain::Failed;
+    queue.enqueue_stage(second_job).unwrap();
+    let second = tokio::time::timeout(PATIENCE, second_answer).await.unwrap().unwrap();
+    service.abort();
+
+    let failure = second.expect_err("a symlinked observation log is refused");
+    assert_eq!(failure.kind, FailureKind::Internal);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+}
