@@ -161,7 +161,9 @@ pub struct Sent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChecksRecord {
-    /// Trusted issues of the outstanding question; evidence for the most recent question, retained when answer/send_back clears asked and replaced on the next question. Absent in older records, which require the human.
+    /// Trusted issues of the most recent question, replaced when the next question is asked.
+    /// Retained when `answer` or `send_back` clears `asked`; authorization requires matching `asked`.
+    /// Absent in older records, which require the human.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub question_issues: Vec<ChecksQuestionIssue>,
     /// What the checks hold for each item that went through them.
