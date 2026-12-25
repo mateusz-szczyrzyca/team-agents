@@ -93,7 +93,8 @@ fn parse_rules(text: &str) -> Result<Config, String> {
             let mut message = error.to_string();
             let mut source = std::error::Error::source(&error);
             while let Some(cause) = source {
-                message.push_str(&format!(": {cause}"));
+                message.push_str(": ");
+                message.push_str(&cause.to_string());
                 source = cause.source();
             }
             message
@@ -308,10 +309,9 @@ fn observe_minutes_outside_the_two_stages_is_refused() {
     ] {
         let text = format!("[repo.stages]\n{} = [{observe}]\n", stage.as_str());
         let error = parse_rules(&text).unwrap_err();
-        let message = error.to_string();
         assert!(
-            message.contains("observe_minutes") && message.contains(stage.as_str()),
-            "{stage:?}: {message}"
+            error.contains("observe_minutes") && error.contains(stage.as_str()),
+            "{stage:?}: {error}"
         );
     }
     for (text, needle) in [
@@ -345,7 +345,7 @@ fn observe_minutes_outside_the_two_stages_is_refused() {
         ),
     ] {
         let error = parse_rules(text).unwrap_err();
-        assert!(error.to_string().contains(needle), "{text}: {error}");
+        assert!(error.contains(needle), "{text}: {error}");
     }
 
     let default =
