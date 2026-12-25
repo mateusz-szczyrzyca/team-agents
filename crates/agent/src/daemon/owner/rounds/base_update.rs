@@ -10,7 +10,7 @@ use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, ItemMut, PullRequest, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::git::{CheckedTip, Git, MergeOutcome, Revision, TreeState};
+use agent_runtime::git::{CheckedTip, Git, MergeOutcome, PickCleared, PickKind, Revision, TreeState};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
@@ -562,6 +562,14 @@ impl Owner {
                 head: tip,
             });
         }
+        // A revert or cherry-pick the holder finished but did not conclude leaves its state on a clean tree, and git
+        // refuses to merge then; it is cleared as before a switch to the next item (#1151, #749), with files git does not
+        // track left aside as `tracked_files_clean` does. Never aborted.
+        let cleared = match git.quit_finished_pick_beside_untracked().await? {
+            PickCleared::Nothing => "",
+            PickCleared::Quit(kind) => pick_name(kind),
+            PickCleared::Kept(_) => return Ok(BaseStep::Wait),
+        };
         let message = format!("Merge {base} into {} before merging #{}", pr.branch, pr.number);
         let head = match git
             .merge_revision_no_ff(&Revision::Commit(base_commit), &message)
@@ -598,13 +606,13 @@ impl Owner {
         git.push_commit(&pr.branch, &head).await?;
         if self.release_repo(publisher).is_none() {
             tracing::info!(event = LogEvent::MergeBaseUpdated.as_str(), team = %team, pr = %pr.number,
-                base = %base, old_head = %tip, head = %head,
+                base = %base, old_head = %tip, head = %head, cleared,
                 "the current base was merged into the approved pull request and pushed: its gate runs now");
             self.start_own_gate(&publisher.task, &head, false);
         } else {
             // With a release table the release commit comes first: the gate starts on it in a later look.
             tracing::info!(event = LogEvent::MergeBaseUpdated.as_str(), team = %team, pr = %pr.number,
-                base = %base, old_head = %tip, head = %head,
+                base = %base, old_head = %tip, head = %head, cleared,
                 "the current base was merged into the approved pull request and pushed");
         }
         Ok(BaseStep::Wait)
@@ -657,4 +665,12 @@ struct AfterApproval {
     clean_merges: BTreeSet<CommitId>,
     /// Recognised single-parent release and revert commits made with the holder identity.
     releases: BTreeSet<CommitId>,
+}
+
+/// The name of a finished pick in the log: `revert` or `cherry-pick`.
+fn pick_name(kind: PickKind) -> &'static str {
+    match kind {
+        PickKind::Revert => "revert",
+        PickKind::CherryPick => "cherry-pick",
+    }
 }
