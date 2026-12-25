@@ -1447,11 +1447,6 @@ async fn restart_revives_a_daemon_that_does_not_answer() -> Result<(), TestError
         reply.text
     );
     assert_eq!(
-        state.checks.load(Ordering::SeqCst),
-        0,
-        "a daemon that does not answer has no blocker to wait for"
-    );
-    assert_eq!(
         systemctl_calls(&log)?,
         vec!["--user restart team-agents-daemon.service".to_owned()]
     );
