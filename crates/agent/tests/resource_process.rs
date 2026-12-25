@@ -14,7 +14,7 @@ mod resource_process {
     use rustix::process::{Pid, Signal};
 
     /// The longest any wait of these tests lasts, apart from the holds and waits of the lock, which are minutes.
-    const PATIENCE: Duration = Duration::from_secs(600);
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     /// The exit code of `agent resource run` when the command ran past its hold.
     const TIMED_OUT: i32 = 124;
@@ -118,10 +118,8 @@ mod resource_process {
             ] {
                 write!(
                     config,
-                    "[{table}.{name}]\ncli = \"claude\"\naccount = \"{account}\"\nargs = [\"--scenario\", \"env-sleep:AGENT_RUN_TOKEN+AGENT_RUN_TASK,sleep\", \
-                     \"--as\", \"{name}\", \"--bus-bin\", \"{bus}\", \"--bus-dir\", \"{home}/bus\", \"--home\", \"{env_dir}\"]\n",
-                    bus = agentbus_binary().display(),
-                    home = home.display(),
+                    "[{table}.{name}]\ncli = \"claude\"\naccount = \"{account}\"\nargs = [\"--scenario\", \"deaf-env-sleep:AGENT_RUN_TOKEN+AGENT_RUN_TASK,deaf-sleep\", \
+                     \"--as\", \"{name}\", \"--home\", \"{env_dir}\"]\n",
                     env_dir = env_dir.display(),
                 )
                 .unwrap();
