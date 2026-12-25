@@ -46,6 +46,9 @@ const NO_REQUESTER: &str = "-";
 const NOTIFY_PER_HOUR: usize = 30;
 /// The period that [`NOTIFY_PER_HOUR`] counts in.
 const HOUR: Duration = Duration::from_secs(3600);
+/// The most notices of refused or carried-out restarts the service sends in an hour. Each one runs the notify command, and
+/// a refused restart can be asked for at any rate, so these are limited apart from the notify verb's own limit.
+const RESTART_NOTICES_PER_HOUR: usize = 30;
 /// How long the notify command may run before it is killed and the notification fails.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -125,6 +128,8 @@ struct Service {
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
     limit: Mutex<RateLimit>,
+    /// The restart notices admitted in the last hour, counted apart from `limit`; never held across an await.
+    restart_notices: Mutex<RateLimit>,
     /// How many notification files were made, which keeps their names apart in one service.
     files: AtomicU64,
 }
@@ -145,6 +150,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         restart,
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
+        restart_notices: Mutex::new(RateLimit::new(RESTART_NOTICES_PER_HOUR, HOUR)),
         files: AtomicU64::new(0),
     });
     let mut connections = JoinSet::new();
@@ -322,6 +328,15 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
 async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
+    // A requester that is not plain text is refused before anything else: it is not logged and not sent to the human.
+    if let HostRequest::Restart { from, .. } = request
+        && let Err(error) = restart::check_requester(from)
+    {
+        return Carried::unlogged(HostReply {
+            outcome: HostOutcome::Failed,
+            text: error.to_string(),
+        });
+    }
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
@@ -585,6 +600,15 @@ impl Service {
     fn admit(&self, now: Instant) -> bool {
         // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
+    }
+
+    /// Whether a restart notice that comes at `now` is admitted by its hourly limit; a refused one is not counted.
+    fn admit_restart_notice(&self, now: Instant) -> bool {
+        // The same poison rule as `admit`: the limit's state is written in whole steps.
+        self.restart_notices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(now)
     }
 
     /// Appends the line of a request to the log.

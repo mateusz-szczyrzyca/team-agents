@@ -303,9 +303,46 @@ async fn wait_for_daemon(socket: &Path) -> Result<String, Stop> {
     }
 }
 
+/// The most characters of a requester's name: the notice repeats it, so it is kept short.
+const REQUESTER_MAX_CHARS: usize = 120;
+
+/// Why the requester of a restart is refused: it is text the client chose, and it goes into the notice and the log.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RequesterError {
+    /// The requester has more characters than [`REQUESTER_MAX_CHARS`].
+    #[error("failed: the requester is longer than {max} characters")]
+    TooLong {
+        /// The most characters a requester may have.
+        max: usize,
+    },
+    /// The requester has a control character, such as an escape sequence; it must be plain text.
+    #[error("failed: the requester has a control character; it must be plain text")]
+    Control,
+}
+
+/// Checks the requester of a restart: plain text of at most [`REQUESTER_MAX_CHARS`] characters.
+///
+/// # Errors
+/// [`RequesterError::TooLong`] when it is longer, [`RequesterError::Control`] when it has a control character.
+pub(super) fn check_requester(from: &str) -> Result<(), RequesterError> {
+    if from.chars().count() > REQUESTER_MAX_CHARS {
+        return Err(RequesterError::TooLong {
+            max: REQUESTER_MAX_CHARS,
+        });
+    }
+    if from.chars().any(char::is_control) {
+        return Err(RequesterError::Control);
+    }
+    Ok(())
+}
+
 /// Tells the human what was asked, by whom, and how it ended. A notice that cannot be delivered is logged: the restart
-/// has happened or not whatever the notice says.
+/// has happened or not whatever the notice says. A notice past the hourly limit of restart notices is logged and not sent.
 pub(super) async fn notify_human(mode: RestartMode, from: &str, reply: &HostReply, service: &Service) {
+    if !service.admit_restart_notice(Instant::now()) {
+        tracing::warn!("cannot notify the human of a restart: the restart notices of this hour are used up");
+        return;
+    }
     let title = format!("hostctl restart: {}", serve::outcome_name(reply.outcome));
     let text = format!("asked by: {from}\nmode: {}\nresult: {}", mode_name(mode), reply.text);
     if let Err(error) = serve::deliver(&title, &text, service).await {
