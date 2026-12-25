@@ -244,18 +244,23 @@ async fn replace_stale(socket: &Path) -> Result<(), ServeError> {
 /// [`ServeError::Encode`] when the answer cannot be encoded.
 async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(), ServeError> {
     let (reader, mut writer) = stream.into_split();
-    let (verb, requester, reply) = match read_request(reader).await {
+    let (verb, requester, carried) = match read_request(reader).await {
         Ok(None) => return Ok(()),
         Ok(Some(request)) => {
-            let reply = carry_out(&request, &service).await;
-            (request.verb().name(), request.from().to_owned(), reply)
+            let carried = carry_out(&request, &service).await;
+            (request.verb().name(), request.from().to_owned(), carried)
         }
-        Err(error) => (INVALID_VERB, NO_REQUESTER.to_owned(), failure(&error)),
+        Err(error) => (INVALID_VERB, NO_REQUESTER.to_owned(), Carried::unlogged(failure(&error))),
     };
-    // The log comes before the answer, so a client that has its answer finds the request in the log.
-    let reply = match service.record(verb, &requester, reply.outcome).await {
-        Ok(()) => reply,
-        Err(error) => failure(&error),
+    // The log comes before the answer, so a client that has its answer finds the request in the log. A request that
+    // logged itself before it acted (a notify) is not logged a second time.
+    let reply = if carried.logged {
+        carried.reply
+    } else {
+        match service.record(verb, &requester, carried.reply.outcome).await {
+            Ok(()) => carried.reply,
+            Err(error) => failure(&error),
+        }
     };
     tracing::info!(
         verb,
@@ -302,21 +307,21 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 }
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
-async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
+async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
-            return HostReply {
+            return Carried::unlogged(HostReply {
                 outcome: HostOutcome::Refused,
                 text: format!(
                     "refused: a {} request is running; ask again when it is done",
                     holder.name()
                 ),
-            };
+            });
         }
     };
     match request {
-        HostRequest::Status { .. } => match status::answer(&service.daemon_socket).await {
+        HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
             status::Answer::Answering(text) => HostReply {
                 outcome: HostOutcome::Done,
                 text,
@@ -325,35 +330,71 @@ async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
                 outcome: HostOutcome::Failed,
                 text,
             },
-        },
-        HostRequest::Notify { title, text, .. } => notify(title, text, service).await,
+        }),
+        HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
+    }
+}
+
+/// An answer, and whether its request has already been written to the log: a notify logs itself before its command runs,
+/// so that a failure after the command cannot leave the request unlogged.
+struct Carried {
+    /// The answer to the client.
+    reply: HostReply,
+    /// True when the log line of the request is already written, so the connection must not write another.
+    logged: bool,
+}
+
+impl Carried {
+    /// An answer whose request is still to be logged by the connection.
+    fn unlogged(reply: HostReply) -> Self {
+        Self { reply, logged: false }
+    }
+
+    /// An answer whose request is already logged.
+    fn logged(reply: HostReply) -> Self {
+        Self { reply, logged: true }
     }
 }
 
 /// Notifies the owner with `title` and `text`: both are checked against their bounds first, then the rate limit admits
-/// the notification, then the notify command runs with the file that holds them.
-async fn notify(title: &str, text: &str, service: &Service) -> HostReply {
+/// the notification, then its log line is written, then the notify command runs with the file that holds them.
+async fn notify(requester: &str, title: &str, text: &str, service: &Service) -> Carried {
     // A notification outside its bounds fails: retrying it would fail the same way, so it is not a refusal for now.
     if let Err(error) = check_notification(title, text) {
-        return HostReply {
+        return Carried::unlogged(HostReply {
             outcome: HostOutcome::Failed,
             text: error.to_string(),
-        };
+        });
     }
     if !service.admit(Instant::now()) {
-        return HostReply {
+        return Carried::unlogged(HostReply {
             outcome: HostOutcome::Refused,
             text: format!(
                 "refused: {NOTIFY_PER_HOUR} notifications an hour is the most; ask again when the hour has passed"
             ),
-        };
+        });
+    }
+    // The line comes before the command: a request whose line cannot be written does nothing, so a retry cannot send
+    // the notification twice.
+    if let Err(error) = service.record(HostVerb::Notify.name(), requester, HostOutcome::Done).await {
+        return Carried::unlogged(failure(&error));
     }
     match deliver(title, text, service).await {
-        Ok(()) => HostReply {
+        Ok(()) => Carried::logged(HostReply {
             outcome: HostOutcome::Done,
             text: "notified".to_owned(),
-        },
-        Err(error) => failure(&error),
+        }),
+        Err(error) => {
+            // The first line said done: a second line gives the outcome, so the log stays true. The client still gets the
+            // failure; if this line cannot be written either, the only trace left is the warning.
+            if let Err(log_error) = service.record(HostVerb::Notify.name(), requester, HostOutcome::Failed).await {
+                tracing::warn!(
+                    error = %agent_runtime::process::error_chain(&log_error),
+                    "cannot log the failure of a notify after its line"
+                );
+            }
+            Carried::logged(failure(&error))
+        }
     }
 }
 
