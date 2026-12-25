@@ -1516,6 +1516,7 @@ impl Owner {
                     }
                     self.wake_due().await?;
                     self.look_at_every_team();
+                    self.retry_stage_observations().await?;
                     self.judge_refused_saves().await?;
                     self.check_lead_shifts().await?;
                     let ended = Timestamp::now(&self.parts.clock)?;
@@ -1689,6 +1690,7 @@ impl Owner {
         Box::pin(self.recover_acceptance_questions()).await?;
         Box::pin(self.recover_after_merge_questions()).await?;
         self.recover_after_pr_merged_stages().await?;
+        Box::pin(self.recover_stage_observations()).await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

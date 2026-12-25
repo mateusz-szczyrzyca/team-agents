@@ -176,7 +176,7 @@ session = "new"
 # the team instead: its tasks stay queued and the failed checks run again every retry_minutes on origin's base tip. It
 # acts on before_task_closes and retry_minutes for the acceptance of a finished team: the checks run on origin's base
 # tip, a failure is told and the tip is polled again after retry_minutes, and the team closes only when they pass. It
-# reads on_fail, follow_up and task_checks but does not act on them yet.
+# reads on_fail, follow_up and task_checks but does not act on them yet. Observed checks (observe_minutes 1 to 1440, every_minutes 1 to 60, default 5) run again until they pass or their time is up, resumed from records/<task>/observations.json.
 # [repo.stages]
 # retry_minutes = 10
 # task_checks = true

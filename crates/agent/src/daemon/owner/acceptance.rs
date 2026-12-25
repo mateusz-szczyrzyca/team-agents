@@ -3,6 +3,7 @@
 //! Accepting cancels a running check job, records that the human accepted the team, closes it as the checks had passed,
 //! and lets the usual closure record the team's end and clean up its merged worktrees.
 
+use agent_core::config::StageName;
 use agent_core::decide::control::DecidedBy;
 use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
@@ -64,9 +65,18 @@ impl Owner {
                 return Ok(Err(refused(&team, reason)));
             }
         };
+        let lead = self.lead_of(&team)?;
         if checking {
-            let lead = self.lead_of(&team)?;
             self.stop_gates(&lead.task);
+        }
+        self.watch
+            .stage_observations
+            .retain(|(task, stage, _, _), _| !(task == &lead.task && *stage == StageName::BeforeTaskCloses));
+        let mut observations = self.parts.store.load_observations(&lead.task).await?;
+        let before = observations.len();
+        observations.retain(|entry| entry.stage != StageName::BeforeTaskCloses);
+        if observations.len() != before {
+            self.parts.store.save_observations(&lead.task, &observations).await?;
         }
         let now = Timestamp::now(&self.parts.clock)?;
         if let Some(mut found) = self.parts.state.team_mut(&team) {

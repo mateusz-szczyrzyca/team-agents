@@ -195,6 +195,14 @@ pub enum AutopilotPrompt {
     ReviewVerdictApprove,
     /// The verdict line of a review that requests changes.
     ReviewVerdictRequestChanges,
+    /// The comment the harness posts on the pull request for a security checker's report, under a heading of its own.
+    SecurityReviewComment,
+    /// The verdict line of a security check that passes the change.
+    SecurityVerdictPass,
+    /// The verdict line of a security check that blocks the change.
+    SecurityVerdictBlock,
+    /// The verdict line of a security check that asks the human.
+    SecurityVerdictAskHuman,
     /// What the lead of a team is told when the reviewers asked for changes.
     ReviewFixPass,
     /// Explains how a qualified member hands its fixes back to the integration lead.
@@ -421,6 +429,10 @@ impl AutopilotPrompt {
         Self::ReviewComment,
         Self::ReviewVerdictApprove,
         Self::ReviewVerdictRequestChanges,
+        Self::SecurityReviewComment,
+        Self::SecurityVerdictPass,
+        Self::SecurityVerdictBlock,
+        Self::SecurityVerdictAskHuman,
         Self::ReviewFixPass,
         Self::ReviewMemberFix,
         Self::ReviewMemberFixPerItem,
@@ -628,6 +640,10 @@ impl AutopilotPrompt {
             Self::ReviewIndependent => "harness/review/independent.md",
             Self::ReviewComment => "harness/review/comment.md",
             Self::ReviewVerdictApprove => "harness/review/verdict-approve.md",
+            Self::SecurityReviewComment => "harness/review/security-comment.md",
+            Self::SecurityVerdictPass => "harness/review/security-verdict-pass.md",
+            Self::SecurityVerdictBlock => "harness/review/security-verdict-block.md",
+            Self::SecurityVerdictAskHuman => "harness/review/security-verdict-ask-human.md",
             Self::ReviewVerdictRequestChanges => "harness/review/verdict-request-changes.md",
             Self::ReviewMemberFix => "harness/review/member-fix.md",
             Self::ReviewMemberFixPerItem => "harness/review/member-fix-per-item.md",
@@ -817,7 +833,12 @@ impl AutopilotPrompt {
             Self::ReviewVerificationChanges => &["previous"],
             Self::ReviewVerificationRewritten => &["base"],
             Self::ReviewComment => &["reviewer", "client", "verdict", "pass", "commit", "report"],
-            Self::ReviewVerdictApprove | Self::ReviewVerdictRequestChanges => &["icon"],
+            Self::ReviewVerdictApprove
+            | Self::ReviewVerdictRequestChanges
+            | Self::SecurityVerdictPass
+            | Self::SecurityVerdictBlock
+            | Self::SecurityVerdictAskHuman => &["icon"],
+            Self::SecurityReviewComment => &["checker", "client", "verdict", "commit", "report"],
             Self::ReviewMemberFix => &["integration"],
             Self::ReviewFixPass | Self::ReviewFixResponse => FIX_PASS_VARIABLES,
             Self::ReviewFixPassOpen => &["pr", "pass"],

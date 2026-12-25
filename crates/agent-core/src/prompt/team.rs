@@ -177,6 +177,8 @@ pub enum TeamPrompt {
     NoticeFollowUpStarted,
     /// The question to the lead's human about failed `before_task_closes` checks: run them again or accept the team.
     NoticeAcceptanceQuestion,
+    /// The notice to the human that a supervisor allowed changes the checks found, and which subjects it allowed.
+    NoticeSupervisorAllowed,
     /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again,
     /// do nothing, or start a follow-up team with the text written after `c)`.
     NoticeAfterMergeQuestion,
@@ -309,6 +311,7 @@ impl TeamPrompt {
         Self::NoticeAcceptanceFailed,
         Self::NoticeFollowUpStarted,
         Self::NoticeAcceptanceQuestion,
+        Self::NoticeSupervisorAllowed,
         Self::NoticeAfterMergeQuestion,
         Self::NoticeAfterMergeFollowUpStarted,
         Self::NoticeAfterMergeFollowUpRefused,
@@ -584,6 +587,11 @@ impl TeamPrompt {
                 "harness/team/acceptance-question.md",
                 Audience::Human,
                 &["task", "team", "commit", "checks"],
+            ),
+            Self::NoticeSupervisorAllowed => PromptSpec::new(
+                "harness/team/notice-supervisor-allowed.md",
+                Audience::Human,
+                &["supervisor", "subjects", "round", "item"],
             ),
             Self::NoticeAfterMergeQuestion => PromptSpec::new(
                 "harness/team/after-merge-question.md",

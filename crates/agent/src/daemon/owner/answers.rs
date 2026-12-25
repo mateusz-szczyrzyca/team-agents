@@ -14,7 +14,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
-use agent_core::decide::control::DecidedBy;
+use agent_core::decide::control::{DecidedBy, Refusal};
 use agent_core::history::HistoryEvent;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -404,6 +404,13 @@ impl Owner {
                 ),
             }));
         }
+        // Refused before the file is touched, so a refused supervisor answer leaves the questions and the state as they were.
+        if let Some(refusal) = self.security_refusal(&open.located, &task, open.number, &decided_by) {
+            return Ok(Err(Failure {
+                kind: FailureKind::Refused,
+                message: refusal.to_string(),
+            }));
+        }
         let loaded = match questions::read(&open.path).await {
             Ok(loaded) => loaded,
             Err(problem) => {
@@ -413,6 +420,17 @@ impl Owner {
                 }));
             }
         };
+        // A supervisor may not allow what a round's checks found. Until the checks permission exists (part b), every
+        // such answer is refused: the file is only read here, and nothing is applied or written.
+        if matches!(decided_by, DecidedBy::Supervisor { .. }) && loaded.file.is_checks() {
+            let refusal = Refusal::HumanOnly {
+                reason: format!("question {} of task {task} is a checks question", open.number),
+            };
+            return Ok(Err(Failure {
+                kind: FailureKind::Refused,
+                message: refusal.to_string(),
+            }));
+        }
         let answered = match questions::apply(&loaded.file, &answers) {
             Ok(answered) => answered,
             Err(refusal) => return Ok(Err(refusal.failure(&loaded.file))),
@@ -433,6 +451,26 @@ impl Owner {
         };
         let split = self.record_answer(&task, &open, via, &answered, &decided_by).await?;
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
+    }
+
+    /// The refusal of an answer to questions `number` of `task`, or `None` when `decided_by` may answer them.
+    ///
+    /// Only the human decides a security question: a supervisor's answer to one is refused with
+    /// [`Refusal::HumanOnly`]. The typed refusal is returned so that a test can assert its variant.
+    pub(super) fn security_refusal(
+        &self,
+        located: &Located,
+        task: &TaskId,
+        number: std::num::NonZeroU32,
+        decided_by: &DecidedBy,
+    ) -> Option<Refusal> {
+        if !matches!(decided_by, DecidedBy::Supervisor { .. }) {
+            return None;
+        }
+        self.security_question_item(&located.team, task, number)?;
+        Some(Refusal::HumanOnly {
+            reason: format!("question {number} of task {task} is a security question"),
+        })
     }
 
     /// The questions `task` waits for answers to, or why there are none.

@@ -501,3 +501,107 @@ async fn merge_approved_leaves_an_item_whose_security_check_runs_unmerged() {
         ItemPhase::Approved { .. }
     ));
 }
+
+/// The security checker's report of a rig item, after its run: the owner of the rig ends the check with `report`, as the
+/// daemon does when the checker's run ends, and returns the comments of the item's pull request on the fake GitHub.
+async fn security_comments_after(report: &str) -> Vec<String> {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[security]\ncheck = \"always\"\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    let (mut owner, _deliveries) = owner_of_the_rig(&rig).await;
+    let item: ItemId = "1.1".parse().unwrap();
+    let checker = crate::fixtures::task(59);
+    owner
+        .parts
+        .state
+        .add_reviewer(
+            &team,
+            crate::fixtures::member(59, crate::fixtures::investigator("inv-sec"))
+                .with_role(agent_core::kinds::Role::Security),
+        )
+        .unwrap();
+    {
+        let (_, mut task) = owner.parts.state.find_task_mut(&checker).unwrap();
+        task.transition(agent_core::status::TaskStatus::Running).unwrap();
+    }
+    let tip: agent_core::state::CommitId = rig
+        .remote_tip(&format!(
+            "agents/claude-1/{}-1.1",
+            owner.parts.state.team(&team).unwrap().crew().roster()[0].1.task()
+        ))
+        .parse()
+        .unwrap();
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .item_mut(item)
+        .unwrap()
+        .set_security_check(agent_core::state::SecurityCheckState {
+            tip,
+            task: Some(checker.clone()),
+            agent: Some("inv-sec".parse().unwrap()),
+            state: SecurityState::Running,
+        });
+    let located = owner.locate(&checker).unwrap();
+    owner.security_ended(&checker, &located, Some(report)).await.unwrap();
+    rig.github.comments(1)
+}
+
+/// The comment of the security review among `comments`, which must be exactly one.
+fn security_review(comments: &[String]) -> String {
+    let found: Vec<&String> = comments
+        .iter()
+        .filter(|comment| comment.contains("Security review by"))
+        .collect();
+    let [one] = found.as_slice() else {
+        panic!("one security review on the pull request, got {comments:#?}");
+    };
+    (*one).clone()
+}
+
+// A security verdict is posted on the pull request under a heading of its own, so that it is told apart from the
+// reviews of the reviewers: the checker, the verdict and its report.
+#[tokio::test]
+async fn a_blocking_security_verdict_is_posted_as_a_security_review() {
+    let comments = security_comments_after(
+        "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n",
+    )
+    .await;
+
+    let review = security_review(&comments);
+    assert!(review.starts_with("### 🛡️ Security review by `inv-sec`"), "{review}");
+    assert!(review.contains("SECURITY BLOCK"), "{review}");
+    assert!(review.contains("FINDING S1 [T2] crates/agent/src/x.rs:12"), "{review}");
+    assert!(review.contains("the token is logged"), "{review}");
+    assert!(!review.contains("STATUS: DONE"), "{review}");
+}
+
+#[tokio::test]
+async fn a_passing_security_verdict_is_posted_as_a_security_review() {
+    let comments = security_comments_after("SECURITY VERDICT: PASS\nSCOPE: the whole diff\n\nSTATUS: DONE\n").await;
+
+    let review = security_review(&comments);
+    assert!(review.starts_with("### 🛡️ Security review by `inv-sec`"), "{review}");
+    assert!(review.contains("SECURITY PASS"), "{review}");
+    assert!(review.contains("SCOPE: the whole diff"), "{review}");
+}

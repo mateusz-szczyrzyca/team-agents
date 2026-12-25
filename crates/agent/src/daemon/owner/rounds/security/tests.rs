@@ -10,7 +10,7 @@ use crate::fixtures::{at, task, team_id, team_state};
 use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::RoundId;
 use agent_core::kinds::Role;
-use agent_core::protocol::{AnswerRequest, Client};
+use agent_core::protocol::{AnswerRequest, Client, Command};
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, SecurityState};
 use agent_core::status::TaskStatus;
 use agent_runtime::settings::Settings;
@@ -1752,4 +1752,92 @@ async fn a_fix_pass_look_tells_the_item_is_back_at_work() {
         panic!("the event is the item's status");
     };
     assert_eq!(*status, agent_core::status::ItemStatus::InProgress);
+}
+
+#[tokio::test]
+async fn a_supervisor_cannot_answer_a_security_question() {
+    use agent_core::decide::control::{DecidedBy, Refusal};
+    use agent_core::protocol::FailureKind;
+
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+    let path = owner.parts.store.home().questions_file(&task(20), question);
+    let before = std::fs::read(&path).unwrap();
+    let state_before = owner.parts.state.clone();
+    let Command::Answer(request) = crate::daemon::owner::fixture::answer(20, question.get(), &[(1, "a")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+
+    let reply = owner
+        .answer_request(&Client::Cli, request, decider.clone())
+        .await
+        .unwrap();
+
+    let Err(failure) = reply else {
+        panic!("a supervisor's answer to a security question is refused");
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(
+        matches!(
+            owner.security_refusal(&located, &task(20), question, &decider),
+            Some(Refusal::HumanOnly { .. })
+        ),
+        "the refusal of a supervisor's security answer is Refusal::HumanOnly"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the questions file is unchanged");
+    assert_eq!(owner.parts.state, state_before, "the whole state is unchanged");
+    assert!(matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }));
+}
+
+#[tokio::test]
+async fn the_humans_answer_to_a_security_question_is_applied() {
+    use agent_core::decide::control::DecidedBy;
+
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+    let Command::Answer(request) = crate::daemon::owner::fixture::answer(20, question.get(), &[(1, "a")]) else {
+        panic!("the fixture builds an answer command");
+    };
+
+    let reply = owner
+        .answer_request(&Client::Cli, request, DecidedBy::Human)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(reply, Ok((agent_core::protocol::Reply::Applied { .. }, _))),
+        "the human's answer is applied: {reply:?}"
+    );
+}
+
+// A blocking finding of the security check is named as one wherever the findings are listed (the pull request's list,
+// the fix-pass prompt): its rule is `security` and the threat.
+#[tokio::test]
+async fn a_security_finding_is_marked_as_one_in_the_findings() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    let [recorded] = item_1_1(&owner).findings().unwrap().entries() else {
+        panic!("one finding, got {:?}", item_1_1(&owner).findings().unwrap().entries());
+    };
+    assert_eq!(recorded.finding.rule, "security T2");
 }

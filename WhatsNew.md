@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.449.0 · agent-core 0.378.0 — 25.12.2026 — PR #1158
+
+### Enhancements
+- [agent] [agent-core] A security check's verdict is now posted on the pull request as a comment of its own, `### 🛡️ Security review by <checker>` with `SECURITY PASS`, `SECURITY BLOCK` or `SECURITY: ASK HUMAN` and the checker's report, and its findings are listed as `security T13` rather than `T13`: a security review is no longer mistaken for one of the reviews.
+
+## agent 0.448.0 · agent-core 0.377.0 · agent-runtime 0.297.0 — 25.12.2026 — PR #1144
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check keys `observe_minutes` (1–1440) and `every_minutes` (default 5, 1–60) — an after-merge or closing check runs again until it passes or the time is up.
+
+## agent 0.447.0 — 25.12.2026 — PR #1156
+
+### Enhancements
+- [agent] Workers are told that the working directory a request names is the requester's, to read only: their changes and commits go to their own worktree. Before, some workers wrote there, were refused by the sandbox and handed back a plan instead of a commit.
+
+## agent 0.446.0 · agent-core 0.376.0 — 25.12.2026 — PR #1143
+
+### New features
+- [agent] [agent-core] A supervisor cannot answer a security question or a checks question, so a protected file, a removed test or a marker stays the human's to allow. A supervisor's allowance of a changed test with `checks = "test_changes"` comes in a later release.
+
+## agent 0.445.0 · agent-runtime 0.296.0 — 25.12.2026 — PR #1153
+
+### Bug fixes
+- [agent] [agent-runtime] An approved pull request no longer waits forever when its holder left a finished cherry-pick or revert in its worktree: the harness clears it before merging the base into the branch, as it does before the next item, and `merge_base_updated` says so in `cleared`.
+
 ## agent 0.444.0 · agent-core 0.375.0 · agent-runtime 0.295.0 — 25.12.2026 — PR #1147
 
 ### New features
