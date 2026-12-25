@@ -456,7 +456,9 @@ one of those issues with a changed test. A refusal leaves the file and state unc
 The daemon checks the issue kinds it recorded when it asked the question, never the descriptions in the questions
 file. Questions from an older daemon without that record still need the human. Each accepted supervisor allowance
 records its name in `allowed_by`, visible in `agent status`, and sends the human one notice naming all the subjects
-allowed by that answer. Without configured supervisors, checks and human answers behave as before.
+allowed by that answer. The daemon prepares the notice before applying the answer; if rendering fails or the full
+notice body exceeds the notification limit, the question stays unanswered. The human can still answer it. Without
+configured supervisors, checks and human answers behave as before.
 
 ### GitHub tokens
 

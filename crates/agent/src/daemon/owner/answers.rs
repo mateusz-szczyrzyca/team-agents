@@ -465,6 +465,24 @@ impl Owner {
         } else {
             Vec::new()
         };
+        let notice = if let Some(record) = supervisor_checks.as_ref()
+            && !allowed.is_empty()
+        {
+            match self.supervisor_allowance_notice(&task, record, &allowed, &decided_by) {
+                Ok(notice) => notice,
+                Err(error) => {
+                    return Ok(Err(Failure {
+                        kind: FailureKind::Invalid,
+                        message: format!(
+                            "cannot prepare the supervisor allowance notice: {}",
+                            error_chain(&error)
+                        ),
+                    }));
+                }
+            }
+        } else {
+            None
+        };
         // The file keeps the answers that were given, as the one place they are.
         if let Err(error) = replace_text_file(&open.path, &answered.render(), loaded.mode).await {
             return Ok(Err(Failure {
@@ -494,10 +512,8 @@ impl Owner {
             self.parts.store.save_checks_record(&task, record).await?;
         }
         let split = self.record_answer(&task, &open, via, &answered, &decided_by).await?;
-        if let Some(record) = supervisor_checks.as_ref()
-            && !allowed.is_empty()
-        {
-            self.tell_supervisor_allowed(&task, &open, record, &allowed, &decided_by)?;
+        if let Some(notification) = notice {
+            self.notify(Timestamp::now(&self.parts.clock)?, &open.located, &task, notification);
         }
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
     }
@@ -541,21 +557,20 @@ impl Owner {
         }))
     }
 
-    /// Sends one catalog notice for all subjects this supervisor answer allowed.
-    fn tell_supervisor_allowed(
+    /// Prepares the complete catalog notice before a supervisor allowance can change the question.
+    fn supervisor_allowance_notice(
         &self,
         task: &TaskId,
-        open: &WaitingQuestions,
         record: &ChecksRecord,
         allowed: &[agent_core::decide::checks::Subject],
         decided_by: &DecidedBy,
-    ) -> Result<(), OwnerError> {
+    ) -> Result<Option<Notification>, OwnerError> {
         use agent_core::decide::checks::Subject;
         let DecidedBy::Supervisor { name } = decided_by else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(asked) = record.asked.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         let subjects = allowed
             .iter()
@@ -591,14 +606,12 @@ impl Owner {
             Some((head, _)) => head,
             None => title,
         };
-        match Notification::new(title, body.trim()) {
-            Ok(notification) => self.notify(Timestamp::now(&self.parts.clock)?, &open.located, task, notification),
-            Err(error) => {
-                // The answer is already accepted; failure to build its notice must not undo the allowance.
-                tracing::warn!(event = LogEvent::NotificationFailed.as_str(), %task, error = %error_chain(&error), "cannot build the supervisor allowance notice");
-            }
-        }
-        Ok(())
+        Notification::new(title, body.trim())
+            .map(Some)
+            .map_err(|source| OwnerError::SupervisorAllowanceNotice {
+                task: task.clone(),
+                source,
+            })
     }
 
     /// The refusal of an answer to questions `number` of `task`, or `None` when `decided_by` may answer them.
