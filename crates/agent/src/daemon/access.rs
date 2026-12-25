@@ -1,11 +1,18 @@
 //! Who may ask the daemon for what: the check that comes before the dispatch of every request.
 //!
 //! The decision is [`agent_core::decide::control::authorize`]; this module supplies it the owner's token, the
-//! requirement of the configuration and the credentials of the runs that are live now, and logs each refusal.
+//! configured supervisors' tokens, the requirement of the configuration and the credentials of the runs that are live
+//! now, and logs each refusal.
 
-use agent_core::decide::control::{Authority, LiveRun, Refusal, TokenRequirement, authorize};
+use std::collections::BTreeMap;
+
+use agent_core::config::Permission;
+use agent_core::decide::control::{
+    Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize, permit_supervisor,
+};
+use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
-use agent_core::protocol::{Client, Command, ControlToken, Failure, FailureKind, Request};
+use agent_core::protocol::{Client, ControlToken, Failure, FailureKind, Request};
 use agent_runtime::control_tokens::{RunCredential, RunTokens};
 
 /// The control gate of the daemon: it is made once at start and shared by every connection.
@@ -16,36 +23,78 @@ pub(super) struct AccessGate {
     requirement: TokenRequirement,
     /// The credentials of the runs; a run's credential is valid while its run is live in this daemon.
     runs: RunTokens,
+    /// The configured supervisors' credentials, one for each supervisor of this start.
+    supervisors: BTreeMap<SupervisorName, SupervisorAccess>,
+}
+
+/// A configured supervisor's credential for this start, with the permissions its configuration grants.
+#[derive(Clone)]
+pub(super) struct SupervisorAccess {
+    /// The credential issued to the supervisor at this start.
+    pub(super) token: ControlToken,
+    /// The commands the supervisor may send, from `[supervisors.NAME] permissions`; empty is read only.
+    pub(super) permissions: Vec<Permission>,
 }
 
 impl AccessGate {
-    /// Makes the gate from the owner's token, the configured requirement and the registry of the runs.
-    pub(super) fn new(owner: ControlToken, requirement: TokenRequirement, runs: RunTokens) -> Self {
+    /// Makes the gate from the owner's token, the configured requirement, the registry of the runs and the
+    /// supervisors' tokens.
+    pub(super) fn new(
+        owner: ControlToken,
+        requirement: TokenRequirement,
+        runs: RunTokens,
+        supervisors: BTreeMap<SupervisorName, SupervisorAccess>,
+    ) -> Self {
         Self {
             owner,
             requirement,
             runs,
+            supervisors,
         }
     }
 
-    /// Decides whether `request` may reach the dispatch; a refusal is logged here, with the command and, for a run's
-    /// credential, its task and run.
+    /// Decides whether `request` arrived on `listener` and may reach the dispatch; a refusal is logged here, with the
+    /// command and, for a run's credential, its task and run.
     ///
     /// # Errors
-    /// The [`Refusal`] of the policy, when the request lacks a valid credential or a run asks for more than its own gate.
-    pub(super) fn check(&self, request: &Request) -> Result<Authority, Refusal> {
+    /// The [`Refusal`] of the policy, when the request lacks a valid credential for that listener or a run asks for
+    /// more than its own gate.
+    pub(super) fn check(&self, listener: Listener, request: &Request) -> Result<Authority, Refusal> {
         let credentials: Vec<RunCredential> = self.runs.active();
         let live: Vec<LiveRun<'_>> = credentials.iter().map(RunCredential::as_live).collect();
-        let decision = authorize(request, self.requirement, &self.owner, &live);
+        let supervisors: Vec<LiveSupervisor<'_>> = self
+            .supervisors
+            .iter()
+            .map(|(name, access)| LiveSupervisor {
+                name,
+                token: &access.token,
+            })
+            .collect();
+        let decision = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors)
+            .and_then(|authority| self.permit(authority, request));
         if let Err(refusal) = &decision {
-            log_refusal(request, refusal);
+            log_refusal(listener, request, refusal);
         }
         decision
+    }
+
+    /// Applies the supervisor's permissions to an authority that `authorize` granted; other authorities pass unchanged.
+    fn permit(&self, authority: Authority, request: &Request) -> Result<Authority, Refusal> {
+        let Authority::Supervisor { name } = &authority else {
+            return Ok(authority);
+        };
+        // `authorize` grants a supervisor only for a name of this gate's registry; a name missing from it is refused,
+        // not given a default, so no lookup can silently change the permissions.
+        let Some(access) = self.supervisors.get(name) else {
+            return Err(Refusal::NotASupervisor);
+        };
+        permit_supervisor(authority, request, &access.permissions)
     }
 }
 
 impl AccessGate {
-    /// A gate that serves every request without a token and knows no run: only the tests of the connection use it.
+    /// A gate that serves every request without a token and knows no run or supervisor: only the tests of the
+    /// connection use it.
     #[cfg(test)]
     pub(super) fn unguarded() -> Self {
         Self::new(
@@ -55,6 +104,7 @@ impl AccessGate {
                 crate::control_tokens::generate,
                 agent_runtime::control_tokens::RuntimeSecrets::default(),
             ),
+            BTreeMap::new(),
         )
     }
 }
@@ -65,7 +115,7 @@ pub(super) fn refused(request: &Request, refusal: &Refusal) -> Failure {
     let message = match &request.client {
         Client::Run { task } => format!(
             "{refusal}; the refused request was `{}` of the run of task {task}",
-            command_name(&request.command)
+            request.command.name()
         ),
         Client::Cli | Client::Dashboard { .. } => refusal.to_string(),
     };
@@ -75,10 +125,34 @@ pub(super) fn refused(request: &Request, refusal: &Refusal) -> Failure {
     }
 }
 
-/// Logs a refused request as `control_refused`; the credential itself is never written.
-fn log_refusal(request: &Request, refusal: &Refusal) {
-    let command = command_name(&request.command);
+/// Logs a refused request; the credential itself is never written. Refusals of the supervisor socket and of a
+/// supervisor's token on the control socket are `request_refused` with the reason, beside the `request_refused` lines
+/// of the socket layer; the other control refusals stay `control_refused`.
+fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
+    let command = request.command.name();
     match refusal {
+        Refusal::NotASupervisor => tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            listener = listener_name(listener),
+            %command,
+            reason = %refusal,
+            "a request on the supervisor socket did not carry a configured supervisor's token"
+        ),
+        Refusal::NotPermitted { .. } => tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            listener = listener_name(listener),
+            %command,
+            reason = %refusal,
+            "a supervisor asked for a command that its permissions do not grant"
+        ),
+        Refusal::SupervisorTokenOnControl { name } => tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            listener = listener_name(listener),
+            %command,
+            %name,
+            reason = %refusal,
+            "a supervisor's token was refused on the owner's control socket"
+        ),
         Refusal::RunOnlyOwnGate { task, run } => tracing::warn!(
             event = LogEvent::ControlRefused.as_str(),
             %command,
@@ -108,26 +182,10 @@ fn log_refusal(request: &Request, refusal: &Refusal) {
     }
 }
 
-/// The name of a command as the protocol writes it, for the log.
-pub(in crate::daemon) const fn command_name(command: &Command) -> &'static str {
-    match command {
-        Command::Run(_) => "run",
-        Command::Status(_) => "status",
-        Command::Show(_) => "show",
-        Command::Answer(_) => "answer",
-        Command::Stop(_) => "stop",
-        Command::Pause(_) => "pause",
-        Command::Unpause(_) => "unpause",
-        Command::Resume(_) => "resume",
-        Command::Renew(_) => "renew",
-        Command::Say(_) => "say",
-        Command::Subscribe(_) => "subscribe",
-        Command::Remove(_) => "remove",
-        Command::Swap(_) => "swap",
-        Command::Add(_) => "add",
-        Command::Accept(_) => "accept",
-        Command::RestartCheck => "restart_check",
-        Command::Gate(_) => "gate",
-        Command::ResourceRun(_) => "resource_run",
+/// The name of a listener for the log.
+const fn listener_name(listener: Listener) -> &'static str {
+    match listener {
+        Listener::Control => "control",
+        Listener::Supervisor => "supervisor",
     }
 }

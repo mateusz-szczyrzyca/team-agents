@@ -25,7 +25,7 @@ use agent_runtime::agentbus::{
     DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, HelperRated, HelperVerdict, OwnedOutcome,
     RequestId,
 };
-use agent_runtime::git::{BringOver, Git, Revision};
+use agent_runtime::git::{BringOver, CommitIdentity, Git, Revision};
 use agent_runtime::plan::check::{
     CheckContext, JudgementResult, execute_request_check, execute_verified_request_check, read_check_tail,
     request_check_outcome,
@@ -262,14 +262,15 @@ impl Owner {
         Ok(())
     }
 
-    /// The worktree of `task`, a task of `team`, as an absolute path; `None` when the team or the path is not there.
+    /// The worktree path of `task`, a task of `team`, as an absolute path; `None` when the team is unknown or the path
+    /// cannot be represented. The directory itself is not checked: callers that need an existing worktree inspect it.
     pub(super) fn worktree_of_task(&self, team: &TeamId, task: &TaskId) -> Option<AbsolutePath> {
         let path = self.worker_worktree(team, task)?;
         AbsolutePath::from_str(path.to_str()?).ok()
     }
 
-    /// The git handle of the worktree of `task`, a task of `team`, for `agent`; `None` when the team or the path is not
-    /// there.
+    /// The git handle of the worktree of `task`, a task of `team`, for `agent`; `None` when the team is unknown or the
+    /// path cannot be represented. The directory itself is not checked; see [`Self::worktree_of_task`].
     pub(super) fn git_of(&self, team: &TeamId, task: &TaskId, agent: &AgentName) -> Option<Git> {
         let worktree = self.worktree_of_task(team, task)?;
         Some(self.task_git_for(task, &worktree, agent))
@@ -587,7 +588,40 @@ impl Owner {
             agent_core::history::CheckpointCause::RunEnded,
         )
         .await;
-        let Some(git) = self.git_of(team, &record.record().requester_task, &record.record().requester) else {
+        // An agent stage check's workspace is released through the stage's source, which prepared it, and only a
+        // request of an earlier daemon or an ordinary request falls back to the requester's worktree, then to the
+        // repository's checkout when the requester's worktree is gone after a merge.
+        let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &record.record().requester);
+        let git = if let Some(source) = self.stage_agents.source_of(record.record().request).cloned() {
+            Some(self.git_for_checkout(&source, identity))
+        } else {
+            let requester_git = if let Some(worktree) = self.worktree_of_task(team, &record.record().requester_task) {
+                match tokio::fs::try_exists(worktree.as_path()).await {
+                    Ok(true) => {
+                        Some(self.task_git_for(&record.record().requester_task, &worktree, &record.record().requester))
+                    }
+                    Ok(false) => None,
+                    Err(error) => {
+                        tracing::warn!(
+                            event = LogEvent::WorkerRequestDamaged.as_str(),
+                            request = %record.record().request,
+                            path = %worktree.as_path().display(),
+                            error = %error_chain(&error),
+                            "the requester's worktree cannot be looked at: using the repository checkout"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(git) = requester_git {
+                Some(git)
+            } else {
+                self.repository_git_for_release(team, record, identity).await
+            }
+        };
+        let Some(git) = git else {
             if self
                 .unreadable_requests
                 .insert(format!("release {}", record.record().request.number()))
@@ -613,6 +647,31 @@ impl Owner {
             );
         }
         Ok(())
+    }
+
+    /// The git handle of the repository checkout to release `record` through when neither the stage's source nor the
+    /// requester's worktree can be used: the recorded checkout when it exists, else another worktree of the repository,
+    /// never the worker's own worktree that is about to be removed.
+    async fn repository_git_for_release(
+        &self,
+        team: &TeamId,
+        record: &RequestWorkspace,
+        identity: CommitIdentity,
+    ) -> Option<Git> {
+        let repo = self.parts.state.team(team)?.repo().clone();
+        let checkout = match self.recorded_checkout_of_repo(&repo).await {
+            Some(checkout) => Some(checkout),
+            None => self.checkout_of_repo(&repo).await.filter(|checkout| {
+                checkout.as_path()
+                    != self
+                        .parts
+                        .store
+                        .home()
+                        .worktree_dir(&record.record().requester_repo, &record.record().worker_task)
+                        .as_path()
+            }),
+        };
+        checkout.map(|checkout| self.git_for_checkout(&checkout, identity))
     }
 
     /// Settles a request whose file cannot be used (cut short, unknown field, cannot be read): it is the fault of that one
@@ -760,6 +819,11 @@ impl Owner {
         if self.answered_requests.contains(&pending.request) {
             return self.drop_settled(task_dir, &pending, workspace).await;
         }
+        // An agent stage check is settled by the stage-check settlement, not as a worker result; an answer of an
+        // earlier daemon is dropped there without a record.
+        if Box::pin(self.stage_agent_settled(task_dir, &pending, workspace)).await? {
+            return Ok(());
+        }
         loop {
             let next = match &pending.stage {
                 Stage::Ended | Stage::Checked(_) if !self.still_the_workers(&pending).await? => {
@@ -861,7 +925,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the clock or the state fails.
-    async fn drop_settled(
+    pub(in crate::daemon::owner) async fn drop_settled(
         &mut self,
         task_dir: &Path,
         pending: &Pending,

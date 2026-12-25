@@ -369,13 +369,15 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 
 ### Control-socket authorization policy
 
-The authorization policy distinguishes the owner's credential, tokenless human clients and live run credentials.
-The daemon checks every request against it before dispatch, `Subscribe` included. The owner's token is written to
-`AGENTS_HOME/control.token` at each start; a run's token is valid only while its run goes, and a run is served only
-the gate of its own task. The details, the key `[control] require_token` and the log event of a refusal are in
-[What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon). Registered runtime credentials are
-redacted from history and logs, including late output after a run ends; `agent debug` also cuts the contents of an
-existing `control.token` and of every live run token from collected data.
+The authorization policy distinguishes the owner's credential, tokenless human clients, live run credentials and the
+supervisors' credentials, which only `supervisor.sock` accepts. The daemon checks every request against it before
+dispatch, `Subscribe` included. The owner's token is written to `AGENTS_HOME/control.token` at each start; a run's
+token is valid only while its run goes, and a run is served only the gate of its own task. The details, the key
+`[control] require_token` and the log event of a refusal are in
+[What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon) and
+[Supervisor tokens](#supervisor-tokens). Registered runtime credentials are redacted from history and logs,
+including late output after a run ends; `agent debug` also cuts the contents of an existing `control.token` and of
+every live run token from collected data.
 
 ### What an agent's run may ask the daemon
 
@@ -414,16 +416,33 @@ it as `history_record_incomplete` and the run still ends.
 
 ### Supervisor tokens
 
-Supervisor tokens are stored in `AGENTS_HOME/supervisors/<name>/token`. The `supervisors` directory and each
-supervisor's directory in it have mode `0700`, and the token file has mode `0600`: only the user of the daemon can
-read a supervisor's token.
+The daemon writes a new token for each configured supervisor to `AGENTS_HOME/supervisors/<name>/token` at each
+start, like the owner's token: a token stops working when the daemon restarts, and writing the current configuration
+removes the directory of a supervisor that is no longer configured, so a removed supervisor's token does not stay on
+disk. The `supervisors` directory and each supervisor's directory in it have mode `0700`, and the token file has mode
+`0600`: only the user of the daemon can read a supervisor's token.
 
 Writing tokens replaces each token file atomically, so a supervisor reads either the old token or the new one, never a
 half-written file. The directory `AGENTS_HOME/supervisors/<name>/` is what a supervisor container mounts — the token
-file is replaced inside it, the directory stays. Writing the current configuration also removes the directory of a
-supervisor that is no longer configured, so the token of a removed supervisor does not stay on disk, and with no
-configured supervisor it creates no `supervisors` directory at all. The storage API supports these files; the daemon
-does not create supervisor tokens at startup.
+file is replaced inside it, the directory stays. With no configured supervisor there is no `supervisors` directory at
+all.
+
+A supervisor talks to the daemon only through the daemon's supervisor socket, `supervisor.sock`, in its own
+directory, `AGENTS_HOME/supervisor-socket/`: the daemon binds the socket when at least one supervisor is configured,
+with mode `0700` on the directory and `0600` on the socket, and in the container installation a supervisor container
+mounts that directory, as it mounts the token's. A request on that socket must carry the token of a configured
+supervisor; the daemon refuses a supervisor's token sent to `agent.sock`, the owner's token, a run token or no token
+sent to `supervisor.sock`, answers the refusal with its reason and logs it as `request_refused` with `listener`
+(`control` or `supervisor`), `command`, `reason` and, for a known supervisor on the control socket, `name`. A run of the daemon can never read a supervisor's token or
+the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `supervisor-socket/` of `AGENTS_HOME`
+out of the run's readable places, so a run cannot steal a supervisor's credential.
+
+A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
+`status`, `show` and `subscribe` are always allowed to a supervisor, `gate` and `restart_check` are never, and every
+other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). A command the
+supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
+it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
+recorded in the history with the supervisor as its decider.
 
 ### GitHub tokens
 
@@ -896,20 +915,22 @@ teams and does not carry the devices. `agent status --devices` prints only those
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
 list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
-names a checklist file an agent will read instead of a command: it is read and validated at the daemon's start and
-does not run yet. A `stages` table under
+names a checklist file a pool worker reads instead of a command: it is read and validated at the daemon's start, and
+a worker runs it at the stages the check belongs to. A `stages` table under
 `[repos.<repo>]` in `agents.toml` is refused. Each check has:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit; unique within its stage |
-| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run` and does not run yet |
+| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run`, and a pool worker runs it |
 | `run` | array of strings | the command and its arguments, one array element each; required in a command check, refused with `kind = "agent"` |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 | `wait` | boolean | only in `before_task_starts`; `false` when absent: `true` holds the team until the check passes instead of refusing `agent run` |
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
+
+**Agent checks.** A check with `kind = "agent"` names a checklist file in `rules/<repo>/` instead of a command. The daemon reads the checklist at its start and validates it; a pool worker then gets the checklist's text, the stage and the commit, in a checkout of that commit, and answers on its first line `PASS` or `FAIL: <reason>`. Agent checks are allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`; they are refused in `before_task_starts` (no team owns a worker request yet) and in `before_pr_published` (the check runs inside the gate's own process). A `PASS` is recorded as a passed check (exit code 0), a `FAIL` as a failed one (exit code 1). A worker that fails, runs out of time or answers anything else is replaced once by a worker of another provider, and a second such answer is recorded as failed with exit code 2. The stage log `stage-<n>.log` holds the worker's report (both reports for exit code 2). The worker's checkout is its own and is thrown away: nothing it changes reaches any branch. From the record on the stage acts as it does for a failed command check — a fix pass, a question, a notice or a follow-up.
 
 The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
@@ -1253,6 +1274,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
+agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2041,8 +2063,18 @@ or, one line for each thing a restart would cut (the lines of `agent restart-che
 running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. The command changes nothing. It needs no service: `agent hostctl serve`, `restart`,
-`rebuild` and `notify` come in later versions.
+reports, it does not wait. The command changes nothing. It needs no service: `restart`, `rebuild` and `notify` come
+in later versions.
+
+### `agent hostctl serve`
+
+`agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
+
+- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
+- `status` answers the report of `agent hostctl status`; `notify` is `failed` in this version. One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
+
+The service exits `1` with the reason when it cannot serve its socket.
 
 ### Snapshots, restarts and disk
 

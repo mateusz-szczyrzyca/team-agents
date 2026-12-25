@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Permission;
 use crate::ids::{RunId, SupervisorName, TaskId};
 use crate::protocol::{Client, Command, ControlToken, Request};
 
@@ -17,6 +18,26 @@ pub enum TokenRequirement {
     Optional,
     /// Require authentication for CLI and dashboard requests.
     Required,
+}
+
+/// Which socket a request arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// The owner's control socket, `agent.sock`.
+    Control,
+    /// The supervisors' socket, `supervisor.sock`.
+    Supervisor,
+}
+
+/// A configured supervisor's credential held by the daemon for this lifetime.
+///
+/// The caller replaces these credentials at every start of the daemon.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveSupervisor<'a> {
+    /// The configured supervisor the credential belongs to.
+    pub name: &'a SupervisorName,
+    /// The in-memory credential issued to that supervisor at this start.
+    pub token: &'a ControlToken,
 }
 
 /// A credential whose run is live in this daemon's current lifetime.
@@ -46,6 +67,11 @@ pub enum Authority {
         task: TaskId,
         /// The run whose credential authenticated the request.
         run: RunId,
+    },
+    /// A configured supervisor authenticated a request on its socket.
+    Supervisor {
+        /// The configured supervisor whose credential authenticated the request.
+        name: SupervisorName,
     },
 }
 
@@ -82,6 +108,7 @@ impl From<&Authority> for DecidedBy {
         match authority {
             Authority::Owner | Authority::Legacy => Self::Human,
             Authority::Run { task, .. } => Self::Run { task: task.clone() },
+            Authority::Supervisor { name } => Self::Supervisor { name: name.clone() },
         }
     }
 }
@@ -103,23 +130,153 @@ pub enum Refusal {
         /// The credential's actual live run, for refusal logging.
         run: RunId,
     },
+    /// A request on the supervisor socket did not carry a configured supervisor's credential.
+    #[error(
+        "this request carries no valid supervisor's token: supervisor.sock accepts only a configured supervisor's token"
+    )]
+    NotASupervisor,
+    /// A supervisor's credential tried to use the owner's control socket.
+    #[error("a supervisor's token is accepted only on supervisor.sock, not on the owner's control socket")]
+    SupervisorTokenOnControl {
+        /// The supervisor whose credential was presented.
+        name: SupervisorName,
+    },
+    /// A supervisor asked for a command that its permissions do not grant, or for a gate, which no supervisor may ask for.
+    #[error("this supervisor may not send `{command}`{}", permission_clause(.permission.as_ref()))]
+    NotPermitted {
+        /// The command's name as the protocol writes it.
+        command: &'static str,
+        /// The permission that grants the command, or `None` when no supervisor may send it.
+        permission: Option<Permission>,
+    },
+}
+
+/// The end of the [`Refusal::NotPermitted`] message: the permission the command needs, or that no supervisor may send it.
+fn permission_clause(permission: Option<&Permission>) -> String {
+    match permission {
+        Some(permission) => format!(": it needs the `{}` permission", permission.as_str()),
+        None => ": no supervisor may send it, whatever its permissions".to_owned(),
+    }
+}
+
+/// What a supervisor needs to send one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SupervisorRule {
+    /// Every supervisor may send the command: reads that change nothing.
+    Always,
+    /// No supervisor may send the command, whatever its permissions.
+    Never,
+    /// A supervisor may send the command only when its permissions name this permission.
+    Needs(Permission),
+}
+
+/// The rule of each command for a supervisor; one arm per variant, so a new command needs a decision here.
+const fn supervisor_rule(command: &Command) -> SupervisorRule {
+    match command {
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Run(_) => SupervisorRule::Needs(Permission::Run),
+        Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
+        Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
+        Command::Pause(_) => SupervisorRule::Needs(Permission::Pause),
+        Command::Unpause(_) => SupervisorRule::Needs(Permission::Unpause),
+        Command::Resume(_) => SupervisorRule::Needs(Permission::Resume),
+        Command::Renew(_) => SupervisorRule::Needs(Permission::Renew),
+        Command::Say(_) => SupervisorRule::Needs(Permission::Say),
+        Command::Remove(_) => SupervisorRule::Needs(Permission::Remove),
+        Command::Swap(_) => SupervisorRule::Needs(Permission::Swap),
+        Command::Add(_) => SupervisorRule::Needs(Permission::Add),
+        Command::Accept(_) => SupervisorRule::Needs(Permission::Accept),
+    }
+}
+
+/// Whether a supervisor holding `permissions` may send `command`.
+#[must_use]
+pub fn supervisor_may(command: &Command, permissions: &[Permission]) -> bool {
+    match supervisor_rule(command) {
+        SupervisorRule::Always => true,
+        SupervisorRule::Never => false,
+        SupervisorRule::Needs(permission) => permissions.contains(&permission),
+    }
+}
+
+/// Applies a supervisor's permissions to an authority that `authorize` already granted; the authority of every
+/// other listener and credential (owner, legacy client, run) passes unchanged.
+///
+/// # Errors
+/// Returns [`Refusal::NotPermitted`] when the supervisor may not send the request's command; its `permission` names
+/// the permission the command needs, and is `None` for a command no supervisor may send.
+pub fn permit_supervisor(
+    authority: Authority,
+    request: &Request,
+    permissions: &[Permission],
+) -> Result<Authority, Refusal> {
+    if !matches!(authority, Authority::Supervisor { .. }) || supervisor_may(&request.command, permissions) {
+        return Ok(authority);
+    }
+    let permission = match supervisor_rule(&request.command) {
+        SupervisorRule::Needs(permission) => Some(permission),
+        SupervisorRule::Always | SupervisorRule::Never => None,
+    };
+    Err(Refusal::NotPermitted {
+        command: request.command.name(),
+        permission,
+    })
 }
 
 /// Decides whether a request may reach the daemon's dispatch.
 ///
-/// Run credentials take precedence over owner credentials, even if a caller supplies a
-/// colliding value. A run identity never receives tokenless compatibility. No request or
+/// The supervisor socket accepts only a configured supervisor's credential, whatever
+/// [`TokenRequirement`] says; a missing, owner or run credential is [`Refusal::NotASupervisor`]
+/// there. On the control socket run credentials take precedence over supervisor and owner
+/// credentials, even if a caller supplies a colliding value; a supervisor's credential is
+/// refused there, and a run identity never receives tokenless compatibility. No request or
 /// credential is changed or recorded here.
 ///
+/// A supervisor's permissions are not checked here: `authorize` grants the supervisor its
+/// authority, and the caller then applies [`permit_supervisor`] to that authority before dispatch.
+/// The access gate of the daemon does both, so a command the permissions do not grant is refused
+/// before any dispatch.
+///
 /// # Errors
-/// Returns [`Refusal::InvalidOwnerToken`] for missing required, wrong, expired or stale
-/// credentials, or an unauthenticated run identity. Returns [`Refusal::RunOnlyOwnGate`]
-/// when a live run credential asks for another task, another command or claims another task.
+/// Returns [`Refusal::NotASupervisor`] for a request on the supervisor socket without a
+/// configured supervisor's credential. Returns [`Refusal::SupervisorTokenOnControl`] when a
+/// supervisor's credential is presented on the control socket. Returns
+/// [`Refusal::InvalidOwnerToken`] for missing required, wrong, expired or stale credentials, or
+/// an unauthenticated run identity. Returns [`Refusal::RunOnlyOwnGate`] when a live run
+/// credential asks for another task, another command or claims another task.
 pub fn authorize(
+    request: &Request,
+    listener: Listener,
+    requirement: TokenRequirement,
+    owner: &ControlToken,
+    runs: &[LiveRun<'_>],
+    supervisors: &[LiveSupervisor<'_>],
+) -> Result<Authority, Refusal> {
+    match listener {
+        Listener::Supervisor => {
+            let Some(token) = &request.token else {
+                return Err(Refusal::NotASupervisor);
+            };
+            supervisors
+                .iter()
+                .find(|supervisor| supervisor.token.authenticates(token))
+                .map(|supervisor| Authority::Supervisor {
+                    name: supervisor.name.clone(),
+                })
+                .ok_or(Refusal::NotASupervisor)
+        }
+        Listener::Control => authorize_control(request, requirement, owner, runs, supervisors),
+    }
+}
+
+/// Decides one request on the owner's control socket.
+fn authorize_control(
     request: &Request,
     requirement: TokenRequirement,
     owner: &ControlToken,
     runs: &[LiveRun<'_>],
+    supervisors: &[LiveSupervisor<'_>],
 ) -> Result<Authority, Refusal> {
     let Some(token) = &request.token else {
         return match (&request.client, requirement) {
@@ -144,6 +301,14 @@ pub fn authorize(
         return Err(Refusal::RunOnlyOwnGate {
             task: live.task.clone(),
             run: live.run.clone(),
+        });
+    }
+    if let Some(supervisor) = supervisors
+        .iter()
+        .find(|supervisor| supervisor.token.authenticates(token))
+    {
+        return Err(Refusal::SupervisorTokenOnControl {
+            name: supervisor.name.clone(),
         });
     }
     match &request.client {

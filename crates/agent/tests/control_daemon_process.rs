@@ -7,6 +7,7 @@ mod recorded_worktree;
 
 #[cfg(test)]
 mod control_daemon_process {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -14,6 +15,10 @@ mod control_daemon_process {
     use std::time::{Duration, Instant};
 
     use agent_core::config::AbsolutePath;
+    use agent_core::protocol::{
+        Client, Command as ProtocolCommand, ControlToken, FailureKind, Frame, Outcome, Request, RequestId, Response,
+        StatusRequest,
+    };
     use agent_runtime::store::Home;
     use rustix::process::{Pid, Signal};
 
@@ -99,6 +104,109 @@ mod control_daemon_process {
     /// The owner's token as the file holds it.
     fn owner_token(home: &Home) -> String {
         std::fs::read_to_string(home.root().join("control.token")).unwrap()
+    }
+
+    /// Writes a configuration with the required control token, the full sandbox and the named supervisors.
+    fn write_supervisor_config(home: &Home, base: &str, names: &[&str]) {
+        let mut config = format!("{base}[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n");
+        for name in names {
+            config.push_str("[supervisors.");
+            config.push_str(name);
+            config.push_str("]\ncli = \"claude\"\n");
+        }
+        std::fs::write(home.config_file(), config).unwrap();
+    }
+
+    /// A home with a configuration and the named supervisors.
+    fn supervisor_home(names: &[&str]) -> (tempfile::TempDir, Home) {
+        let (dir, home) = home();
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        write_supervisor_config(&home, &base, names);
+        (dir, home)
+    }
+
+    /// A supervisor home with a name short enough for the 107-byte Unix socket path of a full-sandbox run.
+    fn short_supervisor_home(names: &[&str]) -> (tempfile::TempDir, Home) {
+        let base_len = std::env::temp_dir().as_os_str().len();
+        let available = 64usize.saturating_sub(base_len + 1);
+        assert!(
+            available >= 2,
+            "the temporary directory path is too long for a full-sandbox run"
+        );
+        let random = available.clamp(2, 7) - 1;
+        let dir = tempfile::Builder::new()
+            .prefix("h")
+            .rand_bytes(random)
+            .tempdir()
+            .unwrap();
+        let short = Home::new(&abs(dir.path()));
+        let (_template_dir, template) = home();
+        let base = std::fs::read_to_string(template.config_file()).unwrap();
+        let base = base.replacen(
+            "[agents.claude-1]\ncli = \"claude\"\n",
+            "[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n",
+            1,
+        );
+        let config_dir = short.root().join("claude-config");
+        let base = format!(
+            "{base}[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+            config_dir.display()
+        );
+        write_supervisor_config(&short, &base, names);
+        (dir, short)
+    }
+
+    /// The supervisors' socket of `home`.
+    fn supervisor_socket(home: &Home) -> PathBuf {
+        home.root().join("supervisor-socket").join("supervisor.sock")
+    }
+
+    /// The token file of the supervisor `name`.
+    fn supervisor_token_file(home: &Home, name: &str) -> PathBuf {
+        home.root().join("supervisors").join(name).join("token")
+    }
+
+    /// The token currently written for the supervisor `name`.
+    fn supervisor_token(home: &Home, name: &str) -> String {
+        std::fs::read_to_string(supervisor_token_file(home, name)).unwrap()
+    }
+
+    /// `status` for the whole home, asking as `client` with the optional `token`.
+    fn status_request(id: u64, client: Client, token: Option<&str>) -> Request {
+        let mut request = Request::new(
+            RequestId(id),
+            client,
+            ProtocolCommand::Status(StatusRequest { target: None }),
+        );
+        request.token = token.map(|token| ControlToken::new(token.to_owned()));
+        request
+    }
+
+    /// Sends one request on `socket` and returns the daemon's answer.
+    fn send_request(socket: &Path, request: &Request) -> Response {
+        let mut stream = std::os::unix::net::UnixStream::connect(socket)
+            .unwrap_or_else(|error| panic!("cannot connect to {}: {error}", socket.display()));
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(request.to_line().unwrap().as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        match Frame::from_line(&line).unwrap() {
+            Frame::Response(response) => response,
+            Frame::Event(event) => panic!("unexpected event: {event:?}"),
+        }
+    }
+
+    /// Asserts that `response` is a refusal and returns its message.
+    fn refusal_message(response: &Response) -> String {
+        match &response.result {
+            Outcome::Error { error } => {
+                assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
+                error.message.clone()
+            }
+            Outcome::Ok { reply } => panic!("the request was served: {reply:?}"),
+        }
     }
 
     #[test]
@@ -631,5 +739,408 @@ mod control_daemon_process {
             "the summary states the control line: {summary}"
         );
         assert!(!summary.contains(&token), "the summary holds no run token");
+    }
+
+    #[test]
+    fn a_supervisor_token_is_a_supervisor_on_its_socket() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let root = home.root().join("supervisors");
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(root.join("alpha")).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(supervisor_token_file(&home, "alpha"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let response = send_request(&socket, &status_request(1, Client::Cli, Some(&token)));
+        assert!(
+            matches!(response.result, Outcome::Ok { .. }),
+            "a supervisor token is served on its socket: {response:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(!socket.exists(), "a clean shutdown removes the supervisor socket");
+    }
+
+    #[test]
+    fn the_supervisor_socket_refuses_the_owner_and_runs_and_no_token() {
+        let (_dir, home) = short_supervisor_home(&["alpha"]);
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let owner = owner_token(&home);
+        let (_, run_token) = token_files(&home).remove(0);
+        let task = TASK.parse().unwrap();
+
+        let requests = [
+            status_request(1, Client::Cli, None),
+            status_request(2, Client::Cli, Some(&owner)),
+            status_request(3, Client::Run { task }, Some(&run_token)),
+        ];
+        for request in &requests {
+            let response = send_request(&socket, request);
+            let message = refusal_message(&response);
+            assert!(
+                message.contains("supervisor.sock accepts only a configured supervisor's token"),
+                "unexpected refusal: {message}"
+            );
+        }
+        let supervisor = supervisor_token(&home, "alpha");
+        let served = send_request(&socket, &status_request(4, Client::Cli, Some(&supervisor)));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "a supervisor token is served on the supervisor socket: {served:?}"
+        );
+
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_token_is_refused_on_the_control_socket() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("both sockets", || home.socket_file().exists() && socket.exists());
+        let supervisor = supervisor_token(&home, "alpha");
+
+        let response = send_request(&home.socket_file(), &status_request(1, Client::Cli, Some(&supervisor)));
+        let message = refusal_message(&response);
+        assert!(message.contains("supervisor.sock"), "{message}");
+        assert!(message.contains("control socket"), "{message}");
+
+        let owner = owner_token(&home);
+        let served = send_request(&home.socket_file(), &status_request(2, Client::Cli, Some(&owner)));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "the owner's own token stays valid on the control socket: {served:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_removed_supervisor_loses_its_token() {
+        let (_dir, home) = home();
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        write_supervisor_config(&home, &base, &["alpha", "beta"]);
+        let first = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha_old = supervisor_token(&home, "alpha");
+        let beta_old = supervisor_token(&home, "beta");
+        let ended = stop(first);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        write_supervisor_config(&home, &base, &["alpha"]);
+        let second = start_daemon(&home);
+        eventually("the supervisor socket of the second daemon", || socket.exists());
+        let alpha_new = supervisor_token(&home, "alpha");
+        assert_ne!(alpha_new, alpha_old, "a restart renews a supervisor's token");
+        assert!(
+            !home.root().join("supervisors").join("beta").exists(),
+            "a supervisor no longer configured loses its directory"
+        );
+        let response = send_request(&socket, &status_request(1, Client::Cli, Some(&beta_old)));
+        let message = refusal_message(&response);
+        assert!(
+            message.contains("supervisor.sock accepts only a configured supervisor's token"),
+            "the removed supervisor's old token is refused: {message}"
+        );
+        let ended = stop(second);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn supervisor_refusals_are_logged_as_request_refused_with_the_reason() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("both sockets", || home.socket_file().exists() && socket.exists());
+        let supervisor = supervisor_token(&home, "alpha");
+
+        let not_a_supervisor = refusal_message(&send_request(&socket, &status_request(1, Client::Cli, None)));
+        let on_control = refusal_message(&send_request(
+            &home.socket_file(),
+            &status_request(2, Client::Cli, Some(&supervisor)),
+        ));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let log = String::from_utf8_lossy(&ended.stderr);
+        let refused: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("event=request_refused"))
+            .collect();
+        assert_eq!(refused.len(), 2, "both supervisor refusals are logged: {log}");
+        for line in &refused {
+            assert!(line.contains("\"command\":\"status\""), "{line}");
+            assert!(line.contains("\"reason\":"), "{line}");
+        }
+        let supervisor_side = format!("\"reason\":{not_a_supervisor:?}");
+        let control_side = format!("\"reason\":{on_control:?}");
+        assert!(
+            refused
+                .iter()
+                .any(|line| line.contains("\"listener\":\"supervisor\"") && line.contains(&supervisor_side)),
+            "the supervisor socket refusal names its listener and reason: {refused:?}"
+        );
+        assert!(
+            refused.iter().any(|line| line.contains("\"listener\":\"control\"")
+                && line.contains("\"name\":\"alpha\"")
+                && line.contains(&control_side)),
+            "the control refusal names the supervisor and reason: {refused:?}"
+        );
+        assert!(!log.contains(&supervisor), "the supervisor's token is never logged");
+    }
+
+    #[test]
+    fn without_supervisors_no_second_socket_is_bound() {
+        let (_dir, home) = home();
+        let daemon = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+        assert!(!home.root().join("supervisors").exists());
+        assert!(!home.root().join("supervisor-socket").exists());
+        assert!(!supervisor_socket(&home).exists());
+
+        let status = owner_status(&home);
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(!log.contains("supervisor"), "no supervisor line in the log: {log}");
+        assert!(
+            !log.contains("request_refused"),
+            "no new refusal line in the log: {log}"
+        );
+    }
+
+    #[test]
+    fn the_supervisor_socket_directory_is_private() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let directory = home.root().join("supervisor-socket");
+        assert!(directory.is_dir());
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_looser_supervisor_socket_directory_is_tightened() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let directory = home.root().join("supervisor-socket");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_socket_path_that_is_not_a_directory_stops_the_start() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let path = home.root().join("supervisor-socket");
+        std::fs::write(&path, "not a directory").unwrap();
+        let mut daemon = start_daemon(&home);
+        let child = daemon.0.as_mut().unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon did not stop on a non-directory supervisor-socket path"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        daemon.0 = None;
+
+        assert!(
+            !status.success(),
+            "the daemon started despite a non-directory supervisor-socket path"
+        );
+        assert!(path.is_file(), "the path was replaced instead of refused");
+    }
+
+    #[test]
+    fn a_supervisor_without_permission_is_refused_a_gate_and_the_refusal_is_logged() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let supervisor = supervisor_token(&home, "alpha");
+        let task: agent_core::ids::TaskId = "task-20261224-065303-oarq".parse().unwrap();
+        let mut request = Request::new(
+            RequestId(7),
+            Client::Cli,
+            ProtocolCommand::Gate(agent_core::protocol::GateRequest { task }),
+        );
+        request.token = Some(ControlToken::new(supervisor));
+
+        let refused = refusal_message(&send_request(&socket, &request));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(refused.contains("may not send `gate`"), "{refused}");
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(
+            log.lines().any(|line| line.contains("event=request_refused")
+                && line.contains("\"command\":\"gate\"")
+                && line.contains("\"reason\":")),
+            "the refusal is logged as request_refused with its reason: {log}"
+        );
+    }
+
+    /// A home whose supervisor `alpha` holds the named permissions, with the team of [`TASK`] in its state, so that a
+    /// control of that task has a task to act on.
+    fn seeded_supervisor_home(permissions: &str) -> (tempfile::TempDir, Home) {
+        use std::str::FromStr as _;
+
+        use agent_core::config::RepoName;
+        use agent_core::ids::{TaskId, TeamId};
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
+
+        let (dir, home) = home();
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            format!(
+                "{base}[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\n\
+                 permissions = [{permissions}]\n"
+            ),
+        )
+        .unwrap();
+        let task = TaskId::from_str(TASK).unwrap();
+        let member = Member::new(task, Participant::Normal("claude-1".parse().unwrap()));
+        let team = Team::new(
+            TeamId::from_str(TEAM).unwrap(),
+            RepoName::from_str("team-agents").unwrap(),
+            Timestamp::from_str("2026-11-11T19:15:00Z").unwrap(),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            Crew::solo(member).unwrap(),
+        );
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
+        (dir, home)
+    }
+
+    /// A control of [`TASK`], built by `control`, sent on the supervisor socket with the token of `alpha`.
+    fn control_request_by_alpha(
+        home: &Home,
+        control: fn(agent_core::protocol::ControlRequest) -> ProtocolCommand,
+    ) -> Request {
+        let task = agent_core::ids::TaskId::from_str(TASK).unwrap();
+        let mut request = Request::new(
+            RequestId(8),
+            Client::Cli,
+            control(agent_core::protocol::ControlRequest {
+                target: agent_core::protocol::Target::Task(task),
+            }),
+        );
+        request.token = Some(ControlToken::new(supervisor_token(home, "alpha")));
+        request
+    }
+
+    /// The bytes of the history database and, when it exists, its write-ahead log.
+    /// The database must be readable; only a missing write-ahead log is not an error.
+    fn history_bytes(home: &Home) -> std::io::Result<Vec<Vec<u8>>> {
+        let mut files = vec![std::fs::read(home.root().join("history.db"))?];
+        match std::fs::read(home.root().join("history.db-wal")) {
+            Ok(bytes) => files.push(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        Ok(files)
+    }
+
+    #[test]
+    fn a_configured_permission_permits_a_supervisor_control_and_its_history_names_the_supervisor() {
+        let (_dir, home) = seeded_supervisor_home("\"resume\"");
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let request = control_request_by_alpha(&home, ProtocolCommand::Resume);
+
+        let response = send_request(&socket, &request);
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(matches!(response.result, Outcome::Ok { .. }), "{response:?}");
+        let needle = br#""decided_by":{"kind":"supervisor","name":"alpha"}"#;
+        let history = history_bytes(&home).expect("the history database is readable");
+        assert!(
+            history
+                .iter()
+                .any(|bytes| bytes.windows(needle.len()).any(|window| window == needle)),
+            "the control is recorded with its supervisor"
+        );
+    }
+
+    #[test]
+    fn a_supervisor_without_the_permission_of_a_control_is_refused_and_the_refusal_names_it() {
+        let (_dir, home) = seeded_supervisor_home("\"say\"");
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let request = control_request_by_alpha(&home, ProtocolCommand::Pause);
+
+        let refused = refusal_message(&send_request(&socket, &request));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(refused.contains("may not send `pause`"), "{refused}");
+        assert!(refused.contains("the `pause` permission"), "{refused}");
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(
+            log.lines()
+                .any(|line| line.contains("event=request_refused") && line.contains("\"command\":\"pause\"")),
+            "the refusal is logged as request_refused: {log}"
+        );
+        let needle = br#""decided_by":{"kind":"supervisor""#;
+        let history = history_bytes(&home).expect("the history database is readable");
+        assert!(
+            history
+                .iter()
+                .all(|bytes| !bytes.windows(needle.len()).any(|window| window == needle)),
+            "a refused control is recorded nowhere"
+        );
     }
 }

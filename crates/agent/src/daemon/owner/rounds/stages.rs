@@ -7,6 +7,7 @@ use super::super::stage_output::read_log_tail;
 use super::after_merge_question::asks_human;
 use super::follow_up::FollowUpList;
 use super::publish::Site;
+use super::stages_agent::StageRun;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
@@ -136,7 +137,7 @@ impl Owner {
             };
             let check_names: Vec<String> = configured
                 .stages()
-                .command_checks(StageName::AfterPrMerged)
+                .checks(StageName::AfterPrMerged)
                 .iter()
                 .map(|check| check.name().as_str().to_owned())
                 .collect();
@@ -316,7 +317,7 @@ impl Owner {
         let mut checks = self
             .config_for_team(team)
             .repo(repo)
-            .map_or_else(Vec::new, |configured| configured.stages().command_checks(stage));
+            .map_or_else(Vec::new, |configured| configured.stages().checks(stage).to_vec());
         if stage == StageName::BeforeTaskCloses
             && let Some(found) = self.parts.state.team(team)
         {
@@ -375,9 +376,18 @@ impl Owner {
             }
         }
         if self.start_acceptance_stage(team, &lead, &commit).await? {
-            self.record_acceptance(team, Acceptance::Checking { commit, since: now });
+            self.record_acceptance(
+                team,
+                Acceptance::Checking {
+                    commit: commit.clone(),
+                    since: now,
+                },
+            );
             look.changed = true;
             tracing::info!(event = LogEvent::TeamChanged.as_str(), team = %team, change = "accepting", "a finished team is accepting: its before_task_closes checks run on the base branch");
+            // An agent check without a pool worker records its verdict at once: the acceptance settles here. Boxed
+            // because settling it may close the team, which looks at the acceptance again.
+            Box::pin(self.maybe_finish_stage(team, &lead.task, None, StageName::BeforeTaskCloses, &commit)).await?;
         }
         Ok(())
     }
@@ -394,6 +404,10 @@ impl Owner {
             match self.lead_of(&team) {
                 Ok(lead) => {
                     self.start_acceptance_stage(&team, &lead, &commit).await?;
+                    // An agent check recorded before the restart settles the acceptance here. Boxed to keep the
+                    // recovery's future compact.
+                    Box::pin(self.maybe_finish_stage(&team, &lead.task, None, StageName::BeforeTaskCloses, &commit))
+                        .await?;
                 }
                 Err(error) => {
                     tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, error = %error_chain(&error), "the lead of a checking team cannot be found; its acceptance checks are skipped");
@@ -405,6 +419,9 @@ impl Owner {
     }
 
     /// Records the `before_task_closes` result: a pass closes the team, a failure tells the human once per check.
+    ///
+    /// `done` holds the records of the gate's answer; the store holds every record of the commit, including the agent
+    /// checks the owner asks. Both are read so a stage with either kind of check settles.
     async fn acceptance_done(&mut self, team: &TeamId, tip: &CommitId, done: &[StageCheckRecord]) -> OwnerResult<()> {
         let Some(found) = self.parts.state.team(team) else {
             return Ok(());
@@ -416,11 +433,15 @@ impl Owner {
         let repo = found.repo().clone();
         let listed = self.closing_checks(team, &repo);
         let checks: Vec<CheckName> = listed.iter().map(|c| c.name().clone()).collect();
+        let lead = self.lead_of(team)?;
+        // The gate's answer holds the command checks; the store also holds the agent checks the owner records, so both
+        // are read, the answer's records first.
+        let stored = self.parts.store.load_stage_records(&lead.task).await?;
+        let all: Vec<StageCheckRecord> = done.iter().cloned().chain(stored).collect();
         let record = |name: &CheckName| {
-            done.iter()
+            all.iter()
                 .find(|r| r.stage == stage && r.commit == *tip && &r.check == name)
         };
-        let lead = self.lead_of(team)?;
         let recorded: Vec<StageCheckRecord> = checks.iter().filter_map(&record).cloned().collect();
         if recorded.len() < checks.len() {
             self.start_acceptance_stage(team, &lead, tip).await?;
@@ -502,6 +523,59 @@ impl Owner {
         Ok(())
     }
 
+    /// Settles a stage whose checks are all recorded, for the stages that do not poll: the acceptance and the
+    /// after-merge checks. A polling stage (`after_pr_published`, `before_pr_merged`) settles in its own look.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the records or the state cannot be read or kept.
+    pub(in crate::daemon::owner) async fn maybe_finish_stage(
+        &mut self,
+        team: &TeamId,
+        task: &TaskId,
+        pr: Option<PrNumber>,
+        stage: StageName,
+        commit: &CommitId,
+    ) -> Result<(), OwnerError> {
+        let Some(repo) = self.parts.state.team(team).map(|found| found.repo().clone()) else {
+            return Ok(());
+        };
+        // A rerun of an agent check keeps its old record until the new worker answers: do not settle the stage from
+        // that stale record while the request is still out with the pool.
+        if self.stage_agents.has_pending_at(team, stage, commit) {
+            return Ok(());
+        }
+        let records = match self.parts.store.load_stage_records(task).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %task, error = %error_chain(&error), "the stage records of a finished stage cannot be read; it is tried again at the next look");
+                return Ok(());
+            }
+        };
+        let listed = self.stage_checks(team, &repo, stage);
+        let of_commit: Vec<StageCheckRecord> = records
+            .into_iter()
+            .filter(|record| record.stage == stage && record.commit == *commit)
+            .collect();
+        if listed
+            .iter()
+            .any(|check| !of_commit.iter().any(|record| &record.check == check.name()))
+        {
+            return Ok(());
+        }
+        match stage {
+            StageName::BeforeTaskCloses => self.acceptance_done(team, commit, &of_commit).await,
+            StageName::AfterPrMerged => {
+                if let Some(pr) = pr {
+                    self.after_merge_failures(team, task, pr, commit, &of_commit).await
+                } else {
+                    tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, "an after-merge stage had no pull request");
+                    Ok(())
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// A repository checkout for the stage checks, from the lead worktree or the repository after a restart.
     pub(in crate::daemon::owner) async fn stage_source(
         &self,
@@ -509,7 +583,7 @@ impl Owner {
         lead: &Lead,
         stage: StageName,
     ) -> Option<AbsolutePath> {
-        if stage == StageName::BeforeTaskCloses {
+        if matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
             return self.checkout_of_repo(&lead.repo).await;
         }
         // The worktree of a finished team is removed on purpose: looking into it would be refused as a changed `.git`
@@ -538,10 +612,11 @@ impl Owner {
         lead: &Lead,
         commit: &CommitId,
     ) -> OwnerResult<bool> {
-        self.start_stage(team, lead, None::<PrNumber>, StageName::BeforeTaskCloses, Some(commit))
+        let queued = self
+            .start_stage(team, lead, None::<PrNumber>, StageName::BeforeTaskCloses, Some(commit))
             .await;
         let key = (lead.task.clone(), StageName::BeforeTaskCloses, commit.clone());
-        if self.watch.stage_runs.contains(&key) {
+        if queued || self.watch.stage_runs.contains(&key) {
             return Ok(true);
         }
         self.defer_acceptance(team).await?;
@@ -656,8 +731,17 @@ impl Owner {
             );
             return false;
         };
+        // The agent checks of the stage are asked through the pool; the command checks through the gate. Both start
+        // here, so that a stage with either kind of check goes on. Boxed to keep the owner's look future compact.
+        let run = StageRun::new(pr, stage, commit, again);
+        Box::pin(self.start_agent_stage_checks(team, lead, run, &checks)).await;
         let key = (lead.task.clone(), stage, commit.clone());
         if self.watch.stage_runs.contains(&key) {
+            return true;
+        }
+        let command_checks: Vec<StageCheck> = checks.iter().filter(|check| !check.is_agent()).cloned().collect();
+        if command_checks.is_empty() {
+            // No command check to run: the stage's agent checks are out with the pool or already recorded.
             return true;
         }
         let Some(queue) = self.gate.clone() else {
@@ -673,7 +757,7 @@ impl Owner {
         let Some(source) = self.stage_source(team, lead, stage).await else {
             return false;
         };
-        let checks = checks.iter().filter_map(StageCheckJob::from_check).collect();
+        let checks = command_checks.iter().filter_map(StageCheckJob::from_check).collect();
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
@@ -757,11 +841,7 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(true);
         };
-        if configured
-            .stages()
-            .command_checks(StageName::AfterPrPublished)
-            .is_empty()
-        {
+        if configured.stages().checks(StageName::AfterPrPublished).is_empty() {
             return Ok(true);
         }
         let Some(tip) = self.approved_tip(team, lead, pr).await else {
@@ -789,7 +869,7 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(IntegrationReady::Unchecked);
         };
-        if configured.stages().command_checks(StageName::BeforePrMerged).is_empty() {
+        if configured.stages().checks(StageName::BeforePrMerged).is_empty() {
             return Ok(IntegrationReady::Unchecked);
         }
         let Some(tip) = self.approved_tip(team, lead, pr).await else {
@@ -845,7 +925,7 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(true);
         };
-        let checks = configured.stages().command_checks(stage);
+        let checks = configured.stages().checks(stage);
         if checks.is_empty() {
             return Ok(true);
         }
@@ -1216,11 +1296,9 @@ impl Owner {
             return self.acceptance_done(&team, &commit, &records).await;
         }
         if stage == StageName::AfterPrMerged {
-            let Some(pr) = pr else {
-                tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, "an after-merge stage had no pull request");
-                return Ok(());
-            };
-            self.after_merge_failures(&team, &task, pr, &commit, &records).await?;
+            // The stage may also hold agent checks: it settles only when every check of the commit has its record.
+            // Boxed to keep the gate answer's future compact.
+            Box::pin(self.maybe_finish_stage(&team, &task, pr, stage, &commit)).await?;
         }
         self.look_at(&team);
         Ok(())

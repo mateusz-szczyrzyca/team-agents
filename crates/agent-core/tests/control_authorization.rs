@@ -2,7 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use agent_core::decide::control::{Authority, LiveRun, Refusal, TokenRequirement, authorize};
+use agent_core::config::Permission;
+use agent_core::decide::control::{
+    Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize, permit_supervisor,
+};
+use agent_core::ids::SupervisorName;
 use agent_core::protocol::{Client, Command, ControlToken, GateRequest, ProtocolError, Request};
 use serde_json::json;
 
@@ -88,7 +92,11 @@ fn human_credentials_and_legacy_mode_are_checked_for_every_command() {
                     (Some(wrong.clone()), Err(Refusal::InvalidOwnerToken)),
                 ] {
                     request.token = token;
-                    assert_eq!(authorize(&request, requirement, &owner, &[]), expected, "{request:?}");
+                    assert_eq!(
+                        authorize(&request, Listener::Control, requirement, &owner, &[], &[]),
+                        expected,
+                        "{request:?}"
+                    );
                 }
             }
             request.client = Client::Run {
@@ -97,7 +105,7 @@ fn human_credentials_and_legacy_mode_are_checked_for_every_command() {
             for token in [None, Some(owner.clone()), Some(wrong.clone())] {
                 request.token = token;
                 assert_eq!(
-                    authorize(&request, requirement, &owner, &[]),
+                    authorize(&request, Listener::Control, requirement, &owner, &[], &[]),
                     Err(Refusal::InvalidOwnerToken)
                 );
             }
@@ -146,7 +154,11 @@ fn a_live_run_can_request_only_its_gate_for_every_client_and_command() {
                 } else {
                     Err(denied.clone())
                 };
-                assert_eq!(authorize(&request, requirement, &owner, &runs), expected, "{request:?}");
+                assert_eq!(
+                    authorize(&request, Listener::Control, requirement, &owner, &runs, &[]),
+                    expected,
+                    "{request:?}"
+                );
             }
         }
     }
@@ -157,7 +169,14 @@ fn a_live_run_can_request_only_its_gate_for_every_client_and_command() {
         task: OTHER.parse().unwrap(),
     });
     assert_eq!(
-        authorize(&request, TokenRequirement::Optional, &owner, &runs),
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &owner,
+            &runs,
+            &[]
+        ),
         Err(denied)
     );
 }
@@ -183,18 +202,18 @@ fn ended_and_pre_restart_tokens_are_refused_while_a_new_live_run_is_accepted() {
             for stale in [&old_token, &old_owner, &token] {
                 request.token = Some(stale.clone());
                 assert_eq!(
-                    authorize(&request, requirement, &owner, &[]),
+                    authorize(&request, Listener::Control, requirement, &owner, &[], &[]),
                     Err(Refusal::InvalidOwnerToken)
                 );
             }
             request.token = Some(old_token.clone());
             assert_eq!(
-                authorize(&request, requirement, &owner, &runs),
+                authorize(&request, Listener::Control, requirement, &owner, &runs, &[]),
                 Err(Refusal::InvalidOwnerToken)
             );
             request.token = Some(token.clone());
             assert_eq!(
-                authorize(&request, requirement, &owner, &runs),
+                authorize(&request, Listener::Control, requirement, &owner, &runs, &[]),
                 Ok(Authority::Run {
                     task: task.clone(),
                     run: run.clone()
@@ -218,7 +237,14 @@ fn live_run_credentials_take_precedence_over_a_colliding_owner_value() {
     request.client = Client::Cli;
     request.token = Some(token.clone());
     assert_eq!(
-        authorize(&request, TokenRequirement::Optional, &token, &runs),
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &token,
+            &runs,
+            &[]
+        ),
         Err(Refusal::RunOnlyOwnGate {
             task: task.clone(),
             run: run.clone()
@@ -226,7 +252,14 @@ fn live_run_credentials_take_precedence_over_a_colliding_owner_value() {
     );
     request.command = Command::Gate(GateRequest { task: task.clone() });
     assert_eq!(
-        authorize(&request, TokenRequirement::Required, &token, &runs),
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Required,
+            &token,
+            &runs,
+            &[]
+        ),
         Ok(Authority::Run { task, run })
     );
 }
@@ -262,11 +295,322 @@ fn credentials_select_their_actual_run_among_multiple_live_runs() {
             task: live.task.clone(),
         });
         assert_eq!(
-            authorize(&request, TokenRequirement::Required, &owner, &runs),
+            authorize(
+                &request,
+                Listener::Control,
+                TokenRequirement::Required,
+                &owner,
+                &runs,
+                &[]
+            ),
             Ok(Authority::Run {
                 task: live.task.clone(),
                 run: live.run.clone()
             })
         );
     }
+}
+
+#[test]
+fn a_supervisor_token_is_a_supervisor_on_its_socket() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let alpha_token = ControlToken::new("alpha-supervisor-test-credential".to_owned());
+    let beta_token = ControlToken::new("beta-supervisor-test-credential".to_owned());
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let beta: SupervisorName = "beta".parse().unwrap();
+    let supervisors = [
+        LiveSupervisor {
+            name: &alpha,
+            token: &alpha_token,
+        },
+        LiveSupervisor {
+            name: &beta,
+            token: &beta_token,
+        },
+    ];
+    for mut request in requests().unwrap() {
+        for requirement in [TokenRequirement::Optional, TokenRequirement::Required] {
+            for client in [
+                Client::Cli,
+                Client::Dashboard {
+                    login: "żaneta@example.com".parse().unwrap(),
+                },
+            ] {
+                request.client = client;
+                for (token, name) in [(&alpha_token, &alpha), (&beta_token, &beta)] {
+                    request.token = Some(token.clone());
+                    assert_eq!(
+                        authorize(&request, Listener::Supervisor, requirement, &owner, &[], &supervisors),
+                        Ok(Authority::Supervisor { name: name.clone() }),
+                        "{request:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_supervisor_socket_refuses_the_owner_and_runs_and_no_token() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let run_token = ControlToken::new("live-run-test-credential".to_owned());
+    let wrong = ControlToken::new("wrong-test-credential".to_owned());
+    let supervisor_token = ControlToken::new("alpha-supervisor-test-credential".to_owned());
+    let name: SupervisorName = "alpha".parse().unwrap();
+    let task = TASK.parse().unwrap();
+    let run = "run-20261111-193004-a1b2".parse().unwrap();
+    let runs = [LiveRun {
+        task: &task,
+        run: &run,
+        token: &run_token,
+    }];
+    let supervisors = [LiveSupervisor {
+        name: &name,
+        token: &supervisor_token,
+    }];
+    for mut request in requests().unwrap() {
+        for requirement in [TokenRequirement::Required, TokenRequirement::Optional] {
+            for client in [
+                Client::Cli,
+                Client::Dashboard {
+                    login: "żaneta@example.com".parse().unwrap(),
+                },
+                Client::Run { task: task.clone() },
+            ] {
+                request.client = client;
+                for token in [None, Some(owner.clone()), Some(run_token.clone()), Some(wrong.clone())] {
+                    request.token = token;
+                    assert_eq!(
+                        authorize(&request, Listener::Supervisor, requirement, &owner, &runs, &supervisors),
+                        Err(Refusal::NotASupervisor),
+                        "{request:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_supervisor_token_is_refused_on_the_control_socket() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let run_token = ControlToken::new("live-run-test-credential".to_owned());
+    let supervisor_token = ControlToken::new("alpha-supervisor-test-credential".to_owned());
+    let name: SupervisorName = "alpha".parse().unwrap();
+    let task = TASK.parse().unwrap();
+    let run = "run-20261111-193004-a1b2".parse().unwrap();
+    let runs = [LiveRun {
+        task: &task,
+        run: &run,
+        token: &run_token,
+    }];
+    let supervisors = [LiveSupervisor {
+        name: &name,
+        token: &supervisor_token,
+    }];
+    for mut request in requests().unwrap() {
+        for requirement in [TokenRequirement::Required, TokenRequirement::Optional] {
+            for client in [
+                Client::Cli,
+                Client::Dashboard {
+                    login: "żaneta@example.com".parse().unwrap(),
+                },
+                Client::Run { task: task.clone() },
+            ] {
+                let human_client = !matches!(client, Client::Run { .. });
+                request.client = client;
+                request.token = Some(supervisor_token.clone());
+                assert_eq!(
+                    authorize(&request, Listener::Control, requirement, &owner, &runs, &supervisors),
+                    Err(Refusal::SupervisorTokenOnControl { name: name.clone() }),
+                    "{request:?}"
+                );
+                if human_client {
+                    request.token = Some(owner.clone());
+                    assert_eq!(
+                        authorize(&request, Listener::Control, requirement, &owner, &runs, &supervisors),
+                        Ok(Authority::Owner),
+                        "{request:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Every permission a supervisor can hold, in the order of the configuration's documentation.
+const ALL_PERMISSIONS: [Permission; 12] = [
+    Permission::Answer,
+    Permission::Stop,
+    Permission::Pause,
+    Permission::Unpause,
+    Permission::Resume,
+    Permission::Renew,
+    Permission::Say,
+    Permission::Remove,
+    Permission::Swap,
+    Permission::Add,
+    Permission::Accept,
+    Permission::Run,
+];
+
+/// What the supervisor policy says about one command, written out per command for the tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Allowed to every supervisor, whatever its permissions.
+    Always,
+    /// Refused to every supervisor, whatever its permissions.
+    Never,
+    /// Allowed only to a supervisor whose permissions name this permission.
+    Needs(Permission),
+}
+
+/// The supervisor policy of each command, one arm per variant.
+fn rule_of(command: &Command) -> Rule {
+    match command {
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => Rule::Always,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => Rule::Never,
+        Command::Run(_) => Rule::Needs(Permission::Run),
+        Command::Answer(_) => Rule::Needs(Permission::Answer),
+        Command::Stop(_) => Rule::Needs(Permission::Stop),
+        Command::Pause(_) => Rule::Needs(Permission::Pause),
+        Command::Unpause(_) => Rule::Needs(Permission::Unpause),
+        Command::Resume(_) => Rule::Needs(Permission::Resume),
+        Command::Renew(_) => Rule::Needs(Permission::Renew),
+        Command::Say(_) => Rule::Needs(Permission::Say),
+        Command::Remove(_) => Rule::Needs(Permission::Remove),
+        Command::Swap(_) => Rule::Needs(Permission::Swap),
+        Command::Add(_) => Rule::Needs(Permission::Add),
+        Command::Accept(_) => Rule::Needs(Permission::Accept),
+    }
+}
+
+/// The authority of the supervisor `name`, as `authorize` grants it on the supervisor socket.
+fn supervisor_authority(name: &SupervisorName) -> Authority {
+    Authority::Supervisor { name: name.clone() }
+}
+
+/// The first baseline request whose command has the given index.
+fn request_of(index: usize) -> Result<Option<Request>, ProtocolError> {
+    Ok(requests()?
+        .into_iter()
+        .find(|request| command_index(&request.command) == index))
+}
+
+#[test]
+fn every_command_has_a_supervisor_decision() {
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let mut seen = BTreeSet::new();
+    for request in requests().expect("the baseline requests parse") {
+        seen.insert(command_index(&request.command));
+        let rule = rule_of(&request.command);
+        let without = permit_supervisor(supervisor_authority(&alpha), &request, &[]);
+        let with_all = permit_supervisor(supervisor_authority(&alpha), &request, &ALL_PERMISSIONS);
+        match rule {
+            Rule::Always => {
+                assert_eq!(without, Ok(supervisor_authority(&alpha)), "{request:?}");
+                assert_eq!(with_all, Ok(supervisor_authority(&alpha)), "{request:?}");
+            }
+            Rule::Never => {
+                assert!(
+                    matches!(&with_all, Err(Refusal::NotPermitted { command, permission: None }) if *command == request.command.name()),
+                    "{request:?}: {with_all:?}"
+                );
+            }
+            Rule::Needs(permission) => {
+                assert!(
+                    matches!(&without, Err(Refusal::NotPermitted { command, permission: Some(p) }) if *p == permission && *command == request.command.name()),
+                    "{request:?}: {without:?}"
+                );
+                assert_eq!(with_all, Ok(supervisor_authority(&alpha)), "{request:?}");
+            }
+        }
+    }
+    assert_eq!(seen, (0..18).collect());
+}
+
+#[test]
+fn a_supervisor_without_answer_cannot_answer() {
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let mut permissions = ALL_PERMISSIONS.to_vec();
+    permissions.retain(|permission| *permission != Permission::Answer);
+    let request = request_of(3)
+        .expect("the baseline parses")
+        .expect("the baseline has an answer request");
+    assert!(
+        matches!(
+            permit_supervisor(supervisor_authority(&alpha), &request, &permissions),
+            Err(Refusal::NotPermitted {
+                command: "answer",
+                permission: Some(Permission::Answer),
+            })
+        ),
+        "a supervisor whose permissions do not name answer is refused"
+    );
+}
+
+#[test]
+fn a_supervisor_can_always_read_the_status() {
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let request = request_of(1)
+        .expect("the baseline parses")
+        .expect("the baseline has a status request");
+    assert_eq!(
+        permit_supervisor(supervisor_authority(&alpha), &request, &[]),
+        Ok(supervisor_authority(&alpha))
+    );
+}
+
+#[test]
+fn a_supervisor_can_never_ask_for_a_gate() {
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let request = request_of(10)
+        .expect("the baseline parses")
+        .expect("the baseline has a gate request");
+    assert!(
+        matches!(
+            permit_supervisor(supervisor_authority(&alpha), &request, &ALL_PERMISSIONS),
+            Err(Refusal::NotPermitted {
+                command: "gate",
+                permission: None
+            })
+        ),
+        "no permission grants a gate to a supervisor"
+    );
+}
+
+#[test]
+fn permit_supervisor_leaves_the_authority_of_other_listeners_unchanged() {
+    let gate = request_of(10)
+        .expect("the baseline parses")
+        .expect("the baseline has a gate request");
+    let answer = request_of(3)
+        .expect("the baseline parses")
+        .expect("the baseline has an answer request");
+    for authority in [Authority::Owner, Authority::Legacy] {
+        assert_eq!(
+            permit_supervisor(authority.clone(), &gate, &[]),
+            Ok(authority.clone()),
+            "a gate request of {authority:?} is not a supervisor's to refuse"
+        );
+        assert_eq!(
+            permit_supervisor(authority.clone(), &answer, &[]),
+            Ok(authority.clone()),
+            "an answer of {authority:?} is not a supervisor's to refuse"
+        );
+    }
+}
+
+#[test]
+fn a_refused_gate_says_that_no_supervisor_may_send_it() {
+    let alpha: SupervisorName = "alpha".parse().unwrap();
+    let gate = request_of(10)
+        .expect("the baseline parses")
+        .expect("the baseline has a gate request");
+    let refusal = permit_supervisor(supervisor_authority(&alpha), &gate, &ALL_PERMISSIONS)
+        .expect_err("no permission grants a gate to a supervisor");
+    assert_eq!(
+        refusal.to_string(),
+        "this supervisor may not send `gate`: no supervisor may send it, whatever its permissions"
+    );
 }
