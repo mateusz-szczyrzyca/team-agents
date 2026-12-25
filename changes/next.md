@@ -1,2 +1,0 @@
-### Configuration
-- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check keys `observe_minutes` (1–1440) and `every_minutes` (default 5, 1–60) — an after-merge or closing check runs again until it passes or the time is up.
