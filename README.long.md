@@ -2598,7 +2598,7 @@ has settled but not yet delivered to the holder is kept in the team's state and 
 A file of more than 96 KiB (Linux takes a command argument of at most 128 KiB, and the answer is one), a file that is not
 UTF-8 or one that cannot be read is treated as a missing file: the member is asked for it, and the reason is logged as a warning that names the path.
 
-Deadlines and returns are as follows. This release gives shares out, reminds members, returns shares and passes the
+Deadlines and returns are as follows. The harness gives shares out, reminds members, returns shares and passes the
 answers to the holders.
 
 **Deadlines.** `[limits] share_answer_minutes` (default `60`) is the period. A given share is reminded once after one
