@@ -914,20 +914,22 @@ teams and does not carry the devices. `agent status --devices` prints only those
 **`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
 `before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
 list of at most 10 checks; a command check is judged by its exit code (0 passes), and a check with `kind = "agent"`
-names a checklist file an agent will read instead of a command: it is read and validated at the daemon's start and
-does not run yet. A `stages` table under
+names a checklist file a pool worker reads instead of a command: it is read and validated at the daemon's start, and
+a worker runs it at the stages the check belongs to. A `stages` table under
 `[repos.<repo>]` in `agents.toml` is refused. Each check has:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit; unique within its stage |
-| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run` and does not run yet |
+| `kind` | string | `command` when absent, or `agent`: an agent check has `checklist` instead of `run`, and a pool worker runs it |
 | `run` | array of strings | the command and its arguments, one array element each; required in a command check, refused with `kind = "agent"` |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 | `wait` | boolean | only in `before_task_starts`; `false` when absent: `true` holds the team until the check passes instead of refusing `agent run` |
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
+
+**Agent checks.** A check with `kind = "agent"` names a checklist file in `rules/<repo>/` instead of a command. The daemon reads the checklist at its start and validates it; a pool worker then gets the checklist's text, the stage and the commit, in a checkout of that commit, and answers on its first line `PASS` or `FAIL: <reason>`. Agent checks are allowed only in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`; they are refused in `before_task_starts` (no team owns a worker request yet) and in `before_pr_published` (the check runs inside the gate's own process). A `PASS` is recorded as a passed check (exit code 0), a `FAIL` as a failed one (exit code 1). A worker that fails, runs out of time or answers anything else is replaced once by a worker of another provider, and a second such answer is recorded as failed with exit code 2. The stage log `stage-<n>.log` holds the worker's report (both reports for exit code 2). The worker's checkout is its own and is thrown away: nothing it changes reaches any branch. From the record on the stage acts as it does for a failed command check — a fix pass, a question, a notice or a follow-up.
 
 The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add

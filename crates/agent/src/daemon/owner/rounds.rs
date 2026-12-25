@@ -37,6 +37,7 @@ mod security;
 mod stage_questions;
 pub(crate) use stage_questions::StageTipsError;
 mod stages;
+pub(in crate::daemon::owner) mod stages_agent;
 mod stuck;
 mod verdicts;
 mod waiting;
@@ -1702,6 +1703,9 @@ mod stages_accepting_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stages_after_merge.rs"]
 mod stages_after_merge_tests;
+#[cfg(test)]
+#[path = "rounds/tests/stages_agent.rs"]
+mod stages_agent_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stages_follow_up.rs"]
 mod stages_follow_up_tests;

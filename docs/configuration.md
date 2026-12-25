@@ -100,8 +100,10 @@ default `false`), `on_fail` (only in `before_task_closes`, default `ask_human`, 
 otherwise: a bare file name under `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts) and
 `checklist` (required with `kind = "agent"`, refused otherwise: a bare file name under `rules/<repo>/`, which must
 exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to
-`run-config`). An `"agent"` check names a checklist an agent will run over the diff instead of a command; it is read
-and validated at the daemon's start and does not run yet. `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
+`run-config`). An `"agent"` check names a checklist a pool worker runs over the checkout of the commit instead of a
+command; it is read and validated at the daemon's start, and a worker runs it at each stage the check belongs to (it is
+allowed in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`, refused in
+`before_task_starts` and `before_pr_published`). `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
 is a boolean (default `true`). An unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up`
 without `on_fail = "follow_up_task"` or the reverse, `checklist` without `kind = "agent"` or missing from an
 `"agent"` check, `run` in an `"agent"` check, a `kind` other than `"command"` and `"agent"`, and `retry_minutes`

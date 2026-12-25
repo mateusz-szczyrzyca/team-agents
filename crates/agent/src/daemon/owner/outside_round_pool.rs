@@ -61,6 +61,12 @@ impl Owner {
         task: &TaskId,
         attempt: PoolAttempt,
     ) -> Result<RunPermit, OwnerError> {
+        // An agent stage check belongs to a stage, not to a round: `after_pr_merged` and `before_task_closes` run
+        // after every round of the team is closed, so a round-based admission would refuse the check and it would
+        // never record a result. It is admitted on its own.
+        if self.is_agent_stage_request(request.id) {
+            return Ok(RunPermit::Allowed);
+        }
         let (permit, rounds) = self.pool_run_permit(&request.from_task, attempt)?;
         if permit == RunPermit::Allowed {
             return Ok(RunPermit::Allowed);
@@ -114,6 +120,8 @@ impl Owner {
             if self.parts.state.find_task(task).is_some()
                 || self.pool_dispatch.run_teams.get(task) != Some(team)
                 || !self.in_flight.contains(task)
+                // An agent stage check is admitted on its own, so a closed round must not stop its run.
+                || self.is_agent_stage_request(served.request)
             {
                 continue;
             }
