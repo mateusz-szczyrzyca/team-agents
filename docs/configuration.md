@@ -476,12 +476,25 @@ of the history requirement. Set `idle_team_minutes = 0` before upgrading to reta
 
 ### `[security]`
 
-Optional security review policy for an approved pull request before merging. With `check = "always"` the daemon starts
+Machine-wide confinement settings and an optional security review policy. `level = "normal"` (the default) keeps
+existing run policies. `level = "strict"` requires every configured agent, including workers, and every investigator
+to have an effective sandbox mode of `"full"`; configuration loading refuses `"off"` or `"writes"` and names the
+agent. Each agent's or investigator's `sandbox` override takes precedence over `[sandbox] mode`. Set the global
+mode to `"full"` to cover agents without overrides.
+
+This release validates the level and displays `security: strict` in the headers of `agent status` and
+`agent status --running`. Reader program enforcement is deferred: setting `strict` or `reader_programs` does not yet
+restrict which programs a run can execute. Existing configurations without these keys continue to load, and
+`normal` adds no status header.
+
+The security review policy checks approved pull requests before merging. With `check = "always"` the daemon starts
 an investigator check of each approved pull request and holds its merge until the check passes. `check = "paths"`
 checks only the approved pull requests whose diff touches a path of `paths`. Omitting the section keeps checks off.
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
+| `level` | `"normal"`, `"strict"` | `"normal"` | confinement level; strict requires effective full sandboxes as described above; stays machine-wide (only in `agents.toml`) |
+| `reader_programs` | list of program names or absolute paths | `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]` | programs intended for coordinators and investigators under strict policies; an empty list is accepted; program resolution and enforcement are deferred; stays machine-wide (only in `agents.toml`) |
 | `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or (`"paths"`) check only one whose diff matches `paths`; other values are refused; may also be set per repository in `rules/<repo>.toml` |
 | `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing; may also be set per repository in `rules/<repo>.toml` |
 | `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused; stays machine-wide (only in `agents.toml`) |
