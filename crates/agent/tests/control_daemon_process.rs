@@ -1026,4 +1026,114 @@ mod control_daemon_process {
             "the refusal is logged as request_refused with its reason: {log}"
         );
     }
+
+    /// A home whose supervisor `alpha` holds the named permissions, with the team of [`TASK`] in its state, so that a
+    /// control of that task has a task to act on.
+    fn seeded_supervisor_home(permissions: &str) -> (tempfile::TempDir, Home) {
+        use std::str::FromStr as _;
+
+        use agent_core::config::RepoName;
+        use agent_core::ids::{TaskId, TeamId};
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
+
+        let (dir, home) = home();
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            format!(
+                "{base}[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\n\
+                 permissions = [{permissions}]\n"
+            ),
+        )
+        .unwrap();
+        let task = TaskId::from_str(TASK).unwrap();
+        let member = Member::new(task, Participant::Normal("claude-1".parse().unwrap()));
+        let team = Team::new(
+            TeamId::from_str(TEAM).unwrap(),
+            RepoName::from_str("team-agents").unwrap(),
+            Timestamp::from_str("2026-11-11T19:15:00Z").unwrap(),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            Crew::solo(member).unwrap(),
+        );
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
+        (dir, home)
+    }
+
+    /// A control of [`TASK`], built by `control`, sent on the supervisor socket with the token of `alpha`.
+    fn control_request_by_alpha(
+        home: &Home,
+        control: fn(agent_core::protocol::ControlRequest) -> ProtocolCommand,
+    ) -> Request {
+        let task = agent_core::ids::TaskId::from_str(TASK).unwrap();
+        let mut request = Request::new(
+            RequestId(8),
+            Client::Cli,
+            control(agent_core::protocol::ControlRequest {
+                target: agent_core::protocol::Target::Task(task),
+            }),
+        );
+        request.token = Some(ControlToken::new(supervisor_token(home, "alpha")));
+        request
+    }
+
+    /// The bytes of the history database and its write-ahead log, when they exist.
+    fn history_bytes(home: &Home) -> Vec<Vec<u8>> {
+        ["history.db", "history.db-wal"]
+            .iter()
+            .filter_map(|name| std::fs::read(home.root().join(name)).ok())
+            .collect()
+    }
+
+    #[test]
+    fn a_configured_permission_permits_a_supervisor_control_and_its_history_names_the_supervisor() {
+        let (_dir, home) = seeded_supervisor_home("\"resume\"");
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let request = control_request_by_alpha(&home, ProtocolCommand::Resume);
+
+        let response = send_request(&socket, &request);
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(matches!(response.result, Outcome::Ok { .. }), "{response:?}");
+        let needle = br#""decided_by":{"kind":"supervisor","name":"alpha"}"#;
+        assert!(
+            history_bytes(&home)
+                .iter()
+                .any(|bytes| bytes.windows(needle.len()).any(|window| window == needle)),
+            "the control is recorded with its supervisor"
+        );
+    }
+
+    #[test]
+    fn a_supervisor_without_the_permission_of_a_control_is_refused_and_the_refusal_names_it() {
+        let (_dir, home) = seeded_supervisor_home("\"say\"");
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let request = control_request_by_alpha(&home, ProtocolCommand::Pause);
+
+        let refused = refusal_message(&send_request(&socket, &request));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(refused.contains("may not send `pause`"), "{refused}");
+        assert!(refused.contains("the `pause` permission"), "{refused}");
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(
+            log.lines()
+                .any(|line| line.contains("event=request_refused") && line.contains("\"command\":\"pause\"")),
+            "the refusal is logged as request_refused: {log}"
+        );
+        assert!(
+            history_bytes(&home)
+                .iter()
+                .all(|bytes| !bytes.windows(12).any(|window| window == b"\"supervisor\"")),
+            "a refused control is recorded nowhere"
+        );
+    }
 }
