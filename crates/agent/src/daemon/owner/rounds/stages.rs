@@ -70,6 +70,16 @@ fn warn_git(lead: &Lead, error: &dyn std::error::Error, operation: &str) {
     );
 }
 
+/// Whether a stage record already settles `entry`: a passed record always does, and any record finished after the
+/// entry started belongs to the observation that produced it. An entry started after a failed or timed-out record is a
+/// fresh rerun.
+fn observation_is_settled(entry: &StageObservation, records: &[StageCheckRecord]) -> bool {
+    records
+        .iter()
+        .find(|record| record.stage == entry.stage && record.commit == entry.commit && record.check == entry.check)
+        .is_some_and(|record| record.outcome == StageCheckOutcome::Passed || entry.started_at < record.finished_at)
+}
+
 /// The result of one stage job, as its answer task returns it to the owner.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct StageAnswer {
@@ -200,6 +210,28 @@ impl Owner {
         Ok(())
     }
 
+    /// Whether `team` is accepted or closed, so its pending observations are no longer retried.
+    fn team_accepted(&self, team: &TeamId) -> bool {
+        self.closed.contains(team)
+            || self
+                .parts
+                .state
+                .team(team)
+                .and_then(Team::acceptance)
+                .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+    }
+
+    /// Loads the stage records of `task` for observation recovery; `None` when they cannot be read, after logging.
+    async fn recovery_stage_records(&self, team: &TeamId, task: &TaskId) -> Option<Vec<StageCheckRecord>> {
+        match self.parts.store.load_stage_records(task).await {
+            Ok(records) => Some(records),
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %task, error = %error_chain(&error), "the stage records of a task cannot be read; its observations are not recovered");
+                None
+            }
+        }
+    }
+
     /// Recovers the running observation checks kept in `records/<task>/observations.json`: a check past its deadline
     /// records `timed_out` once and settles its stage, and one still running resumes from its stored start time. This
     /// runs regardless of the after-merge recovery window, so an observation that outlives it still settles.
@@ -226,23 +258,13 @@ impl Owner {
             if observations.is_empty() {
                 continue;
             }
-            let records = match self.parts.store.load_stage_records(&task).await {
-                Ok(records) => records,
-                Err(error) => {
-                    tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %task, error = %error_chain(&error), "the stage records of a task cannot be read; its observations are not recovered");
-                    continue;
-                }
+            let Some(records) = self.recovery_stage_records(&team, &task).await else {
+                continue;
             };
             let Some(repo) = self.parts.state.team(&team).map(|found| found.repo().clone()) else {
                 continue;
             };
-            let accepted = self.closed.contains(&team)
-                || self
-                    .parts
-                    .state
-                    .team(&team)
-                    .and_then(Team::acceptance)
-                    .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }));
+            let accepted = self.team_accepted(&team);
             let mut remaining = Vec::with_capacity(observations.len());
             let mut changed = false;
             let mut timed_out: Vec<(StageName, CommitId)> = Vec::new();
@@ -269,16 +291,9 @@ impl Owner {
                     changed = true;
                     continue;
                 }
-                if let Some(record) = records.iter().find(|record| {
-                    record.stage == entry.stage && record.commit == entry.commit && record.check == entry.check
-                }) {
-                    // A record written before the crash settles this observation: keep a passed record and drop the
-                    // stale entry. An entry that started after a failed or timed-out record is a fresh rerun.
-                    let stale = record.outcome == StageCheckOutcome::Passed || entry.started_at < record.finished_at;
-                    if stale {
-                        changed = true;
-                        continue;
-                    }
+                if observation_is_settled(&entry, &records) {
+                    changed = true;
+                    continue;
                 }
                 let seconds = i64::from(observe_minutes.whole_minutes()).saturating_mul(60);
                 let deadline = Timestamp::from_utc(entry.started_at.as_utc() + time::Duration::seconds(seconds))?;
@@ -964,14 +979,7 @@ impl Owner {
             .map(|((t, s, c, k), p)| (t.clone(), *s, c.clone(), k.clone(), p.team.clone(), p.pr))
             .collect();
         for (task, stage, commit, check, team, pr) in due {
-            let accepted = self.closed.contains(&team)
-                || self
-                    .parts
-                    .state
-                    .team(&team)
-                    .and_then(Team::acceptance)
-                    .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }));
-            if accepted {
+            if self.team_accepted(&team) {
                 self.watch
                     .stage_observations
                     .remove(&(task.clone(), stage, commit.clone(), check.clone()));
