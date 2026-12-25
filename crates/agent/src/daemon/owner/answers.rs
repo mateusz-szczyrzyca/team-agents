@@ -404,15 +404,8 @@ impl Owner {
                 ),
             }));
         }
-        // Only the human decides a security question: a supervisor's answer is refused before the file is touched.
-        if matches!(decided_by, DecidedBy::Supervisor { .. })
-            && self
-                .security_question_item(&open.located.team, &task, open.number)
-                .is_some()
-        {
-            let refusal = Refusal::HumanOnly {
-                reason: format!("question {} of task {task} is a security question", open.number),
-            };
+        // Refused before the file is touched, so a refused supervisor answer leaves the questions and the state as they were.
+        if let Some(refusal) = self.security_refusal(&open.located, &task, open.number, &decided_by) {
             return Ok(Err(Failure {
                 kind: FailureKind::Refused,
                 message: refusal.to_string(),
@@ -458,6 +451,26 @@ impl Owner {
         };
         let split = self.record_answer(&task, &open, via, &answered, &decided_by).await?;
         Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
+    }
+
+    /// The refusal of an answer to questions `number` of `task`, or `None` when `decided_by` may answer them.
+    ///
+    /// Only the human decides a security question: a supervisor's answer to one is refused with
+    /// [`Refusal::HumanOnly`]. The typed refusal is returned so that a test can assert its variant.
+    pub(super) fn security_refusal(
+        &self,
+        located: &Located,
+        task: &TaskId,
+        number: std::num::NonZeroU32,
+        decided_by: &DecidedBy,
+    ) -> Option<Refusal> {
+        if !matches!(decided_by, DecidedBy::Supervisor { .. }) {
+            return None;
+        }
+        self.security_question_item(&located.team, task, number)?;
+        Some(Refusal::HumanOnly {
+            reason: format!("question {number} of task {task} is a security question"),
+        })
     }
 
     /// The questions `task` waits for answers to, or why there are none.
