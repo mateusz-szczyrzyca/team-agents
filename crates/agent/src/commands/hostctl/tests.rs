@@ -1,10 +1,14 @@
 //! Unit tests of the report of `agent hostctl status`.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use agent_core::protocol::Versions;
 
+use super::notify::send;
+use super::serve::run_notify;
 use super::status::daemon_line;
 use super::{HostctlError, HostctlVerb, StatusArgs, execute};
 
@@ -116,5 +120,85 @@ fn a_report_whose_flush_fails_is_an_output_error() -> Result<(), Box<dyn std::er
     std::fs::write(&config, configuration(dir.path()))?;
     let result = execute(status_verb(&config), &mut FailingFlush);
     assert!(matches!(result, Err(HostctlError::Output(_))));
+    Ok(())
+}
+
+/// Writes a notify command that runs far longer than the bounds of these tests: it only ends when it is stopped.
+fn slow_script(dir: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let script = dir.join("slow.sh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 30\n")?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
+}
+
+/// A notify command that runs longer than its bound is stopped, and the failure is the timeout.
+#[tokio::test]
+async fn a_notify_command_that_outlives_its_bound_is_stopped() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let script = slow_script(dir.path())?;
+    let notification = dir.path().join("notification.txt");
+    let result = run_notify(
+        &[script.to_string_lossy().into_owned()],
+        &notification,
+        Duration::from_millis(200),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(super::serve::NotifyError::Timeout { .. })),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+/// The notify command leads a process group of its own: a timeout stops it together with the processes it started.
+#[tokio::test]
+async fn the_notify_command_leads_its_own_process_group() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("group.sh");
+    // The script writes its process ID and its process group, read from /proc, to the file it is given with `.stat`.
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+awk '{ print $1, $5 }' /proc/$$/stat > "$1.stat"
+"#,
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let notification = dir.path().join("notification.txt");
+    run_notify(
+        &[script.to_string_lossy().into_owned()],
+        &notification,
+        Duration::from_secs(10),
+    )
+    .await?;
+    let stat = std::fs::read_to_string(dir.path().join("notification.txt.stat"))?;
+    let mut fields = stat.split_whitespace();
+    let pid = fields.next();
+    let group = fields.next();
+    assert_eq!(pid, group, "the process ID and the group of the command: {stat}");
+    Ok(())
+}
+
+/// A service that accepts a connection and never answers makes the client give up at its bound: `NoAnswer`.
+#[tokio::test]
+async fn a_service_that_gives_no_answer_is_reported_as_no_answer() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("hostctl.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let holder = tokio::spawn(async move {
+        // The connection stays open and nothing is written to it.
+        let (_stream, _) = listener.accept().await?;
+        std::future::pending::<()>().await;
+        Ok::<(), io::Error>(())
+    });
+    let mut out = Vec::new();
+    let result = send(&socket, "t", "x", &mut out, Duration::from_millis(200)).await;
+    holder.abort();
+    assert!(
+        matches!(
+            result,
+            Err(HostctlError::Notify(super::notify::NotifyError::NoAnswer { .. }))
+        ),
+        "{result:?}"
+    );
     Ok(())
 }
