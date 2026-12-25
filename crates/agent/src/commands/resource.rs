@@ -92,9 +92,7 @@ async fn show_tail(
     out: &mut impl Write,
     log: Option<agent_core::config::AbsolutePath>,
 ) -> Result<Option<PathBuf>, ResourceRunError> {
-    let Some(log) = log else {
-        return Ok(None);
-    };
+    let Some(log) = log else { return Ok(None) };
     let path = log.as_path().to_path_buf();
     match tail(&path).await {
         Ok(lines) => {
@@ -102,8 +100,10 @@ async fn show_tail(
                 writeln!(out, "{line}").map_err(ResourceRunError::Output)?;
             }
         }
-        Err(error) => writeln!(out, "resource: cannot read {}: {}", path.display(), error_chain(&error))
-            .map_err(ResourceRunError::Output)?,
+        Err(error) => {
+            writeln!(out, "resource: cannot read {}: {}", path.display(), error_chain(&error))
+                .map_err(ResourceRunError::Output)?;
+        }
     }
     out.flush().map_err(ResourceRunError::Output)?;
     Ok(Some(path))

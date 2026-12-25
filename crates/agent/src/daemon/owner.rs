@@ -4774,21 +4774,6 @@ impl Owner {
 
     // ---- requests -------------------------------------------------------------------------------------------
 
-    /// Dispatches a command whose reply is sent asynchronously by its own job, or returns `(command, reply)` otherwise.
-    async fn handle_deferred(
-        &mut self,
-        command: Command,
-        reply: oneshot::Sender<Result<Reply, Failure>>,
-    ) -> Result<Option<(Command, oneshot::Sender<Result<Reply, Failure>>)>, OwnerError> {
-        match command {
-            Command::Gate(request) => self.gate_request(request, reply),
-            Command::ResourceRun(request) => self.resource_run_request(request, reply),
-            Command::Run(request) => self.run_request(request, reply).await?,
-            other => return Ok(Some((other, reply))),
-        }
-        Ok(None)
-    }
-
     /// Answers one message of a connection.
     ///
     /// # Errors
@@ -4803,11 +4788,19 @@ impl Owner {
                     authority,
                     reply,
                 } => {
-                    // A gate, resource run or start is answered when its job finishes: the reply goes with the job.
-                    let Some(command) = self.handle_deferred(command, reply).await? else {
-                        return Ok(());
+                    // A gate is answered when it has run, by the service: the reply goes with the job.
+                    let command = match command {
+                        Command::Gate(request) => {
+                            self.gate_request(request, reply);
+                            return Ok(());
+                        }
+                        Command::ResourceRun(request) => {
+                            self.resource_run_request(request, reply);
+                            return Ok(());
+                        }
+                        Command::Run(request) => return self.run_request(request, reply).await,
+                        other => other,
                     };
-                    let (command, reply) = command;
                     let decided_by = DecidedBy::from(&authority);
                     let answer = match command {
                         Command::Answer(request) => self

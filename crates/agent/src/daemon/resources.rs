@@ -146,14 +146,10 @@ pub(crate) fn limits_of(resources: &Resources) -> BTreeMap<CheckName, Limits> {
 pub(crate) fn devices_of(resources: &Resources) -> BTreeMap<CheckName, Vec<PathBuf>> {
     resources
         .iter()
-        .map(|(name, resource)| {
+        .map(|(n, r)| {
             (
-                name.clone(),
-                resource
-                    .devices()
-                    .iter()
-                    .map(|device| device.as_path().to_path_buf())
-                    .collect(),
+                n.clone(),
+                r.devices().iter().map(|d| d.as_path().to_path_buf()).collect(),
             )
         })
         .collect()

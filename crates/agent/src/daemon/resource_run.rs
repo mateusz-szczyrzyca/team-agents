@@ -38,7 +38,7 @@ pub(super) struct Job {
     /// Command and arguments (executed directly, no shell).
     pub(super) command: Vec<String>,
     /// Task worktree used as working directory.
-    pub(super) worktree: AbsolutePath,
+    pub(super) worktree: PathBuf,
     /// Whether the task runs under a Landlock sandbox (`mode != off`).
     pub(super) sandboxed: bool,
     /// Shared device lock board.
@@ -101,28 +101,28 @@ async fn carry_out(job: &mut Job) -> Option<Result<Reply, Failure>> {
         what: Use::Command(job.command.join(" ")),
         at,
     };
-    let Some(limits) = job.board.limits(&job.name) else {
-        return Some(match job.board.acquire(&job.name, caller) {
-            Err(refusal) => Ok(refused(refusal.to_string())),
-            Ok(_) => Err(internal(&"declared resource has no limits")),
-        });
-    };
-    match job.board.acquire(&job.name, caller.clone()) {
+    let acquisition = match job.board.acquire(&job.name, caller.clone()) {
+        Ok(acquisition) => acquisition,
         Err(refusal) => return Some(Ok(refused(refusal.to_string()))),
-        Ok(Acquisition::AlreadyHolds) => {
+    };
+    let Some(limits) = job.board.limits(&job.name) else {
+        return Some(Err(internal(&"declared resource has no limits")));
+    };
+    match acquisition {
+        Acquisition::AlreadyHolds => {
             return Some(Ok(refused(format!(
                 "task {} already holds resource {}",
                 job.task, job.name
             ))));
         }
-        Ok(Acquisition::AlreadyWaits) => {
+        Acquisition::AlreadyWaits => {
             return Some(Ok(refused(format!(
                 "task {} is already waiting for resource {}",
                 job.task, job.name
             ))));
         }
-        Ok(Acquisition::Holds) => {}
-        Ok(Acquisition::Waits { .. }) => match wait_in_line(job, &caller, limits).await {
+        Acquisition::Holds => {}
+        Acquisition::Waits { .. } => match wait_in_line(job, &caller, limits).await {
             Ok(Some(None)) => {}
             Ok(Some(Some(reason))) => return Some(Ok(refused(reason))),
             Ok(None) => return None,
@@ -155,11 +155,12 @@ async fn wait_in_line(job: &mut Job, caller: &Caller, limits: Limits) -> Result<
         }
         if started.elapsed() >= limits.wait() {
             leave_or_release(job, caller.at);
-            return Ok(Some(Some(format!(
-                "waited {} seconds for resource {}, held by another task; try again when free",
-                limits.wait().as_secs(),
+            let secs = limits.wait().as_secs();
+            let reason = format!(
+                "waited {secs} seconds for resource {}, held by another task; try again when free",
                 job.name
-            ))));
+            );
+            return Ok(Some(Some(reason)));
         }
     }
 }
@@ -207,7 +208,7 @@ async fn execute(job: &mut Job, limits: Limits) -> Result<Option<ResourceRunResu
     let mut guard = RunGuard { pid: None, rules };
     let stderr_file = log_file.try_clone().map_err(|e| internal(&e))?;
     let mut child = cmd
-        .current_dir(job.worktree.as_path())
+        .current_dir(&job.worktree)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(stderr_file))
@@ -231,9 +232,7 @@ async fn execute(job: &mut Job, limits: Limits) -> Result<Option<ResourceRunResu
             tracing::warn!(task = %job.task, %error, "failed to reap stopped resource command");
         }
     }
-    let Some(outcome) = outcome else {
-        return Ok(None);
-    };
+    let Some(outcome) = outcome else { return Ok(None) };
     let log = AbsolutePath::from_str(&log_path.display().to_string()).map_err(|e| internal(&e))?;
     Ok(Some(ResourceRunResult {
         outcome,
@@ -270,7 +269,7 @@ async fn build_command(
             cmd.env(key, value);
         }
     }
-    cmd.env("PWD", job.worktree.as_path())
+    cmd.env("PWD", &job.worktree)
         .env("AGENTS_HOME", job.home.root())
         .env("AGENT_RUN_TASK", job.task.as_str());
     Ok((cmd, rules))
@@ -307,11 +306,12 @@ async fn write_rules(job: &Job, number: u32, mut rules: serde_json::Value) -> Re
             writable.push(serde_json::Value::String(text));
         }
     }
-    let text = serde_json::to_string_pretty(&rules).map_err(|e| internal(&e))?;
     let dir = job.home.root().join("resources");
     tokio::fs::create_dir_all(&dir).await.map_err(|e| internal(&e))?;
     let path = dir.join(format!("{}-{number}.json", job.task));
-    tokio::fs::write(&path, text).await.map_err(|e| internal(&e))?;
+    tokio::fs::write(&path, serde_json::to_string_pretty(&rules).map_err(|e| internal(&e))?)
+        .await
+        .map_err(|e| internal(&e))?;
     Ok(path)
 }
 
