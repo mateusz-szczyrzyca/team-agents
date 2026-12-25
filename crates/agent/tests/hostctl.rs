@@ -510,7 +510,7 @@ async fn hostctl_log_records_each_request() -> Result<(), TestError> {
     );
     assert!(lines[0].contains("outcome=done"), "{}", lines[0]);
     assert!(
-        lines[1].contains("verb=notify") && lines[1].contains("outcome=failed"),
+        lines[1].contains("verb=notify") && lines[1].contains("outcome=done"),
         "{}",
         lines[1]
     );
@@ -893,5 +893,23 @@ async fn notify_reports_a_notify_command_that_fails() -> Result<(), TestError> {
     let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed);
     assert!(reply.text.contains("exit status: 3"), "{}", reply.text);
+    Ok(())
+}
+
+/// A request the service refuses to read (a restart, which is not a request of the service yet) is written to the log
+/// with its outcome `failed`: a failed request is logged like a served one.
+#[tokio::test]
+async fn hostctl_log_records_a_failed_request() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let reply = ask(&socket, r#"{"verb":"restart"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].contains("verb=invalid") && lines[0].contains("outcome=failed"), "{}", lines[0]);
     Ok(())
 }
