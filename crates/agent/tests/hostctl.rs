@@ -1337,8 +1337,11 @@ struct FakeDaemon {
     checks: AtomicUsize,
     /// Whether a restart check is held for [`HELD_FOR`]: the daemon is alive but does not answer in time.
     hold_check: AtomicBool,
-    /// How many seconds each status request is held before it is answered; zero answers at once.
+    /// How many seconds after the first status request every status request is held before it is answered; zero
+    /// answers at once.
     hold_status_secs: AtomicU64,
+    /// The instant of the first status request, which the held answers are measured from; `None` until one came.
+    first_status: Mutex<Option<tokio::time::Instant>>,
     /// Whether a restart check closes the connection without an answer.
     close_checks: AtomicBool,
     /// The restart checks answered before the first status request, which comes after a restart; `None` until then.
@@ -1384,7 +1387,11 @@ async fn serve_daemon(listener: UnixListener, state: Arc<FakeDaemon>) -> Result<
                     }
                     let held = state.hold_status_secs.load(Ordering::SeqCst);
                     if held > 0 {
-                        tokio::time::sleep(Duration::from_secs(held)).await;
+                        let since = {
+                            let mut first = state.first_status.lock().unwrap_or_else(PoisonError::into_inner);
+                            *first.get_or_insert_with(tokio::time::Instant::now)
+                        };
+                        tokio::time::sleep_until(since + Duration::from_secs(held)).await;
                     }
                 }
                 Command::RestartCheck => {
