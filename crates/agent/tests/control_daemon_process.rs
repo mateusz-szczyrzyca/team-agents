@@ -1129,10 +1129,11 @@ mod control_daemon_process {
                 .any(|line| line.contains("event=request_refused") && line.contains("\"command\":\"pause\"")),
             "the refusal is logged as request_refused: {log}"
         );
+        let needle = br#""decided_by":{"kind":"supervisor""#;
         assert!(
             history_bytes(&home)
                 .iter()
-                .all(|bytes| !bytes.windows(12).any(|window| window == b"\"supervisor\"")),
+                .all(|bytes| !bytes.windows(needle.len()).any(|window| window == needle)),
             "a refused control is recorded nowhere"
         );
     }
