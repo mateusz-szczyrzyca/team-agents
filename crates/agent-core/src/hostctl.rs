@@ -147,6 +147,9 @@ impl HostConfig {
         if raw.wait_minutes == 0 {
             return Err(HostConfigError::NoWaitTime);
         }
+        if raw.units.is_empty() {
+            return Err(HostConfigError::NoUnits);
+        }
         if raw.restarts_per_hour == 0 {
             return Err(HostConfigError::NoRestartRate);
         }
@@ -291,26 +294,30 @@ impl RateLimit {
     /// Whether a request that comes at `now` would be admitted; nothing is recorded, so a check does not use up a
     /// request. A restart asks this when it is admitted, and [`RateLimit::admit`] when it runs.
     #[must_use]
-    pub fn has_room(&mut self, _now: Instant) -> bool {
-        true
+    pub fn has_room(&mut self, now: Instant) -> bool {
+        self.forget_before(now);
+        self.admitted.len() < self.limit
     }
 
     /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
     /// records it; a refused request is not recorded.
     pub fn admit(&mut self, now: Instant) -> bool {
-        // A request that came a whole period or more before `now` is out of the window; `duration_since` gives zero for
-        // an instant that is later than `now`, which keeps it in.
+        if !self.has_room(now) {
+            return false;
+        }
+        self.admitted.push_back(now);
+        true
+    }
+
+    /// Drops the requests that came a whole period or more before `now`: they are out of the window. `duration_since`
+    /// gives zero for an instant that is later than `now`, which keeps it in.
+    fn forget_before(&mut self, now: Instant) {
         while let Some(&oldest) = self.admitted.front() {
             if now.duration_since(oldest) < self.period {
                 break;
             }
             self.admitted.pop_front();
         }
-        if self.admitted.len() >= self.limit {
-            return false;
-        }
-        self.admitted.push_back(now);
-        true
     }
 }
 
