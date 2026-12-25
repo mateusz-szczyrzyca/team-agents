@@ -228,3 +228,34 @@ async fn masked_capture_streams_newline_free_output_and_masks_across_reads() {
     assert_eq!(log, expected);
     assert!(!log.windows(token.len()).any(|window| window == token));
 }
+
+#[tokio::test]
+async fn masked_capture_flushes_a_trailing_token_prefix_without_a_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stdout, mut writer) = stream_pair();
+    let (stderr, stderr_writer) = stream_pair();
+    drop(stderr_writer);
+    let token = b"mask-me-eof-7a1b";
+    let secret = Secret::try_from(String::from_utf8(token.to_vec()).unwrap()).unwrap();
+    let log_path = dir.path().join("stdout.log");
+    let stderr_path = dir.path().join("stderr.log");
+    let mut bytes = b"before ".to_vec();
+    bytes.extend_from_slice(&token[..5]);
+    writer.write_all(&bytes).await.unwrap();
+    drop(writer);
+
+    let output = capture_halting_masked(
+        CancellationToken::new(),
+        std::future::ready(Ok(GateOutcome::Passed)),
+        (stdout, &log_path),
+        (stderr, &stderr_path),
+        Some(&secret),
+    )
+    .await
+    .unwrap();
+
+    assert!(output.stdout.is_empty(), "masked capture keeps no raw bytes");
+    assert!(output.stderr.is_empty(), "masked capture keeps no raw stderr");
+    let log = std::fs::read(&log_path).unwrap();
+    assert_eq!(log, bytes);
+}
