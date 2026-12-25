@@ -167,3 +167,64 @@ async fn output_over_the_capture_limit_is_refused_and_halts_its_command() {
         );
     }
 }
+
+#[tokio::test]
+async fn masked_capture_streams_newline_free_output_and_masks_across_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stdout, mut writer) = stream_pair();
+    let (stderr, stderr_writer) = stream_pair();
+    drop(stderr_writer);
+    let token = b"mask-me-stream-7a1b";
+    let secret = Secret::try_from(String::from_utf8(token.to_vec()).unwrap()).unwrap();
+    let log_path = dir.path().join("stdout.log");
+    let stderr_path = dir.path().join("stderr.log");
+    let capture = tokio::spawn({
+        let log_path = log_path.clone();
+        async move {
+            capture_halting_masked(
+                CancellationToken::new(),
+                std::future::ready(Ok(GateOutcome::Passed)),
+                (stdout, &log_path),
+                (stderr, &stderr_path),
+                Some(&secret),
+            )
+            .await
+        }
+    });
+
+    let prefix = b"a newline-free prefix longer than the token itself";
+    writer.write_all(prefix).await.unwrap();
+    let streamed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match tokio::fs::read(&log_path).await {
+                Ok(contents) if contents.starts_with(b"a newline-free prefix") => break,
+                _ => tokio::task::yield_now().await,
+            }
+        }
+    })
+    .await;
+    assert!(
+        streamed.is_ok(),
+        "masked capture must write newline-free output before the stream ends"
+    );
+
+    let split = token.len() / 2;
+    let (head, tail) = token.split_at(split);
+    let mut first_read = vec![b'x'; 8192 - head.len()];
+    first_read.extend_from_slice(head);
+    writer.write_all(&first_read).await.unwrap();
+    writer.write_all(tail).await.unwrap();
+    writer.write_all(b"\n").await.unwrap();
+    drop(writer);
+
+    let output = capture.await.unwrap().unwrap();
+    assert!(output.stdout.is_empty(), "masked capture keeps no raw bytes");
+    assert!(output.stderr.is_empty(), "masked capture keeps no raw stderr");
+    let log = std::fs::read(&log_path).unwrap();
+    let mut expected = Vec::new();
+    expected.extend_from_slice(prefix);
+    expected.extend_from_slice(&first_read[..8192 - head.len()]);
+    expected.extend_from_slice(b"***\n");
+    assert_eq!(log, expected);
+    assert!(!log.windows(token.len()).any(|window| window == token));
+}
