@@ -1768,6 +1768,7 @@ async fn a_supervisor_cannot_answer_a_security_question() {
     let question = asked_question(&owner);
     let path = owner.parts.store.home().questions_file(&task(20), question);
     let before = std::fs::read(&path).unwrap();
+    let state_before = owner.parts.state.clone();
     let Command::Answer(request) = crate::daemon::owner::fixture::answer(20, question.get(), &[(1, "a")]) else {
         panic!("the fixture builds an answer command");
     };
@@ -1781,7 +1782,13 @@ async fn a_supervisor_cannot_answer_a_security_question() {
         panic!("a supervisor's answer to a security question is refused");
     };
     assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(
+        failure.message.contains("security question") && failure.message.contains("only the human"),
+        "the refusal names the human-only reason: {}",
+        failure.message
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before, "the questions file is unchanged");
+    assert_eq!(owner.parts.state, state_before, "the whole state is unchanged");
     assert!(matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }));
 }
 
