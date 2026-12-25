@@ -270,3 +270,36 @@ fn a_restart_request_with_an_unknown_mode_is_refused() {
 
     assert!(error.is_data(), "{error}");
 }
+
+#[test]
+fn a_configuration_without_units_is_refused() {
+    let text = DESIGN.replace(
+        r#"units = ["team-agents-daemon.service", "team-agents-web.service"]"#,
+        "units = []",
+    );
+
+    let result = HostConfig::from_toml_str(&text, None);
+
+    assert!(matches!(result, Err(HostConfigError::NoUnits)));
+}
+
+#[test]
+fn a_restart_counts_from_the_moment_it_runs() {
+    let start = Instant::now();
+    let hour = Duration::from_secs(3600);
+    let mut limit = RateLimit::new(1, hour);
+
+    assert!(limit.has_room(start));
+    assert!(limit.admit(start + Duration::from_secs(3660)));
+    assert!(!limit.has_room(start + Duration::from_secs(3661)));
+}
+
+#[test]
+fn a_check_of_the_limit_does_not_use_up_a_request() {
+    let start = Instant::now();
+    let mut limit = RateLimit::new(1, Duration::from_secs(3600));
+
+    assert!(limit.has_room(start));
+    assert!(limit.has_room(start));
+    assert!(limit.admit(start));
+}

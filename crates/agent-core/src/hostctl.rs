@@ -62,6 +62,9 @@ pub enum HostConfigError {
     /// `restarts_per_hour` is zero, so every restart would be refused.
     #[error("restarts_per_hour must be at least 1")]
     NoRestartRate,
+    /// `units` names no unit, so a restart would restart nothing.
+    #[error("units must name at least one unit")]
+    NoUnits,
 }
 
 impl HostConfig {
@@ -281,6 +284,15 @@ impl RateLimit {
             period,
             admitted: VecDeque::new(),
         }
+    }
+
+    /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
+    /// records it; a refused request is not recorded.
+    /// Whether a request that comes at `now` would be admitted; nothing is recorded, so a check does not use up a
+    /// request. A restart asks this when it is admitted, and [`RateLimit::admit`] when it runs.
+    #[must_use]
+    pub fn has_room(&mut self, _now: Instant) -> bool {
+        true
     }
 
     /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
