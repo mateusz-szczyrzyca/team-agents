@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_core::config::{
-    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, RepoName, Secret,
-    StageCheck, StageName, Verify,
+    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, Secret, StageCheck,
+    StageName, Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{RoundId, TaskId, TeamId};
@@ -1437,7 +1437,6 @@ impl Service {
         if pending.is_empty() {
             return Ok(stage_reply(job, &records, Vec::new()));
         }
-        let repo = self.stage_repo_for(job).await?;
         let number = self.next_stage_log.get(&job.task).copied().unwrap_or(NonZeroU32::MIN);
         let checkout = self.prepare_stage_verification(job, number).await?;
         let mut newly = Vec::with_capacity(pending.len());
@@ -1460,7 +1459,7 @@ impl Service {
                     let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
                     (path, absolute)
                 };
-                let (spec, token) = self.stage_command_spec(job, &check, repo.as_ref(), &log)?;
+                let (spec, token) = self.stage_command_spec(job, &check, &log)?;
                 let run = RunControl {
                     timeout: check.timeout,
                     cancel: &job.cancel,
@@ -1555,36 +1554,14 @@ impl Service {
         }
     }
 
-    /// The repository of `job`'s team when the stage can name a token and the service has settings.
-    async fn stage_repo_for(&self, job: &StageJob) -> Result<Option<RepoName>, GateError> {
-        if self.settings.is_none() || !matches!(job.stage, StageName::AfterPrMerged | StageName::BeforeTaskCloses) {
-            return Ok(None);
-        }
-        let state = self
-            .parts
-            .store
-            .load()
-            .await
-            .map_err(|source| GateError::StageRecords {
-                task: job.task.clone(),
-                source,
-            })?;
-        Ok(state.team(&job.team).map(|team| team.repo().clone()))
-    }
-
     /// The process spec of a stage check, with `AGENT_STAGE_TOKEN` when the check names a token, and the token.
     fn stage_command_spec(
         &self,
         job: &StageJob,
         check: &StageCheckJob,
-        repo: Option<&RepoName>,
         log: &Path,
     ) -> Result<(ProcessSpec, Option<Secret>), GateError> {
-        let token = if check.token.is_some() {
-            self.stage_token(repo, job.stage, &check.name)?
-        } else {
-            None
-        };
+        let token = self.stage_token(job.stage, check)?;
         let mut spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
         if let Some(token) = &token {
             let name = EnvName::from_str(STAGE_TOKEN_VARIABLE).map_err(|source| GateError::EnvName {
@@ -1596,39 +1573,21 @@ impl Service {
         Ok((spec, token))
     }
 
-    /// The token value `check` of `stage` names, or `None` when the check names none or the service has no settings.
-    fn stage_token(
-        &self,
-        repo: Option<&RepoName>,
-        stage: StageName,
-        check: &CheckName,
-    ) -> Result<Option<Secret>, GateError> {
-        let (Some(settings), Some(repo)) = (&self.settings, repo) else {
+    /// The token value `check` of `stage` names, or `None` when the check names none.
+    ///
+    /// A check that names a token never runs without it: a missing token or unloaded settings fail the stage with
+    /// [`GateError::StageTokenMissing`].
+    fn stage_token(&self, stage: StageName, check: &StageCheckJob) -> Result<Option<Secret>, GateError> {
+        let Some(token_name) = &check.token else {
             return Ok(None);
         };
-        let Some(configured) = settings.config_for(repo).repo(repo) else {
-            return Ok(None);
+        let missing = || GateError::StageTokenMissing {
+            stage: stage.as_str(),
+            check: check.name.clone(),
+            token: token_name.clone(),
         };
-        let Some(configured_check) = configured
-            .stages()
-            .checks(stage)
-            .iter()
-            .find(|configured_check| configured_check.name() == check)
-        else {
-            return Ok(None);
-        };
-        let Some(token) = configured_check.token() else {
-            return Ok(None);
-        };
-        let secret = settings
-            .secrets
-            .stage_tokens()
-            .get(token)
-            .ok_or_else(|| GateError::StageTokenMissing {
-                stage: stage.as_str(),
-                check: check.clone(),
-                token: token.clone(),
-            })?;
+        let settings = self.settings.as_ref().ok_or_else(missing)?;
+        let secret = settings.secrets.stage_tokens().get(token_name).ok_or_else(missing)?;
         Ok(Some(secret.clone()))
     }
 
