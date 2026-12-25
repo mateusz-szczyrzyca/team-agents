@@ -7,16 +7,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use agent_core::config::{Config, RepoName, StageName};
-use agent_core::ids::{Clock, TaskId};
-use agent_core::state::{Acceptance, ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::TeamId;
+use agent_core::ids::{Clock, TaskId};
 use agent_core::protocol::{AcceptRequest, Client, Command, Reply, StatusRequest};
-use agent_core::state::StageObservation;
-use agent_runtime::history::Reader;
 use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest};
 use agent_core::questions::Verdict;
+use agent_core::state::StageObservation;
+use agent_core::state::{Acceptance, ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
 use agent_core::status::TaskStatus;
+use agent_runtime::history::Reader;
 
 use super::rig::{ONE, Rig, investigator, normal};
 use crate::client::Connection;
@@ -495,7 +495,9 @@ async fn two_observed_checks_with_different_every_minutes_pass_on_different_trie
 
 /// Waits until question `number` of `lead` is written and open, and returns its text.
 async fn wait_for_question(rig: &Rig, lead: &TaskId, number: u32) -> String {
-    let path = rig.home.questions_file(lead, std::num::NonZeroU32::new(number).unwrap());
+    let path = rig
+        .home
+        .questions_file(lead, std::num::NonZeroU32::new(number).unwrap());
     rig.wait_for(&format!("question {number} of {lead}"), || path.exists())
         .await;
     rig.state_where(&format!("the lead {lead} to wait for question {number}"), |state| {
@@ -604,8 +606,7 @@ async fn an_observed_check_times_out_at_its_deadline_when_every_minutes_is_longe
         observations.is_file() && lines(&counter) >= 1
     })
     .await;
-    let started: Vec<StageObservation> =
-        serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
+    let started: Vec<StageObservation> = serde_json::from_slice(&std::fs::read(&observations).unwrap()).unwrap();
     let records = stage_records(&rig, &lead, 1).await;
     rig.stop().await.unwrap();
 
@@ -644,10 +645,7 @@ async fn accepting_a_team_clears_its_pending_closing_observation() {
     let reply = Connection::connect(&rig.home.socket_file())
         .await
         .unwrap()
-        .request(
-            Client::Cli,
-            Command::Accept(AcceptRequest { team: team.clone() }),
-        )
+        .request(Client::Cli, Command::Accept(AcceptRequest { team: team.clone() }))
         .await
         .unwrap();
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");

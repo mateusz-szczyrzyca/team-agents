@@ -1591,7 +1591,11 @@ async fn a_stage_answer_updates_only_the_checks_that_ran() {
         "first".parse::<CheckName>().unwrap(),
     );
     assert_eq!(
-        owner.watch.stage_observations.get(&second).map(|pending| pending.next_try),
+        owner
+            .watch
+            .stage_observations
+            .get(&second)
+            .map(|pending| pending.next_try),
         Some(later),
         "a check that did not run in the job keeps its next try"
     );
@@ -1608,12 +1612,7 @@ async fn observed_check_preparation_skips_checks_already_recorded() {
     let team = team_id(0);
     let lead = owner.lead_of(&team).unwrap();
     let commit = head_commit(&daemon.home.worktree_dir(&lead.repo, &lead.task));
-    let record = closing_record(
-        &owner,
-        &commit,
-        "first",
-        agent_core::state::StageCheckResult::Passed,
-    );
+    let record = closing_record(&owner, &commit, "first", agent_core::state::StageCheckResult::Passed);
     owner
         .parts
         .store
@@ -1625,16 +1624,11 @@ async fn observed_check_preparation_skips_checks_already_recorded() {
     let mut owner = owner.with_gate(queue);
     owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
     lane.try_recv().expect("the closing job is queued");
-    let observations: Vec<StageObservation> = serde_json::from_slice(
-        &std::fs::read(owner.parts.store.home().observations_file(&lead.task)).unwrap(),
-    )
-    .unwrap();
+    let observations: Vec<StageObservation> =
+        serde_json::from_slice(&std::fs::read(owner.parts.store.home().observations_file(&lead.task)).unwrap())
+            .unwrap();
     let names: Vec<&str> = observations.iter().map(|entry| entry.check.as_str()).collect();
-    assert_eq!(
-        names,
-        ["second"],
-        "a check already passed is not observed again"
-    );
+    assert_eq!(names, ["second"], "a check already passed is not observed again");
 }
 
 #[tokio::test]
@@ -1694,10 +1688,9 @@ async fn an_observed_check_beside_a_pending_agent_check_waits() {
     });
     drop(found);
     let request = agent_runtime::agentbus::RequestId::new(std::num::NonZeroU64::new(1).unwrap());
-    owner
-        .stage_agents
-        .by_request
-        .insert(request, crate::daemon::owner::rounds::stages_agent::StageAgentRequest {
+    owner.stage_agents.by_request.insert(
+        request,
+        crate::daemon::owner::rounds::stages_agent::StageAgentRequest {
             team: team.clone(),
             task: lead.task.clone(),
             pr: None,
@@ -1707,7 +1700,8 @@ async fn an_observed_check_beside_a_pending_agent_check_waits() {
             source: AbsolutePath::from_str(daemon.home.root().to_str().unwrap()).unwrap(),
             last_ending: None,
             earlier: Vec::new(),
-        });
+        },
+    );
     let (queue, _gate_jobs) = GateQueue::new();
     let (queue, mut lane) = queue.with_stage_lane();
     let mut owner = owner.with_gate(queue);
