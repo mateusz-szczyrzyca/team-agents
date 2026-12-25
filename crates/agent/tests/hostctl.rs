@@ -84,14 +84,32 @@ async fn serve(listener: UnixListener, blockers: Vec<RestartBlocker>) -> Result<
         let (stream, _) = listener.accept().await?;
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
-        while let Some(line) = lines.next_line().await? {
+        loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(error) if client_is_gone(&error) => break,
+                Err(error) => return Err(error.into()),
+            };
             let (request, format) = Request::from_line_negotiated(&line)
                 .map_err(|error| format!("the fake daemon cannot read a request: {error}"))?;
             let response = answer(&request, &blockers)?;
             let text = Frame::Response(response).to_line_for(format)?;
-            writer.write_all(text.as_bytes()).await?;
+            match writer.write_all(text.as_bytes()).await {
+                Ok(()) => {}
+                Err(error) if client_is_gone(&error) => break,
+                Err(error) => return Err(error.into()),
+            }
         }
     }
+}
+
+/// Whether an I/O error says that the client left the connection: the connection ends, the daemon goes on serving.
+fn client_is_gone(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+    )
 }
 
 /// What the fake daemon of a fixture answers.
