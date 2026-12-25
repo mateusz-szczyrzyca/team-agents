@@ -85,6 +85,14 @@ fn lines(path: &std::path::Path) -> usize {
     std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
 }
 
+/// The number written in `path`, or zero when it does not exist or is not a number.
+fn tries(path: &std::path::Path) -> u32 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// A rules file with `[repos.a]` for the configuration tests.
 const BASE: &str = r#"
 [repos.a]
@@ -546,13 +554,13 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
-    rig.wait_for("the first try", || lines(&counter) >= 1).await;
+    rig.wait_for("the first try", || tries(&counter) >= 1).await;
     advance_minutes(&rig, 11);
     let timed_out = stage_records(&rig, &lead, 1).await;
     assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
     let _question = wait_for_question(&rig, &lead, 1).await;
     answer_question(&rig, &lead, 1, "a").await;
-    rig.wait_for("the rerun's first try", || lines(&counter) >= 2).await;
+    rig.wait_for("the rerun's first try", || tries(&counter) >= 2).await;
     std::fs::write(&pass, "").unwrap();
     advance_minutes(&rig, 2);
     rig.wait_for("the rerun to pass", || {
@@ -567,7 +575,7 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert_eq!(records[0].exit_code, Some(0));
-    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "3");
+    assert_eq!(tries(&counter), 3);
     let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
     for attempt in ["try 1", "try 2", "try 3"] {
         assert!(log.contains(attempt), "the observation log has {attempt}: {log}");
