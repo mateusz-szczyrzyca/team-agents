@@ -1277,6 +1277,10 @@ agent restart-check                   what a restart of the daemon would cut now
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
 agent hostctl serve --config FILE    the host service on its private socket, in the foreground
+agent hostctl notify --config FILE --title T --text X
+                                      sends a notification to the service: 0 when it is done, 75 when the hourly limit
+                                      or another request in the service refuses it, 1 when it failed
+                                      (`--socket PATH` overrides the socket)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2073,10 +2077,14 @@ in later versions.
 `agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
 
 - A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
-- `status` answers the report of `agent hostctl status`; `notify` is `failed` in this version. One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- `status` answers the report of `agent hostctl status`; `notify` writes the notification (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
 - Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
 
 The service exits `1` with the reason when it cannot serve its socket.
+
+### `agent hostctl notify`
+
+`agent hostctl notify --config FILE --title T --text X` sends a notification to the service on the socket of `FILE` (`--socket PATH` names another). The title is one line of at most 120 characters; the text is plain text of at most 8192 bytes, with line breaks and tabs allowed. A title or text outside its bound fails and the answer names the bound; nothing is written and the notify command does not run. The service admits 30 notifications an hour: the 31st is `refused` (exit `75`) until the hour has passed. An admitted notification is written to a new file in the socket's directory as its title on the first line and its text after it, and the `notify` command of `FILE` runs with that file's path as its last argument. The command has 60 seconds; a command that fails, or does not end in time, fails the notification. The file is removed when the command has ended. The exit status of the client is `0` for `done`, `75` for `refused` and `1` for `failed` or for no answer within 90 seconds. Each notification is logged as the other requests are.
 
 ### Snapshots, restarts and disk
 
