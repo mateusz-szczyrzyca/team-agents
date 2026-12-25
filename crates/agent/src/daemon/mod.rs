@@ -435,7 +435,7 @@ fn access_gate(
     settings: &Settings,
     owner_token: ControlToken,
     run_tokens: RunTokens,
-    supervisor_tokens: BTreeMap<SupervisorName, ControlToken>,
+    supervisors: BTreeMap<SupervisorName, access::SupervisorAccess>,
 ) -> Arc<access::AccessGate> {
     let requirement = if settings.config.control().require_token() {
         TokenRequirement::Required
@@ -446,7 +446,7 @@ fn access_gate(
         owner_token,
         requirement,
         run_tokens,
-        supervisor_tokens,
+        supervisors,
     ))
 }
 
@@ -684,7 +684,11 @@ async fn run_with_rng_and_log_layer(
     // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
-    write_supervisor_token_files(setup.home.root().to_path_buf(), supervisor_tokens.clone()).await?;
+    let token_files = supervisor_tokens
+        .iter()
+        .map(|(name, access)| (name.clone(), access.token.clone()))
+        .collect();
+    write_supervisor_token_files(setup.home.root().to_path_buf(), token_files).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
@@ -1274,15 +1278,26 @@ async fn write_supervisor_token_files(
 fn control_credentials(
     log_layer: &HistoryLayer,
     supervisors: &BTreeMap<SupervisorName, agent_core::config::SupervisorConfig>,
-) -> Result<(ControlToken, RunTokens, BTreeMap<SupervisorName, ControlToken>), DaemonError> {
+) -> Result<
+    (
+        ControlToken,
+        RunTokens,
+        BTreeMap<SupervisorName, access::SupervisorAccess>,
+    ),
+    DaemonError,
+> {
     let owner = crate::control_tokens::generate().map_err(DaemonError::OwnerToken)?;
     let secrets = RuntimeSecrets::default();
     secrets.register(&owner);
     let mut supervisor_tokens = BTreeMap::new();
-    for name in supervisors.keys() {
+    for (name, configured) in supervisors {
         let token = crate::control_tokens::generate().map_err(DaemonError::SupervisorToken)?;
         secrets.register(&token);
-        supervisor_tokens.insert(name.clone(), token);
+        let access = access::SupervisorAccess {
+            token,
+            permissions: configured.permissions.clone(),
+        };
+        supervisor_tokens.insert(name.clone(), access);
     }
     log_layer.use_runtime_secrets(secrets.clone());
     let runs = RunTokens::new(crate::control_tokens::generate, secrets);

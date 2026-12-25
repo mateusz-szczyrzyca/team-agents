@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.440.0 · agent-core 0.372.0 — 25.12.2026 — PR #1138
+
+### New features
+- [agent] [agent-core] A supervisor may send only the commands its `permissions` name; status, show and subscribe are always allowed, a gate never.
+
 ## agent 0.439.0 — 25.12.2026 — PR #1134
 
 ### New features

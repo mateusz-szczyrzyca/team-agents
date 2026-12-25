@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Permission;
 use crate::ids::{RunId, SupervisorName, TaskId};
 use crate::protocol::{Client, Command, ControlToken, Request};
 
@@ -140,6 +141,87 @@ pub enum Refusal {
         /// The supervisor whose credential was presented.
         name: SupervisorName,
     },
+    /// A supervisor asked for a command that its permissions do not grant, or for a gate, which no supervisor may ask for.
+    #[error("this supervisor may not send `{command}`{}", permission_clause(.permission.as_ref()))]
+    NotPermitted {
+        /// The command's name as the protocol writes it.
+        command: &'static str,
+        /// The permission that grants the command, or `None` when no supervisor may send it.
+        permission: Option<Permission>,
+    },
+}
+
+/// The end of the [`Refusal::NotPermitted`] message: the permission the command needs, or that no supervisor may send it.
+fn permission_clause(permission: Option<&Permission>) -> String {
+    match permission {
+        Some(permission) => format!(": it needs the `{}` permission", permission.as_str()),
+        None => ": no supervisor may send it, whatever its permissions".to_owned(),
+    }
+}
+
+/// What a supervisor needs to send one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SupervisorRule {
+    /// Every supervisor may send the command: reads that change nothing.
+    Always,
+    /// No supervisor may send the command, whatever its permissions.
+    Never,
+    /// A supervisor may send the command only when its permissions name this permission.
+    Needs(Permission),
+}
+
+/// The rule of each command for a supervisor; one arm per variant, so a new command needs a decision here.
+const fn supervisor_rule(command: &Command) -> SupervisorRule {
+    match command {
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
+        Command::Gate(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Run(_) => SupervisorRule::Needs(Permission::Run),
+        Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
+        Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
+        Command::Pause(_) => SupervisorRule::Needs(Permission::Pause),
+        Command::Unpause(_) => SupervisorRule::Needs(Permission::Unpause),
+        Command::Resume(_) => SupervisorRule::Needs(Permission::Resume),
+        Command::Renew(_) => SupervisorRule::Needs(Permission::Renew),
+        Command::Say(_) => SupervisorRule::Needs(Permission::Say),
+        Command::Remove(_) => SupervisorRule::Needs(Permission::Remove),
+        Command::Swap(_) => SupervisorRule::Needs(Permission::Swap),
+        Command::Add(_) => SupervisorRule::Needs(Permission::Add),
+        Command::Accept(_) => SupervisorRule::Needs(Permission::Accept),
+    }
+}
+
+/// Whether a supervisor holding `permissions` may send `command`.
+#[must_use]
+pub fn supervisor_may(command: &Command, permissions: &[Permission]) -> bool {
+    match supervisor_rule(command) {
+        SupervisorRule::Always => true,
+        SupervisorRule::Never => false,
+        SupervisorRule::Needs(permission) => permissions.contains(&permission),
+    }
+}
+
+/// Applies a supervisor's permissions to an authority that `authorize` already granted; the authority of every
+/// other listener and credential (owner, legacy client, run) passes unchanged.
+///
+/// # Errors
+/// Returns [`Refusal::NotPermitted`] when the supervisor may not send the request's command; its `permission` names
+/// the permission the command needs, and is `None` for a command no supervisor may send.
+pub fn permit_supervisor(
+    authority: Authority,
+    request: &Request,
+    permissions: &[Permission],
+) -> Result<Authority, Refusal> {
+    if !matches!(authority, Authority::Supervisor { .. }) || supervisor_may(&request.command, permissions) {
+        return Ok(authority);
+    }
+    let permission = match supervisor_rule(&request.command) {
+        SupervisorRule::Needs(permission) => Some(permission),
+        SupervisorRule::Always | SupervisorRule::Never => None,
+    };
+    Err(Refusal::NotPermitted {
+        command: request.command.name(),
+        permission,
+    })
 }
 
 /// Decides whether a request may reach the daemon's dispatch.
@@ -150,6 +232,11 @@ pub enum Refusal {
 /// credentials, even if a caller supplies a colliding value; a supervisor's credential is
 /// refused there, and a run identity never receives tokenless compatibility. No request or
 /// credential is changed or recorded here.
+///
+/// A supervisor's permissions are not checked here: `authorize` grants the supervisor its
+/// authority, and the caller then applies [`permit_supervisor`] to that authority before dispatch.
+/// The access gate of the daemon does both, so a command the permissions do not grant is refused
+/// before any dispatch.
 ///
 /// # Errors
 /// Returns [`Refusal::NotASupervisor`] for a request on the supervisor socket without a
