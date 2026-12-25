@@ -1729,7 +1729,10 @@ async fn restart_forced_runs_at_once_when_allowed() -> Result<(), TestError> {
         .unwrap_or_else(PoisonError::into_inner)
         .push(RestartBlocker::Run { task: TASK.parse()? });
     // The daemon listens before the request, with a blocker: a forced restart that waited for it would be seen.
-    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, Arc::clone(&state)));
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
     let edits = [("allow_force = false", "allow_force = true".to_owned())];
     let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
     let reply = ask_long(&socket, FORCE).await;
