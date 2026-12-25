@@ -723,4 +723,37 @@ mod request_span_tests {
             "server refusal has no request span: {events:?}"
         );
     }
+
+    #[tokio::test]
+    async fn peer_closed_observes_disconnect_with_pipelined_bytes_buffered() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (read, _write) = server.into_split();
+        let mut reader = BufReader::new(read);
+
+        client.write_all(b"first\nsecond\n").await.unwrap();
+        let mut first = String::new();
+        reader.read_line(&mut first).await.unwrap();
+        assert_eq!(first, "first\n");
+        assert_eq!(reader.buffer(), b"second\n");
+
+        // Still connected: peer_closed must stay pending and leave buffered bytes intact.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), super::peer_closed(&mut reader))
+                .await
+                .is_err(),
+            "peer_closed returned while client was still connected"
+        );
+        assert_eq!(reader.buffer(), b"second\n");
+
+        // Peer disconnects while pipelined bytes remain in BufReader: peer_closed must return.
+        drop(client);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), super::peer_closed(&mut reader))
+                .await
+                .is_ok(),
+            "peer_closed did not observe disconnect with pipelined bytes buffered"
+        );
+    }
 }
