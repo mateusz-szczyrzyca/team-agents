@@ -568,16 +568,20 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
                 &[
                     "sh",
                     "-c",
-                    "echo started >> \"$1\"; (sleep 2; echo child-alive >> \"$1\") & wait",
+                    "sh -c 'echo \"child:$$\" >> \"$1\"; exec sleep 600' sh \"$1\" & wait",
                     "sh",
                     world.device.to_str().unwrap(),
                 ],
             )
             .spawn()
             .unwrap();
-        eventually("the command to start", || {
-            device_lines(&world).iter().any(|line| line == "started")
+        eventually("the background child to report its pid", || {
+            device_lines(&world).iter().any(|line| line.starts_with("child:"))
         });
+        let child_pid = device_lines(&world)
+            .into_iter()
+            .find_map(|line| line.strip_prefix("child:").map(str::to_owned))
+            .expect("child pid line");
         holder.kill().unwrap();
         holder.wait().unwrap();
         let started = Instant::now();
@@ -587,12 +591,9 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             started.elapsed() < Duration::from_secs(30),
             "lock was not freed promptly after client disconnect"
         );
-        std::thread::sleep(Duration::from_secs(3));
-        assert!(
-            !device_lines(&world).iter().any(|line| line == "child-alive"),
-            "background child survived after resource run stopped: {:?}",
-            device_lines(&world)
-        );
+        eventually("the background child process to be stopped", || {
+            !std::path::Path::new(&format!("/proc/{child_pid}")).exists()
+        });
     }
 
     #[test]
