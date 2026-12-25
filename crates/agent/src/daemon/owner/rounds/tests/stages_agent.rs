@@ -442,10 +442,22 @@ async fn an_agent_check_before_task_closes_records_passed() {
     assert!(report.contains("All points hold."), "{report}");
 }
 
-/// The worker checks out the stage commit: the commit it judges is the one the record names.
+/// The worker checks out the stage commit, not the requester worktree's HEAD: while the reviewers hold the approved
+/// pull request, the lead worktree gets an extra local commit that is not on the pull request, so the stage commit and
+/// the requester HEAD differ.
 #[tokio::test]
 async fn the_worker_checkout_is_at_the_stage_commit() {
-    let mut rig = agent_rig("work").await;
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
     add_workers(&rig, &[claude_worker("w-claude", "record-head-done:PASS\\nChecked.")]);
     write_agent_check(
         &rig,
@@ -458,15 +470,36 @@ async fn the_worker_checkout_is_at_the_stage_commit() {
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
 
+    let worktree = rig.worktree(&lead);
+    rig.wait_for("the reviewers to start before the lead's worktree moves", || {
+        std::fs::read_dir(rig.home.worktrees_dir().join("example")).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                path != worktree && path.join(".fake-runs").exists()
+            })
+        })
+    })
+    .await;
+    std::fs::write(worktree.join("local-only.txt"), "not on the pull request\n").unwrap();
+    super::rig::git(&worktree, &["add", "local-only.txt"]);
+    super::rig::git(&worktree, &["commit", "-m", "Local commit after the gate"]);
+    let requester_head = super::rig::git(&worktree, &["rev-parse", "HEAD"]);
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+
     rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
         .await;
     let records = stage_records(&rig, &lead, 1).await;
-    let merged = merged_shas(&rig);
     let head = std::fs::read_to_string(rig.home.root().join("worker-head-w-claude.txt")).unwrap();
     rig.stop().await.unwrap();
 
-    assert_eq!(records[0].commit.as_str(), merged[0], "{records:?}");
-    assert_eq!(head.trim(), merged[0], "the worker checks out the stage commit");
+    assert_eq!(records[0].stage, StageName::BeforePrMerged, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_ne!(records[0].commit.as_str(), requester_head, "{records:?}");
+    assert_eq!(
+        head.trim(),
+        records[0].commit.as_str(),
+        "the worker checks out the stage commit, not the requester's HEAD"
+    );
 }
 
 /// With no pool worker the check fails at once: `failed`, exit code 2, `no pool worker is configured`.
