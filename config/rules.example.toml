@@ -180,8 +180,6 @@ session = "new"
 # [repo.stages]
 # retry_minutes = 10
 # task_checks = true
-# observe_minutes = 60
-# every_minutes = 5
 # before_task_starts = [{ name = "board", run = ["sh", "tools/board-free.sh"], wait = true }]
 # before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 # after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
