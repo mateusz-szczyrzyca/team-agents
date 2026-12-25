@@ -303,7 +303,7 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &Ac
         let sent = match step {
             Step::Line(Ok(Some(line))) => tokio::select! {
                 sent = answer_gated(&line, inbox, access, board, &mut subscription, &mut write) => sent,
-                () = peer_closed(&mut reader) => return,
+                () = peer_closed(&reader) => return,
             },
             Step::Line(Ok(None)) => return,
             Step::Line(Err(LineError::TooLong { max })) => {
