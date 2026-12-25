@@ -1634,7 +1634,6 @@ async fn restart_client_exits_0_when_the_restart_is_done() -> Result<(), TestErr
     Ok(())
 }
 
-
 /// The text of a forced restart request.
 const FORCE: &str = r#"{"verb":"restart","mode":"force","from":"tester"}"#;
 
@@ -1729,7 +1728,11 @@ async fn restart_forced_runs_at_once_when_allowed() -> Result<(), TestError> {
     stop(daemon).await?;
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
-    assert_eq!(state.checks_before_status(), Some(0), "a forced restart asks no blocker first");
+    assert_eq!(
+        state.checks_before_status(),
+        Some(0),
+        "a forced restart asks no blocker first"
+    );
     assert_eq!(
         systemctl_calls(&log)?,
         vec!["--user restart team-agents-daemon.service".to_owned()]
@@ -1773,7 +1776,11 @@ async fn restart_stops_at_a_unit_that_fails_and_logs_the_outcome() -> Result<(),
     std::fs::create_dir(&home)?;
     let bin = root.join("bin");
     let log = bin.join("calls.log");
-    fake_systemctl_with(&bin, &log, "case \"$3\" in team-agents-web.service) echo 'unit is masked' >&2; exit 1;; esac")?;
+    fake_systemctl_with(
+        &bin,
+        &log,
+        "case \"$3\" in team-agents-web.service) echo 'unit is masked' >&2; exit 1;; esac",
+    )?;
     let units = "units = [\"team-agents-web.service\", \"team-agents-daemon.service\"]";
     let edits = [("units = [\"team-agents-daemon.service\"]", units.to_owned())];
     let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
@@ -1818,8 +1825,15 @@ async fn restart_refuses_when_the_blocker_stays() -> Result<(), TestError> {
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
     assert!(reply.text.contains("still blocked after 1 minutes"), "{}", reply.text);
-    assert!(reply.text.contains(TASK), "the refusal names the blocker: {}", reply.text);
-    assert!(systemctl_calls(&log)?.is_empty(), "no unit is restarted while a blocker stays");
+    assert!(
+        reply.text.contains(TASK),
+        "the refusal names the blocker: {}",
+        reply.text
+    );
+    assert!(
+        systemctl_calls(&log)?.is_empty(),
+        "no unit is restarted while a blocker stays"
+    );
     Ok(())
 }
 
@@ -1845,7 +1859,10 @@ async fn restart_does_not_revive_a_daemon_that_is_slow_to_answer() -> Result<(),
     let calls = systemctl_calls(&log);
     asking.abort();
     stop(daemon).await?;
-    assert!(calls?.is_empty(), "a slow daemon is not restarted within its first poll");
+    assert!(
+        calls?.is_empty(),
+        "a slow daemon is not restarted within its first poll"
+    );
     Ok(())
 }
 
@@ -1987,14 +2004,17 @@ async fn restart_refusal_of_force_is_notified() -> Result<(), TestError> {
     fake_systemctl(&bin, &log)?;
     let received = root.join("received.txt");
     let notify = notify_script(&root, &received)?;
-    let edits = [("notify = [\"true\"]", format!("notify = [{:?}]", notify.to_string_lossy().into_owned()))];
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
     let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
     let reply = ask_long(&socket, FORCE).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
     let notice = std::fs::read_to_string(&received)?;
     assert!(notice.contains("asked by: tester"), "{notice}");
     assert!(notice.contains("refused: force is not allowed"), "{notice}");
-    assert!(systemctl_calls(&log)?.is_empty());
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
     Ok(())
 }
 
@@ -2014,7 +2034,10 @@ async fn restart_refusal_by_the_hourly_limit_is_notified() -> Result<(), TestErr
         Arc::new(FakeDaemon::default()),
     ));
     let edits = [
-        ("notify = [\"true\"]", format!("notify = [{:?}]", notify.to_string_lossy().into_owned())),
+        (
+            "notify = [\"true\"]",
+            format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+        ),
         ("restarts_per_hour = 4", "restarts_per_hour = 1".to_owned()),
     ];
     let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
@@ -2051,7 +2074,10 @@ async fn restart_refused_while_another_runs_is_notified() -> Result<(), TestErro
         UnixListener::bind(home.join("agent.sock"))?,
         Arc::clone(&state),
     ));
-    let edits = [("notify = [\"true\"]", format!("notify = [{:?}]", notify.to_string_lossy().into_owned()))];
+    let edits = [(
+        "notify = [\"true\"]",
+        format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    )];
     let (_service, socket) = start_service_with(&root, &home, &bin, &edits).await?;
     let first = {
         let socket = socket.clone();
@@ -2102,7 +2128,7 @@ async fn restart_client_with_force_sends_the_force_mode() -> Result<(), TestErro
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("force is not allowed"), "{stdout}");
-    assert!(systemctl_calls(&log)?.is_empty());
+    assert_eq!(systemctl_calls(&log)?, Vec::<String>::new());
     Ok(())
 }
 
