@@ -89,3 +89,12 @@ fn github_access_read_token_is_cut_from_plain_json_and_binary_debug_artifacts() 
         r#"{"token":"<cut>"}"#
     );
 }
+
+#[test]
+fn stage_tokens_are_cut_from_debug_artifacts() {
+    let secrets = Secrets::parse("[stage_tokens]\ndeploy = 'stage-secret-7f3a'\n", 0o600).unwrap();
+    let cut = SecretsCut::new(&secrets, []);
+
+    assert_eq!(cut.redact_text("value stage-secret-7f3a"), "value <cut>");
+    assert_eq!(cut.redact(b"raw stage-secret-7f3a"), b"raw <cut>");
+}

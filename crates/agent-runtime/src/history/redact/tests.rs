@@ -97,3 +97,11 @@ fn controlled_deciders_with_credentials_are_rejected() {
         },
     );
 }
+
+#[test]
+fn stage_tokens_are_redacted_in_history_text() {
+    let secrets = Secrets::parse("[stage_tokens]\ndeploy = 'stage-secret-7f3a'\n", 0o600).unwrap();
+    let redactor = Redactor::new(secrets);
+
+    assert_eq!(redactor.text("value stage-secret-7f3a"), "value [REDACTED]");
+}
