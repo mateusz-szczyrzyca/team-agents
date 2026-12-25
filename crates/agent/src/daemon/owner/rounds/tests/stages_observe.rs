@@ -608,23 +608,22 @@ async fn rerunning_a_timed_out_observation_waits_every_minutes() {
     let timed_out = stage_records(&rig, &lead, 1).await;
     assert_eq!(timed_out.len(), 1, "{timed_out:?}");
     assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
-    let before = lines(&counter) as u32;
+    let before = lines(&counter);
     assert_eq!(
         before, 2,
         "the first observation ran at its start and after every_minutes"
     );
     answer_question(&rig, &lead, 1, "a").await;
-    rig.wait_for("the rerun's first try", || lines(&counter) as u32 > before)
-        .await;
+    rig.wait_for("the rerun's first try", || lines(&counter) > before).await;
     let observations = observations_file(&rig, &lead);
     rig.wait_for("the rerun observation file", || observations.is_file())
         .await;
     rig.wait_for("the rerun's second try after every_minutes", || {
-        lines(&counter) as u32 >= before + 2
+        lines(&counter) >= before + 2
     })
     .await;
     rig.wait_for("the rerun to time out or overrun", || {
-        !observations.exists() || lines(&counter) as u32 > before + 2
+        !observations.exists() || lines(&counter) > before + 2
     })
     .await;
     rig.stop().await.unwrap();
@@ -633,7 +632,7 @@ async fn rerunning_a_timed_out_observation_waits_every_minutes() {
     assert_eq!(records.len(), 1, "only the final record is kept: {records:?}");
     assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
     assert_eq!(
-        lines(&counter) as u32 - before,
+        lines(&counter) - before,
         2,
         "the rerun ran at its start and after every_minutes, and stopped at its deadline"
     );
