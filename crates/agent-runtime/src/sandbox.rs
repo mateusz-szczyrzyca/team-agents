@@ -36,7 +36,7 @@ pub const STRIPPED_DBUS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
 pub enum SandboxMode {
     /// Writes are restricted to `writable`; reads are unrestricted.
     Writes,
-    /// Writes are restricted to `writable`, and reads/executes to `readable` plus `writable`.
+    /// Writes are restricted to `writable`, and reads to `readable` plus `writable`; an execution list narrows exec.
     Full,
 }
 
@@ -144,8 +144,8 @@ fn validate_paths(field: &'static str, raw_paths: Vec<String>) -> Result<Vec<Abs
 pub struct SandboxRules {
     /// Absolute paths writable (and readable) with everything beneath them.
     writable: Vec<AbsolutePath>,
-    /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading/executing to these plus `writable`
-    /// (`full` mode).
+    /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading to these plus `writable`.
+    /// Execution follows these grants only when no executable list is present.
     readable: Option<Vec<AbsolutePath>>,
     /// Exact executable files, or legacy execution grants when absent.
     executable: Option<Vec<AbsolutePath>>,
@@ -161,7 +161,7 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
-    /// The exact executable files, or unrestricted legacy execution when absent.
+    /// The exact executable files, or legacy execution grants when absent.
     #[must_use]
     pub fn executable(&self) -> Option<&[AbsolutePath]> {
         self.executable.as_deref()
@@ -252,7 +252,7 @@ impl SandboxRules {
         &self.writable
     }
 
-    /// Extra readable (and executable) absolute paths in `full` mode, or `None` in `writes` mode.
+    /// Extra readable paths in `full` mode, or `None` in `writes` mode; execution also depends on [`Self::executable`].
     #[must_use]
     pub fn readable(&self) -> Option<&[AbsolutePath]> {
         self.readable.as_deref()
@@ -423,9 +423,9 @@ pub enum SandboxUnavailableError {
         "kernel Landlock ABI does not support filesystem write restrictions (ABI v3+ required); set sandbox = \"off\" to run unrestricted"
     )]
     MissingWriteSupport,
-    /// Linux kernel Landlock ABI does not support filesystem read restrictions required for `full` mode.
+    /// Kernel lacks read/execute restrictions required by full mode or an execution list.
     #[error(
-        "kernel Landlock ABI does not support filesystem read restrictions required for full mode; set sandbox = \"off\" to run unrestricted"
+        "kernel Landlock ABI does not support read/execute restrictions required by these rules; set sandbox = \"off\" to run unrestricted"
     )]
     MissingReadSupport,
 }
@@ -436,7 +436,13 @@ pub enum SandboxApplyError {
     /// Applying Landlock was attempted on a non-Linux system.
     #[error("sandbox is not supported on this system (Landlock requires Linux)")]
     UnsupportedOs,
-    /// Opening an existing path from the rules failed for a reason other than `NotFound`.
+    /// An executable entry resolves to something other than a regular file.
+    #[error("sandbox executable path {path:?} is not a regular file")]
+    ExecutableNotFile {
+        /// Listed path whose opened inode is not a regular file.
+        path: PathBuf,
+    },
+    /// Opening a rules path failed; missing executable entries also refuse the rules.
     #[error("cannot open sandbox path {path:?}")]
     OpenPath {
         /// Path that failed to open.
@@ -499,7 +505,7 @@ pub enum SandboxApplyError {
 ///
 /// # Errors
 /// [`SandboxUnavailableError`] when the OS is not Linux, Landlock is unavailable, or the kernel lacks the filesystem
-/// write (or in `full` mode, read) level required by `rules`.
+/// write, read or execution level required by `rules`.
 pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPlan, SandboxUnavailableError> {
     let caps = match support {
         KernelSupport::UnsupportedOs => return Err(SandboxUnavailableError::UnsupportedOs),
@@ -511,7 +517,7 @@ pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPla
         return Err(SandboxUnavailableError::MissingWriteSupport);
     }
     let mode = rules.mode();
-    if mode == SandboxMode::Full && !caps.fs_read {
+    if (mode == SandboxMode::Full || rules.executable().is_some()) && !caps.fs_read {
         return Err(SandboxUnavailableError::MissingReadSupport);
     }
 
