@@ -141,6 +141,13 @@ pub enum Refusal {
         /// The supervisor whose credential was presented.
         name: SupervisorName,
     },
+    /// A supervisor asked the daemon for a decision that only the human may make, such as the answer to a security
+    /// question. The request changes nothing.
+    #[error("{reason}: only the human may decide it")]
+    HumanOnly {
+        /// The decision that is refused, in words for the reply: the question and its task.
+        reason: String,
+    },
     /// A supervisor asked for a command that its permissions do not grant, or for a gate, which no supervisor may ask for.
     #[error("this supervisor may not send `{command}`{}", permission_clause(.permission.as_ref()))]
     NotPermitted {

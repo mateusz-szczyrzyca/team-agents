@@ -14,7 +14,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
-use agent_core::decide::control::DecidedBy;
+use agent_core::decide::control::{DecidedBy, Refusal};
 use agent_core::history::HistoryEvent;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -410,12 +410,12 @@ impl Owner {
                 .security_question_item(&open.located.team, &task, open.number)
                 .is_some()
         {
+            let refusal = Refusal::HumanOnly {
+                reason: format!("question {} of task {task} is a security question", open.number),
+            };
             return Ok(Err(Failure {
                 kind: FailureKind::Refused,
-                message: format!(
-                    "question {} of task {task} is a security question: only the human may answer it",
-                    open.number
-                ),
+                message: refusal.to_string(),
             }));
         }
         let loaded = match questions::read(&open.path).await {
