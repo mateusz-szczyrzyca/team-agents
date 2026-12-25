@@ -201,7 +201,7 @@ pub fn supervisor_may(command: &Command, permissions: &[Permission]) -> bool {
 }
 
 /// Applies a supervisor's permissions to an authority that `authorize` already granted; the authority of every
-/// other listener and credential is never changed here.
+/// other listener and credential (owner, legacy client, run) passes unchanged.
 ///
 /// # Errors
 /// Returns [`Refusal::NotPermitted`] when the supervisor may not send the request's command; its `permission` names
@@ -211,7 +211,7 @@ pub fn permit_supervisor(
     request: &Request,
     permissions: &[Permission],
 ) -> Result<Authority, Refusal> {
-    if supervisor_may(&request.command, permissions) {
+    if !matches!(authority, Authority::Supervisor { .. }) || supervisor_may(&request.command, permissions) {
         return Ok(authority);
     }
     let permission = match supervisor_rule(&request.command) {
