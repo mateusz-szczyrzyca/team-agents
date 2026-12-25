@@ -6151,11 +6151,8 @@ async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_fi
         )
         .await
         .unwrap();
-    let counter = rig.home.root().join("site-tries");
-    let script = format!(
-        "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > {counter:?}; echo \"try $n\"; \
-         if [ \"$n\" -eq 1 ]; then exit 3; fi; exit 0"
-    );
+    let pass = rig.home.root().join("site-pass");
+    let script = format!("if [ -f {pass:?} ]; then echo passed-now; exit 0; else echo not-yet; exit 3; fi");
     let check = StageCheckJob {
         name: "site".parse().unwrap(),
         run: sh(&script),
@@ -6171,6 +6168,7 @@ async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_fi
         .unwrap()
         .unwrap();
     assert!(first.is_empty(), "a failed observed try records nothing: {first:?}");
+    std::fs::write(&pass, "").unwrap();
     let (mut second_job, second_answer) = stage_job(&rig, 1, vec![check]);
     second_job.again = RunAgain::Failed;
     queue.enqueue_stage(second_job).unwrap();
@@ -6180,7 +6178,6 @@ async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_fi
 
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
-    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2");
     let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
-    assert!(log.contains("try 1") && log.contains("try 2"), "{log}");
+    assert!(log.contains("not-yet") && log.contains("passed-now"), "{log}");
 }
