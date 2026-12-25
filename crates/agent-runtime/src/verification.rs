@@ -423,7 +423,7 @@ impl VerificationCheckout {
             .map_err(|source| io("write device sandbox rules", &rules_path, source))?;
         // `process_spec` emits `["sandbox-exec", "--rules", <path>, "--", ...]`; swap the rules path in place.
         if let Some(slot) = spec.args.get_mut(2) {
-            *slot = path_text(&rules_path)?.to_owned();
+            path_text(&rules_path)?.clone_into(slot);
         }
         Ok(spec)
     }
