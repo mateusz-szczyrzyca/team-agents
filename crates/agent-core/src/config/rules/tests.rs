@@ -1709,7 +1709,7 @@ before_task_closes = [{ name = \"s5\", run = [\"true\"], needs = [\"alpha\"] }]
         names(StageName::AfterPrMerged, 0),
         vec!["alpha", "beta", "delta", "gamma"]
     );
-    assert!(names(StageName::AfterPrMerged, 1).is_empty());
+    assert_eq!(names(StageName::AfterPrMerged, 1), Vec::<&str>::new());
     assert_eq!(names(StageName::BeforeTaskCloses, 0), vec!["alpha"]);
 }
 
