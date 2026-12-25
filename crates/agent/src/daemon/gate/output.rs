@@ -37,9 +37,23 @@ fn pipe() -> io::Result<(tokio::net::UnixStream, Stdio)> {
     ))
 }
 
-/// Replaces every occurrence of `mask` in `pending` with `***`, keeps only the last `keep` unmatched bytes in
-/// `pending` for the next chunk, and returns the masked bytes to write in one call so a replacement is never split.
-fn mask_pending(pending: &mut Vec<u8>, mask: &[u8], keep: usize) -> io::Result<Vec<u8>> {
+/// Returns the length of the longest suffix of `tail` that is a proper prefix of `mask`.
+fn suffix_prefix_len(tail: &[u8], mask: &[u8]) -> usize {
+    let max = tail.len().min(mask.len().saturating_sub(1));
+    for length in (1..=max).rev() {
+        let Some(start) = tail.len().checked_sub(length) else {
+            break;
+        };
+        if tail.get(start..) == mask.get(..length) {
+            return length;
+        }
+    }
+    0
+}
+
+/// Replaces every occurrence of `mask` in `pending` with `***`, keeps only the suffix that can begin a match in the
+/// next chunk, and returns the masked bytes to write in one call so a replacement is never split.
+fn mask_pending(pending: &mut Vec<u8>, mask: &[u8]) -> io::Result<Vec<u8>> {
     let mut masked = Vec::with_capacity(pending.len());
     if mask.is_empty() {
         masked.extend_from_slice(pending);
@@ -66,6 +80,7 @@ fn mask_pending(pending: &mut Vec<u8>, mask: &[u8], keep: usize) -> io::Result<V
     let tail = pending
         .get(start..)
         .ok_or_else(|| io::Error::other("mask offset exceeds the buffer"))?;
+    let keep = suffix_prefix_len(tail, mask);
     let emit_len = tail.len().saturating_sub(keep);
     let emit_end = start
         .checked_add(emit_len)
@@ -101,8 +116,7 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&
                 .ok_or_else(|| io::Error::other("pipe read exceeds its buffer"))?;
             if let Some(secret) = mask {
                 pending.extend_from_slice(chunk);
-                let token = secret.expose().as_bytes();
-                let masked = mask_pending(&mut pending, token, token.len().saturating_sub(1))?;
+                let masked = mask_pending(&mut pending, secret.expose().as_bytes())?;
                 if !masked.is_empty() {
                     log.write_all(&masked).await?;
                 }
@@ -114,13 +128,10 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&
             }
             bytes.extend_from_slice(chunk);
         }
-        if let Some(secret) = mask
-            && !pending.is_empty()
-        {
-            let masked = mask_pending(&mut pending, secret.expose().as_bytes(), 0)?;
-            if !masked.is_empty() {
-                log.write_all(&masked).await?;
-            }
+        if mask.is_some() && !pending.is_empty() {
+            // `pending` is a proper prefix of the token, so no replacement is needed.
+            log.write_all(&pending).await?;
+            pending.clear();
         }
         log.flush().await?;
         Ok::<_, io::Error>(Some(bytes))
