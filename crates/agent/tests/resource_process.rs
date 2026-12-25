@@ -213,6 +213,32 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             self.daemon = Some(daemon);
         }
 
+        /// Replaces the sandbox mode in `agents.toml` before starting the daemon.
+        fn set_sandbox_mode(&self, mode: &str) {
+            let path = self.home.join("agents.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let updated = text.replace("mode = \"writes\"", &format!("mode = \"{mode}\""));
+            std::fs::write(&path, updated).unwrap();
+        }
+
+        /// Starts the daemon with one extra environment variable set on the daemon process.
+        fn start_with_env(&mut self, key: &str, value: &str) {
+            let daemon = agent()
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(prompts())
+                .env("AGENTS_HOME", &self.home)
+                .env(key, value)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let socket = self.home.join("agent.sock");
+            eventually("the socket", || socket.exists());
+            self.daemon = Some(daemon);
+        }
+
         /// Runs `agent` with `args` in `dir`.
         fn agent_in(&self, dir: &Path, args: &[&str]) -> Command {
             let mut command = agent();
@@ -491,5 +517,143 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             "{}",
             stderr(&unusable)
         );
+    }
+
+    #[test]
+    fn tampering_with_task_sandbox_rules_does_not_escape_sandbox() {
+        let mut world = World::new();
+        world.start();
+        let (task, worktree) = world.solo("claude-1");
+        let rules = world.home.join("tasks").join(&task).join("sandbox-rules.json");
+        let outside = world.home.join("outside-escape.txt");
+        std::fs::write(
+            &rules,
+            r#"{"version":1,"writable":["/"],"readable":null,"scopes":[],"connectable":[]}"#,
+        )
+        .unwrap();
+        let edited = world
+            .resource_run(
+                &worktree,
+                "rp2350",
+                &["sh", "-c", "echo escaped > \"$1\"", "sh", outside.to_str().unwrap()],
+            )
+            .output()
+            .unwrap();
+        assert_ne!(code_of(&edited), 0, "{}", stderr(&edited));
+        assert!(!outside.exists(), "tampered sandbox-rules.json allowed writing outside");
+
+        std::fs::remove_file(&rules).unwrap();
+        let deleted = world
+            .resource_run(
+                &worktree,
+                "rp2350",
+                &["sh", "-c", "echo escaped > \"$1\"", "sh", outside.to_str().unwrap()],
+            )
+            .output()
+            .unwrap();
+        assert_ne!(code_of(&deleted), 0, "{}", stderr(&deleted));
+        assert!(!outside.exists(), "deleted sandbox-rules.json allowed writing outside");
+    }
+
+    #[test]
+    fn disconnecting_a_resource_run_client_frees_the_lock_and_stops_the_command() {
+        let mut world = World::new();
+        world.start();
+        let (_, first) = world.solo("claude-1");
+        let (_, second) = world.solo("claude-2");
+        let mut holder = world
+            .resource_run(
+                &first,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo started >> \"$1\"; (sleep 2; echo child-alive >> \"$1\") & wait",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                ],
+            )
+            .spawn()
+            .unwrap();
+        eventually("the command to start", || {
+            device_lines(&world).iter().any(|line| line == "started")
+        });
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        let started = Instant::now();
+        let next = world.resource_run(&second, "rp2350", &["true"]).output().unwrap();
+        assert_eq!(code_of(&next), 0, "{}", stderr(&next));
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "lock was not freed promptly after client disconnect"
+        );
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(
+            !device_lines(&world).iter().any(|line| line == "child-alive"),
+            "background child survived after resource run stopped: {:?}",
+            device_lines(&world)
+        );
+    }
+
+    #[test]
+    fn a_second_resource_run_of_the_same_task_is_refused_with_75() {
+        let mut world = World::new();
+        world.start();
+        let (_, worktree) = world.solo("claude-1");
+        let mut first = world
+            .resource_run(
+                &worktree,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo held >> \"$1\"; sleep 30",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                ],
+            )
+            .spawn()
+            .unwrap();
+        eventually("the first command to hold the device", || {
+            device_lines(&world).iter().any(|line| line == "held")
+        });
+        let second = world.resource_run(&worktree, "rp2350", &["true"]).output().unwrap();
+        first.kill().unwrap();
+        first.wait().unwrap();
+        assert_eq!(code_of(&second), REFUSED, "{}", stderr(&second));
+        assert!(stderr(&second).contains("already holds"), "{}", stderr(&second));
+    }
+
+    #[test]
+    fn resource_run_does_not_inherit_daemon_secrets() {
+        let mut world = World::new();
+        world.start_with_env("DAEMON_SECRET_CHECK", "top-secret-value-xyz");
+        let (_, worktree) = world.solo("claude-1");
+        let output = world.resource_run(&worktree, "rp2350", &["env"]).output().unwrap();
+        assert_eq!(code_of(&output), 0, "{}", stderr(&output));
+        assert!(
+            !stdout(&output).contains("top-secret-value-xyz"),
+            "daemon secret leaked into resource command output: {}",
+            stdout(&output)
+        );
+    }
+
+    #[test]
+    fn unsandboxed_task_runs_resource_command_without_sandbox() {
+        let mut world = World::new();
+        world.set_sandbox_mode("off");
+        world.start();
+        let (_, worktree) = world.solo("claude-1");
+        let outside = world.home.join("unsandboxed-ok.txt");
+        let output = world
+            .resource_run(
+                &worktree,
+                "rp2350",
+                &["sh", "-c", "echo ok > \"$1\"", "sh", outside.to_str().unwrap()],
+            )
+            .output()
+            .unwrap();
+        assert_eq!(code_of(&output), 0, "{}", stderr(&output));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap().trim(), "ok");
     }
 }
