@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostVerb, RestartMode};
+use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
 use tokio::process::Command as ProcessCommand;
 
-use super::restart::{self, Asked, Stop};
+use super::restart::{self, Asked, CLIENT_MARGIN, Stop};
 use super::{self as serve, Carried, RestartNotice, Service};
 use agent_runtime::process::error_chain;
+
+use crate::commands::hostctl::HostctlError;
+use crate::commands::hostctl::notify;
 
 /// The version control program that updates the clone.
 const GIT: &str = "git";
@@ -472,4 +475,22 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
     };
     restart::notify_human(Asked::Rebuild, from, &reply, notice, service).await;
     Carried::logged(reply)
+}
+
+/// Sends a rebuild to the service at `socket`, writes its answer to `out` and gives the exit status it earns. The answer
+/// may take as long as the build, the configured wait for the blockers, and the restart take.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(in crate::commands::hostctl) async fn send(
+    socket: &Path,
+    wait_minutes: u32,
+    out: &mut impl std::io::Write,
+) -> Result<std::process::ExitCode, HostctlError> {
+    let request = HostRequest::Rebuild {
+        from: "agent hostctl rebuild".to_owned(),
+    };
+    let answer_within = BUILD_WITHIN + Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
+    notify::send_request(socket, &request, out, answer_within).await
 }

@@ -18,7 +18,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
-mod rebuild;
+pub(super) mod rebuild;
 pub(super) mod restart;
 
 use super::status;

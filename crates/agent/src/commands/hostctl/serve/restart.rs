@@ -32,7 +32,7 @@ const DAEMON_BACK_POLL: Duration = Duration::from_secs(1);
 /// not hold the service's one slot for ever. The job itself may go on in systemd.
 const SYSTEMCTL_WITHIN: Duration = Duration::from_secs(60);
 /// The time the client allows beyond the wait for the blockers: the restarts and the wait for the daemon.
-const CLIENT_MARGIN: Duration = Duration::from_mins(10);
+pub(super) const CLIENT_MARGIN: Duration = Duration::from_mins(10);
 /// The `from` the client gives: the service logs it and notifies the human with it.
 const FROM: &str = "agent hostctl restart";
 
