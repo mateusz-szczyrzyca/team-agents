@@ -676,4 +676,91 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             "derived resource rules file was left behind after command ended: {leftover:?}"
         );
     }
+
+    #[test]
+    fn disconnecting_a_waiting_resource_run_client_leaves_the_queue() {
+        let mut world = World::new();
+        world.start();
+        let (_, first) = world.solo("claude-1");
+        let (_, second) = world.solo("claude-2");
+        let (_, third) = world.solo("claude-1");
+
+        let release_flag = first.join(".release");
+        let holder = world
+            .resource_run(
+                &first,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo held >> \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.05; done",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                    release_flag.to_str().unwrap(),
+                ],
+            )
+            .spawn()
+            .unwrap();
+        eventually("holder to acquire device", || {
+            device_lines(&world).iter().any(|line| line == "held")
+        });
+
+        let mut killed_waiter = world
+            .resource_run(
+                &second,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo waiter2 >> \"$1\"",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                ],
+            )
+            .spawn()
+            .unwrap();
+        eventually("killed_waiter to enter the queue", || {
+            let status = world.agent_in(&world.repo, &["status", "--devices"]).output().unwrap();
+            stdout(&status).contains("1 waiting")
+        });
+
+        let next_waiter = world
+            .resource_run(
+                &third,
+                "rp2350",
+                &[
+                    "sh",
+                    "-c",
+                    "echo waiter3 >> \"$1\"",
+                    "sh",
+                    world.device.to_str().unwrap(),
+                ],
+            )
+            .spawn()
+            .unwrap();
+        eventually("next_waiter to queue behind killed_waiter", || {
+            let status = world.agent_in(&world.repo, &["status", "--devices"]).output().unwrap();
+            stdout(&status).contains("2 waiting")
+        });
+
+        killed_waiter.kill().unwrap();
+        killed_waiter.wait().unwrap();
+        eventually("killed_waiter to leave the queue after disconnect", || {
+            let status = world.agent_in(&world.repo, &["status", "--devices"]).output().unwrap();
+            stdout(&status).contains("1 waiting")
+        });
+
+        std::fs::write(&release_flag, "").unwrap();
+        let holder_out = holder.wait_with_output().unwrap();
+        let next_out = next_waiter.wait_with_output().unwrap();
+        assert_eq!(code_of(&holder_out), 0, "{}", stderr(&holder_out));
+        assert_eq!(code_of(&next_out), 0, "{}", stderr(&next_out));
+
+        let lines = device_lines(&world);
+        assert!(lines.iter().any(|line| line == "waiter3"), "device lines: {lines:?}");
+        assert!(
+            !lines.iter().any(|line| line == "waiter2"),
+            "killed waiter's command must never run: {lines:?}"
+        );
+    }
 }
