@@ -290,7 +290,7 @@ fn a_restart_counts_from_the_moment_it_runs() {
     let mut limit = RateLimit::new(1, hour);
 
     assert!(limit.has_room(start));
-    assert!(limit.admit(start + Duration::from_secs(3660)));
+    assert!(limit.admit(start + Duration::from_mins(61)));
     assert!(!limit.has_room(start + Duration::from_secs(3661)));
 }
 
