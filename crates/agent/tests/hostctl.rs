@@ -398,15 +398,29 @@ async fn serve_reports_a_daemon_that_does_not_answer() -> Result<(), TestError> 
 }
 
 #[tokio::test]
-async fn serve_refuses_a_notify_request_it_does_not_serve_yet() -> Result<(), TestError> {
+async fn serve_runs_a_notify_request() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
     let (_service, socket) = start_service(&root, &home).await?;
     let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    Ok(())
+}
+
+/// A restart is not a request of the service yet: the line is refused as a request that cannot be read, which names
+/// the verb it does not know.
+#[tokio::test]
+async fn serve_fails_a_restart_request_it_does_not_serve_yet() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let reply = ask(&socket, r#"{"verb":"restart"}"#).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed);
-    assert!(reply.text.contains("not served"), "{}", reply.text);
+    assert!(reply.text.contains("restart"), "{}", reply.text);
     Ok(())
 }
 
