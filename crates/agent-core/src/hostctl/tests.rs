@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
-use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb};
+use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -227,4 +227,45 @@ fn a_notification_text_may_have_line_breaks_and_tabs() {
     let result = check_notification("a title", "first line\n\tindented line\r\nlast line");
 
     assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn a_restart_request_without_a_mode_waits_for_the_blockers() {
+    let request: HostRequest = serde_json::from_str(r#"{"verb":"restart"}"#).expect("a restart request");
+
+    assert!(matches!(
+        request,
+        HostRequest::Restart {
+            mode: RestartMode::Wait,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_restart_request_reads_its_mode() {
+    let force: HostRequest = serde_json::from_str(r#"{"verb":"restart","mode":"force"}"#).expect("a forced restart");
+    let wait: HostRequest = serde_json::from_str(r#"{"verb":"restart","mode":"wait"}"#).expect("a waiting restart");
+
+    assert!(matches!(
+        force,
+        HostRequest::Restart {
+            mode: RestartMode::Force,
+            ..
+        }
+    ));
+    assert!(matches!(
+        wait,
+        HostRequest::Restart {
+            mode: RestartMode::Wait,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_restart_request_with_an_unknown_mode_is_refused() {
+    let result = serde_json::from_str::<HostRequest>(r#"{"verb":"restart","mode":"now"}"#);
+
+    assert!(result.is_err());
 }
