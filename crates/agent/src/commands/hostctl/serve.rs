@@ -328,7 +328,8 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
 async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
-    // A requester that is not plain text is refused before anything else: it is not logged and not sent to the human.
+    // A requester that is not plain text is refused before anything else. It is not sent to the human, but it is logged:
+    // `Carried::unlogged` leaves the record to `serve_connection`, which writes it with the requester escaped by `{:?}`.
     if let HostRequest::Restart { from, .. } = request
         && let Err(error) = restart::check_requester(from)
     {
