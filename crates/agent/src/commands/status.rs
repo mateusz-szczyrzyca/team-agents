@@ -621,7 +621,11 @@ async fn listing_text(
     };
     Ok(Shown {
         text: format!("{text}{}", told.unread()),
-        security_level: reads.security_level,
+        security_level: if is_targeted {
+            SecurityLevel::Normal
+        } else {
+            reads.security_level
+        },
         cli_runs: reads.cli_runs,
         refused: reads.provider_lines,
         pool,
@@ -901,8 +905,8 @@ fn damaged_pool_workspace(path: &std::path::Path, source: &dyn std::error::Error
     }
 }
 
-/// Writes `prefix`, then what `shown` says, then the line of runs per CLI if any, the line about low disk space if any
-/// and the line about the history when it is not whole.
+/// Writes `prefix`, the `security: strict` header when enabled, then what `shown` says, the line of runs per CLI
+/// if any, the line about low disk space if any and the line about the history when it is not whole.
 fn write_shown(out: &mut impl Write, prefix: &str, shown: &Shown, activity: &Activity) -> Result<(), StatusError> {
     let cli_runs = shown.cli_runs.as_deref().unwrap_or_default();
     let refused = shown.refused.as_deref().unwrap_or_default();
