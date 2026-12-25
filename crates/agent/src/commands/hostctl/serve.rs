@@ -410,7 +410,7 @@ async fn notify(requester: &str, title: &str, text: &str, service: &Service) -> 
 
 /// Why a notification could not be delivered.
 #[derive(Debug, thiserror::Error)]
-enum NotifyError {
+pub(super) enum NotifyError {
     /// The notification file cannot be created or written.
     #[error("cannot write the notification file {path:?}")]
     Write {
@@ -458,7 +458,7 @@ async fn deliver(title: &str, text: &str, service: &Service) -> Result<(), Notif
         .directory
         .join(format!("notification-{}-{number}.txt", std::process::id()));
     write_notification(&path, title, text).await?;
-    let delivered = run_notify(&service.notify, &path).await;
+    let delivered = run_notify(&service.notify, &path, NOTIFY_TIMEOUT).await;
     // The notification was given to the command already: a file that stays is only a leftover of the directory.
     if let Err(source) = tokio::fs::remove_file(&path).await {
         tracing::warn!(path = %path.display(), error = %source, "cannot remove the notification file");
@@ -487,19 +487,19 @@ async fn write_notification(path: &Path, title: &str, text: &str) -> Result<(), 
     file.flush().await.map_err(write_failed)
 }
 
-/// Runs the notify command with `path` as its last argument and waits for it, at most [`NOTIFY_TIMEOUT`].
-async fn run_notify(command: &[String], path: &Path) -> Result<(), NotifyError> {
+/// Runs the notify command with `path` as its last argument and waits for it, at most `limit`.
+pub(super) async fn run_notify(command: &[String], path: &Path, limit: Duration) -> Result<(), NotifyError> {
     let Some((program, arguments)) = command.split_first() else {
         return Err(NotifyError::NoCommand);
     };
     let mut child = tokio::process::Command::new(program);
     child.args(arguments).arg(path).kill_on_drop(true);
-    let status = match timeout(NOTIFY_TIMEOUT, child.status()).await {
+    let status = match timeout(limit, child.status()).await {
         // The elapsed time carries nothing beyond the bound, which the timeout error names.
         Err(_elapsed) => {
             return Err(NotifyError::Timeout {
                 program: program.clone(),
-                seconds: NOTIFY_TIMEOUT.as_secs(),
+                seconds: limit.as_secs(),
             });
         }
         Ok(status) => status.map_err(|source| NotifyError::Spawn {

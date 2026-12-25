@@ -16,7 +16,7 @@ use super::HostctlError;
 
 /// How long the client waits for the answer. The service runs the notify command for at most 60 seconds, so the answer
 /// comes within this bound unless the service is stuck.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
 /// The exit status of a notification that is refused for now (the hourly limit): `EX_TEMPFAIL`, 75.
 const EXIT_REFUSED: u8 = 75;
 /// The `from` the client gives: the service logs it and does nothing else with it.
@@ -60,7 +60,8 @@ pub(crate) enum NotifyError {
 }
 
 /// Sends a notification with `title` and `text` to the service at `socket`, writes the service's answer to `out` and
-/// gives the exit status it earns: 0 when it is done, 75 when it is refused for now, 1 when it failed.
+/// gives the exit status it earns: 0 when it is done, 75 when it is refused for now, 1 when it failed. The answer must come
+/// within `answer_within`, which the caller takes from [`ANSWER_TIMEOUT`].
 ///
 /// # Errors
 /// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
@@ -70,6 +71,7 @@ pub(crate) async fn send(
     title: &str,
     text: &str,
     out: &mut impl Write,
+    answer_within: Duration,
 ) -> Result<ExitCode, HostctlError> {
     let request = HostRequest::Notify {
         title: title.to_owned(),
@@ -77,13 +79,13 @@ pub(crate) async fn send(
         from: FROM.to_owned(),
     };
     let line = serde_json::to_string(&request).map_err(|source| HostctlError::Notify(NotifyError::Encode(source)))?;
-    let reply = match timeout(ANSWER_TIMEOUT, exchange(socket, &line)).await {
+    let reply = match timeout(answer_within, exchange(socket, &line)).await {
         Ok(reply) => reply.map_err(HostctlError::Notify)?,
         // The elapsed time carries nothing beyond the bound, which the error names.
         Err(_elapsed) => {
             return Err(HostctlError::Notify(NotifyError::NoAnswer {
                 path: socket.to_owned(),
-                seconds: ANSWER_TIMEOUT.as_secs(),
+                seconds: answer_within.as_secs(),
             }));
         }
     };

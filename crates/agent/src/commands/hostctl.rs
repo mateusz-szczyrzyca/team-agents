@@ -130,7 +130,13 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .enable_all()
                 .build()
                 .map_err(HostctlError::Runtime)?;
-            runtime.block_on(notify::send(&socket, &args.title, &args.text, out))
+            runtime.block_on(notify::send(
+                &socket,
+                &args.title,
+                &args.text,
+                out,
+                notify::ANSWER_TIMEOUT,
+            ))
         }
     }
 }
