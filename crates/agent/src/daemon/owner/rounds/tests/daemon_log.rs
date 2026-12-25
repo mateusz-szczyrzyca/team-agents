@@ -3011,6 +3011,63 @@ async fn record_resource_device_missing(observed: &mut BTreeSet<LogEvent>) {
     observed.insert(LogEvent::ResourceDeviceMissing);
 }
 
+/// Controlled elapsed seconds used to verify `resource_released.held_seconds`.
+const RESOURCE_HELD_SECONDS: i64 = 42;
+
+/// Runs a resource command that waits until signalled, advancing `manual_clock` by [`RESOURCE_HELD_SECONDS`] while
+/// the lock is held, and returns the joined command string.
+async fn run_timed_resource_job(
+    home: &agent_runtime::store::Home,
+    worktree: &std::path::Path,
+    task: TaskId,
+    resource: &agent_core::config::CheckName,
+    board: &Arc<crate::daemon::resources::Board>,
+    manual_clock: &crate::testing::ManualClock,
+    dispatch: tracing::Dispatch,
+) -> String {
+    let started_flag = worktree.join("started");
+    let stop_flag = worktree.join("stop");
+    let command = vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "touch \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.01; done".to_owned(),
+        "sh".to_owned(),
+        started_flag.to_str().unwrap().to_owned(),
+        stop_flag.to_str().unwrap().to_owned(),
+    ];
+    let joined = command.join(" ");
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    let job = crate::daemon::resource_run::Job {
+        home: home.clone(),
+        task,
+        name: resource.clone(),
+        command,
+        worktree: worktree.to_path_buf(),
+        sandboxed: false,
+        board: Arc::clone(board),
+        clock: SharedClock::new(manual_clock.clone()),
+        reply: reply_tx,
+    };
+    let handle = tokio::spawn(agent_runtime::history::Scoped::new(
+        crate::daemon::resource_run::run(job),
+        dispatch,
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !started_flag.is_file() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for timed resource job to start"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    manual_clock.advance(time::Duration::seconds(RESOURCE_HELD_SECONDS));
+    std::fs::write(&stop_flag, "").unwrap();
+    handle.await.unwrap();
+    let reply = reply_rx.await.unwrap().unwrap();
+    assert!(matches!(reply, agent_core::protocol::Reply::ResourceRun { .. }));
+    joined
+}
+
 /// Runs a single unsandboxed `true` resource command under `dispatch` and asserts a `ResourceRun` reply.
 async fn run_resource_job(
     home: &agent_runtime::store::Home,
@@ -3085,14 +3142,15 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
     let task_two = TaskId::try_from("task-20261119-091500-bbbb".to_owned()).unwrap();
     std::fs::create_dir_all(home.task_dir(&task_one)).unwrap();
 
-    // 1. Run a command under the lock: emits resource_acquired and resource_released (with held_seconds).
-    run_resource_job(
+    // 1. Run a command under the lock while advancing the controlled clock: emits resource_acquired and
+    //    resource_released with exact held_seconds.
+    let expected_cmd = run_timed_resource_job(
         &home,
         &worktree,
         task_one.clone(),
         &resource,
         &board,
-        &clock,
+        &daemon.clock,
         dispatch.clone(),
     )
     .await;
@@ -3109,24 +3167,57 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
             },
         )
         .unwrap();
-    run_resource_job(&home, &worktree, task_two, &resource, &board, &clock, dispatch).await;
+    run_resource_job(&home, &worktree, task_two.clone(), &resource, &board, &clock, dispatch).await;
     board.release(&resource, &task_one, at).unwrap();
     started.writer.close().unwrap();
 
     let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    assert_resource_lock_events(&logs, &task_one, &task_two, &expected_cmd);
+
+    observed.insert(LogEvent::ResourceAcquired);
+    observed.insert(LogEvent::ResourceReleased);
+    observed.insert(LogEvent::ResourceWaitRefused);
+}
+
+/// Asserts that `logs` contains `resource_acquired`, `resource_released` (with exact `held_seconds`), and
+/// `resource_wait_refused` with every documented field.
+fn assert_resource_lock_events(
+    logs: &[agent_core::log::LogEntry],
+    task_one: &TaskId,
+    task_two: &TaskId,
+    expected_cmd: &str,
+) {
     let acquired = logs
         .iter()
         .find(|entry| entry.event() == LogEvent::ResourceAcquired)
         .expect("acquiring a resource lock must record resource_acquired");
     assert_eq!(acquired.level(), LogLevel::Info);
+    assert_eq!(acquired.task(), Some(task_one));
+    assert_eq!(
+        acquired.fields().get("resource").and_then(serde_json::Value::as_str),
+        Some("rp2350")
+    );
+    assert_eq!(
+        acquired.fields().get("command").and_then(serde_json::Value::as_str),
+        Some(expected_cmd)
+    );
     let released = logs
         .iter()
         .find(|entry| entry.event() == LogEvent::ResourceReleased)
         .expect("releasing a resource lock must record resource_released");
     assert_eq!(released.level(), LogLevel::Info);
-    assert!(
-        released.fields().get("held_seconds").is_some(),
-        "resource_released must record held_seconds: {:?}",
+    assert_eq!(released.task(), Some(task_one));
+    assert_eq!(
+        released.fields().get("resource").and_then(serde_json::Value::as_str),
+        Some("rp2350")
+    );
+    assert_eq!(
+        released
+            .fields()
+            .get("held_seconds")
+            .and_then(serde_json::Value::as_u64),
+        Some(u64::try_from(RESOURCE_HELD_SECONDS).unwrap()),
+        "resource_released must record exact held_seconds: {:?}",
         released.fields()
     );
     let wait_refused = logs
@@ -3134,10 +3225,21 @@ async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
         .find(|entry| entry.event() == LogEvent::ResourceWaitRefused)
         .expect("waiting past wait_minutes must record resource_wait_refused");
     assert_eq!(wait_refused.level(), LogLevel::Warn);
-
-    observed.insert(LogEvent::ResourceAcquired);
-    observed.insert(LogEvent::ResourceReleased);
-    observed.insert(LogEvent::ResourceWaitRefused);
+    assert_eq!(wait_refused.task(), Some(task_two));
+    assert_eq!(
+        wait_refused
+            .fields()
+            .get("resource")
+            .and_then(serde_json::Value::as_str),
+        Some("rp2350")
+    );
+    assert_eq!(
+        wait_refused
+            .fields()
+            .get("wait_minutes")
+            .and_then(serde_json::Value::as_u64),
+        Some(0)
+    );
 }
 
 /// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.

@@ -777,7 +777,7 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
     fn a_restart_frees_a_held_device_and_the_command_ends_as_cut() {
         let mut world = World::new();
         world.start();
-        let (_, first) = world.solo("claude-1");
+        let (first_task, first) = world.solo("claude-1");
         let (_, second) = world.solo("claude-2");
 
         let pid_file = first.join(".holder-pid");
@@ -825,6 +825,19 @@ printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result
             "device must be free after restart: {}",
             stdout(&status)
         );
+
+        // Before any new command runs, history must already hold resource_released for the interrupted task.
+        eventually("resource_released for interrupted task before next command", || {
+            let log = world
+                .agent_in(&world.repo, &["log", "--event", "resource_released", "--json"])
+                .output()
+                .unwrap();
+            let out = stdout(&log);
+            log.status.success()
+                && out.contains("\"resource_released\"")
+                && out.contains(&first_task)
+                && out.contains("\"held_seconds\"")
+        });
 
         // Another task can immediately use the freed device, and daemon history records acquire/release.
         let after = world
