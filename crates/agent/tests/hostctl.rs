@@ -2431,8 +2431,8 @@ async fn restart_logs_a_refused_requester_that_is_too_long() -> Result<(), TestE
     std::fs::create_dir(&home)?;
     let (_service, socket) = start_service(&root, &home).await?;
     // 121 characters: one more than the 120 a requester may have.
-    let long = "s".repeat(121);
-    let request = format!(r#"{{"verb":"restart","mode":"force","from":"{long}"}}"#);
+    let too_long = "s".repeat(121);
+    let request = format!(r#"{{"verb":"restart","mode":"force","from":"{too_long}"}}"#);
     let reply = ask(&socket, &request).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
     let log = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
@@ -2443,7 +2443,7 @@ async fn restart_logs_a_refused_requester_that_is_too_long() -> Result<(), TestE
         "{}",
         lines[0]
     );
-    assert!(lines[0].contains(&format!("from=\"{long}\"")), "{}", lines[0]);
+    assert!(lines[0].contains(&format!("from=\"{too_long}\"")), "{}", lines[0]);
     Ok(())
 }
 
