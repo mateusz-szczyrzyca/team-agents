@@ -1,0 +1,29 @@
+{
+  "items": {
+    "1.1": {
+      "passes": 1,
+      "allowed": [
+        {
+          "path": "tests/example.rs"
+        }
+      ]
+    }
+  },
+  "asked": {
+    "number": 2,
+    "at": "2026-12-25T10:00:00Z",
+    "items": [
+      "1.1"
+    ],
+    "subjects": [
+      {
+        "path": "tests/example.rs"
+      }
+    ],
+    "relays": 0
+  },
+  "basis": {
+    "head": "1111111111111111111111111111111111111111",
+    "covers": "everything"
+  }
+}
