@@ -2625,6 +2625,20 @@ async fn wait_for_lines(log: &Path, count: usize) -> Result<(), TestError> {
     .await?
 }
 
+/// Sends one request line to the service and waits up to `within` for its reply line; for a rebuild that waits
+/// through several polls of `origin/main`, which takes longer than [`LONG_ANSWER`].
+async fn ask_within(socket: &Path, line: &str, within: Duration) -> Result<HostReply, TestError> {
+    let stream = UnixStream::connect(socket).await?;
+    let (reader, mut writer) = stream.into_split();
+    writer.write_all(format!("{line}\n").as_bytes()).await?;
+    let mut reply = String::new();
+    tokio::time::timeout(within, BufReader::new(reader).read_line(&mut reply)).await??;
+    Ok(serde_json::from_str(&reply)?)
+}
+
+/// How long the reply to a rebuild that makes three passes may take: three polls of `origin/main` and the builds.
+const THREE_PASSES_WITHIN: Duration = Duration::from_secs(400);
+
 /// The short sha that the image of a build is tagged with.
 fn short(sha: &str) -> String {
     sha.chars().take(12).collect()
@@ -2807,6 +2821,50 @@ async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
         vec!["--user restart team-agents-daemon.service".to_owned()],
         "the daemon is restarted once, after the blocker cleared"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_refuses_a_third_move_of_main_while_it_waits() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let asking = tokio::spawn(async move { ask_within(&socket, REBUILD, THREE_PASSES_WITHIN).await });
+    // The blocker never clears, so each pass waits until origin/main moves again: three passes, then a refusal.
+    for pass in 1..=3 {
+        wait_for_lines(&builds, pass).await?;
+        advance_origin(&origin, &format!("move {pass}\n"))?;
+    }
+    let reply = asking.await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(
+        reply.text.contains("moved while the rebuild waited"),
+        "the reply gives the reason: {}",
+        reply.text
+    );
+    assert_eq!(lines_of(&builds)?.len(), 3, "three passes are built, no fourth");
+    assert!(systemctl_calls(&calls)?.is_empty(), "the daemon is not restarted");
     Ok(())
 }
 
