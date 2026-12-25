@@ -119,7 +119,13 @@ impl Default for Security {
     fn default() -> Self {
         Self {
             level: SecurityLevel::Normal,
-            reader_programs: Vec::new(),
+            reader_programs: [
+                "sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff",
+                "find", "sed", "od", "date", "git",
+            ]
+            .into_iter()
+            .map(Program::literal)
+            .collect(),
             check: SecurityCheck::Off,
             paths: default_paths(),
             agents: Vec::new(),
@@ -149,7 +155,7 @@ impl Security {
     /// The machine-wide confinement level.
     #[must_use]
     pub const fn level(&self) -> SecurityLevel {
-        SecurityLevel::Strict
+        self.level
     }
 
     /// Programs coordinators and investigators may execute under strict policies.
