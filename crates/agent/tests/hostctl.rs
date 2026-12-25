@@ -748,3 +748,102 @@ async fn a_daemon_that_holds_its_answer_gives_a_failed_reply_after_the_daemon_ti
     assert!(reply.text.contains("does not answer"), "{}", reply.text);
     Ok(())
 }
+
+/// Starts `agent hostctl serve` like [`start_service`], with `notify` as its notify command instead of `true`. The
+/// notify command is given the path of the notification file; a script of the fixture copies that file to `received`.
+async fn start_service_with_notify(
+    root: &Path,
+    agents_home: &Path,
+    notify: &Path,
+) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    let text = configuration(&service, agents_home).replace(
+        "notify = [\"true\"]",
+        &format!("notify = [{:?}]", notify.to_string_lossy().into_owned()),
+    );
+    std::fs::write(&config, text)?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while UnixStream::connect(&socket).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+/// Writes a notify command of the fixture: a shell script that copies the file it is given to `received`.
+fn notify_script(root: &Path, received: &Path) -> Result<PathBuf, TestError> {
+    let script = root.join("notify.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ncp \"$1\" '{}'\n", received.to_string_lossy()),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
+}
+
+#[tokio::test]
+async fn notify_passes_a_file_to_the_notify_command() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = root.join("received.txt");
+    let script = notify_script(&root, &received)?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let reply = ask(
+        &socket,
+        r#"{"verb":"notify","title":"Merge done","text":"line one\nline two"}"#,
+    )
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    // The file holds the title on its first line, then the text as it was sent.
+    assert_eq!(std::fs::read_to_string(&received)?, "Merge done\nline one\nline two");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_refuses_an_oversized_text() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let received = root.join("received.txt");
+    let script = notify_script(&root, &received)?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let text = "x".repeat(8 * 1024 + 1);
+    let line = format!(r#"{{"verb":"notify","title":"t","text":"{text}"}}"#);
+    let reply = ask(&socket, &line).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+    assert!(reply.text.contains("8192"), "{}", reply.text);
+    assert!(!received.exists(), "the notify command ran for a refused text");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_is_rate_limited() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let (_service, socket) = start_service(&root, &home).await?;
+    let line = r#"{"verb":"notify","title":"t","text":"x"}"#;
+    for sent in 1..=30 {
+        let reply = ask(&socket, line).await?;
+        assert_eq!(reply.outcome, HostOutcome::Done, "notification {sent}: {}", reply.text);
+    }
+    let reply = ask(&socket, line).await?;
+    assert_eq!(reply.outcome, HostOutcome::Refused);
+    assert!(reply.text.contains("30"), "{}", reply.text);
+    Ok(())
+}
