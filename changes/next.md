@@ -1,2 +1,2 @@
 ### Enhancements
-- [agent-core] [agent-runtime] Add support for version 2 sandbox rules with executable file lists: absent preserves old Execute grants, present (including empty) grants Execute exactly to listed files and nowhere else, including writable paths; missing listed files or directories are refused. The builder switches to version 2 only when an executable list is attached. Dynamic loaders must be listed when needed.
+- [agent-core] [agent-runtime] Version 2 sandbox rules can limit a process and its children to an explicit list of program files; older rules retain their existing permissions.

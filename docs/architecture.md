@@ -170,7 +170,7 @@ engine relies on:
 
 ### The sandbox rules file
 
-The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with four required fields and three optional lists:
+The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with required fields and optional lists:
 
 - `version`: schema version (`1` or `2`). Version 2 adds support for executable file lists.
 - `writable`: list of absolute paths (files or directories) that are writable (and readable) with everything below them.
