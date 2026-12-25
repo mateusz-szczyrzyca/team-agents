@@ -5,7 +5,7 @@
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -1335,7 +1335,25 @@ struct FakeDaemon {
     blockers: Mutex<Vec<RestartBlocker>>,
     /// The restart checks answered so far.
     checks: AtomicUsize,
+    /// Whether a restart check is held for [`HELD_FOR`]: the daemon is alive but does not answer in time.
+    hold_check: AtomicBool,
+    /// How many seconds each status request is held before it is answered; zero answers at once.
+    hold_status_secs: AtomicU64,
+    /// Whether a restart check closes the connection without an answer.
+    close_checks: AtomicBool,
+    /// The restart checks answered before the first status request, which comes after a restart; `None` until then.
+    checks_before_status: Mutex<Option<usize>>,
 }
+
+impl FakeDaemon {
+    /// The restart checks answered before the first status request, if a status request came.
+    fn checks_before_status(&self) -> Option<usize> {
+        *self.checks_before_status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How long a held answer is held: longer than any bound of the service.
+const HELD_FOR: Duration = Duration::from_secs(3600);
 
 /// Serves the control protocol on `listener` for a restart test: the status requests get the versions, the restart checks
 /// get the blockers that `state` holds at that moment and count one check each, until the task is aborted.
@@ -1353,8 +1371,32 @@ async fn serve_daemon(listener: UnixListener, state: Arc<FakeDaemon>) -> Result<
             };
             let (request, format) = Request::from_line_negotiated(&line)
                 .map_err(|error| format!("the fake daemon cannot read a request: {error}"))?;
-            if matches!(request.command, Command::RestartCheck) {
-                state.checks.fetch_add(1, Ordering::SeqCst);
+            match request.command {
+                Command::Status(_) => {
+                    {
+                        let mut before = state
+                            .checks_before_status
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if before.is_none() {
+                            *before = Some(state.checks.load(Ordering::SeqCst));
+                        }
+                    }
+                    let held = state.hold_status_secs.load(Ordering::SeqCst);
+                    if held > 0 {
+                        tokio::time::sleep(Duration::from_secs(held)).await;
+                    }
+                }
+                Command::RestartCheck => {
+                    if state.close_checks.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if state.hold_check.load(Ordering::SeqCst) {
+                        tokio::time::sleep(HELD_FOR).await;
+                    }
+                    state.checks.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
             }
             let blockers = state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clone();
             let response = answer(&request, &blockers)?;
@@ -1591,3 +1633,4 @@ async fn restart_client_exits_0_when_the_restart_is_done() -> Result<(), TestErr
     );
     Ok(())
 }
+
