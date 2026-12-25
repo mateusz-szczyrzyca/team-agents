@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
-use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb};
+use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -227,4 +227,79 @@ fn a_notification_text_may_have_line_breaks_and_tabs() {
     let result = check_notification("a title", "first line\n\tindented line\r\nlast line");
 
     assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn a_restart_request_without_a_mode_waits_for_the_blockers() {
+    let request: HostRequest = serde_json::from_str(r#"{"verb":"restart"}"#).expect("a restart request");
+
+    assert!(matches!(
+        request,
+        HostRequest::Restart {
+            mode: RestartMode::Wait,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_restart_request_reads_its_mode() {
+    let force: HostRequest = serde_json::from_str(r#"{"verb":"restart","mode":"force"}"#).expect("a forced restart");
+    let wait: HostRequest = serde_json::from_str(r#"{"verb":"restart","mode":"wait"}"#).expect("a waiting restart");
+
+    assert!(matches!(
+        force,
+        HostRequest::Restart {
+            mode: RestartMode::Force,
+            ..
+        }
+    ));
+    assert!(matches!(
+        wait,
+        HostRequest::Restart {
+            mode: RestartMode::Wait,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_restart_request_with_an_unknown_mode_is_refused() {
+    let error = serde_json::from_str::<HostRequest>(r#"{"verb":"restart","mode":"now"}"#)
+        .expect_err("a mode that is not wait or force is refused");
+
+    assert!(error.is_data(), "{error}");
+}
+
+#[test]
+fn a_configuration_without_units_is_refused() {
+    let text = DESIGN.replace(
+        r#"units = ["team-agents-daemon.service", "team-agents-web.service"]"#,
+        "units = []",
+    );
+
+    let result = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")));
+
+    assert!(matches!(result, Err(HostConfigError::NoUnits)));
+}
+
+#[test]
+fn a_restart_counts_from_the_moment_it_runs() {
+    let start = Instant::now();
+    let hour = Duration::from_secs(3600);
+    let mut limit = RateLimit::new(1, hour);
+
+    assert!(limit.has_room(start));
+    assert!(limit.admit(start + Duration::from_mins(61)));
+    assert!(!limit.has_room(start + Duration::from_secs(3661)));
+}
+
+#[test]
+fn a_check_of_the_limit_does_not_use_up_a_request() {
+    let start = Instant::now();
+    let mut limit = RateLimit::new(1, Duration::from_secs(3600));
+
+    assert!(limit.has_room(start));
+    assert!(limit.has_room(start));
+    assert!(limit.admit(start));
 }

@@ -62,6 +62,9 @@ pub enum HostConfigError {
     /// `restarts_per_hour` is zero, so every restart would be refused.
     #[error("restarts_per_hour must be at least 1")]
     NoRestartRate,
+    /// `units` names no unit, so a restart would restart nothing.
+    #[error("units must name at least one unit")]
+    NoUnits,
 }
 
 impl HostConfig {
@@ -143,6 +146,9 @@ impl HostConfig {
         }
         if raw.wait_minutes == 0 {
             return Err(HostConfigError::NoWaitTime);
+        }
+        if raw.units.is_empty() {
+            return Err(HostConfigError::NoUnits);
         }
         if raw.restarts_per_hour == 0 {
             return Err(HostConfigError::NoRestartRate);
@@ -283,22 +289,33 @@ impl RateLimit {
         }
     }
 
+    /// Whether a request that comes at `now` would be admitted; nothing is recorded, so a check does not use up a
+    /// request. A restart asks this when it is admitted, and [`RateLimit::admit`] when it runs.
+    #[must_use]
+    pub fn has_room(&mut self, now: Instant) -> bool {
+        self.forget_before(now);
+        self.admitted.len() < self.limit
+    }
+
     /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
     /// records it; a refused request is not recorded.
     pub fn admit(&mut self, now: Instant) -> bool {
-        // A request that came a whole period or more before `now` is out of the window; `duration_since` gives zero for
-        // an instant that is later than `now`, which keeps it in.
+        if !self.has_room(now) {
+            return false;
+        }
+        self.admitted.push_back(now);
+        true
+    }
+
+    /// Drops the requests that came a whole period or more before `now`: they are out of the window. `duration_since`
+    /// gives zero for an instant that is later than `now`, which keeps it in.
+    fn forget_before(&mut self, now: Instant) {
         while let Some(&oldest) = self.admitted.front() {
             if now.duration_since(oldest) < self.period {
                 break;
             }
             self.admitted.pop_front();
         }
-        if self.admitted.len() >= self.limit {
-            return false;
-        }
-        self.admitted.push_back(now);
-        true
     }
 }
 
@@ -309,6 +326,8 @@ pub enum HostVerb {
     Status,
     /// Notifies the human: a file with the title and the text is given to the notify command.
     Notify,
+    /// Restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
+    Restart,
 }
 
 impl HostVerb {
@@ -318,6 +337,7 @@ impl HostVerb {
         match self {
             Self::Status => "status",
             Self::Notify => "notify",
+            Self::Restart => "restart",
         }
     }
 }
@@ -342,6 +362,26 @@ pub enum HostRequest {
         #[serde(default)]
         from: String,
     },
+    /// Restarts the daemon's units, waiting for the blockers to clear unless `mode` is [`RestartMode::Force`].
+    Restart {
+        /// Whether the blockers are waited for; `force` is refused unless the configuration allows it.
+        #[serde(default)]
+        mode: RestartMode,
+        /// Who asks, as free text: the service logs it and notifies the human with it.
+        #[serde(default)]
+        from: String,
+    },
+}
+
+/// How a restart treats the blockers: it waits for them to clear, or it restarts at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartMode {
+    /// Waits until no blocker would be cut, up to `wait_minutes`; the default.
+    #[default]
+    Wait,
+    /// Restarts at once, cutting whatever runs; accepted only when the configuration sets `allow_force`.
+    Force,
 }
 
 impl HostRequest {
@@ -351,6 +391,7 @@ impl HostRequest {
         match self {
             Self::Status { .. } => HostVerb::Status,
             Self::Notify { .. } => HostVerb::Notify,
+            Self::Restart { .. } => HostVerb::Restart,
         }
     }
 
@@ -358,7 +399,7 @@ impl HostRequest {
     #[must_use]
     pub fn from(&self) -> &str {
         match self {
-            Self::Status { from } | Self::Notify { from, .. } => from,
+            Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } => from,
         }
     }
 }
