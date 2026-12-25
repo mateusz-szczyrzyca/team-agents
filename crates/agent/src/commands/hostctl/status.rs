@@ -96,10 +96,11 @@ fn report_text(report: &DaemonReport) -> String {
         .collect()
 }
 
-/// Asks the daemon at `socket` what a restart would cut. A daemon that is not running, refuses the connection or closes
-/// it without an answer is [`Check::Silent`]: nothing listens, so it is dead. A daemon that does not answer in time or
-/// does not accept the connection in time is [`Check::Unknown`]: it may be alive and busy. A daemon that answers with
-/// another reply is an error, because a restart must not go ahead on a daemon whose state is unknown.
+/// Asks the daemon at `socket` what a restart would cut. A daemon that is not running (nothing listens at the socket)
+/// or closes the connection without an answer is [`Check::Silent`]: it is dead. A daemon that does not answer in time,
+/// does not accept the connection in time, or refuses the connection for another reason (such as a full listen backlog,
+/// `WouldBlock`) is [`Check::Unknown`]: it may be alive and busy. A daemon that answers with another reply is an error,
+/// because a restart must not go ahead on a daemon whose state is unknown.
 ///
 /// # Errors
 /// [`QueryError`] when the daemon answers with another reply than the restart check, or the connection fails otherwise.
@@ -125,17 +126,19 @@ pub(crate) async fn check_restart(socket: &Path) -> Result<Check, QueryError> {
 }
 
 /// Whether a request failed because nothing answers at the socket: no daemon runs, nothing listens, or the daemon closed
-/// the connection without an answer.
+/// the connection without an answer. Any other connect failure is not silence: a listener with a full backlog refuses
+/// the connection with `WouldBlock` while the daemon is alive.
 fn silent(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::NotRunning { .. } | ClientError::Connect { .. } | ClientError::Closed
-    )
+    matches!(error, ClientError::NotRunning { .. } | ClientError::Closed)
 }
 
-/// Whether a request failed because the daemon was too slow to accept it or to answer it: it may be alive and busy.
+/// Whether a request failed because the daemon was too slow to accept it or to answer it, or could not accept it for
+/// another reason: it may be alive and busy, so it is asked again and not restarted.
 fn slow(error: &ClientError) -> bool {
-    matches!(error, ClientError::ConnectTimeout { .. } | ClientError::Timeout { .. })
+    matches!(
+        error,
+        ClientError::ConnectTimeout { .. } | ClientError::Timeout { .. } | ClientError::Connect { .. }
+    )
 }
 
 /// Asks the daemon at `socket` for what a restart would cut.
