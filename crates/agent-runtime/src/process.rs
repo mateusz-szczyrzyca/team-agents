@@ -146,11 +146,20 @@ impl From<ExitReport> for agent_core::story::RunExit {
 /// the daemon was started with must not make the guard of any other run judge its merges. A process that is to have
 /// one of them gets it in [`ProcessSpec::env`]. `TEST_LOCK_PRIORITY` is the rank of a gate in the machine's test-lock
 /// line: a gate that is given no rank (a reviewer's or an investigator's) must not inherit one from the daemon.
-const NOT_INHERITED: [&str; 2] = [PublicationMode::ENVIRONMENT_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE];
+/// `AGENT_STAGE_TOKEN` is given only to the stage check that names its token; no other run or helper may inherit it.
+const NOT_INHERITED: [&str; 3] = [
+    PublicationMode::ENVIRONMENT_VARIABLE,
+    TEST_LOCK_PRIORITY_VARIABLE,
+    STAGE_TOKEN_VARIABLE,
+];
 
 /// The variable of the gate command that ranks it in the machine's test-lock line. Set only by the daemon, per process,
 /// through [`ProcessSpec::env`]; never inherited from the supervisor's own environment.
 const TEST_LOCK_PRIORITY_VARIABLE: &str = "TEST_LOCK_PRIORITY";
+
+/// The variable that gives a stage check its named token. Set only by the daemon for that check through
+/// [`ProcessSpec::env`]; never inherited from the supervisor's own environment.
+const STAGE_TOKEN_VARIABLE: &str = "AGENT_STAGE_TOKEN";
 
 /// What to run, where, and where its output goes.
 #[derive(Clone, PartialEq, Eq)]

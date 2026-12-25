@@ -2361,12 +2361,8 @@ impl Service {
             name: TEST_LOCK_WAIT_VARIABLE,
             source,
         })?;
-        let stage_token = EnvName::from_str(STAGE_TOKEN_VARIABLE).map_err(|source| GateError::EnvName {
-            name: STAGE_TOKEN_VARIABLE,
-            source,
-        })?;
         Ok(ProcessSpec {
-            remove: vec![stage_token],
+            remove: Vec::new(),
             program: program.clone(),
             args: args.to_vec(),
             env: BTreeMap::from([(name, path), (incremental, value.to_owned()), (wait, "1".to_owned())]),
