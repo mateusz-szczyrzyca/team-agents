@@ -439,8 +439,8 @@ out of the run's readable places, so a run cannot steal a supervisor's credentia
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
 `status`, `show` and `subscribe` are always allowed to a supervisor, `gate` and `restart_check` are never, and every
 other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). A command the
-supervisor's permissions do not grant is refused with the permission it lacks (`this supervisor may not send `pause`:
-it needs the `pause` permission`) and logged as `request_refused`. A control the supervisor is allowed to send is
+supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
+it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
 
 ### GitHub tokens
