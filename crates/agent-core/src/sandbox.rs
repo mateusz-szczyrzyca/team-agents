@@ -773,6 +773,8 @@ impl SafetyFilter {
         secrets.extend(ABSOLUTE_SECRET_DIRS.iter().copied().map(PathBuf::from));
         secrets.push(agents_home.join("secrets.toml"));
         secrets.push(agents_home.join("records"));
+        secrets.push(agents_home.join("supervisors"));
+        secrets.push(agents_home.join("supervisor-socket"));
         Self {
             secrets,
             shared_build_caches: shared_build_caches(&home),

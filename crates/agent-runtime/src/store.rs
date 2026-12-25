@@ -49,6 +49,12 @@ const NOTIFICATIONS_DIR: &str = "notifications";
 /// The Unix socket the daemon listens on, in the home.
 const SOCKET_FILE: &str = "agent.sock";
 
+/// The directory in the home that holds the supervisors' socket.
+const SUPERVISOR_SOCKET_DIR: &str = "supervisor-socket";
+
+/// The Unix socket the daemon listens on for configured supervisors, inside its private directory.
+const SUPERVISOR_SOCKET_FILE: &str = "supervisor.sock";
+
 /// The configuration file in the home.
 const CONFIG_FILE: &str = "agents.toml";
 
@@ -272,6 +278,18 @@ impl Home {
     #[must_use]
     pub fn socket_file(&self) -> PathBuf {
         self.root().join(SOCKET_FILE)
+    }
+
+    /// The private directory of the supervisors' socket, `AGENTS_HOME/supervisor-socket`.
+    #[must_use]
+    pub fn supervisor_socket_dir(&self) -> PathBuf {
+        self.root().join(SUPERVISOR_SOCKET_DIR)
+    }
+
+    /// The Unix socket of the supervisors, `AGENTS_HOME/supervisor-socket/supervisor.sock`.
+    #[must_use]
+    pub fn supervisor_socket_file(&self) -> PathBuf {
+        self.supervisor_socket_dir().join(SUPERVISOR_SOCKET_FILE)
     }
 
     /// The configuration file, `agents.toml`.
