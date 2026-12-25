@@ -28,6 +28,7 @@ pub(super) struct AccessGate {
 }
 
 /// A configured supervisor's credential for this start, with the permissions its configuration grants.
+#[derive(Clone)]
 pub(super) struct SupervisorAccess {
     /// The credential issued to the supervisor at this start.
     pub(super) token: ControlToken,
@@ -82,13 +83,12 @@ impl AccessGate {
         let Authority::Supervisor { name } = &authority else {
             return Ok(authority);
         };
-        // A supervisor that `authorize` found has a credential here, so the lookup finds it; a missing entry gets no
-        // permission, which is the refusal of every command but the reads.
-        let permissions: &[Permission] = self
-            .supervisors
-            .get(name)
-            .map_or(&[], |access| access.permissions.as_slice());
-        permit_supervisor(authority, request, permissions)
+        // `authorize` grants a supervisor only for a name of this gate's registry; a name missing from it is refused,
+        // not given a default, so no lookup can silently change the permissions.
+        let Some(access) = self.supervisors.get(name) else {
+            return Err(Refusal::NotASupervisor);
+        };
+        permit_supervisor(authority, request, &access.permissions)
     }
 }
 
