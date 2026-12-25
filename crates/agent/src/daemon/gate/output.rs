@@ -37,53 +37,50 @@ fn pipe() -> io::Result<(tokio::net::UnixStream, Stdio)> {
     ))
 }
 
-/// Replaces every occurrence of `mask` in `line` with `***` and writes the line in one call, so stdout and stderr
-/// lines cannot interleave around a replacement.
-async fn write_masked_line(log: &mut tokio::fs::File, line: &[u8], mask: &[u8]) -> io::Result<()> {
+/// Replaces every occurrence of `mask` in `pending` with `***`, keeps only the last `keep` unmatched bytes in
+/// `pending` for the next chunk, and returns the masked bytes to write in one call so a replacement is never split.
+fn mask_pending(pending: &mut Vec<u8>, mask: &[u8], keep: usize) -> io::Result<Vec<u8>> {
+    let mut masked = Vec::with_capacity(pending.len());
     if mask.is_empty() {
-        return log.write_all(line).await;
+        masked.extend_from_slice(pending);
+        pending.clear();
+        return Ok(masked);
     }
-    let mut masked = Vec::with_capacity(line.len());
-    let mut remaining = line;
-    while remaining.len() >= mask.len() {
-        let Some(position) = remaining.windows(mask.len()).position(|window| window == mask) else {
+    let mut start = 0usize;
+    while let Some(rest) = pending.get(start..) {
+        let Some(position) = rest.windows(mask.len()).position(|window| window == mask) else {
             break;
         };
-        let (before, after) = remaining
-            .split_at_checked(position)
-            .ok_or_else(|| io::Error::other("mask position exceeds the line"))?;
+        let match_start = start
+            .checked_add(position)
+            .ok_or_else(|| io::Error::other("mask position overflow"))?;
+        let before = pending
+            .get(start..match_start)
+            .ok_or_else(|| io::Error::other("mask position exceeds the buffer"))?;
         masked.extend_from_slice(before);
         masked.extend_from_slice(b"***");
-        remaining = after
-            .strip_prefix(mask)
-            .ok_or_else(|| io::Error::other("mask exceeds the remaining line"))?;
+        start = match_start
+            .checked_add(mask.len())
+            .ok_or_else(|| io::Error::other("mask end overflow"))?;
     }
-    masked.extend_from_slice(remaining);
-    log.write_all(&masked).await
-}
-
-/// Writes the complete lines in `pending` to `log` with `mask` replaced, keeping any unfinished line for later.
-async fn write_masked_lines(log: &mut tokio::fs::File, pending: &mut Vec<u8>, mask: &[u8]) -> io::Result<()> {
-    let mut start = 0;
-    while let Some(rest) = pending.get(start..) {
-        let Some(offset) = rest.iter().position(|byte| *byte == b'\n') else {
-            break;
-        };
-        let Some(end) = start.checked_add(offset).and_then(|end| end.checked_add(1)) else {
-            return Err(io::Error::other("line offset overflow"));
-        };
-        let Some(line) = pending.get(start..end) else {
-            return Err(io::Error::other("line range exceeds the buffer"));
-        };
-        write_masked_line(log, line, mask).await?;
-        start = end;
-    }
-    pending.drain(..start);
-    Ok(())
+    let tail = pending
+        .get(start..)
+        .ok_or_else(|| io::Error::other("mask offset exceeds the buffer"))?;
+    let emit_len = tail.len().saturating_sub(keep);
+    let emit_end = start
+        .checked_add(emit_len)
+        .ok_or_else(|| io::Error::other("mask emit overflow"))?;
+    let rest = pending
+        .get(start..emit_end)
+        .ok_or_else(|| io::Error::other("mask emit range exceeds the buffer"))?;
+    masked.extend_from_slice(rest);
+    pending.drain(..emit_end);
+    Ok(masked)
 }
 
 /// Copies an output stream to its log. An unmasked stream retains bounded bytes for the decision; a masked stream
-/// keeps only the unfinished line and returns no bytes, so a stage check's output is never limited or kept raw.
+/// writes as it arrives, retains only the trailing bytes that could start a token match, and returns no bytes, so a
+/// stage check's output is never limited or kept raw.
 async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&Secret>) -> Result<Vec<u8>, GateError> {
     let capture = async {
         let mut log = tokio::fs::OpenOptions::new()
@@ -104,7 +101,11 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&
                 .ok_or_else(|| io::Error::other("pipe read exceeds its buffer"))?;
             if let Some(secret) = mask {
                 pending.extend_from_slice(chunk);
-                write_masked_lines(&mut log, &mut pending, secret.expose().as_bytes()).await?;
+                let token = secret.expose().as_bytes();
+                let masked = mask_pending(&mut pending, token, token.len().saturating_sub(1))?;
+                if !masked.is_empty() {
+                    log.write_all(&masked).await?;
+                }
                 continue;
             }
             log.write_all(chunk).await?;
@@ -116,7 +117,10 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&
         if let Some(secret) = mask
             && !pending.is_empty()
         {
-            write_masked_line(&mut log, &pending, secret.expose().as_bytes()).await?;
+            let masked = mask_pending(&mut pending, secret.expose().as_bytes(), 0)?;
+            if !masked.is_empty() {
+                log.write_all(&masked).await?;
+            }
         }
         log.flush().await?;
         Ok::<_, io::Error>(Some(bytes))
