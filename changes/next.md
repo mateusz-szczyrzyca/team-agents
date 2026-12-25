@@ -1,0 +1,2 @@
+### Configuration
+- [agent-core] new: `[security] level` (default `"normal"`; `"strict"` turns on the security level's policies, needs `[sandbox] mode = "full"`) and `[security] reader_programs` (the programs coordinators and investigators may run under `strict`).
