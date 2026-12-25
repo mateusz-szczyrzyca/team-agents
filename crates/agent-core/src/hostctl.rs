@@ -289,8 +289,6 @@ impl RateLimit {
         }
     }
 
-    /// Admits a request that comes at `now` if fewer than `limit` requests were admitted in the `period` before it, and
-    /// records it; a refused request is not recorded.
     /// Whether a request that comes at `now` would be admitted; nothing is recorded, so a check does not use up a
     /// request. A restart asks this when it is admitted, and [`RateLimit::admit`] when it runs.
     #[must_use]
