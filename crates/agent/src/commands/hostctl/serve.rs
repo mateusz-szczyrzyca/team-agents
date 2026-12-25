@@ -26,7 +26,7 @@ const DIRECTORY_MODE: u32 = 0o700;
 const SOCKET_MODE: u32 = 0o600;
 /// How long a client may take to send its request before its connection closes.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// The longest request line read; a longer one is cut short and fails to parse.
+/// The longest request line read, its newline included; a line that reaches this length without one is refused.
 const REQUEST_MAX_BYTES: u64 = 64 * 1024;
 /// How many connections are open at once; a connection beyond that is closed at once.
 const MAX_CONNECTIONS: usize = 16;
@@ -86,6 +86,12 @@ enum RequestError {
     /// The line is not a request of the verbs the service serves.
     #[error("cannot read the request")]
     Parse(#[source] serde_json::Error),
+    /// The line reached the bound before its newline: it is refused whole, never cut short and served.
+    #[error("cannot read the request: it is longer than {max} bytes")]
+    TooLong {
+        /// The bound in bytes that the line exceeded.
+        max: u64,
+    },
 }
 
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
@@ -268,6 +274,12 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
         .map_err(RequestError::Read)?;
     if read == 0 {
         return Ok(None);
+    }
+    // The bound is spent and the line has no newline: the reader stopped at the bound, not at the end of the request.
+    if !line.ends_with('\n') && lines.get_ref().limit() == 0 {
+        return Err(RequestError::TooLong {
+            max: REQUEST_MAX_BYTES,
+        });
     }
     serde_json::from_str(&line).map(Some).map_err(RequestError::Parse)
 }
