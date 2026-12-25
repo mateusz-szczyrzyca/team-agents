@@ -190,6 +190,7 @@ session = "new"
 # ]
 # before_task_closes = [
 #   { name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20, on_fail = "ask_human" },
+#   { name = "flash-test", run = ["sh", "tools/flash-and-read.sh"], needs = ["rp2350"], timeout_minutes = 20 },
 #   { name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" },
 # ]
 
