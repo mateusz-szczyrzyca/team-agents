@@ -2379,7 +2379,7 @@ async fn restart_outcome_notices_are_not_used_up_by_refusals() -> Result<(), Tes
         31,
         "the outcome of the restart is notified after 30 refusals: {notices}"
     );
-    assert!(notices.contains("result: done"), "{notices}");
+    assert!(notices.contains("hostctl restart: done"), "{notices}");
     Ok(())
 }
 
