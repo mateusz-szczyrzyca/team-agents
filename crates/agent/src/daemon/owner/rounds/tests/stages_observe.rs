@@ -539,22 +539,22 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
         StageName::AfterPrMerged,
         "site",
         &script,
-        240,
-        5,
+        10,
+        1,
         Some("ask_human"),
     ));
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
     rig.wait_for("the first try", || lines(&counter) >= 1).await;
-    advance_minutes(&rig, 241);
+    advance_minutes(&rig, 11);
     let timed_out = stage_records(&rig, &lead, 1).await;
     assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
-    wait_for_question(&rig, &lead, 1).await;
+    let _question = wait_for_question(&rig, &lead, 1).await;
     answer_question(&rig, &lead, 1, "a").await;
     rig.wait_for("the rerun's first try", || lines(&counter) >= 2).await;
     std::fs::write(&pass, "").unwrap();
-    advance_minutes(&rig, 5);
+    advance_minutes(&rig, 2);
     rig.wait_for("the rerun to pass", || {
         saved_records(&rig, &lead)
             .iter()
