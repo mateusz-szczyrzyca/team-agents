@@ -46,9 +46,21 @@ const NO_REQUESTER: &str = "-";
 const NOTIFY_PER_HOUR: usize = 30;
 /// The period that [`NOTIFY_PER_HOUR`] counts in.
 const HOUR: Duration = Duration::from_secs(3600);
-/// The most notices of refused or carried-out restarts the service sends in an hour. Each one runs the notify command, and
-/// a refused restart can be asked for at any rate, so these are limited apart from the notify verb's own limit.
-const RESTART_NOTICES_PER_HOUR: usize = 30;
+/// The most notices of refused restarts the service sends in an hour. Each one runs the notify command, and a refused
+/// restart can be asked for at any rate, so these are limited apart from the notify verb's own limit.
+const RESTART_REFUSAL_NOTICES_PER_HOUR: usize = 30;
+/// The most notices of restarts that ran the service sends in an hour. Their budget is apart from the refusals', so
+/// that refused requests cannot use it up and leave the human without the notice of a restart that really happened.
+const RESTART_OUTCOME_NOTICES_PER_HOUR: usize = 30;
+
+/// Which budget of restart notices a notice is charged to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestartNotice {
+    /// A restart that was refused, or never got to run: the force policy, the hourly limit, the slot, or a blocker.
+    Refusal,
+    /// A restart that ran, and how it ended.
+    Outcome,
+}
 /// How long the notify command may run before it is killed and the notification fails.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -128,8 +140,11 @@ struct Service {
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
     limit: Mutex<RateLimit>,
-    /// The restart notices admitted in the last hour, counted apart from `limit`; never held across an await.
-    restart_notices: Mutex<RateLimit>,
+    /// The refusal notices admitted in the last hour, counted apart from `limit`; never held across an await.
+    refusal_notices: Mutex<RateLimit>,
+    /// The outcome notices admitted in the last hour, counted apart from `limit` and `refusal_notices`; never held
+    /// across an await.
+    outcome_notices: Mutex<RateLimit>,
     /// How many notification files were made, which keeps their names apart in one service.
     files: AtomicU64,
 }
@@ -150,7 +165,8 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         restart,
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
-        restart_notices: Mutex::new(RateLimit::new(RESTART_NOTICES_PER_HOUR, HOUR)),
+        refusal_notices: Mutex::new(RateLimit::new(RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),
+        outcome_notices: Mutex::new(RateLimit::new(RESTART_OUTCOME_NOTICES_PER_HOUR, HOUR)),
         files: AtomicU64::new(0),
     });
     let mut connections = JoinSet::new();
@@ -350,7 +366,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             };
             // A restart that is refused for the slot is a restart the human is told about, as every restart is.
             if let HostRequest::Restart { mode, from } = request {
-                restart::notify_human(*mode, from, &reply, service).await;
+                restart::notify_human(*mode, from, &reply, RestartNotice::Refusal, service).await;
             }
             return Carried::unlogged(reply);
         }
@@ -603,13 +619,15 @@ impl Service {
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
     }
 
-    /// Whether a restart notice that comes at `now` is admitted by its hourly limit; a refused one is not counted.
-    fn admit_restart_notice(&self, now: Instant) -> bool {
+    /// Whether a restart notice of `kind` that comes at `now` is admitted by the hourly limit of its budget; a refused
+    /// one is not counted.
+    fn admit_restart_notice(&self, kind: RestartNotice, now: Instant) -> bool {
+        let budget = match kind {
+            RestartNotice::Refusal => &self.refusal_notices,
+            RestartNotice::Outcome => &self.outcome_notices,
+        };
         // The same poison rule as `admit`: the limit's state is written in whole steps.
-        self.restart_notices
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .admit(now)
+        budget.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
     }
 
     /// Appends the line of a request to the log.

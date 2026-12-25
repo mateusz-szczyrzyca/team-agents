@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RateLimit, RestartMode};
 use tokio::process::Command as ProcessCommand;
 
-use super::{self as serve, Carried, Service};
+use super::{self as serve, Carried, RestartNotice, Service};
 use crate::commands::hostctl::HostctlError;
 use crate::commands::hostctl::notify;
 use crate::commands::hostctl::status::{self, Check, QueryError};
@@ -158,14 +158,19 @@ pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) 
             );
         }
     }
-    notify_human(mode, from, &reply, service).await;
+    // A restart that waited for the blockers and gave up is a refusal; a restart that ran is an outcome.
+    let notice = match reply.outcome {
+        HostOutcome::Refused => RestartNotice::Refusal,
+        HostOutcome::Done | HostOutcome::Failed => RestartNotice::Outcome,
+    };
+    notify_human(mode, from, &reply, notice, service).await;
     Carried::logged(reply)
 }
 
 /// Answers a restart that is not carried out and tells the human why: every request that is refused is notified too.
 async fn refuse(mode: RestartMode, from: &str, outcome: HostOutcome, text: String, service: &Service) -> Carried {
     let reply = HostReply { outcome, text };
-    notify_human(mode, from, &reply, service).await;
+    notify_human(mode, from, &reply, RestartNotice::Refusal, service).await;
     Carried::unlogged(reply)
 }
 
@@ -337,10 +342,19 @@ pub(super) fn check_requester(from: &str) -> Result<(), RequesterError> {
 }
 
 /// Tells the human what was asked, by whom, and how it ended. A notice that cannot be delivered is logged: the restart
-/// has happened or not whatever the notice says. A notice past the hourly limit of restart notices is logged and not sent.
-pub(super) async fn notify_human(mode: RestartMode, from: &str, reply: &HostReply, service: &Service) {
-    if !service.admit_restart_notice(Instant::now()) {
-        tracing::warn!("cannot notify the human of a restart: the restart notices of this hour are used up");
+/// has happened or not whatever the notice says. A notice past the hourly limit of its budget is logged and not sent.
+pub(super) async fn notify_human(
+    mode: RestartMode,
+    from: &str,
+    reply: &HostReply,
+    notice: RestartNotice,
+    service: &Service,
+) {
+    if !service.admit_restart_notice(notice, Instant::now()) {
+        tracing::warn!(
+            ?notice,
+            "cannot notify the human of a restart: the restart notices of this hour are used up"
+        );
         return;
     }
     let title = format!("hostctl restart: {}", serve::outcome_name(reply.outcome));
