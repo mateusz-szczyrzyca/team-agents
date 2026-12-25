@@ -368,13 +368,15 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 
 ### Control-socket authorization policy
 
-The authorization policy distinguishes the owner's credential, tokenless human clients and live run credentials.
-The daemon checks every request against it before dispatch, `Subscribe` included. The owner's token is written to
-`AGENTS_HOME/control.token` at each start; a run's token is valid only while its run goes, and a run is served only
-the gate of its own task. The details, the key `[control] require_token` and the log event of a refusal are in
-[What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon). Registered runtime credentials are
-redacted from history and logs, including late output after a run ends; `agent debug` also cuts the contents of an
-existing `control.token` and of every live run token from collected data.
+The authorization policy distinguishes the owner's credential, tokenless human clients, live run credentials and the
+supervisors' credentials, which only `supervisor.sock` accepts. The daemon checks every request against it before
+dispatch, `Subscribe` included. The owner's token is written to `AGENTS_HOME/control.token` at each start; a run's
+token is valid only while its run goes, and a run is served only the gate of its own task. The details, the key
+`[control] require_token` and the log event of a refusal are in
+[What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon) and
+[Supervisor tokens](#supervisor-tokens). Registered runtime credentials are redacted from history and logs,
+including late output after a run ends; `agent debug` also cuts the contents of an existing `control.token` and of
+every live run token from collected data.
 
 ### What an agent's run may ask the daemon
 
@@ -413,16 +415,26 @@ it as `history_record_incomplete` and the run still ends.
 
 ### Supervisor tokens
 
-Supervisor tokens are stored in `AGENTS_HOME/supervisors/<name>/token`. The `supervisors` directory and each
-supervisor's directory in it have mode `0700`, and the token file has mode `0600`: only the user of the daemon can
-read a supervisor's token.
+The daemon writes a new token for each configured supervisor to `AGENTS_HOME/supervisors/<name>/token` at each
+start, like the owner's token: a token stops working when the daemon restarts, and writing the current configuration
+removes the directory of a supervisor that is no longer configured, so a removed supervisor's token does not stay on
+disk. The `supervisors` directory and each supervisor's directory in it have mode `0700`, and the token file has mode
+`0600`: only the user of the daemon can read a supervisor's token.
 
 Writing tokens replaces each token file atomically, so a supervisor reads either the old token or the new one, never a
 half-written file. The directory `AGENTS_HOME/supervisors/<name>/` is what a supervisor container mounts — the token
-file is replaced inside it, the directory stays. Writing the current configuration also removes the directory of a
-supervisor that is no longer configured, so the token of a removed supervisor does not stay on disk, and with no
-configured supervisor it creates no `supervisors` directory at all. The storage API supports these files; the daemon
-does not create supervisor tokens at startup.
+file is replaced inside it, the directory stays. With no configured supervisor there is no `supervisors` directory at
+all.
+
+A supervisor talks to the daemon only through the daemon's supervisor socket, `supervisor.sock`, in its own
+directory, `AGENTS_HOME/supervisor-socket/`: the daemon binds the socket when at least one supervisor is configured,
+with mode `0700` on the directory and `0600` on the socket, and in the container installation a supervisor container
+mounts that directory, as it mounts the token's. A request on that socket must carry the token of a configured
+supervisor; the daemon refuses a supervisor's token sent to `agent.sock`, the owner's token, a run token or no token
+sent to `supervisor.sock`, answers the refusal with its reason and logs it as `request_refused` with `listener`
+(`control` or `supervisor`), `command`, `reason` and, for a known supervisor on the control socket, `name`. A run of the daemon can never read a supervisor's token or
+the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `supervisor-socket/` of `AGENTS_HOME`
+out of the run's readable places, so a run cannot steal a supervisor's credential.
 
 ### GitHub tokens
 
@@ -1228,6 +1240,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
+agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2016,8 +2029,18 @@ or, one line for each thing a restart would cut (the lines of `agent restart-che
 running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. The command changes nothing. It needs no service: `agent hostctl serve`, `restart`,
-`rebuild` and `notify` come in later versions.
+reports, it does not wait. The command changes nothing. It needs no service: `restart`, `rebuild` and `notify` come
+in later versions.
+
+### `agent hostctl serve`
+
+`agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
+
+- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
+- `status` answers the report of `agent hostctl status`; `notify` is `failed` in this version. One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
+
+The service exits `1` with the reason when it cannot serve its socket.
 
 ### Snapshots, restarts and disk
 

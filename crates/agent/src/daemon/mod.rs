@@ -19,8 +19,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, OpenQuestions, RepoName};
-use agent_core::decide::control::TokenRequirement;
+use agent_core::config::{AbsolutePath, OpenQuestions, RepoName, SupervisorName};
+use agent_core::decide::control::{Listener, TokenRequirement};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
 use agent_core::protocol::ControlToken;
@@ -28,7 +28,9 @@ use agent_runtime::agentbus::AgentBus;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, AutopilotPromptsError};
 use agent_runtime::checks_prompts::{ChecksPrompts, ChecksPromptsError};
 use agent_runtime::clock::SharedClock;
-use agent_runtime::control_tokens::{RunTokens, RuntimeSecrets, TokenError, remove_owner, write_owner};
+use agent_runtime::control_tokens::{
+    RunTokens, RuntimeSecrets, TokenError, remove_owner, write_owner, write_supervisor_tokens,
+};
 use agent_runtime::editor::{SocketDirs, VscodeOpener};
 use agent_runtime::harness_prompts::{HarnessPrompts, HarnessPromptsError};
 use agent_runtime::history::{HistoryLayer, Scoped};
@@ -194,6 +196,12 @@ pub(crate) enum DaemonError {
     /// A task that writes or removes the owner's token ends without a result.
     #[error("the task of the owner's control token did not finish")]
     OwnerTokenTask(#[source] JoinError),
+    /// A configured supervisor's token cannot be generated or written; the daemon does not serve without it.
+    #[error("cannot maintain a configured supervisor's control token")]
+    SupervisorToken(#[source] TokenError),
+    /// A task that writes the supervisors' tokens ends without a result.
+    #[error("the task of the supervisors' control tokens did not finish")]
+    SupervisorTokenTask(#[source] JoinError),
     /// The owner of the state stopped with an error.
     #[error("the owner of the state stopped")]
     Owner(#[from] OwnerError),
@@ -423,13 +431,23 @@ fn configured_timings(configured: Option<Timings>, settings: &Settings) -> Timin
 
 /// Builds the gate that every request passes before its dispatch: the owner's token is always accepted, and a missing
 /// token is refused only when `[control] require_token` is set.
-fn access_gate(settings: &Settings, owner_token: ControlToken, run_tokens: RunTokens) -> Arc<access::AccessGate> {
+fn access_gate(
+    settings: &Settings,
+    owner_token: ControlToken,
+    run_tokens: RunTokens,
+    supervisor_tokens: BTreeMap<SupervisorName, ControlToken>,
+) -> Arc<access::AccessGate> {
     let requirement = if settings.config.control().require_token() {
         TokenRequirement::Required
     } else {
         TokenRequirement::Optional
     };
-    Arc::new(access::AccessGate::new(owner_token, requirement, run_tokens))
+    Arc::new(access::AccessGate::new(
+        owner_token,
+        requirement,
+        run_tokens,
+        supervisor_tokens,
+    ))
 }
 
 /// The mode of the daemon's configuration copy: only its owner reads it, like the secrets file.
@@ -633,8 +651,13 @@ async fn run_with_rng_and_log_layer(
         .await;
     log_layer.attach_history(opened.history.clone());
     let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
-    let (owner_token, run_tokens) = control_credentials(&log_layer)?;
-    let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
+    let (owner_token, run_tokens, supervisor_tokens) = control_credentials(&log_layer, settings.config.supervisors())?;
+    let access = access_gate(
+        &settings,
+        owner_token.clone(),
+        run_tokens.clone(),
+        supervisor_tokens.clone(),
+    );
     let task_git = agent_runtime::git::task::TaskGit::from_settings(store.home().clone(), &settings);
     let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
     let cgroup_tree = setup_run_limits(
@@ -660,12 +683,21 @@ async fn run_with_rng_and_log_layer(
     // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
+    write_supervisor_token_files(setup.home.root().to_path_buf(), supervisor_tokens.clone()).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
     clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     // A device that cannot be read is logged and never stops the start: its resource is unusable until the path exists.
     let unusable = resources::check_devices(&resources, &dispatch).await;
     let board = Arc::new(resources::Board::new(resources::limits_of(&resources), unusable));
     let listener = server::bind(&setup.home).await?;
+    let supervisor_listener = if settings.config.supervisors().is_empty() {
+        server::remove_supervisor(&setup.home)
+            .await
+            .map_err(DaemonError::RemoveSocket)?;
+        None
+    } else {
+        Some(server::bind_supervisor(&setup.home).await?)
+    };
 
     let (inbox, requests) = mpsc::channel(INBOX);
     let (notices, deliveries) = mpsc::channel(notifier::QUEUE);
@@ -677,8 +709,21 @@ async fn run_with_rng_and_log_layer(
     let serving = shutdown.clone();
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
     // dropped with it, and its spans close in the registry that made them.
+    if let Some(supervisor_listener) = supervisor_listener {
+        sides.spawn(Scoped::new(
+            server::serve_gated(
+                supervisor_listener,
+                inbox.clone(),
+                Arc::clone(&access),
+                Listener::Supervisor,
+                Arc::clone(&board),
+                serving.clone(),
+            ),
+            dispatch.clone(),
+        ));
+    }
     sides.spawn(Scoped::new(
-        server::serve_gated(listener, inbox, Arc::clone(&access), Arc::clone(&board), serving),
+        server::serve_gated(listener, inbox, Arc::clone(&access), Listener::Control, board, serving),
         dispatch.clone(),
     ));
     let emergency_notifier = notifier.clone();
@@ -753,6 +798,9 @@ async fn run_with_rng_and_log_layer(
     log_layer.detach_history();
     history::close(opened.writer).await;
     server::remove(&setup.home).await.map_err(DaemonError::RemoveSocket)?;
+    server::remove_supervisor(&setup.home)
+        .await
+        .map_err(DaemonError::RemoveSocket)?;
     let owner_removed = remove_owner_token(setup.home.root().to_path_buf()).await;
     owned_end?;
     failure.map_or(Ok(()), Err)?;
@@ -1181,13 +1229,35 @@ async fn remove_owner_token(home: PathBuf) -> Result<(), DaemonError> {
         .map_err(DaemonError::OwnerToken)
 }
 
-/// Makes the owner's token and the registry of the runs' tokens, and gives the secrets they make to the log layer, so
-/// that the history and the log redact them; the layer is already attached to the history and takes the same set.
-fn control_credentials(log_layer: &HistoryLayer) -> Result<(ControlToken, RunTokens), DaemonError> {
+/// Writes the configured supervisors' tokens into `home` on a blocking thread, before the supervisor socket serves a
+/// request.
+async fn write_supervisor_token_files(
+    home: PathBuf,
+    tokens: BTreeMap<SupervisorName, ControlToken>,
+) -> Result<(), DaemonError> {
+    tokio::task::spawn_blocking(move || write_supervisor_tokens(&home, &tokens))
+        .await
+        .map_err(DaemonError::SupervisorTokenTask)?
+        .map_err(DaemonError::SupervisorToken)
+}
+
+/// Makes the owner's token, the configured supervisors' tokens and the registry of the runs' tokens, and gives the
+/// secrets they make to the log layer, so that the history and the log redact them; the layer is already attached to
+/// the history and takes the same set.
+fn control_credentials(
+    log_layer: &HistoryLayer,
+    supervisors: &BTreeMap<SupervisorName, agent_core::config::SupervisorConfig>,
+) -> Result<(ControlToken, RunTokens, BTreeMap<SupervisorName, ControlToken>), DaemonError> {
     let owner = crate::control_tokens::generate().map_err(DaemonError::OwnerToken)?;
     let secrets = RuntimeSecrets::default();
     secrets.register(&owner);
+    let mut supervisor_tokens = BTreeMap::new();
+    for name in supervisors.keys() {
+        let token = crate::control_tokens::generate().map_err(DaemonError::SupervisorToken)?;
+        secrets.register(&token);
+        supervisor_tokens.insert(name.clone(), token);
+    }
     log_layer.use_runtime_secrets(secrets.clone());
     let runs = RunTokens::new(crate::control_tokens::generate, secrets);
-    Ok((owner, runs))
+    Ok((owner, runs, supervisor_tokens))
 }

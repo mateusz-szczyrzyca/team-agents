@@ -713,12 +713,14 @@ Removing a task removes its protected records too.
 
 - **The configuration** — read from `agents.toml`; the state refers to it by name (`repo`, the names of agents). A
   name that the configuration no longer has is the daemon's problem to report, not a reason to refuse the state.
-- **Supervisor tokens** — each supervisor's token in `AGENTS_HOME/supervisors/<name>/token`: the `supervisors`
-  directory and each supervisor's directory in it have mode `0700`, and the token file mode `0600`. The token files
-  are written and replaced atomically; the directory is what a supervisor container mounts, not the file. Writing
-  tokens with the current configuration removes the directory of a supervisor that is no longer configured, and with
-  no configured supervisor there is no `supervisors` directory at all. The storage API supports these files; the
-  daemon does not create supervisor tokens at startup.
+- **Supervisor tokens and the supervisor's socket** — each supervisor's token in `AGENTS_HOME/supervisors/<name>/token`
+  and the socket a supervisor talks to the daemon through, `AGENTS_HOME/supervisor-socket/supervisor.sock`: the
+  `supervisors` directory and each supervisor's directory in it have mode `0700`, and the token file mode `0600`; the
+  `supervisor-socket` directory and the socket in it have the same private modes. The token files are written and
+  replaced atomically; the directory is what a supervisor container mounts, not the file. The daemon writes a new
+  token for each configured supervisor at every start and binds the socket when at least one supervisor is
+  configured: a supervisor's token is accepted only on the supervisor's socket, the owner's token only on
+  `agent.sock`, and with no configured supervisor there is no `supervisors` directory and no supervisor's socket.
 - **The text of questions and answers** — in `records/<task>/questions-<number>.md` (the copy the human answers). A run's own
   file in `tasks/<task>/` is not read for answers. Questions files from before this layout are moved to the records when the
   daemon starts.
@@ -822,6 +824,13 @@ Removing a task removes its protected records too.
 - **Tokens and cost** — out of scope of the plan.
 
 ## Control protocol
+
+The daemon listens on two Unix sockets in `AGENTS_HOME`: `agent.sock` at the root of the home, which the command
+line, the dashboard and the runs of the agents use, and `supervisor-socket/supervisor.sock`, which a supervisor
+uses and which the daemon binds only when at least one supervisor is configured. The protocol of this section is
+the same on both sockets; what differs is the authorization, which looks at the socket a request arrives on and
+the token it carries: a supervisor's token is accepted only on the supervisor's socket, and a request on that
+socket must carry the token of a configured supervisor.
 
 ### Framing
 

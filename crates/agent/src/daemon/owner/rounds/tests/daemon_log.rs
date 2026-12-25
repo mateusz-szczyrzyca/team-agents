@@ -1746,7 +1746,9 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
             Client::Run { task: task(1) },
             Command::Status(StatusRequest { target: None }),
         );
-        AccessGate::unguarded().check(&refused).unwrap_err();
+        AccessGate::unguarded()
+            .check(agent_core::decide::control::Listener::Control, &refused)
+            .unwrap_err();
         {
             use agent_core::state::{DeliveryNotice, PendingInvestigationDelivery};
             use std::os::unix::fs::PermissionsExt;
