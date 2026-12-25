@@ -889,6 +889,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RulesEntryIgnored,
             LogEvent::StageCheckFinished,
             LogEvent::ResourceDeviceMissing,
+            LogEvent::ResourceWaitRefused,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::warn!(
@@ -957,6 +958,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GateDropped,
             LogEvent::MemberFinishedRepeat,
             LogEvent::VerifyCheckoutRemoved,
+            LogEvent::ResourceAcquired,
+            LogEvent::ResourceReleased,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1910,6 +1913,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::security::record_security_check_skipped_events(&mut observed).await;
     super::security::record_security_check_ended_events(&mut observed).await;
     record_resource_device_missing(&mut observed).await;
+    record_resource_lock_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -3005,6 +3009,128 @@ async fn record_resource_device_missing(observed: &mut BTreeSet<LogEvent>) {
         .expect("a missing device must be recorded as resource_device_missing");
     assert_eq!(row.level(), LogLevel::Warn);
     observed.insert(LogEvent::ResourceDeviceMissing);
+}
+
+/// Provokes `ResourceAcquired`, `ResourceReleased` (with `held_seconds`), and `ResourceWaitRefused` through
+/// [`crate::daemon::resource_run::run`].
+async fn record_resource_lock_events(observed: &mut BTreeSet<LogEvent>) {
+    use std::collections::BTreeMap;
+
+    use agent_core::config::{AbsolutePath, CheckName};
+    use agent_core::decide::resources::{Caller, Limits, Use};
+    use agent_runtime::store::Home;
+    use tokio::sync::oneshot;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let home_dir = dir.path().join("home");
+    let worktree = dir.path().join("worktree");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::create_dir_all(&worktree).unwrap();
+    let abs = AbsolutePath::try_from(home_dir.to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let daemon = Daemon::new(&solo_state(), None);
+    let clock = SharedClock::new(daemon.clock.clone());
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+
+    let resource = CheckName::try_from("rp2350".to_owned()).unwrap();
+    let limits = Limits::new(Duration::from_secs(5), Duration::from_millis(50));
+    let board = Arc::new(crate::daemon::resources::Board::new(
+        BTreeMap::from([(resource.clone(), limits)]),
+        BTreeMap::new(),
+    ));
+    let task_one = TaskId::try_from("task-20261119-091500-aaaa".to_owned()).unwrap();
+    let task_two = TaskId::try_from("task-20261119-091500-bbbb".to_owned()).unwrap();
+
+    // 1. Run a command under the lock: emits resource_acquired and resource_released (with held_seconds).
+    let (reply_tx, reply_rx) = oneshot::channel();
+    crate::daemon::resource_run::run(crate::daemon::resource_run::Job {
+        home: home.clone(),
+        task: task_one.clone(),
+        name: resource.clone(),
+        command: vec!["true".to_owned()],
+        worktree: worktree.clone(),
+        sandboxed: false,
+        board: Arc::clone(&board),
+        clock: clock.clone(),
+        reply: reply_tx,
+    })
+    .with_subscriber(dispatch.clone())
+    .await;
+    let reply = reply_rx.await.unwrap().unwrap();
+    assert!(matches!(reply, agent_core::protocol::Reply::ResourceRun { .. }));
+
+    // 2. Hold the lock with task_one, then let task_two wait past its 50ms limit: emits resource_wait_refused.
+    let at = agent_core::state::Timestamp::now(&clock).unwrap();
+    board
+        .acquire(
+            &resource,
+            Caller {
+                task: task_one.clone(),
+                what: Use::Command("hold".to_owned()),
+                at,
+            },
+        )
+        .unwrap();
+    let (reply_tx, reply_rx) = oneshot::channel();
+    crate::daemon::resource_run::run(crate::daemon::resource_run::Job {
+        home,
+        task: task_two,
+        name: resource.clone(),
+        command: vec!["true".to_owned()],
+        worktree,
+        sandboxed: false,
+        board: Arc::clone(&board),
+        clock,
+        reply: reply_tx,
+    })
+    .with_subscriber(dispatch)
+    .await;
+    let reply = reply_rx.await.unwrap().unwrap();
+    assert!(matches!(reply, agent_core::protocol::Reply::ResourceRun { .. }));
+    board.release(&resource, &task_one, at).unwrap();
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let acquired = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::ResourceAcquired)
+        .expect("acquiring a resource lock must record resource_acquired");
+    assert_eq!(acquired.level(), LogLevel::Info);
+    let released = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::ResourceReleased)
+        .expect("releasing a resource lock must record resource_released");
+    assert_eq!(released.level(), LogLevel::Info);
+    assert!(
+        released.fields().get("held_seconds").is_some(),
+        "resource_released must record held_seconds: {:?}",
+        released.fields()
+    );
+    let wait_refused = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::ResourceWaitRefused)
+        .expect("waiting past wait_minutes must record resource_wait_refused");
+    assert_eq!(wait_refused.level(), LogLevel::Warn);
+
+    observed.insert(LogEvent::ResourceAcquired);
+    observed.insert(LogEvent::ResourceReleased);
+    observed.insert(LogEvent::ResourceWaitRefused);
 }
 
 /// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.
