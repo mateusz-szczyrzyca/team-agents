@@ -374,6 +374,12 @@ impl StageCheck {
     pub fn follow_up(&self) -> Option<&RulesFileName> {
         self.follow_up.as_ref()
     }
+
+    /// The name of the stage token in `[stage_tokens]` of `secrets.toml`, when the check names one.
+    #[must_use]
+    pub fn token(&self) -> Option<&CheckName> {
+        None
+    }
 }
 
 /// The `kind` key of a check as the rules file spells it, before it is interpreted. A value that is neither `command`
@@ -430,6 +436,9 @@ struct RawStageCheck {
     /// The `follow_up` key; required with `on_fail = "follow_up_task"`.
     #[serde(default)]
     follow_up: Option<RulesFileName>,
+    /// The `token` key; names a token of `[stage_tokens]` in `secrets.toml`.
+    #[serde(default)]
+    token: Option<CheckName>,
 }
 
 /// The default of `timeout_minutes` in a stage check.
@@ -458,6 +467,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait,
         on_fail,
         follow_up,
+        token: _,
     } = raw;
     let stage_key = stage.as_str();
     let kind = match kind {

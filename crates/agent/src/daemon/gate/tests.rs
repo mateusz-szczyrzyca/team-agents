@@ -6128,3 +6128,152 @@ fn a_stage_job_takes_command_checks_and_leaves_agent_checks_out() {
     assert_eq!(jobs.len(), 1, "only the command check is queued");
     assert_eq!(jobs[0].name.as_str(), "site");
 }
+
+const STAGE_TOKEN_CONFIG: &str = r#"
+[agents.codex]
+cli = "codex"
+
+[tiers]
+normal = ["codex"]
+
+[repos.team-agents]
+base_branch = "main"
+gate = ["true"]
+"#;
+
+/// Loads settings for a stage-token test from a rules file and a secrets file in the rig's home.
+async fn stage_token_settings(rig: &Rig, rules: &str, secrets: &str) -> Arc<agent_runtime::settings::Settings> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = &rig.home;
+    std::fs::write(home.config_file(), STAGE_TOKEN_CONFIG).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    std::fs::write(home.rules_dir().join("team-agents.toml"), rules).unwrap();
+    let path = home.secrets_file();
+    std::fs::write(&path, secrets).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    Arc::new(agent_runtime::settings::Settings::load(home).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_token_name_missing_from_secrets_stops_the_start() {
+    let rig = Rig::new().await;
+    let home = &rig.home;
+    std::fs::write(home.config_file(), STAGE_TOKEN_CONFIG).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    let rule = home.rules_dir().join("team-agents.toml");
+    std::fs::write(
+        &rule,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }]\n",
+    )
+    .unwrap();
+    let secrets = home.secrets_file();
+    std::fs::write(&secrets, "[stage_tokens]\nother = \"other-token\"\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let error = agent_runtime::settings::Settings::load(home)
+        .await
+        .expect_err("a stage check token absent from secrets must stop the start");
+
+    let agent_runtime::settings::SettingsError::Config { path, source } = &error else {
+        panic!("expected a configuration error, got {error:?}");
+    };
+    assert_eq!(path, &rule);
+    let message = source.to_string();
+    assert!(message.contains("after_pr_merged"), "{message}");
+    assert!(message.contains("deploy"), "{message}");
+    assert!(message.contains("token"), "{message}");
+}
+
+#[tokio::test]
+async fn the_check_gets_its_token_and_others_do_not() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [\n  { name = \"deploy\", run = [\"true\"], token = \"deploy\" },\n  { name = \"plain\", run = [\"true\"] },\n]\n",
+        "[stage_tokens]\ndeploy = \"stage-token-value-123\"\n",
+    )
+    .await;
+    let with_file = rig.home.root().join("with-token");
+    let without_file = rig.home.root().join("without-token");
+    let with_script = format!(
+        "printf '%s' \"${{AGENT_STAGE_TOKEN-unset}}\" > '{}'",
+        with_file.display()
+    );
+    let without_script = format!(
+        "printf '%s' \"${{AGENT_STAGE_TOKEN-unset}}\" > '{}'",
+        without_file.display()
+    );
+    let with_token: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", with_script],
+        "timeout_minutes": 1,
+        "token": "deploy",
+    }))
+    .unwrap();
+    let without_token: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "plain",
+        "run": ["sh", "-c", without_script],
+        "timeout_minutes": 1,
+    }))
+    .unwrap();
+    let checks = vec![
+        StageCheckJob::from_check(&with_token).expect("a command check has a job"),
+        StageCheckJob::from_check(&without_token).expect("a command check has a job"),
+    ];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 2);
+    assert_eq!(std::fs::read_to_string(with_file).unwrap(), "stage-token-value-123");
+    assert_eq!(std::fs::read_to_string(without_file).unwrap(), "unset");
+}
+
+#[tokio::test]
+async fn the_token_value_is_masked_in_the_stage_log() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }]\n",
+        "[stage_tokens]\ndeploy = \"mask-me-9f3a\"\n",
+    )
+    .await;
+    let script = "printf 'first=%s\\n' \"$AGENT_STAGE_TOKEN\"; printf 'twice %s %s\\n' \"$AGENT_STAGE_TOKEN\" \"$AGENT_STAGE_TOKEN\"; printf '%09000d' 0 | tr '0' 'x'; printf ' %s\\n' \"$AGENT_STAGE_TOKEN\"";
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(log.contains("first=***\n"), "{log}");
+    assert!(log.contains("twice *** ***\n"), "{log}");
+    assert!(!log.contains("mask-me-9f3a"), "{log}");
+    assert!(log.lines().any(|line| line.ends_with(" ***")), "{log}");
+    assert!(!format!("{:?}", records[0]).contains("mask-me-9f3a"));
+}

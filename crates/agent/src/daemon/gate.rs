@@ -42,6 +42,7 @@ use agent_runtime::history::{CaptureKind, History, log_outside_call};
 use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, error_chain};
 use agent_runtime::run::HoldGuard;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+use agent_runtime::settings::Settings;
 use agent_runtime::store::{StateStore, StoreError};
 use agent_runtime::test_lock::{
     Expired, TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE, TimeoutTracker, WaitMark,
@@ -1077,6 +1078,8 @@ struct Service {
     texts: Option<Arc<HarnessPrompts>>,
     /// The priority of the job this clone runs; `None` for the service itself, which runs no job.
     priority: Option<GatePriority>,
+    /// The settings of the home: the stage checks' token names and their values in `secrets.toml`.
+    settings: Option<Arc<Settings>>,
 }
 
 impl Service {
@@ -1100,7 +1103,14 @@ impl Service {
             task_git,
             texts: None,
             priority: None,
+            settings: None,
         }
+    }
+
+    /// The same service with the home's settings, for the tokens of stage checks.
+    fn with_settings(mut self, settings: Arc<Settings>) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     /// The same service, ending the log of a failed sandboxed gate whose step logs show refused file access with the

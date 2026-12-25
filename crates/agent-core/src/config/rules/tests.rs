@@ -1653,3 +1653,70 @@ fn assert_refused_check(error: &ConfigError, check: &str, stage: &str, parts: &[
     }
     assert!(error.to_string().contains("rules/a.toml"), "{stage}/{check}: {error}");
 }
+
+#[test]
+fn a_token_on_a_branch_side_stage_is_refused() {
+    for stage in [
+        StageName::BeforeTaskStarts,
+        StageName::BeforePrPublished,
+        StageName::AfterPrPublished,
+        StageName::BeforePrMerged,
+    ] {
+        let text = format!(
+            "[repo.stages]\n{} = [{{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }}]\n",
+            stage.as_str()
+        );
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{}: expected RulesParse, got {error:?}", stage.as_str());
+        };
+        assert_eq!(*repo, repo_name("a"), "{}", stage.as_str());
+        let message = source.to_string();
+        assert!(message.contains("token"), "{}: {message}", stage.as_str());
+        assert!(message.contains(stage.as_str()), "{}: {message}", stage.as_str());
+        assert!(
+            error.to_string().contains("rules/a.toml"),
+            "{}: {error}",
+            stage.as_str()
+        );
+    }
+}
+
+#[test]
+fn a_token_on_an_agent_check_is_refused() {
+    let text = r#"
+[repo.stages]
+after_pr_merged = [{ name = "judge", kind = "agent", checklist = "judge.md", token = "deploy" }]
+"#;
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+    let ConfigError::RulesParse { repo, source } = &error else {
+        panic!("expected RulesParse, got {error:?}");
+    };
+    assert_eq!(*repo, repo_name("a"));
+    let message = source.to_string();
+    assert!(message.contains("token"), "{message}");
+    assert!(message.contains("after_pr_merged"), "{message}");
+    assert!(message.contains("judge"), "{message}");
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn a_token_is_read_on_after_merge_and_closing_command_checks() {
+    let text = r#"
+[repo.stages]
+after_pr_merged = [{ name = "deploy", run = ["true"], token = "deploy" }]
+before_task_closes = [{ name = "site", run = ["true"], token = "site-token" }]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+    let after = stages.checks(StageName::AfterPrMerged);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].token(), Some(&"deploy".parse().unwrap()));
+    let closes = stages.checks(StageName::BeforeTaskCloses);
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0].token(), Some(&"site-token".parse().unwrap()));
+}

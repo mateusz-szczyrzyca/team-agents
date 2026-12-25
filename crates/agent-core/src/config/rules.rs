@@ -70,7 +70,7 @@ const REPO_STAGES_KEYS: &str = "before_task_starts,before_pr_published,after_pr_
 const STAGE_LIST_KEYS: &str =
     "before_task_starts,before_pr_published,after_pr_published,before_pr_merged,after_pr_merged,before_task_closes";
 /// Keys of one check in `[repo.stages]`: its name and kind, the command or the checklist, and the shared bounds.
-const STAGE_CHECK_KEYS: &str = "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up";
+const STAGE_CHECK_KEYS: &str = "name,kind,run,checklist,timeout_minutes,wait,on_fail,follow_up,token";
 /// Keys of one `[resources.NAME]` table.
 const RESOURCE_KEYS: &str = "devices,hold_minutes,wait_minutes";
 /// Default `hold_minutes` of a resource: the longest one holder keeps its device.

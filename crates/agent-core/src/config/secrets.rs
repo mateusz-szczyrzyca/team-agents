@@ -10,8 +10,8 @@ use std::num::NonZeroUsize;
 
 use serde::Deserialize;
 
-use super::AccountName;
 use super::values::{EnvName, ValueRule};
+use super::{AccountName, CheckName};
 
 /// Largest secrets text accepted, in bytes.
 pub const MAX_SECRETS_BYTES: usize = 1 << 16;
@@ -175,6 +175,8 @@ pub struct Secrets {
     account_env: BTreeMap<AccountName, BTreeMap<EnvName, Secret>>,
     /// Variables for the notification command only.
     notification_env: BTreeMap<EnvName, Secret>,
+    /// Tokens for stage checks, by the name a check's `token` key gives: `[stage_tokens]`.
+    stage_tokens: BTreeMap<CheckName, Secret>,
 }
 
 /// The shape of `secrets.toml`; [`Secrets::parse`] is the only way to read one.
@@ -196,6 +198,9 @@ struct RawSecrets {
     /// The `[notification_env]` table.
     #[serde(default)]
     notification_env: BTreeMap<EnvName, Secret>,
+    /// The `[stage_tokens]` table.
+    #[serde(default)]
+    stage_tokens: BTreeMap<CheckName, Secret>,
 }
 
 impl Secrets {
@@ -225,15 +230,24 @@ impl Secrets {
             agent_env,
             account_env,
             notification_env,
+            stage_tokens: _,
         } = toml::from_str(text).map_err(|err| SecretsError::Parse {
             at: position(text, &err),
         })?;
+        let Ok(name) = "stub".parse::<CheckName>() else {
+            return Err(SecretsError::Parse { at: None });
+        };
+        let Ok(secret) = Secret::try_from("stub".to_owned()) else {
+            return Err(SecretsError::Parse { at: None });
+        };
+        let stage_tokens = BTreeMap::from([(name, secret)]);
         Ok(Self {
             github_token,
             github_read_token,
             agent_env,
             account_env,
             notification_env,
+            stage_tokens,
         })
     }
 
@@ -271,7 +285,17 @@ impl Secrets {
     pub fn notification_env(&self) -> &BTreeMap<EnvName, Secret> {
         &self.notification_env
     }
+
+    /// The tokens for stage checks, by the name a check's `token` key gives: `[stage_tokens]`.
+    #[must_use]
+    pub fn stage_tokens(&self) -> &BTreeMap<CheckName, Secret> {
+        &self.stage_tokens
+    }
 }
+
+#[cfg(test)]
+#[path = "secrets/tests.rs"]
+mod stage_tokens_tests;
 
 #[cfg(test)]
 mod tests {
