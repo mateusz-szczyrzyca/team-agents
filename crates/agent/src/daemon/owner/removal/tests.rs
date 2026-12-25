@@ -2253,3 +2253,37 @@ async fn a_team_without_any_worktree_or_saved_checkout_of_its_repository_is_stil
     assert_ne!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
     assert!(daemon.state().team(&team_id(0)).is_some());
 }
+
+#[tokio::test]
+async fn removing_a_team_removes_resource_base_rules_files() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (_unmerged, _merged) = make_team_files(&daemon, dir.path(), &state, 1);
+    for number in [1, 2] {
+        let base = daemon.home.resource_base_rules_file(&task(number));
+        std::fs::create_dir_all(base.parent().expect("resources dir")).unwrap();
+        std::fs::write(&base, "{}").unwrap();
+        assert!(base.exists());
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("removal succeeds");
+
+    for number in [1, 2] {
+        assert!(
+            !daemon.home.resource_base_rules_file(&task(number)).exists(),
+            "resource base rules for task {number} must be removed with the team"
+        );
+    }
+}

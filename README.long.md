@@ -48,6 +48,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 - [Installation](#installation)
 - [Configuration](#configuration)
   - [Rules of a project](#rules-of-a-project)
+- [Shared devices](#shared-devices)
 - [Usage](#usage)
 - [The dashboard](#the-dashboard)
 - [What the daemon does](#what-the-daemon-does)
@@ -911,7 +912,7 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `..`), `hold_minutes` (1 to 240, default 30) and `wait_minutes` (1 to 1440, default 60) are described in
 [`docs/configuration.md`](docs/configuration.md#project-rules). Rules files that declare a name with other `devices`
 stop the start; a device path that cannot be read at the start is logged as `resource_device_missing` and the daemon
-starts anyway. The `agent resource run` command that uses `[resources.NAME]` comes with a later version.
+starts anyway. The commands that use the locks are described in [Shared devices](#shared-devices).
 
 **Status of the shared devices.** `agent status` (the list, not a targeted view) adds one line per declared resource, after the
 teams: `resource rp2350: free`, `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
@@ -1223,6 +1224,35 @@ knew the cursor are not sent. The bus writes no team for a message to `human`, s
 sender is in (empty when it is in none or in several). A notification the notification directory refuses (for instance
 more than 100 in one second) is sent at the next look, in order, and the ones before it are not sent again.
 
+## Shared devices
+
+`[resources.NAME]` of a rules file declares a shared device that only the harness reaches: `devices` (1 to 8 absolute
+paths, no `..`), `hold_minutes` (1 to 240, default 30, the longest a single holder keeps the device before the daemon
+stops its command) and `wait_minutes` (1 to 1440, default 60, the longest a caller waits in line before it is
+refused); the key reference is in [`docs/configuration.md`](docs/configuration.md#project-rules). A device path that
+cannot be read when the daemon starts is logged as `resource_device_missing`, and the resource is unusable until the
+path exists. The lock of a resource lives in the daemon's memory, one holder at a time and the other callers in line
+in the order they asked; a restart of the daemon frees every lock.
+
+`agent resource run <name> -- <command…>` runs a command in the caller's task worktree with the device of `<name>`
+held for that task. The daemon gives the lock when the resource is free and queues the caller in first-come order
+otherwise; a task that already holds or waits for `<name>` is refused. When the task runs under a sandbox, the daemon
+derives `AGENTS_HOME/resources/<task>-<n>.json` from its daemon-owned copy of the run's sandbox rules plus the device
+paths as writable and wraps the command with `agent sandbox-exec`; when the task's sandbox mode is `off`, the command
+runs directly under the lock without a sandbox. Output is written to `tasks/<task>/resource-<n>.log`, and the CLI
+prints the log's tail (the last 60 lines) and exits with the command's exit code, `124` when stopped at
+`hold_minutes`, or `75` when refused (undeclared or unusable resource, wait past `wait_minutes`, own-task refusal, or
+already held/waiting). The daemon releases the lock and records `resource_released` when the command ends, the caller
+disconnects, or the daemon stops.
+
+`agent status` adds one line per declared resource after the teams: `resource rp2350: free`,
+`resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
+`resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
+(and `--json`, one object `{"resources": [...]}`) prints these lines alone. Each lock lifecycle transition is recorded
+in daemon history: `resource_acquired` (`info`, with `resource`, `task`, `command`), `resource_released` (`info`, with
+`resource`, `task`, `held_seconds`), and `resource_wait_refused` (`warn`, with `resource`, `task`, `wait_minutes`).
+Stage-check `needs` comes in a later version.
+
 ## Usage
 
 ```
@@ -1258,6 +1288,10 @@ agent restart-check                   what a restart of the daemon would cut now
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
                                       what a restart would cut now; 0 when it answers, 1 when it does not
 agent hostctl serve --config FILE    the host service on its private socket, in the foreground
+agent hostctl notify --config FILE --title T --text X
+                                      sends a notification to the service: 0 when it is done, 75 when the hourly limit
+                                      or another request in the service refuses it, 1 when it failed
+                                      (`--socket PATH` overrides the socket)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2054,10 +2088,14 @@ in later versions.
 `agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
 
 - A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
-- `status` answers the report of `agent hostctl status`; `notify` is `failed` in this version. One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- `status` answers the report of `agent hostctl status`; `notify` writes the notification (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
 - Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
 
 The service exits `1` with the reason when it cannot serve its socket.
+
+### `agent hostctl notify`
+
+`agent hostctl notify --config FILE --title T --text X` sends a notification to the service on the socket of `FILE` (`--socket PATH` names another). The title is one line of at most 120 characters; the text is plain text of at most 8192 bytes, with line breaks and tabs allowed. A title or text outside its bound fails and the answer names the bound; nothing is written and the notify command does not run. The service admits 30 notifications an hour: the 31st is `refused` (exit `75`) until the hour has passed. An admitted notification is written to a new file in the socket's directory as its title on the first line and its text after it, and the `notify` command of `FILE` runs with that file's path as its last argument. The command has 60 seconds; a command that fails, or does not end in time, fails the notification. The file is removed when the command has ended. The exit status of the client is `0` for `done`, `75` for `refused` and `1` for `failed` or for no answer within 90 seconds. Each notification is logged as the other requests are.
 
 ### Snapshots, restarts and disk
 

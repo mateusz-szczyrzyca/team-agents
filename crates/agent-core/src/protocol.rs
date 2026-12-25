@@ -34,15 +34,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use event::{ControlAction, Event, EventKind};
 pub use reply::{
     AcceptanceCheck, AcceptanceSummary, AddRefusal, AnsweredQuestion, Failure, FailureKind, ItemCounts, MemberSummary,
-    Outcome, PlanStepSummary, Removal, Reply, ResourceHolder, ResourceStatus, Response, Returned, ReviewPass,
-    RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal, TeamSummary, Versions,
-    mark_runs_elsewhere,
+    Outcome, PlanStepSummary, Removal, Reply, ResourceHolder, ResourceOutcome, ResourceRunResult, ResourceStatus,
+    Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
+    TeamSummary, Versions, mark_runs_elsewhere,
 };
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
     Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
-    RemoveRequest, Request, RequestId, RunRequest, SayError, SayRequest, SayText, ShowRequest, StatusRequest,
-    SubscribeRequest, SwapRequest, Target,
+    RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText, ShowRequest,
+    StatusRequest, SubscribeRequest, SwapRequest, Target,
 };
 
 /// The legacy protocol version, retained for strict clients predating split execution.

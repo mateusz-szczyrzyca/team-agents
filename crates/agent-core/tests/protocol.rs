@@ -68,6 +68,7 @@ mod protocol_lines {
                 Command::Add(_) => "add",
                 Command::Accept(_) => "accept",
                 Command::RestartCheck => "restart_check",
+                Command::ResourceRun(_) => "resource_run",
             })
             .collect();
 

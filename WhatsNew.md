@@ -9,6 +9,24 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.444.0 · agent-core 0.375.0 · agent-runtime 0.295.0 — 25.12.2026 — PR #1147
+
+### New features
+- [agent] [agent-core] `agent resource run <name> -- <command>` runs a command with a shared device, one task at a time, under the lock of the harness.
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] Record `resource_acquired`, `resource_released` (with `held_seconds`), and `resource_wait_refused` in daemon history (migration 098) and document them under `Shared devices` in `README.long.md`.
+
+## agent 0.443.0 — 25.12.2026 — PR #1141
+
+### New features
+- [agent] `agent hostctl notify --config hostctl.toml --title T --text X` sends a notification through the host service; the owner's notify command gets the file with the title and the text. At most 30 an hour; a title of more than 120 characters or a text of more than 8192 bytes is refused.
+
+## agent 0.442.0 · agent-core 0.374.0 · agent-runtime 0.294.0 — 25.12.2026 — PR #1139
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent resource run <name> -- <command>` runs a command with a shared device, one task at a time, under the lock of the harness.
+
 ## agent 0.441.0 · agent-core 0.373.0 · agent-runtime 0.293.0 — 25.12.2026 — PR #1133
 
 ### New features

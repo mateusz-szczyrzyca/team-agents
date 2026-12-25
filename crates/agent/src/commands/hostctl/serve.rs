@@ -5,15 +5,18 @@
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb};
+use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RateLimit, check_notification};
 use agent_core::log::LogEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::timeout;
 
 use super::status;
 
@@ -36,6 +39,12 @@ const LOG_FILE: &str = "hostctl.log";
 const INVALID_VERB: &str = "invalid";
 /// The requester written for a line that is not a request.
 const NO_REQUESTER: &str = "-";
+/// The most notifications the service admits in an hour; the ones after it are refused until the hour has passed.
+const NOTIFY_PER_HOUR: usize = 30;
+/// The period that [`NOTIFY_PER_HOUR`] counts in.
+const HOUR: Duration = Duration::from_secs(3600);
+/// How long the notify command may run before it is killed and the notification fails.
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why the service stopped.
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +111,14 @@ struct Service {
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
+    /// The notify command, its program first; the path of the notification file is its last argument.
+    notify: Vec<String>,
+    /// The directory of the notification files: the socket's directory, which only the owner may enter.
+    directory: PathBuf,
+    /// The notifications admitted in the last hour; a mutex that is never held across an await.
+    limit: Mutex<RateLimit>,
+    /// How many notification files were made, which keeps their names apart in one service.
+    files: AtomicU64,
 }
 
 /// Serves the socket of `config` until an error stops the service.
@@ -115,6 +132,10 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
+        notify: config.notify().to_vec(),
+        directory: directory_of(socket)?.to_owned(),
+        limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
+        files: AtomicU64::new(0),
     });
     let mut connections = JoinSet::new();
     loop {
@@ -223,18 +244,27 @@ async fn replace_stale(socket: &Path) -> Result<(), ServeError> {
 /// [`ServeError::Encode`] when the answer cannot be encoded.
 async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(), ServeError> {
     let (reader, mut writer) = stream.into_split();
-    let (verb, requester, reply) = match read_request(reader).await {
+    let (verb, requester, carried) = match read_request(reader).await {
         Ok(None) => return Ok(()),
         Ok(Some(request)) => {
-            let reply = carry_out(&request, &service).await;
-            (request.verb().name(), request.from().to_owned(), reply)
+            let carried = carry_out(&request, &service).await;
+            (request.verb().name(), request.from().to_owned(), carried)
         }
-        Err(error) => (INVALID_VERB, NO_REQUESTER.to_owned(), failure(&error)),
+        Err(error) => (
+            INVALID_VERB,
+            NO_REQUESTER.to_owned(),
+            Carried::unlogged(failure(&error)),
+        ),
     };
-    // The log comes before the answer, so a client that has its answer finds the request in the log.
-    let reply = match service.record(verb, &requester, reply.outcome).await {
-        Ok(()) => reply,
-        Err(error) => failure(&error),
+    // The log comes before the answer, so a client that has its answer finds the request in the log. A request that
+    // logged itself before it acted (a notify) is not logged a second time.
+    let reply = if carried.logged {
+        carried.reply
+    } else {
+        match service.record(verb, &requester, carried.reply.outcome).await {
+            Ok(()) => carried.reply,
+            Err(error) => failure(&error),
+        }
     };
     tracing::info!(
         verb,
@@ -281,21 +311,21 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 }
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
-async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
+async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
-            return HostReply {
+            return Carried::unlogged(HostReply {
                 outcome: HostOutcome::Refused,
                 text: format!(
                     "refused: a {} request is running; ask again when it is done",
                     holder.name()
                 ),
-            };
+            });
         }
     };
     match request {
-        HostRequest::Status { .. } => match status::answer(&service.daemon_socket).await {
+        HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
             status::Answer::Answering(text) => HostReply {
                 outcome: HostOutcome::Done,
                 text,
@@ -304,15 +334,243 @@ async fn carry_out(request: &HostRequest, service: &Service) -> HostReply {
                 outcome: HostOutcome::Failed,
                 text,
             },
-        },
-        HostRequest::Notify { .. } => HostReply {
+        }),
+        HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
+    }
+}
+
+/// An answer, and whether its request has already been written to the log: a notify logs itself before its command runs,
+/// so that a failure after the command cannot leave the request unlogged.
+struct Carried {
+    /// The answer to the client.
+    reply: HostReply,
+    /// True when the log line of the request is already written, so the connection must not write another.
+    logged: bool,
+}
+
+impl Carried {
+    /// An answer whose request is still to be logged by the connection.
+    fn unlogged(reply: HostReply) -> Self {
+        Self { reply, logged: false }
+    }
+
+    /// An answer whose request is already logged.
+    fn logged(reply: HostReply) -> Self {
+        Self { reply, logged: true }
+    }
+}
+
+/// Notifies the owner with `title` and `text`: both are checked against their bounds first, then the rate limit admits
+/// the notification, then its log line is written, then the notify command runs with the file that holds them.
+async fn notify(requester: &str, title: &str, text: &str, service: &Service) -> Carried {
+    // A notification outside its bounds fails: retrying it would fail the same way, so it is not a refusal for now.
+    if let Err(error) = check_notification(title, text) {
+        return Carried::unlogged(HostReply {
             outcome: HostOutcome::Failed,
-            text: "the verb notify is not served by this build".to_owned(),
-        },
+            text: error.to_string(),
+        });
+    }
+    if !service.admit(Instant::now()) {
+        return Carried::unlogged(HostReply {
+            outcome: HostOutcome::Refused,
+            text: format!(
+                "refused: {NOTIFY_PER_HOUR} notifications an hour is the most; ask again when the hour has passed"
+            ),
+        });
+    }
+    // The line comes before the command: a request whose line cannot be written does nothing, so a retry cannot send
+    // the notification twice.
+    if let Err(error) = service
+        .record(HostVerb::Notify.name(), requester, HostOutcome::Done)
+        .await
+    {
+        return Carried::unlogged(failure(&error));
+    }
+    match deliver(title, text, service).await {
+        Ok(()) => Carried::logged(HostReply {
+            outcome: HostOutcome::Done,
+            text: "notified".to_owned(),
+        }),
+        Err(error) => {
+            // The first line said done: a second line gives the outcome, so the log stays true. The client still gets the
+            // failure; if this line cannot be written either, the only trace left is the warning.
+            if let Err(log_error) = service
+                .record(HostVerb::Notify.name(), requester, HostOutcome::Failed)
+                .await
+            {
+                tracing::warn!(
+                    error = %agent_runtime::process::error_chain(&log_error),
+                    "cannot log the failure of a notify after its line"
+                );
+            }
+            Carried::logged(failure(&error))
+        }
+    }
+}
+
+/// Why a notification could not be delivered.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum NotifyError {
+    /// The notification file cannot be created or written.
+    #[error("cannot write the notification file {path:?}")]
+    Write {
+        /// The file that was being written.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// The configured notify command has no program; the configuration refuses that, so this is a guard only.
+    #[error("the notify command is empty")]
+    NoCommand,
+    /// The notify command cannot be started.
+    #[error("cannot start the notify command {program:?}")]
+    Spawn {
+        /// The program that was to run.
+        program: String,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// The notify command has no process ID after it started, so its process group cannot be stopped on a timeout.
+    #[error("the notify command {program:?} has no process ID")]
+    NoProcessId {
+        /// The program that was started.
+        program: String,
+    },
+    /// The notify command started, but waiting for its end failed.
+    #[error("cannot wait for the notify command {program:?}")]
+    Wait {
+        /// The program that was waited for.
+        program: String,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// The notify command does not finish within the bound it is given (the service gives [`NOTIFY_TIMEOUT`]); it is
+    /// killed with its process group.
+    #[error("the notify command {program:?} did not finish within {seconds} seconds")]
+    Timeout {
+        /// The program that ran too long.
+        program: String,
+        /// The bound in seconds.
+        seconds: u64,
+    },
+    /// The notify command ends unsuccessfully.
+    #[error("the notify command {program:?} failed: {status}")]
+    Failed {
+        /// The program that failed.
+        program: String,
+        /// How it ended.
+        status: ExitStatus,
+    },
+}
+
+/// Writes the notification to a new file in the service's directory, runs the notify command with its path and removes
+/// the file once the command has ended.
+async fn deliver(title: &str, text: &str, service: &Service) -> Result<(), NotifyError> {
+    let number = service.files.fetch_add(1, Ordering::Relaxed);
+    let path = service
+        .directory
+        .join(format!("notification-{}-{number}.txt", std::process::id()));
+    write_notification(&path, title, text).await?;
+    let delivered = run_notify(&service.notify, &path, NOTIFY_TIMEOUT).await;
+    // The notification was given to the command already: a file that stays is only a leftover of the directory.
+    if let Err(source) = tokio::fs::remove_file(&path).await {
+        tracing::warn!(path = %path.display(), error = %source, "cannot remove the notification file");
+    }
+    delivered
+}
+
+/// Creates `path` (it must not exist) and writes the title on its first line, then the text.
+async fn write_notification(path: &Path, title: &str, text: &str) -> Result<(), NotifyError> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await
+        .map_err(|source| NotifyError::Write {
+            path: path.to_owned(),
+            source,
+        })?;
+    let write_failed = |source: io::Error| NotifyError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    file.write_all(format!("{title}\n{text}").as_bytes())
+        .await
+        .map_err(write_failed)?;
+    file.flush().await.map_err(write_failed)
+}
+
+/// Runs the notify command with `path` as its last argument and waits for it, at most `limit`. The command leads a
+/// process group of its own, so that a timeout stops the processes it started as well as the command itself.
+pub(super) async fn run_notify(command: &[String], path: &Path, limit: Duration) -> Result<(), NotifyError> {
+    let Some((program, arguments)) = command.split_first() else {
+        return Err(NotifyError::NoCommand);
+    };
+    let mut child = tokio::process::Command::new(program);
+    child.args(arguments).arg(path).process_group(0).kill_on_drop(true);
+    let mut running = child.spawn().map_err(|source| NotifyError::Spawn {
+        program: program.clone(),
+        source,
+    })?;
+    let group = process_group_of(&running, program)?;
+    let status = match timeout(limit, running.wait()).await {
+        // The elapsed time carries nothing beyond the bound, which the timeout error names.
+        Err(_elapsed) => {
+            stop_group(group, program);
+            return Err(NotifyError::Timeout {
+                program: program.clone(),
+                seconds: limit.as_secs(),
+            });
+        }
+        Ok(status) => status.map_err(|source| NotifyError::Wait {
+            program: program.clone(),
+            source,
+        })?,
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(NotifyError::Failed {
+            program: program.clone(),
+            status,
+        })
+    }
+}
+
+/// The process group of a command that was started in a group of its own: the group's ID is the command's process ID.
+fn process_group_of(child: &tokio::process::Child, program: &str) -> Result<rustix::process::Pid, NotifyError> {
+    child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| NotifyError::NoProcessId {
+            program: program.to_owned(),
+        })
+}
+
+/// Kills every process of `group`. A group that has ended already has nothing left to stop; any other failure is logged,
+/// because the caller is already returning the timeout.
+fn stop_group(group: rustix::process::Pid, program: &str) {
+    match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        Err(source) => tracing::warn!(
+            program,
+            error = %source,
+            "cannot stop the processes of a notify command that timed out"
+        ),
     }
 }
 
 impl Service {
+    /// Whether a notification that comes at `now` is admitted by the hourly limit; a refused one is not counted.
+    fn admit(&self, now: Instant) -> bool {
+        // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
+        self.limit.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
+    }
+
     /// Appends the line of a request to the log.
     ///
     /// # Errors
