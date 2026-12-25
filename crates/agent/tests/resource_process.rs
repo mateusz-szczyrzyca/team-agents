@@ -126,13 +126,16 @@ mod resource_process {
                 )
                 .unwrap();
             }
+            let repo = root.join("example");
+            let fake_records = repo.join(".git/fake-records");
             write!(
                 config,
                 "[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\", \"claude-2\"]\n[binaries]\nclaude = \"{}\"\nagentbus = \"{}\"\n\
-                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n[sandbox]\nmode = \"writes\"\nextra_writable = [\"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n[sandbox]\nmode = \"writes\"\nextra_writable = [\"{}\", \"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
                 script("team-cli.sh").display(),
                 agentbus_binary().display(),
                 env_dir.display(),
+                fake_records.display(),
             )
             .unwrap();
             std::fs::write(home.join("agents.toml"), config).unwrap();
@@ -146,9 +149,9 @@ mod resource_process {
             );
             std::fs::create_dir(home.join("rules")).unwrap();
             std::fs::write(home.join("rules/example.toml"), rules).unwrap();
-            let repo = root.join("example");
             std::fs::create_dir(&repo).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
+            std::fs::create_dir_all(&fake_records).unwrap();
             let origin = root.join("remote/example.git");
             std::fs::create_dir_all(&origin).unwrap();
             git(&origin, &["init", "-q", "--bare", "-b", "main"]);
