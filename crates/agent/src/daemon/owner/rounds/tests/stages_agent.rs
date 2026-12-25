@@ -6,14 +6,20 @@
 //! at once (exit code 2, `no pool worker is configured`). The worker's checkout is its own and is thrown away.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, Program, StageName};
 use agent_core::ids::TaskId;
+use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
+use agent_core::questions::Verdict;
+use agent_core::state::Acceptance;
 use agent_core::state::{ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
 use agent_runtime::agentbus::AgentBus;
+use agent_runtime::history::Reader;
 
 use super::rig::{ONE, PATIENCE, Rig, investigator, normal};
+use crate::client::Connection;
 
 /// A pool worker of the configuration: its name, its CLI, its model and the actions of its stand-in.
 struct Worker {
@@ -165,6 +171,50 @@ async fn wait_for_stage_request(rig: &Rig) {
     .expect("a stage-check request on the bus");
 }
 
+/// Writes the rules `stages` and, after them, `[workers]` with the lines `workers`; `file` is the checklist `text`.
+fn write_stage_rules(rig: &Rig, stages: &str, workers: &str, file: &str, text: &str) {
+    rig.write_rules(&format!("{stages}\n[workers]\n{workers}\n"));
+    let dir = rig.home.rules_dir().join("example");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file), text).unwrap();
+}
+
+/// The stage records of `task` as they are saved.
+fn read_records(rig: &Rig, task: &TaskId) -> Vec<StageCheckRecord> {
+    serde_json::from_slice(&std::fs::read(rig.home.stages_file(task)).unwrap()).unwrap()
+}
+
+/// Waits until `task` has an open question `number` and returns its text.
+async fn wait_for_question(rig: &Rig, task: &TaskId, number: u32) -> String {
+    let path = rig.home.questions_file(task, NonZeroU32::new(number).unwrap());
+    rig.wait_for(&format!("question {number} of {task}"), || path.exists())
+        .await;
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// Answers question `number` of `task` with `text` through the socket, as `agent answer` does.
+async fn answer(rig: &Rig, task: &TaskId, number: u32, text: &str) {
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text(text).unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Answer(AnswerRequest {
+                task: task.clone(),
+                number: NonZeroU32::new(number).unwrap(),
+                answers,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
 /// A `PASS` answer records `passed` (exit code 0), the report reaches `stage-<n>.log`, and the pull request merges.
 #[tokio::test]
 async fn an_agent_check_that_passes_records_passed_and_merges() {
@@ -191,6 +241,35 @@ async fn an_agent_check_that_passes_records_passed_and_merges() {
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
     assert_eq!(records[0].exit_code, Some(0));
     assert_eq!(merged.len(), 1, "{merged:?}");
+    assert!(report.contains("All points hold."), "{report}");
+}
+
+/// An agent check in `after_pr_published` is judged by a real pool worker right after the pull request is opened and its
+/// `PASS` lets the merge proceed, as it does in `before_pr_merged`.
+#[tokio::test]
+async fn an_agent_check_after_the_publish_records_passed() {
+    let mut rig = agent_rig("work").await;
+    add_workers(&rig, &[claude_worker("w-claude", "done:PASS\\nAll points hold.")]);
+    write_agent_check(
+        &rig,
+        StageName::AfterPrPublished,
+        "judge",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].stage, StageName::AfterPrPublished, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(0));
     assert!(report.contains("All points hold."), "{report}");
 }
 
@@ -300,6 +379,69 @@ async fn two_unclear_answers_record_failed_with_exit_code_2() {
     assert!(report.contains("second unclear answer"), "{report}");
 }
 
+/// An agent check in `after_pr_merged` records its worker's `PASS` after the merge: the request and the worker's
+/// checkout are built from the stage's repository, not from the lead's worktree, which is gone by then.
+#[tokio::test]
+async fn an_agent_check_after_the_merge_records_passed() {
+    let mut rig = agent_rig("work").await;
+    add_workers(&rig, &[claude_worker("w-claude", "done:PASS\\nAll points hold.")]);
+    write_agent_check(
+        &rig,
+        StageName::AfterPrMerged,
+        "judge",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].stage, StageName::AfterPrMerged, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(0));
+    assert!(report.contains("All points hold."), "{report}");
+}
+
+/// An agent check in `before_task_closes` is judged by a real pool worker after the merge, when every round is
+/// closed: the outside-round admission exempts it, and its `PASS` lets the team be accepted.
+#[tokio::test]
+async fn an_agent_check_before_task_closes_records_passed() {
+    let mut rig = agent_rig("work").await;
+    add_workers(&rig, &[claude_worker("w-claude", "done:PASS\\nAll points hold.")]);
+    write_agent_check(
+        &rig,
+        StageName::BeforeTaskCloses,
+        "judge",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.state_where("the team to be accepted by its closing checks", |state| {
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+    })
+    .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].stage, StageName::BeforeTaskCloses, "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(0));
+    assert!(report.contains("All points hold."), "{report}");
+}
+
 /// The worker checks out the stage commit: the commit it judges is the one the record names.
 #[tokio::test]
 async fn the_worker_checkout_is_at_the_stage_commit() {
@@ -403,4 +545,265 @@ async fn a_repository_without_agent_checks_runs_its_stages_as_before() {
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
     assert_eq!(records[0].exit_code, Some(0));
     assert_eq!(merged.len(), 1, "{merged:?}");
+}
+
+/// A worker whose run ends without a verdict — `STATUS: FAILED` — is `StageRunEnding::Failed`: it goes once more to a
+/// worker of another provider, whose `PASS` is the record.
+#[tokio::test]
+async fn a_worker_that_fails_is_given_to_another_provider() {
+    let mut rig = agent_rig("work").await;
+    add_workers(
+        &rig,
+        &[
+            claude_worker("w-claude", "fail"),
+            opencode_worker(
+                "w-or",
+                "openrouter/qwen",
+                "opencode-done:PASS\\nThe second worker passed.",
+            ),
+        ],
+    );
+    write_agent_check(
+        &rig,
+        StageName::BeforePrMerged,
+        "judge",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(0));
+    assert!(report.contains("The second worker passed."), "{report}");
+}
+
+/// A worker that ends without a `STATUS` line at all is `StageRunEnding::Failed` too: it is given once more to a worker
+/// of another provider, not returned to the pool or delivered to the lead as an ordinary result.
+#[tokio::test]
+async fn a_worker_without_a_status_is_given_to_another_provider() {
+    let mut rig = agent_rig("work").await;
+    add_workers(
+        &rig,
+        &[
+            claude_worker("w-claude", "nostatus"),
+            opencode_worker("w-or", "openrouter/qwen", "opencode-done:PASS\\nAfter no status."),
+        ],
+    );
+    write_agent_check(
+        &rig,
+        StageName::BeforePrMerged,
+        "judge",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(0));
+    assert!(report.contains("After no status."), "{report}");
+}
+
+/// A worker that runs past `[workers] seconds` is stopped and its run is `StageRunEnding::TimedOut`: it goes once more
+/// to a worker of another provider, whose `PASS` is the record.
+#[tokio::test]
+async fn a_worker_that_runs_out_of_time_is_given_to_another_provider() {
+    let mut rig = agent_rig("work").await;
+    add_workers(
+        &rig,
+        &[
+            claude_worker("w-claude", "hold"),
+            opencode_worker("w-or", "openrouter/qwen", "opencode-done:PASS\\nAfter the timeout."),
+        ],
+    );
+    write_stage_rules(
+        &rig,
+        "[repo.stages]\nbefore_pr_merged = [{ name = \"judge\", kind = \"agent\", checklist = \"cl.md\" }]\n",
+        "seconds = 1",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(0));
+    assert!(report.contains("After the timeout."), "{report}");
+}
+
+/// A stage-check request no worker takes within `[workers] wait_seconds` is recorded `failed` with exit code 2, naming
+/// the wait: the `stage_agent_wait_expired` path. The one worker holds the first check, so the second waits.
+#[tokio::test]
+async fn a_stage_check_nobody_takes_is_failed_after_wait_seconds() {
+    let mut rig = agent_rig("work,sleep").await;
+    add_workers(&rig, &[claude_worker("w-claude", "hold")]);
+    write_stage_rules(
+        &rig,
+        "[repo.stages]\nbefore_pr_merged = [\n  { name = \"first\", kind = \"agent\", checklist = \"cl.md\" },\n  \
+         { name = \"second\", kind = \"agent\", checklist = \"cl.md\" },\n]\n",
+        "wait_seconds = 1",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(2));
+    assert!(report.contains("wait_seconds"), "{report}");
+}
+
+/// A request nobody takes within `[workers] wait_seconds` is retried once with another provider when one is configured:
+/// both workers hold their checks, so the third check waits out the limit twice and its report names both attempts.
+#[tokio::test]
+async fn a_stage_check_nobody_takes_goes_to_another_provider_once() {
+    let mut rig = agent_rig("work").await;
+    add_workers(
+        &rig,
+        &[
+            claude_worker("w-claude", "hold-done:PASS\\nFirst held."),
+            opencode_worker("w-or", "openrouter/qwen", "opencode-hold"),
+        ],
+    );
+    write_stage_rules(
+        &rig,
+        "[repo.stages]\nbefore_pr_merged = [\n  { name = \"first\", kind = \"agent\", checklist = \"cl.md\" },\n  \
+         { name = \"second\", kind = \"agent\", checklist = \"cl.md\" },\n  \
+         { name = \"third\", kind = \"agent\", checklist = \"cl.md\" },\n]\n",
+        "wait_seconds = 1",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let records = stage_records(&rig, &lead, 1).await;
+    let report = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].check.as_str(), "third", "{records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed, "{records:?}");
+    assert_eq!(records[0].exit_code, Some(2));
+    assert!(report.contains("--- second attempt ---"), "{report}");
+    assert!(
+        report.contains("no pool worker took the request within [workers] wait_seconds"),
+        "{report}"
+    );
+}
+
+/// Answering `a` to a failed `before_task_closes` acceptance asks its failed agent check again at the same commit, as
+/// it does a command check: `RunAgain::Failed` must rerun the worker, not settle from the stale `Failed` record. The
+/// second worker run passes because the home's first `fail-first` run is over.
+#[tokio::test]
+async fn answering_a_asks_a_failed_agent_check_again_at_the_same_commit() {
+    let mut rig = agent_rig("work,sleep").await;
+    add_workers(
+        &rig,
+        &[claude_worker("w-claude", "fail-first:PASS\\nThe retry passes.")],
+    );
+    write_stage_rules(
+        &rig,
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"judge\", kind = \"agent\", checklist = \"cl.md\" }]\n",
+        "",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_question(&rig, &lead, 1).await;
+    let base_tip = rig.remote_tip("main");
+    let failed = read_records(&rig, &lead);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].outcome, StageCheckOutcome::Failed, "{failed:?}");
+    assert_eq!(failed[0].commit.as_str(), base_tip);
+
+    answer(&rig, &lead, 1, "a").await;
+    rig.state_where("the team to be accepted by its checks after the retry", |state| {
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+    })
+    .await;
+    let records = read_records(&rig, &lead);
+    rig.stop().await.unwrap();
+
+    let at_tip: Vec<&StageCheckRecord> = records
+        .iter()
+        .filter(|record| record.commit.as_str() == base_tip && record.check.as_str() == "judge")
+        .collect();
+    assert_eq!(
+        at_tip.len(),
+        1,
+        "the retry replaces the record at the commit: {records:?}"
+    );
+    assert_eq!(at_tip[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+}
+
+/// A restart drops the unanswered request of the earlier daemon: the pending it left names no request the new daemon
+/// asked, so `drop_stage_orphan` closes it without a record and the new worker's `PASS` is recorded instead.
+#[tokio::test]
+async fn an_answer_of_an_earlier_daemon_is_dropped_without_a_record() {
+    let mut rig = agent_rig("work").await;
+    add_workers(&rig, &[claude_worker("w-claude", "hold-done:PASS\\nAfter restart.")]);
+    write_agent_check(
+        &rig,
+        StageName::BeforePrMerged,
+        "judge",
+        "cl.md",
+        "does the changelog read?\n",
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    // The worker holds its answer: the request and its pending are there, unanswered, when the daemon is stopped.
+    wait_for_stage_request(&rig).await;
+    rig.stop().await.unwrap();
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    rig.start().await;
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let dropped = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .iter()
+        .any(|row| row.message() == "an answer for an agent stage check of an earlier daemon is ignored");
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert!(dropped, "the earlier daemon's answer must be dropped without a record");
 }
