@@ -328,6 +328,8 @@ pub enum HostVerb {
     Notify,
     /// Restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
     Restart,
+    /// Brings the clone up to `origin/main`, builds and tags the image, then restarts the daemon and prunes old images.
+    Rebuild,
 }
 
 impl HostVerb {
@@ -338,6 +340,7 @@ impl HostVerb {
             Self::Status => "status",
             Self::Notify => "notify",
             Self::Restart => "restart",
+            Self::Rebuild => "rebuild",
         }
     }
 }
@@ -371,6 +374,13 @@ pub enum HostRequest {
         #[serde(default)]
         from: String,
     },
+    /// Rebuilds the image from `origin/main` and restarts the daemon on it. It takes no values: the clone, the image and
+    /// the build command are the configuration's.
+    Rebuild {
+        /// Who asks, as free text: the service logs it and notifies the human with it.
+        #[serde(default)]
+        from: String,
+    },
 }
 
 /// How a restart treats the blockers: it waits for them to clear, or it restarts at once.
@@ -392,6 +402,7 @@ impl HostRequest {
             Self::Status { .. } => HostVerb::Status,
             Self::Notify { .. } => HostVerb::Notify,
             Self::Restart { .. } => HostVerb::Restart,
+            Self::Rebuild { .. } => HostVerb::Rebuild,
         }
     }
 
@@ -399,7 +410,9 @@ impl HostRequest {
     #[must_use]
     pub fn from(&self) -> &str {
         match self {
-            Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } => from,
+            Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } | Self::Rebuild { from } => {
+                from
+            }
         }
     }
 }

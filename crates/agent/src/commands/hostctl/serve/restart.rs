@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RateLimit, RestartMode};
 use tokio::process::Command as ProcessCommand;
 
+use super::rebuild::MainWatch;
 use super::{self as serve, Carried, RestartNotice, Service};
 use crate::commands::hostctl::HostctlError;
 use crate::commands::hostctl::notify;
@@ -67,9 +68,17 @@ impl Settings {
     }
 
     /// Whether a restart that comes at `now` would be admitted by the hourly limit; nothing is charged.
-    fn has_room(&self, now: Instant) -> bool {
+    pub(super) fn has_room(&self, now: Instant) -> bool {
         // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).has_room(now)
+    }
+
+    /// The reply text of a restart that the hourly limit refuses.
+    pub(super) fn refusal_text(&self) -> String {
+        format!(
+            "refused: {} restarts an hour is the most; ask again when the hour has passed",
+            self.per_hour
+        )
     }
 
     /// Charges the hourly limit with the restart that runs at `now`; false when the window is full.
@@ -78,12 +87,43 @@ impl Settings {
     }
 }
 
-/// Why a restart could not be carried out: a refusal for now, or a failure.
-enum Stop {
+/// Why a restart could not be carried out: a refusal for now, or a failure. A rebuild also gets [`Stop::Moved`] while
+/// it waits for the blockers.
+pub(super) enum Stop {
     /// The restart is not carried out now; the text says why and what to wait for.
     Refused(String),
     /// The restart failed; the error says where.
     Failed(RestartError),
+    /// While a rebuild waited, `origin/main` moved to a newer commit: the rebuild starts over with it.
+    Moved,
+}
+
+/// What a restart is asked for: a restart of the daemon, or a rebuild of its image followed by a restart. The notice
+/// names it, and the rebuild's notice shows the wait it makes, as the restart does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// A restart asked in `mode`.
+    Restart(RestartMode),
+    /// A rebuild; it waits for the blockers as a restart does.
+    Rebuild,
+}
+
+impl Asked {
+    /// The verb as the log and the notice name it.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Restart(_) => HostVerb::Restart.name(),
+            Self::Rebuild => HostVerb::Rebuild.name(),
+        }
+    }
+
+    /// The mode as the notice writes it.
+    fn mode(self) -> &'static str {
+        match self {
+            Self::Restart(mode) => mode_name(mode),
+            Self::Rebuild => "wait",
+        }
+    }
 }
 
 /// Why a restart failed after it was admitted.
@@ -137,11 +177,7 @@ pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) 
         return refuse(mode, from, HostOutcome::Failed, text.to_owned(), service).await;
     }
     if !settings.has_room(Instant::now()) {
-        let text = format!(
-            "refused: {} restarts an hour is the most; ask again when the hour has passed",
-            settings.per_hour
-        );
-        return refuse(mode, from, HostOutcome::Refused, text, service).await;
+        return refuse(mode, from, HostOutcome::Refused, settings.refusal_text(), service).await;
     }
     // The line comes before the restart, as a notify's does: a request whose line cannot be written does nothing.
     // Its first line means admitted: it says done before anything ran, and a second line gives the real outcome.
@@ -163,20 +199,20 @@ pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) 
         HostOutcome::Refused => RestartNotice::Refusal,
         HostOutcome::Done | HostOutcome::Failed => RestartNotice::Outcome,
     };
-    notify_human(mode, from, &reply, notice, service).await;
+    notify_human(Asked::Restart(mode), from, &reply, notice, service).await;
     Carried::logged(reply)
 }
 
 /// Answers a restart that is not carried out and tells the human why: every request that is refused is notified too.
 async fn refuse(mode: RestartMode, from: &str, outcome: HostOutcome, text: String, service: &Service) -> Carried {
     let reply = HostReply { outcome, text };
-    notify_human(mode, from, &reply, RestartNotice::Refusal, service).await;
+    notify_human(Asked::Restart(mode), from, &reply, RestartNotice::Refusal, service).await;
     Carried::unlogged(reply)
 }
 
 /// Waits for the blockers as `mode` asks, restarts the units and waits for the daemon; the reply says how it ended.
 async fn restart_units(mode: RestartMode, service: &Service) -> HostReply {
-    match restart_in_order(mode, service).await {
+    match restart_in_order(mode, service, None).await {
         Ok(text) => HostReply {
             outcome: HostOutcome::Done,
             text,
@@ -186,14 +222,23 @@ async fn restart_units(mode: RestartMode, service: &Service) -> HostReply {
             text,
         },
         Err(Stop::Failed(error)) => serve::failure(&error),
+        // Only a rebuild waits with a watch on origin/main, so a restart is never moved.
+        Err(Stop::Moved) => HostReply {
+            outcome: HostOutcome::Refused,
+            text: "refused: origin/main moved while the restart waited; ask again".to_owned(),
+        },
     }
 }
 
 /// The steps of a restart: the wait for the blockers (not in force mode), the restart of each unit, the wait for the daemon.
-async fn restart_in_order(mode: RestartMode, service: &Service) -> Result<String, Stop> {
+pub(super) async fn restart_in_order(
+    mode: RestartMode,
+    service: &Service,
+    watch: Option<&mut MainWatch>,
+) -> Result<String, Stop> {
     let settings = &service.restart;
     let silence = match mode {
-        RestartMode::Wait => wait_for_blockers(service).await?,
+        RestartMode::Wait => wait_for_blockers(service, watch).await?,
         RestartMode::Force => None,
     };
     // The hourly limit is charged when the restart runs, so a wait for the blockers does not use up the window.
@@ -218,7 +263,7 @@ async fn restart_in_order(mode: RestartMode, service: &Service) -> Result<String
 /// # Errors
 /// [`Stop::Refused`] when the blockers are still there when the wait ends, [`Stop::Failed`] when the daemon answers the
 /// check with another reply.
-async fn wait_for_blockers(service: &Service) -> Result<Option<String>, Stop> {
+async fn wait_for_blockers(service: &Service, mut watch: Option<&mut MainWatch>) -> Result<Option<String>, Stop> {
     let minutes = service.restart.wait_minutes;
     let deadline = Instant::now() + Duration::from_secs(60 * u64::from(minutes));
     loop {
@@ -239,6 +284,11 @@ async fn wait_for_blockers(service: &Service) -> Result<Option<String>, Stop> {
             return Err(Stop::Refused(format!(
                 "refused: still blocked after {minutes} minutes: {waiting}; ask again when they are done"
             )));
+        }
+        if let Some(watch) = watch.as_mut()
+            && watch.moved().await
+        {
+            return Err(Stop::Moved);
         }
         tokio::time::sleep(RESTART_POLL).await;
     }
@@ -344,7 +394,7 @@ pub(super) fn check_requester(from: &str) -> Result<(), RequesterError> {
 /// Tells the human what was asked, by whom, and how it ended. A notice that cannot be delivered is logged: the restart
 /// has happened or not whatever the notice says. A notice past the hourly limit of its budget is logged and not sent.
 pub(super) async fn notify_human(
-    mode: RestartMode,
+    asked: Asked,
     from: &str,
     reply: &HostReply,
     notice: RestartNotice,
@@ -354,8 +404,8 @@ pub(super) async fn notify_human(
         tracing::warn!("cannot notify the human of a restart: the restart notices of this hour are used up");
         return;
     }
-    let title = format!("hostctl restart: {}", serve::outcome_name(reply.outcome));
-    let text = format!("asked by: {from}\nmode: {}\nresult: {}", mode_name(mode), reply.text);
+    let title = format!("hostctl {}: {}", asked.verb(), serve::outcome_name(reply.outcome));
+    let text = format!("asked by: {from}\nmode: {}\nresult: {}", asked.mode(), reply.text);
     if let Err(error) = serve::deliver(&title, &text, service).await {
         tracing::warn!(
             error = %agent_runtime::process::error_chain(&error),

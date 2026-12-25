@@ -18,9 +18,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
+mod rebuild;
 pub(super) mod restart;
 
 use super::status;
+use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
 
 #[cfg(test)]
@@ -134,6 +136,8 @@ struct Service {
     notify: Vec<String>,
     /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
     restart: RestartSettings,
+    /// What `rebuild` keeps: the clone, the image and the build command.
+    rebuild: RebuildSettings,
     /// The directory of the notification files: the socket's directory, which only the owner may enter.
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
@@ -160,6 +164,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         slot: Slot::new(),
         notify: config.notify().to_vec(),
         restart,
+        rebuild: RebuildSettings::from_config(config),
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
         refusal_notices: Mutex::new(RateLimit::new(RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),
@@ -343,8 +348,8 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
     // A requester that is not plain text is refused before anything else. It is not sent to the human, but it is logged:
     // `Carried::unlogged` leaves the record to `serve_connection`, which writes it with the requester escaped by `{:?}`.
-    if let HostRequest::Restart { from, .. } = request
-        && let Err(error) = restart::check_requester(from)
+    if matches!(request, HostRequest::Restart { .. } | HostRequest::Rebuild { .. })
+        && let Err(error) = restart::check_requester(request.from())
     {
         return Carried::unlogged(HostReply {
             outcome: HostOutcome::Failed,
@@ -362,8 +367,13 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
                 ),
             };
             // A restart that is refused for the slot is a restart the human is told about, as every restart is.
-            if let HostRequest::Restart { mode, from } = request {
-                restart::notify_human(*mode, from, &reply, RestartNotice::Refusal, service).await;
+            let asked = match request {
+                HostRequest::Restart { mode, from } => Some((restart::Asked::Restart(*mode), from)),
+                HostRequest::Rebuild { from } => Some((restart::Asked::Rebuild, from)),
+                HostRequest::Status { .. } | HostRequest::Notify { .. } => None,
+            };
+            if let Some((asked, from)) = asked {
+                restart::notify_human(asked, from, &reply, RestartNotice::Refusal, service).await;
             }
             return Carried::unlogged(reply);
         }
@@ -381,6 +391,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }),
         HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
         HostRequest::Restart { mode, from } => restart::carry_out(*mode, from, service).await,
+        HostRequest::Rebuild { from } => rebuild::carry_out(from, service).await,
     }
 }
 
