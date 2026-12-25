@@ -448,11 +448,17 @@ A supervisor cannot decide what only the human may decide. Its answer to a secur
 security check of a round asks the human, is refused with a reason that names the question and its task (`question 1
 of task task-… is a security question: only the human may decide it`). The refusal happens before the questions file
 is written and before the state changes, so the question keeps waiting for the human. The human's own answers are not
-changed. A supervisor's answer to a `[checks:v1]` question, the questions that the checks of a round ask, is refused the
-same way, with the reason `question 1 of task task-… is a checks question: only the human may decide it`. So a protected
-file, a removed test and a marker stay the human's to allow. The `checks = "test_changes"` permission, which would let a
-supervisor allow a changed test, the record of who allowed a file, and the notice to the human about each allowance are
-not in this version: they follow in the next part of the supervisor item and are not enforced yet.
+changed. For a `[checks:v1]` question, the supervisor also needs `checks = "test_changes"` (the default is `"none"`).
+It may then answer `allow` or `refuse` only when every issue in that questions file is a changed test. A protected
+path, a removed test, a marker or any other issue keeps the whole question human-only, including a question that mixes
+one of those issues with a changed test. A refusal leaves the file and state unchanged.
+
+The daemon checks the issue kinds it recorded when it asked the question, never the descriptions in the questions
+file. Questions from an older daemon without that record still need the human. Each accepted supervisor allowance
+records its name in `allowed_by`, visible in `agent status`, and sends the human one notice naming all the subjects
+allowed by that answer. The daemon prepares the notice before applying the answer; if rendering fails or the full
+notice body exceeds the notification limit, the question stays unanswered. The human can still answer it. Without
+configured supervisors, checks and human answers behave as before.
 
 ### GitHub tokens
 
@@ -940,6 +946,7 @@ a worker runs it at the stages the check belongs to. A `stages` table under
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
 | `token` | string | only on command checks of `after_pr_merged` and `before_task_closes`, refused elsewhere and on an `"agent"` check: the name of an entry in `[stage_tokens]` of `secrets.toml`; the check's process gets its value as `AGENT_STAGE_TOKEN`, and every occurrence of the value in its output is replaced with `***` before it is written to the stage log; a name absent from `[stage_tokens]` stops the start, naming the rules file, the stage and the check |
+| `needs` | array of strings | 1 to 4 unique `[resources.NAME]` names declared in the same rules file; command checks of every stage except `before_pr_published`: locks are acquired in name order before the check, their device paths are added to the check's verification sandbox, the run is bounded by the shorter of `timeout_minutes` and the shortest `hold_minutes` (starting when the check runs; waiting past `wait_minutes` records `timed_out` with `waited for resource <name> past <n> minutes`), an unusable resource or one already held/waited by the same task records `failed` (exit code 1) with the reason in the stage log, and the locks are released after |
 | `observe_minutes` | integer | 1 to 1440 minutes; only on a command check of `after_pr_merged` or `before_task_closes`: the check runs again every `every_minutes` until it passes or this time has passed since its first run |
 | `every_minutes` | integer | 1 to 60 minutes; 5 when absent; requires `observe_minutes`, refused without it and outside those two stages |
 
@@ -1261,9 +1268,9 @@ disconnects, or the daemon stops.
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
 `resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
 (and `--json`, one object `{"resources": [...]}`) prints these lines alone. Each lock lifecycle transition is recorded
-in daemon history: `resource_acquired` (`info`, with `resource`, `task`, `command`), `resource_released` (`info`, with
+in daemon history: `resource_acquired` (`info`, with `resource`, `task`, and `command` or stage `check`), `resource_released` (`info`, with
 `resource`, `task`, `held_seconds`), and `resource_wait_refused` (`warn`, with `resource`, `task`, `wait_minutes`).
-Stage-check `needs` comes in a later version.
+A stage check with `needs = [...]` takes its locks in ascending resource-name order in the stage lane, adds their device paths to its verification sandbox, runs bounded by the shorter of `timeout_minutes` and the shortest `hold_minutes`, records `timed_out` past `wait_minutes`, and releases the locks after.
 
 ## Usage
 
@@ -1304,6 +1311,10 @@ agent hostctl notify --config FILE --title T --text X
                                       sends a notification to the service: 0 when it is done, 75 when the hourly limit
                                       or another request in the service refuses it, 1 when it failed
                                       (`--socket PATH` overrides the socket)
+agent hostctl restart --config FILE [--force]
+                                      restarts the daemon's units once no blocker would be cut, or at once when the
+                                      daemon does not answer: 0 when done, 75 when refused for now, 1 when it failed
+                                      (`--force` only when `allow_force` is set; `--socket PATH` overrides the socket)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2100,7 +2111,7 @@ in later versions.
 `agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
 
 - A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
-- `status` answers the report of `agent hostctl status`; `notify` writes the notification (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
+- `status` answers the report of `agent hostctl status`; `notify` writes the notification and `restart` restarts the daemon's units (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
 - Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
 
 The service exits `1` with the reason when it cannot serve its socket.
@@ -2108,6 +2119,14 @@ The service exits `1` with the reason when it cannot serve its socket.
 ### `agent hostctl notify`
 
 `agent hostctl notify --config FILE --title T --text X` sends a notification to the service on the socket of `FILE` (`--socket PATH` names another). The title is one line of at most 120 characters; the text is plain text of at most 8192 bytes, with line breaks and tabs allowed. A title or text outside its bound fails and the answer names the bound; nothing is written and the notify command does not run. The service admits 30 notifications an hour: the 31st is `refused` (exit `75`) until the hour has passed. An admitted notification is written to a new file in the socket's directory as its title on the first line and its text after it, and the `notify` command of `FILE` runs with that file's path as its last argument. The command has 60 seconds; a command that fails, or does not end in time, fails the notification. The file is removed when the command has ended. The exit status of the client is `0` for `done`, `75` for `refused` and `1` for `failed` or for no answer within 90 seconds. Each notification is logged as the other requests are.
+
+### `agent hostctl restart`
+
+`agent hostctl restart --config FILE` asks the service to restart the daemon's units, the `units` of `FILE` in their order, with `systemctl --user restart <unit>`. The program and its arguments are fixed; no shell runs. `--force` asks for a restart at once, cutting whatever runs; the service refuses it (`failed`, exit `1`) unless `allow_force = true` in `FILE`. Without `--force` the service first asks the daemon, every 10 seconds, what a restart would cut, and waits until nothing would be cut, for at most `wait_minutes`; when the blockers are still there at the end of the wait, the answer is `refused` (exit `75`) and names them. A daemon that nothing listens on, or that closes the connection without an answer, is restarted at once: that is the revive of a dead daemon. A daemon that is alive but does not answer within 10 seconds is asked again at the next poll and is never restarted for that: the wait ends `refused` as above. Each `systemctl` call that does not end within 60 seconds is stopped, and the restart is `failed` naming the unit; the job may still go on in systemd. After the units are restarted, the service asks the daemon for its report, for up to 60 seconds in all; the answer names the versions of the new daemon, and a daemon that does not answer in that time is `failed`.
+
+A restart is admitted by `restarts_per_hour` of `FILE` (default `4` in the template): the restarts beyond it are `refused` (exit `75`) until the hour has passed, and a refused one restarts nothing. The limit is charged when the restart runs, after its wait for the blockers. A request is logged in `hostctl.log` when it is admitted, as a notify is: that first line says `outcome=done` and means admitted, not that the units were restarted; a second line with the real outcome follows when the restart does not end done. Every restart notifies the human with a notification titled `hostctl restart: <outcome>`, whose text says who asked (`from`), the mode (`wait` or `force`) and the result, through the `notify` command of `FILE`. That includes a restart the service refuses: `force` without `allow_force`, the hourly limit, and a restart that comes while another request runs. The restart notices have two budgets of their own, apart from the 30 notifications an hour of `notify`: 30 an hour for refused restarts and 30 an hour for restarts that ran, so refusals cannot use up the notice of a restart that really happened. A notice past its budget is logged and not sent. The requester (`from`) of a restart must be plain text of at most 120 characters with no control character; otherwise the request is `failed` (exit `1`), nothing is notified, and the request is logged with the requester escaped. A notification that cannot be delivered is logged; the restart stands either way. One request runs at a time: a restart that comes while another request runs is `refused`, naming the verb that runs.
+
+The client waits for the answer for the configured `wait_minutes` plus ten minutes. The exit status is `0` for `done`, `75` for `refused` and `1` for `failed`.
 
 ### Snapshots, restarts and disk
 
@@ -2972,6 +2991,13 @@ correction run; if it is still unreadable, the same question is written. Answer 
 any other answer refuses it, and the refused pull request goes back to its team as a fix pass with the checker's findings.
 A checker run that fails, is refused or waits too long is replaced by another agent; with no free agent the item waits, and
 `agent status` says so.
+
+Every readable verdict is posted on the pull request as a comment of its own, so that it is not mistaken for a review: it
+starts with ``### 🛡️ Security review by `<checker>` ``, then `SECURITY PASS`, `SECURITY BLOCK` or `SECURITY: ASK HUMAN`, the
+checked commit and the checker's report. A comment that cannot be posted is logged as `github_call_failed`; the verdict
+counts all the same. The checker's findings are filed under the rule `security <threat>` (for example `security T13`), so
+the pull request's findings list and the fix-pass prompt show that they come from the security check. The report file in
+the checker's records directory keeps the reviews' name, `review-pr<N>-pass<M>.md`, and starts with `SECURITY VERDICT:`.
 
 A verdict belongs to the reviewed tip: when the approval is redone (a fix pass, a new review), the verdict goes with it,
 and the next approval asks for a new check. Commits that keep the approval, such as the harness's release commits, keep

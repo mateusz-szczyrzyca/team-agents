@@ -9,6 +9,29 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.452.0 · agent-core 0.381.0 — 25.12.2026 — PR #1159
+
+### New features
+- [agent] [agent-core] Supervisors with `checks = "test_changes"` may answer checks questions about changed tests only. Each accepted allowance names its supervisor in `agent status` and notifies the human.
+
+### Configuration
+- [agent] [agent-core] changed: `[supervisors.NAME] checks` (default `"none"`) — `"test_changes"` now permits answers to checks questions containing changed tests only; each allowance notifies the human.
+
+## agent 0.451.0 · agent-core 0.380.0 — 25.12.2026 — PR #1148
+
+### New features
+- [agent] [agent-core] `agent hostctl restart` restarts the daemon once nothing would be cut (or at once when it does not answer), at most `restarts_per_hour` times an hour, and tells you.
+
+## agent 0.450.0 · agent-core 0.379.0 · agent-runtime 0.298.0 — 25.12.2026 — PR #1150
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repo.stages]` check key `needs` (resource names) — the check takes those shared devices before it runs and frees them after.
+
+## agent 0.449.0 · agent-core 0.378.0 — 25.12.2026 — PR #1158
+
+### Enhancements
+- [agent] [agent-core] A security check's verdict is now posted on the pull request as a comment of its own, `### 🛡️ Security review by <checker>` with `SECURITY PASS`, `SECURITY BLOCK` or `SECURITY: ASK HUMAN` and the checker's report, and its findings are listed as `security T13` rather than `T13`: a security review is no longer mistaken for one of the reviews.
+
 ## agent 0.448.0 · agent-core 0.377.0 · agent-runtime 0.297.0 — 25.12.2026 — PR #1144
 
 ### Configuration

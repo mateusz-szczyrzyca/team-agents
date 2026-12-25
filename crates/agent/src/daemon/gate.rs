@@ -59,6 +59,7 @@ use tracing::instrument::WithSubscriber;
 
 mod census;
 mod output;
+mod stage_resources;
 mod step_logs;
 pub(in crate::daemon) use census::CensusQueue;
 
@@ -77,6 +78,9 @@ const LOCK_BUSY_EXIT: i32 = 75;
 
 /// [`LOCK_BUSY_EXIT`] as a non-zero exit code for [`GateOutcome::Failed`], proven non-zero at compile time.
 const LOCK_BUSY_CODE: NonZeroI32 = NonZeroI32::new(LOCK_BUSY_EXIT).unwrap();
+
+/// Non-zero exit code recorded when a stage check cannot acquire a required resource because it is unusable or invalid.
+const RESOURCE_REFUSED_CODE: NonZeroI32 = NonZeroI32::new(1).unwrap();
 
 /// How long a gate may wait for the machine test lock in one stretch before it is stopped and recorded as if the lock
 /// had refused it: a wait longer than this is not the gate's own work and is told as a busy lock.
@@ -161,7 +165,8 @@ pub(super) struct GateJob {
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
-/// One check of a stage job: its name, command, own timeout and the token name it asks for.
+/// One check of a stage job: its name, command, own timeout, the token name it asks for and its required shared
+/// resources.
 #[derive(Debug, Clone)]
 pub(super) struct StageCheckJob {
     /// The check's name in its stage.
@@ -172,6 +177,8 @@ pub(super) struct StageCheckJob {
     pub(super) timeout: Duration,
     /// The name of the token in `[stage_tokens]` of `secrets.toml`, when the check names one.
     pub(super) token: Option<CheckName>,
+    /// Declared `[resources.NAME]` locks the stage lane acquires in name order before running this check.
+    pub(super) needs: Vec<CheckName>,
 }
 
 impl StageCheckJob {
@@ -186,6 +193,7 @@ impl StageCheckJob {
             run: run.clone(),
             timeout: check.timeout().as_duration(),
             token: check.token().cloned(),
+            needs: check.needs().to_vec(),
         })
     }
 }
@@ -1156,6 +1164,8 @@ struct Service {
     priority: Option<GatePriority>,
     /// The settings of the home: the stage checks' token names and their values in `secrets.toml`.
     settings: Option<Arc<Settings>>,
+    /// Shared `[resources.NAME]` lock board used by stage checks declaring `needs`.
+    resources: Arc<super::resources::Board>,
 }
 
 impl Service {
@@ -1180,6 +1190,7 @@ impl Service {
             texts: None,
             priority: None,
             settings: None,
+            resources: Arc::new(super::resources::Board::default()),
         }
     }
 
@@ -1459,12 +1470,6 @@ impl Service {
                     let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
                     (path, absolute)
                 };
-                let (spec, token) = self.stage_command_spec(job, &check, &log)?;
-                let run = RunControl {
-                    timeout: check.timeout,
-                    cancel: &job.cancel,
-                    lock_watch: None,
-                };
                 // The shared observation log keeps its name across tries, so its sandbox transcript is removed before
                 // each try; `checkout_command` creates the transcript with `create_new`.
                 if observed && checkout.sandbox_plan().is_some() {
@@ -1480,12 +1485,8 @@ impl Service {
                         }
                     }
                 }
-                let outcome = self
-                    .checkout_command(run, &log, &checkout, spec, token.as_ref())
-                    .await?
-                    .outcome;
+                let result = self.run_stage_check(job, &checkout, &check, &log).await?;
                 let finished_at = Timestamp::now(&self.parts.clock)?;
-                let result = stage_result_of(outcome)?;
                 if observed && result != StageCheckResult::Passed {
                     continue;
                 }
@@ -1589,6 +1590,59 @@ impl Service {
         let settings = self.settings.as_ref().ok_or_else(missing)?;
         let secret = settings.secrets.stage_tokens().get(token_name).ok_or_else(missing)?;
         Ok(Some(secret.clone()))
+    }
+
+    /// Acquires any declared resources, runs one stage check in `checkout`, releases the locks, and returns its result.
+    async fn run_stage_check(
+        &self,
+        job: &StageJob,
+        checkout: &VerificationCheckout,
+        check: &StageCheckJob,
+        log: &Path,
+    ) -> Result<StageCheckResult, GateError> {
+        let (spec, token) = self.stage_command_spec(job, check, log)?;
+        let (guards, min_hold) = match stage_resources::acquire_in_order(
+            &self.resources,
+            &self.parts.clock,
+            &job.task,
+            &check.name,
+            &check.needs,
+            &job.cancel,
+        )
+        .await?
+        {
+            stage_resources::AcquireOutcome::Acquired(guards, min_hold) => (guards, min_hold),
+            stage_resources::AcquireOutcome::Cancelled => return Err(GateError::Cancelled),
+            stage_resources::AcquireOutcome::TimedOut(r, m) => {
+                append_stage_note(log, &format!("waited for resource {r} past {m} minutes\n")).await?;
+                return Ok(StageCheckResult::TimedOut);
+            }
+            stage_resources::AcquireOutcome::Refused(reason) => {
+                append_stage_note(log, &format!("{reason}\n")).await?;
+                return Ok(StageCheckResult::Failed {
+                    exit_code: RESOURCE_REFUSED_CODE,
+                });
+            }
+        };
+        let devices: Vec<PathBuf> = check.needs.iter().flat_map(|r| self.resources.devices(r)).collect();
+        let run = RunControl {
+            timeout: min_hold.map_or(check.timeout, |hold| check.timeout.min(hold)),
+            cancel: &job.cancel,
+            lock_watch: None,
+        };
+        let outcome = self
+            .checkout_command(
+                run,
+                log,
+                checkout,
+                spec,
+                token.as_ref(),
+                Some((check.name.as_str(), &devices)),
+            )
+            .await?
+            .outcome;
+        drop(guards);
+        stage_result_of(outcome)
     }
 
     /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
@@ -1856,7 +1910,7 @@ impl Service {
         .map(str::to_owned)
         .collect();
         let spec = self.command_spec(&program, &args, checkout.checkout(), log)?;
-        let captured = self.checkout_command(run, log, checkout, spec, None).await?;
+        let captured = self.checkout_command(run, log, checkout, spec, None, None).await?;
         if captured.outcome != GateOutcome::Passed {
             return Err(GateError::CensusCommand {
                 outcome: captured.outcome,
@@ -1904,6 +1958,7 @@ impl Service {
                 log,
                 checkout,
                 self.spec(job, log)?,
+                None,
                 None,
             )
             .await?;
@@ -2000,7 +2055,7 @@ impl Service {
             // `check-` prefix keeps it apart from the gate's own `gate-N.list.sandbox` census diagnostics.
             let diagnostics_base = log.with_extension(format!("check-{}.log", stage_check.name()));
             let captured = self
-                .checkout_command(run, &diagnostics_base, checkout, spec, None)
+                .checkout_command(run, &diagnostics_base, checkout, spec, None, None)
                 .await?;
             if captured.outcome != GateOutcome::Passed {
                 return Ok(Some((captured.outcome, stage_check.name().clone())));
@@ -2053,11 +2108,19 @@ impl Service {
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
         mask: Option<&Secret>,
+        devices: Option<(&str, &[PathBuf])>,
     ) -> Result<output::CommandOutput, GateError> {
         if checkout.sandbox_plan().is_some() {
             self.check_wrapper().await?;
         }
-        let mut spec = checkout.process_spec(spec, &self.parts.agent_binary_dir)?;
+        let mut spec = match devices {
+            Some((check_name, paths)) => {
+                checkout
+                    .process_spec_with_devices(spec, &self.parts.agent_binary_dir, check_name, paths)
+                    .await?
+            }
+            None => checkout.process_spec(spec, &self.parts.agent_binary_dir)?,
+        };
         // The wait mark lives in the checkout's temporary directory, which the sandbox leaves writable.
         if let Some(watch) = run.lock_watch {
             let mark_name = EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| GateError::EnvName {
@@ -2602,6 +2665,27 @@ pub(super) async fn append_note(log: &Path, note: &str) -> io::Result<()> {
     file.flush().await
 }
 
+/// Appends one note line to an already-claimed regular stage log without following symlinks.
+async fn append_stage_note(log: &Path, line: &str) -> Result<(), GateError> {
+    use rustix::fs::OFlags;
+    use tokio::io::AsyncWriteExt as _;
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.append(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    let write = async {
+        let mut f = opts.open(log).await?;
+        if !f.metadata().await?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        f.write_all(line.as_bytes()).await?;
+        f.flush().await
+    };
+    write.await.map_err(|source| GateError::Log {
+        path: log.to_path_buf(),
+        source,
+    })
+}
+
 /// What git says about the worktree at one moment: the commit it has out, and whether the tree is clean.
 struct Inspected {
     /// The commit the worktree has out.
@@ -2709,19 +2793,56 @@ pub(super) async fn run_lanes(
     configuration: impl Into<GateConfiguration>,
     shutdown: CancellationToken,
 ) {
-    run_lanes_with_settings(lanes, census, parts, support, configuration, shutdown, None).await;
+    let resources = Arc::new(super::resources::Board::default());
+    run_lanes_with_resources(lanes, census, parts, support, configuration, resources, shutdown).await;
 }
 
-/// Runs the service with the home's `settings`, for the tokens of stage checks; `None` runs it without stage tokens.
-pub(super) async fn run_lanes_with_settings(
+/// The daemon state a gate service shares with the rest of the daemon.
+pub(super) struct GateEnvironment {
+    /// Shared `[resources.NAME]` lock board used by stage checks declaring `needs`.
+    pub(super) resources: Arc<super::resources::Board>,
+    /// The home's settings for stage-check tokens; `None` runs the service without stage tokens.
+    pub(super) settings: Option<Arc<Settings>>,
+}
+
+/// Runs the service with the daemon's shared resource board.
+#[cfg(test)]
+pub(super) async fn run_lanes_with_resources(
     lanes: GateLanes,
     census: mpsc::Receiver<census::CensusJob>,
     parts: GateParts,
     support: ServiceSupport,
     configuration: impl Into<GateConfiguration>,
+    resources: Arc<super::resources::Board>,
     shutdown: CancellationToken,
-    settings: Option<Arc<Settings>>,
 ) {
+    run_lanes_with_environment(
+        lanes,
+        census,
+        parts,
+        support,
+        configuration,
+        GateEnvironment {
+            resources,
+            settings: None,
+        },
+        shutdown,
+    )
+    .await;
+}
+
+/// Runs the service with the daemon's shared resource board and the home's `settings`, for stage-check tokens; `None`
+/// runs it without stage tokens.
+pub(super) async fn run_lanes_with_environment(
+    lanes: GateLanes,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    support: ServiceSupport,
+    configuration: impl Into<GateConfiguration>,
+    environment: GateEnvironment,
+    shutdown: CancellationToken,
+) {
+    let GateEnvironment { resources, settings } = environment;
     let ServiceSupport {
         history,
         task_git,
@@ -2739,6 +2860,7 @@ pub(super) async fn run_lanes_with_settings(
         .with_build(configuration.build)
         .with_verification(configuration.verify, probe_kernel())
         .with_task_git(task_git);
+    service.resources = resources;
     if let Some(texts) = texts {
         service = service.with_texts(texts);
     }

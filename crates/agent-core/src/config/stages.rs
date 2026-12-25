@@ -14,6 +14,8 @@ const MAX_CHECK_NAME_LEN: usize = 40;
 
 /// Most checks one stage may list.
 const MAX_STAGE_CHECKS: usize = 10;
+/// Most shared device resources one stage check may need.
+const MAX_STAGE_CHECK_NEEDS: usize = 4;
 
 /// Longest timeout of one stage check, in minutes.
 const MAX_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 240;
@@ -259,6 +261,36 @@ enum InvalidStages {
         /// The name of the check.
         name: CheckName,
     },
+    /// `needs` is set in `before_pr_published`, which runs inside the gate's own process.
+    #[error("check `{name}` of [repo.stages] `{stage}` sets `needs`; `before_pr_published` cannot take shared devices")]
+    NeedsNotAllowed {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+    },
+    /// `needs` is empty or names more resources than allowed.
+    #[error("check `{name}` of [repo.stages] `{stage}` sets `needs` with {count} resources, must be 1 to {max}")]
+    NeedsCount {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+        /// How many resources `needs` lists.
+        count: usize,
+        /// The most resources one check may need.
+        max: usize,
+    },
+    /// `needs` lists the same resource name twice.
+    #[error("check `{name}` of [repo.stages] `{stage}` lists resource `{resource}` twice in `needs`")]
+    DuplicateNeed {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The name of the check.
+        name: CheckName,
+        /// The repeated resource name.
+        resource: CheckName,
+    },
     /// Observation keys are set where they cannot be used or outside their bounds.
     #[error("{message}")]
     Observation {
@@ -300,6 +332,8 @@ pub struct StageCheck {
     follow_up: Option<RulesFileName>,
     /// The name of the token in `[stage_tokens]` of `secrets.toml` the check receives as `AGENT_STAGE_TOKEN`.
     token: Option<CheckName>,
+    /// Shared device resources this command check must hold while it runs, in name order.
+    needs: Vec<CheckName>,
     /// How long an observed command check may keep failing before it times out; `None` for a check that runs once.
     observe_minutes: Option<Minutes>,
     /// How long to wait after a failed try before an observed command check is tried again.
@@ -340,6 +374,7 @@ impl StageCheck {
             on_fail: OnFail::AskHuman,
             follow_up: None,
             token: None,
+            needs: Vec::new(),
             observe_minutes: None,
             every_minutes: Minutes::literal(DEFAULT_STAGE_CHECK_EVERY_MINUTES),
         })
@@ -409,6 +444,12 @@ impl StageCheck {
     #[must_use]
     pub fn token(&self) -> Option<&CheckName> {
         self.token.as_ref()
+    }
+
+    /// The shared device resources this command check must hold while it runs, in name order.
+    #[must_use]
+    pub fn needs(&self) -> &[CheckName] {
+        &self.needs
     }
 
     /// How long an observed command check may keep failing before it times out; `None` for a check that runs once.
@@ -481,6 +522,9 @@ struct RawStageCheck {
     /// The `token` key; names a token of `[stage_tokens]` in `secrets.toml`.
     #[serde(default)]
     token: Option<CheckName>,
+    /// The `needs` key: 1 to 4 shared device resource names; allowed on command checks outside `before_pr_published`.
+    #[serde(default)]
+    needs: Option<Vec<CheckName>>,
     /// The `observe_minutes` key of an observed command check.
     #[serde(default)]
     observe_minutes: Option<i64>,
@@ -574,6 +618,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         on_fail,
         follow_up,
         token,
+        needs,
         observe_minutes,
         every_minutes,
     } = raw;
@@ -589,26 +634,19 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             CheckKind::Command { run }
         }
         RawCheckKind::Agent => {
-            if run.is_some() {
-                return Err(InvalidStages::AgentKindWithCommandKey {
-                    stage: stage_key,
-                    name,
-                    key: "run",
-                });
-            }
-            if wait.is_some() {
-                return Err(InvalidStages::AgentKindWithCommandKey {
-                    stage: stage_key,
-                    name,
-                    key: "wait",
-                });
-            }
-            if token.is_some() {
-                return Err(InvalidStages::AgentKindWithCommandKey {
-                    stage: stage_key,
-                    name,
-                    key: "token",
-                });
+            for (key, present) in [
+                ("run", run.is_some()),
+                ("wait", wait.is_some()),
+                ("token", token.is_some()),
+                ("needs", needs.is_some()),
+            ] {
+                if present {
+                    return Err(InvalidStages::AgentKindWithCommandKey {
+                        stage: stage_key,
+                        name,
+                        key,
+                    });
+                }
             }
             if matches!(stage, StageName::BeforeTaskStarts | StageName::BeforePrPublished) {
                 return Err(InvalidStages::AgentKindNotAllowed { stage: stage_key, name });
@@ -626,6 +664,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             });
         }
     };
+    let needs = build_needs(stage, &name, needs)?;
     let (observe_minutes, every_minutes) = match build_observation(stage, &name, &kind, observe_minutes, every_minutes)?
     {
         Some((observe, every)) => (Some(observe), every),
@@ -656,6 +695,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         on_fail,
         follow_up,
         token,
+        needs,
         observe_minutes,
         every_minutes,
     })
@@ -671,6 +711,44 @@ fn stage_check_timeout(timeout_minutes: i64) -> Result<Minutes, InvalidStages> {
     };
     let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout { value: timeout_minutes })?;
     Ok(Minutes::literal(timeout))
+}
+
+/// Validates the `needs` resource list of a command check and sorts it in name order.
+fn build_needs(
+    stage: StageName,
+    name: &CheckName,
+    needs: Option<Vec<CheckName>>,
+) -> Result<Vec<CheckName>, InvalidStages> {
+    let Some(mut list) = needs else {
+        return Ok(Vec::new());
+    };
+    let stage_key = stage.as_str();
+    if stage == StageName::BeforePrPublished {
+        return Err(InvalidStages::NeedsNotAllowed {
+            stage: stage_key,
+            name: name.clone(),
+        });
+    }
+    if list.is_empty() || list.len() > MAX_STAGE_CHECK_NEEDS {
+        return Err(InvalidStages::NeedsCount {
+            stage: stage_key,
+            name: name.clone(),
+            count: list.len(),
+            max: MAX_STAGE_CHECK_NEEDS,
+        });
+    }
+    let mut seen = HashSet::with_capacity(list.len());
+    for resource in &list {
+        if !seen.insert(resource) {
+            return Err(InvalidStages::DuplicateNeed {
+                stage: stage_key,
+                name: name.clone(),
+                resource: resource.clone(),
+            });
+        }
+    }
+    list.sort();
+    Ok(list)
 }
 
 /// The stage lists and keys as the rules file spells them, before the checks are validated together.

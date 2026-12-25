@@ -1720,3 +1720,121 @@ before_task_closes = [{ name = "site", run = ["true"], token = "site-token" }]
     assert_eq!(closes.len(), 1);
     assert_eq!(closes[0].token(), Some(&"site-token".parse().unwrap()));
 }
+
+#[test]
+fn needs_with_an_undeclared_name_is_refused() {
+    let only_a = "[repo.stages]\n\
+        before_task_closes = [{ name = \"flash\", run = [\"sh\", \"tools/flash.sh\"], needs = [\"rp2350\"] }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", only_a)])).unwrap_err();
+    assert_refused_check(&error, "flash", "before_task_closes", &["rp2350"]);
+
+    let declared_in_b = "[resources.rp2350]\ndevices = [\"/dev/ttyACM0\"]\n";
+    let cross_repo = Config::for_repos(BASE, &rules(&[("a", only_a), ("b", declared_in_b)])).unwrap_err();
+    assert_refused_check(&cross_repo, "flash", "before_task_closes", &["rp2350"]);
+}
+
+#[test]
+fn needs_accepts_one_to_four_declared_resources_on_allowed_stages() {
+    let text = "\
+[resources.alpha]
+devices = [\"/dev/ttyACM0\"]
+[resources.beta]
+devices = [\"/dev/ttyACM1\"]
+[resources.delta]
+devices = [\"/dev/ttyACM2\"]
+[resources.gamma]
+devices = [\"/dev/ttyACM3\"]
+
+[repo.stages]
+before_task_starts = [{ name = \"s1\", run = [\"true\"], needs = [\"beta\"] }]
+after_pr_published = [{ name = \"s2\", run = [\"true\"], needs = [\"gamma\", \"alpha\"] }]
+before_pr_merged = [{ name = \"s3\", run = [\"true\"], needs = [\"delta\", \"beta\", \"alpha\"] }]
+after_pr_merged = [
+  { name = \"s4\", run = [\"true\"], needs = [\"gamma\", \"beta\", \"delta\", \"alpha\"] },
+  { name = \"plain\", run = [\"true\"] },
+]
+before_task_closes = [{ name = \"s5\", run = [\"true\"], needs = [\"alpha\"] }]
+";
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    let names = |stage: StageName, index: usize| -> Vec<&str> {
+        stages.checks(stage)[index]
+            .needs()
+            .iter()
+            .map(CheckName::as_str)
+            .collect()
+    };
+    assert_eq!(names(StageName::BeforeTaskStarts, 0), vec!["beta"]);
+    assert_eq!(names(StageName::AfterPrPublished, 0), vec!["alpha", "gamma"]);
+    assert_eq!(names(StageName::BeforePrMerged, 0), vec!["alpha", "beta", "delta"]);
+    assert_eq!(
+        names(StageName::AfterPrMerged, 0),
+        vec!["alpha", "beta", "delta", "gamma"]
+    );
+    assert_eq!(names(StageName::AfterPrMerged, 1), Vec::<&str>::new());
+    assert_eq!(names(StageName::BeforeTaskCloses, 0), vec!["alpha"]);
+}
+
+#[test]
+fn needs_on_before_pr_published_is_refused() {
+    let text = "\
+[resources.rp2350]
+devices = [\"/dev/ttyACM0\"]
+
+[repo.stages]
+before_pr_published = [{ name = \"flash\", run = [\"true\"], needs = [\"rp2350\"] }]
+";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+    assert_refused_check(&error, "flash", "before_pr_published", &["needs"]);
+}
+
+#[test]
+fn needs_on_an_agent_check_is_refused() {
+    let text = "\
+[resources.rp2350]
+devices = [\"/dev/ttyACM0\"]
+
+[repo.stages]
+after_pr_merged = [{ name = \"review\", kind = \"agent\", checklist = \"c.md\", needs = [\"rp2350\"] }]
+";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+    assert_refused_check(&error, "review", "after_pr_merged", &["agent", "needs"]);
+}
+
+#[test]
+fn needs_empty_or_over_four_or_duplicate_is_refused() {
+    let resources = "\
+[resources.a1]
+devices = [\"/dev/ttyACM0\"]
+[resources.a2]
+devices = [\"/dev/ttyACM1\"]
+[resources.a3]
+devices = [\"/dev/ttyACM2\"]
+[resources.a4]
+devices = [\"/dev/ttyACM3\"]
+[resources.a5]
+devices = [\"/dev/ttyACM4\"]
+";
+    let empty = format!(
+        "{resources}\n[repo.stages]\nbefore_task_closes = [{{ name = \"flash\", run = [\"true\"], needs = [] }}]\n"
+    );
+    let error = Config::for_repos(BASE, &rules(&[("a", &empty)])).unwrap_err();
+    assert_refused_check(&error, "flash", "before_task_closes", &["needs"]);
+
+    let five = format!(
+        "{resources}\n[repo.stages]\nbefore_task_closes = [{{ name = \"flash\", run = [\"true\"], needs = [\"a1\", \"a2\", \"a3\", \"a4\", \"a5\"] }}]\n"
+    );
+    let error = Config::for_repos(BASE, &rules(&[("a", &five)])).unwrap_err();
+    assert_refused_check(&error, "flash", "before_task_closes", &["needs"]);
+
+    let duplicate = format!(
+        "{resources}\n[repo.stages]\nbefore_task_closes = [{{ name = \"flash\", run = [\"true\"], needs = [\"a1\", \"a1\"] }}]\n"
+    );
+    let error = Config::for_repos(BASE, &rules(&[("a", &duplicate)])).unwrap_err();
+    assert_refused_check(&error, "flash", "before_task_closes", &["a1"]);
+}

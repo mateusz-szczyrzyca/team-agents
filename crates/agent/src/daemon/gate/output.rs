@@ -98,11 +98,21 @@ fn mask_pending(pending: &mut Vec<u8>, mask: &[u8]) -> io::Result<Vec<u8>> {
 /// stage check's output is never limited or kept raw.
 async fn collect(mut reader: tokio::net::UnixStream, path: &Path, mask: Option<&Secret>) -> Result<Vec<u8>, GateError> {
     let capture = async {
+        let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed();
         let mut log = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .custom_flags(flags)
             .open(path)
             .await?;
+        if !log.metadata().await?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "output path is not a regular file",
+            ));
+        }
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
         let mut pending = Vec::new();

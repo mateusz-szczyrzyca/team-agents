@@ -15,6 +15,26 @@ use crate::decide::control::DecidedBy;
 use crate::ids::ItemId;
 use crate::repo_path::RepoPath;
 
+/// The trusted classification of an issue named by an outstanding checks question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksQuestionKind {
+    /// A changed test that a supervisor with the checks permission may decide.
+    TestChanged,
+    /// Any issue that requires the human, including subjects without a classified issue.
+    HumanOnly,
+}
+
+/// One issue recorded when the daemon writes a checks question; a subject can have several issues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChecksQuestionIssue {
+    /// The subject named by the question.
+    pub subject: Subject,
+    /// The permission needed to decide this issue.
+    pub kind: ChecksQuestionKind,
+}
+
 /// What the checks hold for one item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +161,11 @@ pub struct Sent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChecksRecord {
+    /// Trusted issues of the most recent question, replaced when the next question is asked.
+    /// Retained when `answer` or `send_back` clears `asked`; authorization requires matching `asked`.
+    /// Absent in older records, which require the human.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub question_issues: Vec<ChecksQuestionIssue>,
     /// What the checks hold for each item that went through them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub items: BTreeMap<ItemId, ItemChecks>,

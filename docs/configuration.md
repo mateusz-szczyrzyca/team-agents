@@ -100,10 +100,15 @@ default `false`), `on_fail` (only in `before_task_closes`, default `ask_human`, 
 otherwise: a bare file name under `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts) and
 `checklist` (required with `kind = "agent"`, refused otherwise: a bare file name under `rules/<repo>/`, which must
 exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to
-`run-config`) and `token` (only on command checks of `after_pr_merged` and `before_task_closes`, refused elsewhere and
+`run-config`), `token` (only on command checks of `after_pr_merged` and `before_task_closes`, refused elsewhere and
 on an `"agent"` check: the name of an entry in `[stage_tokens]` of `secrets.toml`; the check's process gets its value
 as `AGENT_STAGE_TOKEN` in its environment, and every occurrence of the value in its output is replaced with `***`
-before it is written to the stage log). `observe_minutes` (1 to 1440, only on a command check of `after_pr_merged` or `before_task_closes`) runs the check every `every_minutes` (1 to 60, default 5) until it passes or its time is up; both are refused elsewhere, on an `"agent"` check, and `every_minutes` without `observe_minutes`. An `"agent"` check names a checklist a pool worker runs over the checkout of the commit instead of a
+before it is written to the stage log), and `needs` (1 to 4 unique `[resources.NAME]` names declared in the same rules
+file; allowed on command checks of every stage except `before_pr_published`: the stage lane acquires the locks in name
+order before the check, adds their device paths to the check's verification sandbox, bounds the run by the shorter of
+`timeout_minutes` and the shortest `hold_minutes` starting when the check runs, records `timed_out` if waiting passes
+`wait_minutes`, and records `failed` with exit code 1 and the reason in the stage log when a resource is unusable or
+already held/waited by the same task). `observe_minutes` (1 to 1440, only on a command check of `after_pr_merged` or `before_task_closes`) runs the check every `every_minutes` (1 to 60, default 5) until it passes or its time is up; both are refused elsewhere, on an `"agent"` check, and `every_minutes` without `observe_minutes`. An `"agent"` check names a checklist a pool worker runs over the checkout of the commit instead of a
 command; it is read and validated at the daemon's start, and a worker runs it at each stage the check belongs to (it is
 allowed in `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`, refused in
 `before_task_starts` and `before_pr_published`). `retry_minutes` is 1 to 1440 (default 10) and `task_checks`
