@@ -495,21 +495,15 @@ impl Owner {
         decided_by: &DecidedBy,
     ) -> Result<(Vec<agent_core::decide::checks::Subject>, Option<Notification>), Failure> {
         let allowed = if let Some(asked) = record.and_then(|record| record.asked.as_ref()) {
-            let granted = match answered.allowed_check_subjects(&asked.subjects) {
-                Ok(granted) => granted,
+            match crate::daemon::checks::grouped_decisions(&asked.subjects, answered) {
+                Ok(decided) => decided.allowed,
                 Err(error) => {
                     return Err(Failure {
                         kind: FailureKind::Invalid,
                         message: error.to_string(),
                     });
                 }
-            };
-            asked
-                .subjects
-                .iter()
-                .filter(|subject| granted.contains(*subject))
-                .cloned()
-                .collect()
+            }
         } else {
             Vec::new()
         };
@@ -538,7 +532,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the checks record cannot be read.
-    pub(super) async fn checks_refusal(
+    async fn checks_refusal(
         &self,
         task: &TaskId,
         number: NonZeroU32,
