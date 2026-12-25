@@ -77,6 +77,8 @@ A repository's rules file may also list checks for six stages of a task and its 
 [repo.stages]
 retry_minutes = 10
 task_checks = true
+observe_minutes = 60
+every_minutes = 5
 before_task_starts = [{ name = "board", run = ["sh", "tools/board-free.sh"], wait = true }]
 before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
@@ -127,6 +129,8 @@ sandbox; each check's output is in `tasks/<lead>/stage-<n>.log` and each finishe
 is. The `after_pr_published` checks run on each pushed tip, the merge waits for them at the approved tip, and a failed
 check sends the round to a fix pass with its log lines as the finding. At the fix-pass limit a failed check holds the merge
 and the human is asked a stage question in the lead's questions file (`a` allows the merge; any other answer refuses it, renewing the fix-pass limit once and sending the items back with the checks' output). Until it is answered, the merge waits, and the daemon logs `checks_decided` with `outcome = "stage_limit_held"` once for each task, stage and tip. The `before_pr_merged` checks run on the commit about to be merged — the gated head of a per-item team (the base merged into the branch, which is pushed and merged only once the checks passed on it) or the approved head of an integration team — and the merge waits until every check has a record at that commit. A failed or timed-out check stops the merge and sends the round back to a fix pass with the checks' output as the finding; at the fix-pass limit the stage question above is asked, and until it is answered the merge waits.
+
+The `[repo.stages]` table may also contain the keys `observe_minutes` (integer, 1–1440, default 0) and `every_minutes` (integer, 1–60, default 5). These keys control observation checks for `after_pr_merged` and `before_task_closes` stages. When `observe_minutes` is set above 0, observation checks run repeatedly until they pass or the time specified by `observe_minutes` elapses. The `every_minutes` key determines how frequently these checks are executed, with a default of 5 minutes. A restart of the daemon resets the observation timer, so the observation period starts anew after a restart. Both keys may also be set per repository in `rules/<repo>.toml`.
 
 A rules file may declare shared devices in `[resources.NAME]` (`NAME` is 1 to 40 of `a-z`, `0-9`, `-`; refused in
 `agents.toml`): `devices` (required, 1 to 8 absolute paths, no `..`), `hold_minutes` (1 to 240, default 30: the longest
