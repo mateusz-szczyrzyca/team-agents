@@ -1513,3 +1513,43 @@ async fn a_supervisor_may_refuse_changed_tests_without_an_allowance_notice() {
         tokio::sync::mpsc::error::TryRecvError::Empty
     );
 }
+
+#[tokio::test]
+async fn a_long_supervisor_allowance_still_sends_one_complete_notice() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::state::ChecksQuestionKind::TestChanged;
+    let (_daemon, mut owner, _sinks, mut notices) = supervisor_checks_fixture("test_changes", &[TestChanged; 30]).await;
+    let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let subjects = record.asked.unwrap().subjects;
+    let Command::Answer(request) = answer(1, 1, &[(1, "allow")]) else {
+        panic!("answer command")
+    };
+    assert_eq!(
+        owner
+            .answer_request(
+                &Client::Cli,
+                request,
+                DecidedBy::Supervisor {
+                    name: "alpha".parse().unwrap(),
+                }
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        (Reply::Applied { tasks: vec![task(1)] }, None)
+    );
+    let notice = notices
+        .try_recv()
+        .expect("one allowance notice despite the long subject list");
+    assert!(notice.notification.title().len() <= agent_runtime::notify::MAX_TITLE_BYTES);
+    for subject in subjects {
+        let agent_core::decide::checks::Subject::Path(path) = subject else {
+            panic!("changed test path")
+        };
+        assert!(notice.notification.body().contains(&format!("`{path}`")));
+    }
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+}
