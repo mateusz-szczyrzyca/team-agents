@@ -28,7 +28,7 @@ mod stages_docs_process {
     use super::fake_github::{ACCOUNT, FakeGitHub};
 
     /// The longest any wait of this test lasts.
-    const PATIENCE: Duration = Duration::from_secs(120);
+    const PATIENCE: Duration = Duration::from_secs(90);
 
     /// The placeholder in the fixture's `rules.toml` replaced with the test's marker directory path.
     const MARKERS_PLACEHOLDER: &str = "@MARKERS_DIR@";
@@ -202,11 +202,11 @@ Integrate the documentation update.
             let markers = home.join("stage-markers");
             std::fs::create_dir_all(&markers).unwrap();
 
-            let origin = root.join("octo/docs-repo.git");
+            let origin = root.join("octo/example.git");
             std::fs::create_dir_all(&origin).unwrap();
             git(&origin, &["init", "-q", "--bare", "-b", "main"]);
 
-            let repo = root.join("docs-repo");
+            let repo = root.join("example");
             std::fs::create_dir(&repo).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
             git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
@@ -238,7 +238,8 @@ Integrate the documentation update.
                 "[tiers]\nnormal = [\"claude-lead\", \"claude-1\"]\n\
                  [binaries]\nclaude = \"{}\"\nagentbus = \"{}\"\n\
                  [github]\napi_base = \"{url}\"\ntrusted_accounts = [\"{ACCOUNT}\"]\n\
-                 [repos.docs-repo]\nbase_branch = \"main\"\ngate = [\"bash\", \"check.sh\"]\n\
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"bash\", \"check.sh\"]\n\
+                 [verify]\nsandbox = false\n\
                  [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("tests/fixtures/team-cli.sh")
@@ -255,7 +256,7 @@ Integrate the documentation update.
             std::fs::create_dir_all(home.join("rules")).unwrap();
             let raw_rules = std::fs::read_to_string(fixture.join("rules.toml")).unwrap();
             let rendered_rules = raw_rules.replace(MARKERS_PLACEHOLDER, markers.to_str().unwrap());
-            std::fs::write(home.join("rules/docs-repo.toml"), rendered_rules).unwrap();
+            std::fs::write(home.join("rules/example.toml"), rendered_rules).unwrap();
 
             std::fs::create_dir_all(home.join("fake-plans")).unwrap();
             std::fs::write(home.join("fake-plans/member.md"), format!("{MEMBER_PLAN}\n")).unwrap();
@@ -269,8 +270,10 @@ Integrate the documentation update.
                  printf '\\n## Troubleshooting\\n\\nSee [the overview](../README.md) for setup details.\\n' >> docs/guide.md\n\
                  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false add docs/guide.md\n\
                  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q \
-                   -m 'Add troubleshooting section to guide' -m 'Step: 1.1'\n",
+                   -m 'Add troubleshooting section to guide' -m 'Step: 1.1'\n\
+                 \"{agent_bin}\" gate > /dev/null 2>&1\n",
                 home = home.display(),
+                agent_bin = env!("CARGO_BIN_EXE_agent"),
             );
             std::fs::write(home.join("fake-scripts/member-work.sh"), member_script).unwrap();
 
@@ -281,7 +284,7 @@ Integrate the documentation update.
                    [[ \"$other\" == \"$current\" ]] || git -c user.name=Fake -c user.email=fake@example.com \
                      -c commit.gpgsign=false merge --no-edit -m \"Integrate $other\" -m 'Step: 1.1' \"$other\" > /dev/null\n\
                  done\n\
-                 \"{agent_bin}\" gate\n",
+                 \"{agent_bin}\" gate > /dev/null 2>&1\n",
                 agent_bin = env!("CARGO_BIN_EXE_agent"),
             );
             std::fs::write(home.join("fake-scripts/lead-integrate.sh"), lead_script).unwrap();
