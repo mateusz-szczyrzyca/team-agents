@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use agent_core::decide::control::{Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize};
+use agent_core::config::Permission;
+use agent_core::decide::control::{
+    Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize, permit_supervisor,
+};
 use agent_core::ids::SupervisorName;
 use agent_core::protocol::{Client, Command, ControlToken, GateRequest, ProtocolError, Request};
 use serde_json::json;
@@ -431,4 +434,136 @@ fn a_supervisor_token_is_refused_on_the_control_socket() {
             }
         }
     }
+}
+
+/// Every permission a supervisor can hold, in the order of the configuration's documentation.
+const ALL_PERMISSIONS: [Permission; 12] = [
+    Permission::Answer,
+    Permission::Stop,
+    Permission::Pause,
+    Permission::Unpause,
+    Permission::Resume,
+    Permission::Renew,
+    Permission::Say,
+    Permission::Remove,
+    Permission::Swap,
+    Permission::Add,
+    Permission::Accept,
+    Permission::Run,
+];
+
+/// What the supervisor policy says about one command, written out per command for the tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Allowed to every supervisor, whatever its permissions.
+    Always,
+    /// Refused to every supervisor, whatever its permissions.
+    Never,
+    /// Allowed only to a supervisor whose permissions name this permission.
+    Needs(Permission),
+}
+
+/// The supervisor policy of each command, one arm per variant.
+fn rule_of(command: &Command) -> Rule {
+    match command {
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => Rule::Always,
+        Command::Gate(_) | Command::RestartCheck => Rule::Never,
+        Command::Run(_) => Rule::Needs(Permission::Run),
+        Command::Answer(_) => Rule::Needs(Permission::Answer),
+        Command::Stop(_) => Rule::Needs(Permission::Stop),
+        Command::Pause(_) => Rule::Needs(Permission::Pause),
+        Command::Unpause(_) => Rule::Needs(Permission::Unpause),
+        Command::Resume(_) => Rule::Needs(Permission::Resume),
+        Command::Renew(_) => Rule::Needs(Permission::Renew),
+        Command::Say(_) => Rule::Needs(Permission::Say),
+        Command::Remove(_) => Rule::Needs(Permission::Remove),
+        Command::Swap(_) => Rule::Needs(Permission::Swap),
+        Command::Add(_) => Rule::Needs(Permission::Add),
+        Command::Accept(_) => Rule::Needs(Permission::Accept),
+    }
+}
+
+/// The supervisor authority of the tests.
+fn supervisor_authority() -> Authority {
+    Authority::Supervisor {
+        name: "alpha".parse().unwrap(),
+    }
+}
+
+/// The first baseline request whose command has the given index.
+fn request_of(index: usize) -> Request {
+    requests()
+        .unwrap()
+        .into_iter()
+        .find(|request| command_index(&request.command) == index)
+        .unwrap()
+}
+
+#[test]
+fn every_command_has_a_supervisor_decision() {
+    let mut seen = BTreeSet::new();
+    for request in requests().unwrap() {
+        seen.insert(command_index(&request.command));
+        let rule = rule_of(&request.command);
+        let without = permit_supervisor(supervisor_authority(), &request, &[]);
+        let with_all = permit_supervisor(supervisor_authority(), &request, &ALL_PERMISSIONS);
+        match rule {
+            Rule::Always => {
+                assert_eq!(without, Ok(supervisor_authority()), "{request:?}");
+                assert_eq!(with_all, Ok(supervisor_authority()), "{request:?}");
+            }
+            Rule::Never => {
+                assert!(
+                    matches!(&with_all, Err(Refusal::NotPermitted { permission: None, .. })),
+                    "{request:?}: {with_all:?}"
+                );
+            }
+            Rule::Needs(permission) => {
+                assert!(
+                    matches!(&without, Err(Refusal::NotPermitted { permission: Some(p), .. }) if *p == permission),
+                    "{request:?}: {without:?}"
+                );
+                assert_eq!(with_all, Ok(supervisor_authority()), "{request:?}");
+            }
+        }
+    }
+    assert_eq!(seen, (0..17).collect());
+}
+
+#[test]
+fn a_supervisor_without_answer_cannot_answer() {
+    let mut permissions = ALL_PERMISSIONS.to_vec();
+    permissions.retain(|permission| *permission != Permission::Answer);
+    let request = request_of(3);
+    assert!(
+        matches!(
+            permit_supervisor(supervisor_authority(), &request, &permissions),
+            Err(Refusal::NotPermitted {
+                permission: Some(Permission::Answer),
+                ..
+            })
+        ),
+        "a supervisor whose permissions do not name answer is refused"
+    );
+}
+
+#[test]
+fn a_supervisor_can_always_read_the_status() {
+    let request = request_of(1);
+    assert_eq!(
+        permit_supervisor(supervisor_authority(), &request, &[]),
+        Ok(supervisor_authority())
+    );
+}
+
+#[test]
+fn a_supervisor_can_never_ask_for_a_gate() {
+    let request = request_of(10);
+    assert!(
+        matches!(
+            permit_supervisor(supervisor_authority(), &request, &ALL_PERMISSIONS),
+            Err(Refusal::NotPermitted { permission: None, .. })
+        ),
+        "no permission grants a gate to a supervisor"
+    );
 }

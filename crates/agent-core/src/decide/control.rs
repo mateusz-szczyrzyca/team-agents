@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Permission;
 use crate::ids::{RunId, SupervisorName, TaskId};
 use crate::protocol::{Client, Command, ControlToken, Request};
 
@@ -140,6 +141,35 @@ pub enum Refusal {
         /// The supervisor whose credential was presented.
         name: SupervisorName,
     },
+    /// A supervisor asked for a command that its permissions do not grant, or for a gate, which no supervisor may ask for.
+    #[error("this supervisor may not send `{command}`: its permissions do not grant it")]
+    NotPermitted {
+        /// The command's name as the protocol writes it.
+        command: &'static str,
+        /// The permission that grants the command, or `None` when no supervisor may send it.
+        permission: Option<Permission>,
+    },
+}
+
+/// Whether a supervisor holding `permissions` may send `command` (RED stub: accepts everything).
+#[must_use]
+pub fn supervisor_may(_command: &Command, _permissions: &[Permission]) -> bool {
+    true
+}
+
+/// Applies a supervisor's permissions to an authority that `authorize` already granted (RED stub: refuses everything).
+///
+/// # Errors
+/// Returns [`Refusal::NotPermitted`] when the supervisor may not send the request's command.
+pub fn permit_supervisor(
+    _authority: Authority,
+    _request: &Request,
+    _permissions: &[Permission],
+) -> Result<Authority, Refusal> {
+    Err(Refusal::NotPermitted {
+        command: "",
+        permission: Some(Permission::Run),
+    })
 }
 
 /// Decides whether a request may reach the daemon's dispatch.
