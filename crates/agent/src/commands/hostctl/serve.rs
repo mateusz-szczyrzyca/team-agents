@@ -432,7 +432,23 @@ pub(super) enum NotifyError {
         #[source]
         source: io::Error,
     },
-    /// The notify command does not finish within [`NOTIFY_TIMEOUT`]; it is killed.
+    /// The notify command has no process ID after it started, so its process group cannot be stopped on a timeout.
+    #[error("the notify command {program:?} has no process ID")]
+    NoProcessId {
+        /// The program that was started.
+        program: String,
+    },
+    /// The notify command started, but waiting for its end failed.
+    #[error("cannot wait for the notify command {program:?}")]
+    Wait {
+        /// The program that was waited for.
+        program: String,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// The notify command does not finish within the bound it is given (the service gives [`NOTIFY_TIMEOUT`]); it is
+    /// killed with its process group.
     #[error("the notify command {program:?} did not finish within {seconds} seconds")]
     Timeout {
         /// The program that ran too long.
@@ -487,22 +503,29 @@ async fn write_notification(path: &Path, title: &str, text: &str) -> Result<(), 
     file.flush().await.map_err(write_failed)
 }
 
-/// Runs the notify command with `path` as its last argument and waits for it, at most `limit`.
+/// Runs the notify command with `path` as its last argument and waits for it, at most `limit`. The command leads a
+/// process group of its own, so that a timeout stops the processes it started as well as the command itself.
 pub(super) async fn run_notify(command: &[String], path: &Path, limit: Duration) -> Result<(), NotifyError> {
     let Some((program, arguments)) = command.split_first() else {
         return Err(NotifyError::NoCommand);
     };
     let mut child = tokio::process::Command::new(program);
-    child.args(arguments).arg(path).kill_on_drop(true);
-    let status = match timeout(limit, child.status()).await {
+    child.args(arguments).arg(path).process_group(0).kill_on_drop(true);
+    let mut running = child.spawn().map_err(|source| NotifyError::Spawn {
+        program: program.clone(),
+        source,
+    })?;
+    let group = process_group_of(&running, program)?;
+    let status = match timeout(limit, running.wait()).await {
         // The elapsed time carries nothing beyond the bound, which the timeout error names.
         Err(_elapsed) => {
+            stop_group(group, program);
             return Err(NotifyError::Timeout {
                 program: program.clone(),
                 seconds: limit.as_secs(),
             });
         }
-        Ok(status) => status.map_err(|source| NotifyError::Spawn {
+        Ok(status) => status.map_err(|source| NotifyError::Wait {
             program: program.clone(),
             source,
         })?,
@@ -514,6 +537,30 @@ pub(super) async fn run_notify(command: &[String], path: &Path, limit: Duration)
             program: program.clone(),
             status,
         })
+    }
+}
+
+/// The process group of a command that was started in a group of its own: the group's ID is the command's process ID.
+fn process_group_of(child: &tokio::process::Child, program: &str) -> Result<rustix::process::Pid, NotifyError> {
+    child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| NotifyError::NoProcessId {
+            program: program.to_owned(),
+        })
+}
+
+/// Kills every process of `group`. A group that has ended already has nothing left to stop; any other failure is logged,
+/// because the caller is already returning the timeout.
+fn stop_group(group: rustix::process::Pid, program: &str) {
+    match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        Err(source) => tracing::warn!(
+            program,
+            error = %source,
+            "cannot stop the processes of a notify command that timed out"
+        ),
     }
 }
 
