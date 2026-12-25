@@ -60,17 +60,17 @@ enum LogRelease {
 }
 
 /// Releases the resource lock and records [`LogEvent::ResourceReleased`] on drop, including when the task is aborted.
-struct LockGuard {
+pub(super) struct LockGuard {
     /// Shared device lock board.
-    board: Arc<Board>,
+    pub(super) board: Arc<Board>,
     /// Daemon clock used to compute the held duration.
-    clock: SharedClock,
+    pub(super) clock: SharedClock,
     /// Held resource name.
-    name: CheckName,
+    pub(super) name: CheckName,
     /// Task holding the resource.
-    task: TaskId,
+    pub(super) task: TaskId,
     /// Acquisition timestamp used if the clock fails on release.
-    fallback_at: Timestamp,
+    pub(super) fallback_at: Timestamp,
 }
 
 impl Drop for LockGuard {
@@ -222,20 +222,24 @@ async fn wait_in_line(job: &mut Job, caller: &Caller, limits: Limits) -> Result<
     }
 }
 
+/// Leaves `name`'s wait queue for `task`, or releases the lock silently if promoted between polls.
+pub(super) fn leave_or_release_for(
+    board: &Board,
+    clock: &SharedClock,
+    name: &CheckName,
+    task: &TaskId,
+    fallback_at: Timestamp,
+) {
+    match board.leave(name, task) {
+        Ok(true) => {}
+        Ok(false) => release_lock(board, clock, name, task, fallback_at, LogRelease::Silent),
+        Err(error) => tracing::warn!(task = %task, %error, "failed to leave resource queue"),
+    }
+}
+
 /// Leaves the wait queue, or releases the lock silently if the task was promoted between polls.
 fn leave_or_release(job: &Job, fallback_at: Timestamp) {
-    match job.board.leave(&job.name, &job.task) {
-        Ok(true) => {}
-        Ok(false) => release_lock(
-            &job.board,
-            &job.clock,
-            &job.name,
-            &job.task,
-            fallback_at,
-            LogRelease::Silent,
-        ),
-        Err(error) => tracing::warn!(task = %job.task, %error, "failed to leave resource queue"),
-    }
+    leave_or_release_for(&job.board, &job.clock, &job.name, &job.task, fallback_at);
 }
 
 /// Releases the resource lock held by `task` and logs [`LogEvent::ResourceReleased`] when `log` is [`LogRelease::Emit`].

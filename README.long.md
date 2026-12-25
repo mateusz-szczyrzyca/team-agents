@@ -945,6 +945,7 @@ a worker runs it at the stages the check belongs to. A `stages` table under
 | `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
 | `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
 | `checklist` | string | required with `kind = "agent"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist, be UTF-8 and stay within the size limit when the daemon starts; the daemon reads it and copies it to `run-config` |
+| `needs` | array of strings | 1 to 4 unique `[resources.NAME]` names declared in the same rules file; command checks of every stage except `before_pr_published`: locks are acquired in name order before the check, their device paths are added to the check's verification sandbox, the run is bounded by the shorter of `timeout_minutes` and the shortest `hold_minutes` (starting when the check runs; waiting past `wait_minutes` records `timed_out` with `waited for resource <name> past <n> minutes`), an unusable resource or one already held/waited by the same task records `failed` (exit code 1) with the reason in the stage log, and the locks are released after |
 | `observe_minutes` | integer | 1 to 1440 minutes; only on a command check of `after_pr_merged` or `before_task_closes`: the check runs again every `every_minutes` until it passes or this time has passed since its first run |
 | `every_minutes` | integer | 1 to 60 minutes; 5 when absent; requires `observe_minutes`, refused without it and outside those two stages |
 
@@ -1259,9 +1260,9 @@ disconnects, or the daemon stops.
 `resource rp2350: held by <task> (<what>) since <time>, <n> waiting`, or
 `resource rp2350: unusable, /dev/ttyACM0 is missing` for a device path that cannot be read; `agent status --devices`
 (and `--json`, one object `{"resources": [...]}`) prints these lines alone. Each lock lifecycle transition is recorded
-in daemon history: `resource_acquired` (`info`, with `resource`, `task`, `command`), `resource_released` (`info`, with
+in daemon history: `resource_acquired` (`info`, with `resource`, `task`, and `command` or stage `check`), `resource_released` (`info`, with
 `resource`, `task`, `held_seconds`), and `resource_wait_refused` (`warn`, with `resource`, `task`, `wait_minutes`).
-Stage-check `needs` comes in a later version.
+A stage check with `needs = [...]` takes its locks in ascending resource-name order in the stage lane, adds their device paths to its verification sandbox, runs bounded by the shorter of `timeout_minutes` and the shortest `hold_minutes`, records `timed_out` past `wait_minutes`, and releases the locks after.
 
 ## Usage
 
