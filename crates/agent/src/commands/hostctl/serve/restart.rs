@@ -351,10 +351,7 @@ pub(super) async fn notify_human(
     service: &Service,
 ) {
     if !service.admit_restart_notice(notice, Instant::now()) {
-        tracing::warn!(
-            ?notice,
-            "cannot notify the human of a restart: the restart notices of this hour are used up"
-        );
+        tracing::warn!("cannot notify the human of a restart: the restart notices of this hour are used up");
         return;
     }
     let title = format!("hostctl restart: {}", serve::outcome_name(reply.outcome));

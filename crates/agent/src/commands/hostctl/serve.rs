@@ -46,11 +46,9 @@ const NO_REQUESTER: &str = "-";
 const NOTIFY_PER_HOUR: usize = 30;
 /// The period that [`NOTIFY_PER_HOUR`] counts in.
 const HOUR: Duration = Duration::from_secs(3600);
-/// The most notices of refused restarts the service sends in an hour. Each one runs the notify command, and a refused
-/// restart can be asked for at any rate, so these are limited apart from the notify verb's own limit.
+/// The most notices of refused restarts in an hour; a refused restart can be asked for at any rate.
 const RESTART_REFUSAL_NOTICES_PER_HOUR: usize = 30;
-/// The most notices of restarts that ran the service sends in an hour. Their budget is apart from the refusals', so
-/// that refused requests cannot use it up and leave the human without the notice of a restart that really happened.
+/// The most notices of restarts that ran in an hour, apart from the refusals so that these cannot use it up.
 const RESTART_OUTCOME_NOTICES_PER_HOUR: usize = 30;
 
 /// Which budget of restart notices a notice is charged to.
@@ -140,10 +138,9 @@ struct Service {
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
     limit: Mutex<RateLimit>,
-    /// The refusal notices admitted in the last hour, counted apart from `limit`; never held across an await.
+    /// The refusal notices admitted in the last hour; a mutex that is never held across an await.
     refusal_notices: Mutex<RateLimit>,
-    /// The outcome notices admitted in the last hour, counted apart from `limit` and `refusal_notices`; never held
-    /// across an await.
+    /// The outcome notices admitted in the last hour; a mutex that is never held across an await.
     outcome_notices: Mutex<RateLimit>,
     /// How many notification files were made, which keeps their names apart in one service.
     files: AtomicU64,
