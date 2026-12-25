@@ -491,7 +491,7 @@ fn supervisor_authority(name: &SupervisorName) -> Authority {
 /// The first baseline request whose command has the given index.
 fn request_of(index: usize) -> Option<Request> {
     requests()
-        .ok()?
+        .expect("the baseline requests parse")
         .into_iter()
         .find(|request| command_index(&request.command) == index)
 }
