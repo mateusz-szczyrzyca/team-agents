@@ -586,6 +586,60 @@ async fn rerunning_a_timed_out_observed_check_observes_it_again() {
 }
 
 #[tokio::test]
+async fn rerunning_a_timed_out_observation_waits_every_minutes() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-tries");
+    let script = format!("echo run >> {counter:?}; exit 3");
+    rig.write_rules(&observation_rules(
+        StageName::AfterPrMerged,
+        "site",
+        &script,
+        15,
+        10,
+        Some("ask_human"),
+    ));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the first try", || lines(&counter) >= 1).await;
+    rig.wait_for("the second try after every_minutes", || lines(&counter) >= 2)
+        .await;
+    let _question = wait_for_question(&rig, &lead, 1).await;
+    let timed_out = stage_records(&rig, &lead, 1).await;
+    assert_eq!(timed_out.len(), 1, "{timed_out:?}");
+    assert_eq!(timed_out[0].outcome, StageCheckOutcome::TimedOut, "{timed_out:?}");
+    let before = lines(&counter) as u32;
+    assert_eq!(
+        before, 2,
+        "the first observation ran at its start and after every_minutes"
+    );
+    answer_question(&rig, &lead, 1, "a").await;
+    rig.wait_for("the rerun's first try", || lines(&counter) as u32 > before)
+        .await;
+    let observations = observations_file(&rig, &lead);
+    rig.wait_for("the rerun observation file", || observations.is_file())
+        .await;
+    rig.wait_for("the rerun's second try after every_minutes", || {
+        lines(&counter) as u32 >= before + 2
+    })
+    .await;
+    rig.wait_for("the rerun to time out or overrun", || {
+        !observations.exists() || lines(&counter) as u32 > before + 2
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let records = saved_records(&rig, &lead);
+    assert_eq!(records.len(), 1, "only the final record is kept: {records:?}");
+    assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
+    assert_eq!(
+        lines(&counter) as u32 - before,
+        2,
+        "the rerun ran at its start and after every_minutes, and stopped at its deadline"
+    );
+}
+
+#[tokio::test]
 async fn an_observed_check_times_out_at_its_deadline_when_every_minutes_is_longer() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-tries");
