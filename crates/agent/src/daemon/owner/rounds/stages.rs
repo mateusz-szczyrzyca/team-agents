@@ -934,6 +934,8 @@ impl Owner {
         }
     }
 
+    /// Queues the observed checks whose next try is due, skipping checks of accepted or closed teams and clearing their
+    /// stale observation entries.
     pub(in crate::daemon::owner) async fn retry_stage_observations(&mut self) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let due: Vec<_> = self

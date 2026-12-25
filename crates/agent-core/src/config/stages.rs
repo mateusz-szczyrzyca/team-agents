@@ -486,17 +486,29 @@ const fn default_task_checks() -> bool {
     true
 }
 
-fn observation_minutes(key: &'static str, value: i64, max: u32) -> Result<Minutes, InvalidStages> {
+/// Parses an observation key of the check `name` of `stage`: a whole number of minutes from 1 to `max`.
+fn observation_minutes(
+    stage: StageName,
+    name: &CheckName,
+    key: &'static str,
+    value: i64,
+    max: u32,
+) -> Result<Minutes, InvalidStages> {
     let minutes = (1..=i64::from(max))
         .contains(&value)
         .then(|| u32::try_from(value).ok().and_then(NonZeroU32::new))
         .flatten()
         .ok_or_else(|| InvalidStages::Observation {
-            message: format!("`{key}` in a [repo.stages] check must be from 1 to {max}, not {value}"),
+            message: format!(
+                "check `{name}` of [repo.stages] `{}`: `{key}` must be from 1 to {max}, not {value}",
+                stage.as_str()
+            ),
         })?;
     Ok(Minutes::literal(minutes))
 }
 
+/// Builds the observation settings of the check `name` of `stage`, refusing the keys on an agent check or outside the
+/// two stages that observe command checks, `every_minutes` without `observe_minutes`, and values outside their bounds.
 fn build_observation(
     stage: StageName,
     name: &CheckName,
@@ -526,9 +538,9 @@ fn build_observation(
     let Some(minutes) = observe_minutes else {
         return Ok(None);
     };
-    let observe = observation_minutes("observe_minutes", minutes, MAX_OBSERVE_MINUTES)?;
+    let observe = observation_minutes(stage, name, "observe_minutes", minutes, MAX_OBSERVE_MINUTES)?;
     let every_minutes = every_minutes.unwrap_or(i64::from(DEFAULT_STAGE_CHECK_EVERY_MINUTES.get()));
-    let every = observation_minutes("every_minutes", every_minutes, MAX_EVERY_MINUTES)?;
+    let every = observation_minutes(stage, name, "every_minutes", every_minutes, MAX_EVERY_MINUTES)?;
     Ok(Some((observe, every)))
 }
 
