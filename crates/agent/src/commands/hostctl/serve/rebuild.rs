@@ -258,13 +258,23 @@ async fn image_exists(reference: &str) -> Result<bool, RebuildError> {
     }
 }
 
-/// Tags the image of `short` as `latest`, and the image `latest` was as `previous` when there was one.
+/// Which pass of a rebuild is tagging: the first pass moves `latest` to `previous`; a pass after a start-over only moves
+/// `latest`, since the image it would move to `previous` is the one the first pass built and never ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// The first pass of a rebuild.
+    First,
+    /// A pass that starts over because origin/main moved.
+    AfterStartOver,
+}
+
+/// Tags the image of `short` as `latest`; on the first pass, the image `latest` was becomes `previous` when there was one.
 ///
 /// # Errors
 /// [`Halt::Failed`] when podman cannot be asked or a tag cannot be made.
-async fn tag(settings: &Settings, short: &str) -> Result<(), Halt> {
+async fn tag(settings: &Settings, short: &str, pass: Pass) -> Result<(), Halt> {
     let latest = format!("{}:latest", settings.image);
-    if image_exists(&latest).await? {
+    if pass == Pass::First && image_exists(&latest).await? {
         let previous = format!("{}:previous", settings.image);
         run(
             "podman tag latest as previous",
@@ -401,11 +411,12 @@ impl MainWatch {
 /// # Errors
 /// [`Halt`] for a refusal, a failed step or a restart that stops.
 async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<String, Halt> {
+    let mut pass = Pass::First;
     loop {
         let target = update_clone(&settings.clone).await?;
         let short = short_sha(&target);
         build(settings, &short).await?;
-        tag(settings, &short).await?;
+        tag(settings, &short, pass).await?;
         let mut watch = MainWatch::new(settings.clone.clone(), target);
         match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch)).await {
             Ok(restarted) => {
@@ -416,7 +427,7 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
                 ));
             }
             // origin/main moved: the loop starts over with the newer commit.
-            Err(Stop::Moved) => {}
+            Err(Stop::Moved) => pass = Pass::AfterStartOver,
             Err(stop) => return Err(Halt::Restart(stop)),
         }
     }
