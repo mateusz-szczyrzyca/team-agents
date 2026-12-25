@@ -98,6 +98,8 @@ the bug fixes, report to the human — without becoming a hole:
 
 ## Remaining bugs
 
+- in team svxf since 25.12: #1175 (a member whose gate runs is taken for stuck), #1174 (the commit guard cannot read the bus in a sandboxed run), #1182 (a run cannot start a test daemon: its TMPDIR is too long).
+
 | Group | Issues |
 |---|---|
 | Diagnostics and documentation | #386, #329, #388, #194, #195, #1081 |
