@@ -8,8 +8,8 @@ use super::after_merge_question::asks_human;
 use super::follow_up::FollowUpList;
 use super::publish::Site;
 use super::stages_agent::StageRun;
-use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
-use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
+use super::{AutopilotNotice, Lead, Owner, OwnerError, PendingStageObservation, Pulls, layout_notification};
+use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued, append_note, open_observation_log};
 use crate::daemon::merge::count;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::pr::publisher_of_pr;
@@ -23,7 +23,7 @@ use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
     Acceptance, AcceptanceBy, CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome,
-    StageCheckOutcome, StageCheckRecord, StageQuestionState, Team, Timestamp,
+    StageCheckOutcome, StageCheckRecord, StageCheckResult, StageObservation, StageQuestionState, Team, Timestamp,
 };
 use agent_core::status::{ItemStatus, ReviewVerdict};
 use agent_runtime::history::Reader;
@@ -422,6 +422,10 @@ impl Owner {
     ///
     /// `done` holds the records of the gate's answer; the store holds every record of the commit, including the agent
     /// checks the owner asks. Both are read so a stage with either kind of check settles.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the observed-check wait sits beside the existing acceptance settlement"
+    )]
     async fn acceptance_done(&mut self, team: &TeamId, tip: &CommitId, done: &[StageCheckRecord]) -> OwnerResult<()> {
         let Some(found) = self.parts.state.team(team) else {
             return Ok(());
@@ -444,7 +448,14 @@ impl Owner {
         };
         let recorded: Vec<StageCheckRecord> = checks.iter().filter_map(&record).cloned().collect();
         if recorded.len() < checks.len() {
-            self.start_acceptance_stage(team, &lead, tip).await?;
+            let pending = checks.iter().filter(|name| record(name).is_none()).all(|name| {
+                self.watch
+                    .stage_observations
+                    .contains_key(&(lead.task.clone(), stage, tip.clone(), name.clone()))
+            });
+            if !pending {
+                self.start_acceptance_stage(team, &lead, tip).await?;
+            }
             return Ok(());
         }
         let mut failed = recorded;
@@ -662,6 +673,120 @@ impl Owner {
         .await
     }
 
+    /// Starts observations for observed checks without one and records `timed_out` for those whose time is up.
+    async fn prepare_observed_checks(
+        &mut self,
+        team: &TeamId,
+        task: &TaskId,
+        stage: StageName,
+        commit: &CommitId,
+        checks: Vec<StageCheck>,
+    ) -> Result<(Vec<StageCheck>, bool), OwnerError> {
+        if !checks.iter().any(|check| check.observe_minutes().is_some()) {
+            return Ok((checks, false));
+        }
+        let mut observations = self.parts.store.load_observations(task).await?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        let (mut keep, mut changed, mut timed_out) = (Vec::with_capacity(checks.len()), false, false);
+        for check in checks {
+            let Some(observe_minutes) = check.observe_minutes() else {
+                keep.push(check);
+                continue;
+            };
+            let entry = observations
+                .iter()
+                .find(|e| e.stage == stage && e.commit == *commit && &e.check == check.name())
+                .cloned();
+            let Some(entry) = entry else {
+                observations.push(StageObservation {
+                    stage,
+                    check: check.name().clone(),
+                    commit: commit.clone(),
+                    started_at: now,
+                });
+                changed = true;
+                keep.push(check);
+                continue;
+            };
+            let seconds = i64::from(observe_minutes.whole_minutes()).saturating_mul(60);
+            let deadline = Timestamp::from_utc(entry.started_at.as_utc() + time::Duration::seconds(seconds))?;
+            if now >= deadline {
+                let (log, log_path) = open_observation_log(self.parts.store.home(), task, stage, check.name(), commit)
+                    .await
+                    .map_err(|source| OwnerError::WriteRecord {
+                        path: self.parts.store.home().task_dir(task),
+                        source,
+                    })?;
+                let note = format!("\nnot seen within {} minutes\n", observe_minutes.whole_minutes());
+                append_note(&log, &note)
+                    .await
+                    .map_err(|source| OwnerError::WriteRecord { path: log, source })?;
+                let record = StageCheckRecord::new(
+                    stage,
+                    check.name().clone(),
+                    commit.clone(),
+                    StageCheckResult::TimedOut,
+                    log_path,
+                    Timestamp::now(&self.parts.clock)?,
+                );
+                self.parts.store.upsert_stage_record(task, &record).await?;
+                tracing::warn!(event = LogEvent::StageCheckFinished.as_str(), team = %team, task = %task, stage = stage.as_str(), check = check.name().as_str(), commit = commit.as_str(), outcome = record.outcome.as_str(), log = %record.log.as_path().display(), "a stage check finished");
+                observations.retain(|e| !(e.stage == stage && e.commit == *commit && e.check == *check.name()));
+                self.watch
+                    .stage_observations
+                    .remove(&(task.clone(), stage, commit.clone(), check.name().clone()));
+                changed = true;
+                timed_out = true;
+            } else {
+                keep.push(check);
+            }
+        }
+        if changed {
+            self.parts.store.save_observations(task, &observations).await?;
+        }
+        Ok((keep, timed_out))
+    }
+
+    pub(in crate::daemon::owner) async fn retry_stage_observations(&mut self) -> Result<(), OwnerError> {
+        let now = Timestamp::now(&self.parts.clock)?;
+        let due: Vec<_> = self
+            .watch
+            .stage_observations
+            .iter()
+            .filter(|(_, p)| p.next_try <= now)
+            .map(|((t, s, c, k), p)| (t.clone(), *s, c.clone(), k.clone(), p.team.clone(), p.pr))
+            .collect();
+        for (task, stage, commit, check, team, pr) in due {
+            let Ok(lead) = self.publisher_of(&team, &task) else {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %task, "a pending stage observation has no lead; it is dropped");
+                self.watch
+                    .stage_observations
+                    .retain(|(pending_task, _, _, _), _| pending_task != &task);
+                continue;
+            };
+            let again = if stage == StageName::BeforeTaskCloses {
+                RunAgain::Failed
+            } else {
+                RunAgain::Never
+            };
+            if !self
+                .queue_stage_of(
+                    &team,
+                    &lead,
+                    pr,
+                    stage,
+                    Some(&commit),
+                    again,
+                    Some(std::slice::from_ref(&check)),
+                )
+                .await
+            {
+                tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %task, stage = stage.as_str(), "an observed stage check cannot be queued again now; it is tried again at the next look");
+            }
+        }
+        Ok(())
+    }
+
     /// The round a stage job of `lead` belongs to: the last round of `team` that the lead is a member of, `None` when the
     /// lead is in none. A closed round stays the round of a job still queued or running for it.
     fn stage_round_of(&self, team: &TeamId, lead: &Lead) -> Option<RoundId> {
@@ -697,6 +822,10 @@ impl Owner {
     #[expect(
         clippy::too_many_arguments,
         reason = "the stage job's parts, as queue_stage takes them, plus the filter"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the observed-check preparation sits beside the existing stage queue"
     )]
     async fn queue_stage_of(
         &mut self,
@@ -757,6 +886,22 @@ impl Owner {
         let Some(source) = self.stage_source(team, lead, stage).await else {
             return false;
         };
+        let (command_checks, timed_out) = match self
+            .prepare_observed_checks(team, &lead.task, stage, commit, command_checks)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %lead.task, stage = stage.as_str(), error = %error_chain(&error), "the observed stage checks cannot be prepared; they are tried again at the next look");
+                return false;
+            }
+        };
+        if timed_out && let Err(error) = Box::pin(self.maybe_finish_stage(team, &lead.task, pr, stage, commit)).await {
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %lead.task, stage = stage.as_str(), error = %error_chain(&error), "a stage whose observation timed out cannot settle yet; it is tried again at the next look");
+        }
+        if command_checks.is_empty() {
+            return true;
+        }
         let checks = command_checks.iter().filter_map(StageCheckJob::from_check).collect();
         let (reply, answer) = oneshot::channel();
         let job = StageJob {
@@ -1292,6 +1437,33 @@ impl Owner {
                 return Ok(());
             }
         };
+        if let Some(repo) = self.parts.state.team(&team).map(|found| found.repo().clone()) {
+            let now = Timestamp::now(&self.parts.clock)?;
+            for check in self
+                .stage_checks(&team, &repo, stage)
+                .into_iter()
+                .filter(|check| check.observe_minutes().is_some())
+            {
+                let key = (task.clone(), stage, commit.clone(), check.name().clone());
+                let recorded = records
+                    .iter()
+                    .any(|r| r.stage == stage && r.commit == commit && &r.check == check.name());
+                if recorded {
+                    self.watch.stage_observations.remove(&key);
+                } else {
+                    let seconds = i64::from(check.every_minutes().whole_minutes()).saturating_mul(60);
+                    let next_try = Timestamp::from_utc(now.as_utc() + time::Duration::seconds(seconds))?;
+                    self.watch.stage_observations.insert(
+                        key,
+                        PendingStageObservation {
+                            team: team.clone(),
+                            pr,
+                            next_try,
+                        },
+                    );
+                }
+            }
+        }
         if stage == StageName::BeforeTaskCloses {
             return self.acceptance_done(&team, &commit, &records).await;
         }

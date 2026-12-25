@@ -284,6 +284,21 @@ impl TryFrom<RawStageCheckRecord> for StageCheckRecord {
     }
 }
 
+/// One running observation check of a task, kept in `records/<task>/observations.json`: the first run time of a check
+/// that is tried again until it passes or its observation time is up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageObservation {
+    /// The stage the check belongs to.
+    pub stage: StageName,
+    /// The check's name in its stage.
+    pub check: CheckName,
+    /// The commit the check judges.
+    pub commit: CommitId,
+    /// When the first try of the observation ran.
+    pub started_at: Timestamp,
+}
+
 #[cfg(test)]
 mod tests;
 

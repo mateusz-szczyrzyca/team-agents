@@ -155,6 +155,14 @@ impl Owner {
         if self.stage_agents.has_pending(team, Some(StageName::AfterPrMerged)) {
             return true;
         }
+        if self
+            .watch
+            .stage_observations
+            .iter()
+            .any(|((_, stage, _, _), p)| p.team == *team && *stage == StageName::AfterPrMerged)
+        {
+            return true;
+        }
         // A team without a lead has no task to ask a question of, so there is nothing to wait for.
         let Ok(lead) = self.lead_of(team) else {
             return false;

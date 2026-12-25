@@ -1497,6 +1497,7 @@ impl Owner {
                     }
                     self.wake_due().await?;
                     self.look_at_every_team();
+                    self.retry_stage_observations().await?;
                     self.judge_refused_saves().await?;
                     self.check_lead_shifts().await?;
                     let ended = Timestamp::now(&self.parts.clock)?;

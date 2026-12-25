@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
+use agent_core::config::{AbsolutePath, CheckName, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
 use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
@@ -196,6 +196,8 @@ pub(super) struct PullWatch {
     pub(super) stage_answers: tokio::task::JoinSet<stages::StageAnswer>,
     /// The stage jobs running now, so that the same stage is not started twice at one tip of a task.
     pub(super) stage_runs: HashSet<(TaskId, StageName, CommitId)>,
+    /// Running observation checks the owner tries again when their next try is due, by task, stage, commit and check.
+    pub(super) stage_observations: HashMap<(TaskId, StageName, CommitId, CheckName), PendingStageObservation>,
     /// The task, tip and stage whose hold at the fix-pass limit was already logged, so it is logged once per stage and tip.
     pub(super) stage_limit_warned: HashSet<(TaskId, CommitId, StageName)>,
     /// The task and tips whose stage question was held because the stage questions file is full, so it is logged once
@@ -244,6 +246,17 @@ impl PullWatch {
             }
         }
     }
+}
+
+/// One running observation check the owner tries again when its next try is due.
+#[derive(Debug, Clone)]
+pub(in crate::daemon::owner) struct PendingStageObservation {
+    /// The team the check belongs to.
+    pub(in crate::daemon::owner) team: TeamId,
+    /// The pull request whose stage started it; none for an acceptance stage.
+    pub(in crate::daemon::owner) pr: Option<PrNumber>,
+    /// When the next try is due.
+    pub(in crate::daemon::owner) next_try: Timestamp,
 }
 
 /// Something the human is told once.
