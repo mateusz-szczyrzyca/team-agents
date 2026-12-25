@@ -749,7 +749,7 @@ mod request_span_tests {
 
         // Still connected: peer_closed must stay pending and leave buffered bytes intact.
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), super::peer_closed(&mut reader))
+            tokio::time::timeout(std::time::Duration::from_millis(50), super::peer_closed(&reader))
                 .await
                 .is_err(),
             "peer_closed returned while client was still connected"
@@ -759,7 +759,7 @@ mod request_span_tests {
         // Peer disconnects while pipelined bytes remain in BufReader: peer_closed must return.
         drop(client);
         assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), super::peer_closed(&mut reader))
+            tokio::time::timeout(std::time::Duration::from_secs(2), super::peer_closed(&reader))
                 .await
                 .is_ok(),
             "peer_closed did not observe disconnect with pipelined bytes buffered"
