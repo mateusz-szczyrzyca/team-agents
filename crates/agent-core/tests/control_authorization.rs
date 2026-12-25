@@ -511,13 +511,13 @@ fn every_command_has_a_supervisor_decision() {
             }
             Rule::Never => {
                 assert!(
-                    matches!(&with_all, Err(Refusal::NotPermitted { permission: None, .. })),
+                    matches!(&with_all, Err(Refusal::NotPermitted { command, permission: None }) if *command == request.command.name()),
                     "{request:?}: {with_all:?}"
                 );
             }
             Rule::Needs(permission) => {
                 assert!(
-                    matches!(&without, Err(Refusal::NotPermitted { permission: Some(p), .. }) if *p == permission),
+                    matches!(&without, Err(Refusal::NotPermitted { command, permission: Some(p) }) if *p == permission && *command == request.command.name()),
                     "{request:?}: {without:?}"
                 );
                 assert_eq!(with_all, Ok(supervisor_authority(&alpha)), "{request:?}");
@@ -539,8 +539,8 @@ fn a_supervisor_without_answer_cannot_answer() {
         matches!(
             permit_supervisor(supervisor_authority(&alpha), &request, &permissions),
             Err(Refusal::NotPermitted {
+                command: "answer",
                 permission: Some(Permission::Answer),
-                ..
             })
         ),
         "a supervisor whose permissions do not name answer is refused"
@@ -568,7 +568,10 @@ fn a_supervisor_can_never_ask_for_a_gate() {
     assert!(
         matches!(
             permit_supervisor(supervisor_authority(&alpha), &request, &ALL_PERMISSIONS),
-            Err(Refusal::NotPermitted { permission: None, .. })
+            Err(Refusal::NotPermitted {
+                command: "gate",
+                permission: None
+            })
         ),
         "no permission grants a gate to a supervisor"
     );
