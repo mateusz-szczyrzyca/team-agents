@@ -2152,3 +2152,44 @@ async fn restart_client_names_the_request_it_cannot_send() -> Result<(), TestErr
     assert!(!stderr.contains("notification"), "{stderr}");
     Ok(())
 }
+
+#[tokio::test]
+async fn restart_fails_when_systemctl_cannot_start() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    // The service's PATH holds an empty directory only: no `systemctl` can be found, so none is run.
+    let empty = root.join("empty");
+    std::fs::create_dir(&empty)?;
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, &home))?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("PATH", empty.to_string_lossy().into_owned())
+        .current_dir(&root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while UnixStream::connect(&socket).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let reply = ask_long(&socket, RESTART).await;
+    drop(child);
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(
+        reply.text.contains("cannot start systemctl for the unit"),
+        "{}",
+        reply.text
+    );
+    assert!(reply.text.contains("team-agents-daemon.service"), "{}", reply.text);
+    Ok(())
+}
