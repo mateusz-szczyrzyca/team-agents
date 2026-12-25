@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.447.0 — 25.12.2026 — PR #1156
+
+### Enhancements
+- [agent] Workers are told that the working directory a request names is the requester's, to read only: their changes and commits go to their own worktree. Before, some workers wrote there, were refused by the sandbox and handed back a plan instead of a commit.
+
 ## agent 0.446.0 · agent-core 0.376.0 — 25.12.2026 — PR #1143
 
 ### New features
