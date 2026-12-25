@@ -226,6 +226,13 @@ impl Owner {
             if observations.is_empty() {
                 continue;
             }
+            let records = match self.parts.store.load_stage_records(&task).await {
+                Ok(records) => records,
+                Err(error) => {
+                    tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %task, error = %error_chain(&error), "the stage records of a task cannot be read; its observations are not recovered");
+                    continue;
+                }
+            };
             let Some(repo) = self.parts.state.team(&team).map(|found| found.repo().clone()) else {
                 continue;
             };
@@ -261,6 +268,17 @@ impl Owner {
                     ));
                     changed = true;
                     continue;
+                }
+                if let Some(record) = records.iter().find(|record| {
+                    record.stage == entry.stage && record.commit == entry.commit && record.check == entry.check
+                }) {
+                    // A record written before the crash settles this observation: keep a passed record and drop the
+                    // stale entry. An entry that started after a failed or timed-out record is a fresh rerun.
+                    let stale = record.outcome == StageCheckOutcome::Passed || entry.started_at < record.finished_at;
+                    if stale {
+                        changed = true;
+                        continue;
+                    }
                 }
                 let seconds = i64::from(observe_minutes.whole_minutes()).saturating_mul(60);
                 let deadline = Timestamp::from_utc(entry.started_at.as_utc() + time::Duration::seconds(seconds))?;

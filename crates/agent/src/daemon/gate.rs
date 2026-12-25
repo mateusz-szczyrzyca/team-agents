@@ -1344,18 +1344,20 @@ impl Service {
                 })?;
         let kept = observations.len();
         observations.retain(|entry| {
+            let in_job = entry.stage == job.stage
+                && entry.commit == job.commit
+                && job.checks.iter().any(|check| check.name == entry.check);
+            if !in_job {
+                // Another job's active observation: this job neither runs nor settles it.
+                return true;
+            }
             match records
                 .iter()
                 .find(|record| is_record_of(record, entry.stage, &entry.commit, &entry.check))
             {
                 None => true,
                 // Keep an observation whose check this job reruns, so the rerun is observed again.
-                Some(record) => {
-                    entry.stage == job.stage
-                        && entry.commit == job.commit
-                        && job.checks.iter().any(|check| check.name == entry.check)
-                        && job.again.reruns(record.outcome)
-                }
+                Some(record) => job.again.reruns(record.outcome),
             }
         });
         if observations.len() != kept {
