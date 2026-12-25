@@ -142,13 +142,21 @@ pub enum Refusal {
         name: SupervisorName,
     },
     /// A supervisor asked for a command that its permissions do not grant, or for a gate, which no supervisor may ask for.
-    #[error("this supervisor may not send `{command}`: its permissions do not grant it")]
+    #[error("this supervisor may not send `{command}`{}", permission_clause(.permission.as_ref()))]
     NotPermitted {
         /// The command's name as the protocol writes it.
         command: &'static str,
         /// The permission that grants the command, or `None` when no supervisor may send it.
         permission: Option<Permission>,
     },
+}
+
+/// The end of the [`Refusal::NotPermitted`] message: the permission the command needs, or that no supervisor may send it.
+fn permission_clause(permission: Option<&Permission>) -> String {
+    match permission {
+        Some(permission) => format!(": it needs the `{}` permission", permission.as_str()),
+        None => ": no supervisor may send it, whatever its permissions".to_owned(),
+    }
 }
 
 /// What a supervisor needs to send one command.
