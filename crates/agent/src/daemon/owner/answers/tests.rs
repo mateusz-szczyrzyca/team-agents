@@ -1589,3 +1589,60 @@ async fn oversized_supervisor_notice_leaves_the_question_unanswered() {
         tokio::sync::mpsc::error::TryRecvError::Empty
     );
 }
+
+#[tokio::test]
+async fn review_markerless_checks_allowance_must_notify() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::questions::Entry;
+    use agent_core::state::{ChecksQuestionKind::TestChanged, SubjectDecidedBy};
+
+    let (daemon, mut owner, _sinks, mut notices) = supervisor_checks_fixture("test_changes", &[TestChanged]).await;
+    let file = QuestionsFile::new("Checks", vec![Entry::new(n(1), "An editable question").unwrap()]).unwrap();
+    std::fs::write(daemon.questions_file(1, 1), file.render()).unwrap();
+    let before = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let subjects = before.asked.as_ref().unwrap().subjects.clone();
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let Command::Answer(request) = answer(1, 1, &[(1, "allow")]) else {
+        panic!("answer command")
+    };
+
+    let (reply, split) = owner
+        .answer_request(&Client::Cli, request, decider.clone())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(split, None);
+    let answered = crate::daemon::questions::read(&daemon.questions_file(1, 1))
+        .await
+        .unwrap();
+    let decisions = crate::daemon::checks::grouped_decisions(&subjects, &answered.file).unwrap();
+    assert_eq!(decisions.allowed, subjects);
+    let notice = notices
+        .try_recv()
+        .expect("every accepted legacy allowance must notify the human");
+    assert_eq!(
+        notice.notification.title(),
+        format!("Supervisor alpha allowed `tests/zażółć-0.rs` in {}", task(1))
+    );
+    assert_eq!(
+        notices.try_recv().unwrap_err(),
+        tokio::sync::mpsc::error::TryRecvError::Empty
+    );
+    let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
+    let item = record.items.get(&"1.1".parse().unwrap()).unwrap();
+    assert_eq!(item.allowed, subjects.iter().cloned().collect());
+    assert_eq!(
+        item.allowed_by,
+        subjects
+            .into_iter()
+            .map(|subject| SubjectDecidedBy {
+                subject,
+                by: decider.clone()
+            })
+            .collect::<Vec<_>>()
+    );
+}
