@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.454.0 · agent-core 0.383.0 — 25.12.2026 — PR #1176
+
+### Enhancements
+- [agent] `agent status` and `agent status --running` show `security: strict` when strict security is configured.
+
+### Configuration
+- [agent-core] new: `[security] level` (default `"normal"`; `"strict"` turns on the security level's policies, needs `[sandbox] mode = "full"`) and `[security] reader_programs` (the programs coordinators and investigators may run under `strict`).
+
 ## agent 0.453.0 · agent-core 0.382.0 · agent-runtime 0.299.0 — 25.12.2026 — PR #1162
 
 ### Configuration
