@@ -1736,6 +1736,7 @@ impl std::fmt::Debug for RepositoryConfigs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RepositoryConfigs")
             .field("repositories", &self.0.keys().collect::<Vec<_>>())
+            .field("has_resources", &self.1)
             .finish()
     }
 }

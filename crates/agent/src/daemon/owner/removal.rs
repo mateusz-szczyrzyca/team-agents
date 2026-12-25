@@ -1321,18 +1321,23 @@ async fn delete_local(home: agent_runtime::store::Home, git: Option<Git>, plan: 
                 error_chain(&error)
             )),
         }
-        let base = home.resource_base_rules_file(task);
-        if let Err(error) = tokio::fs::remove_file(&base).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            removal.left_behind.push(format!(
-                "resource rules of {task} at {}: {}",
-                base.display(),
-                error_chain(&error)
-            ));
-        }
+        remove_resource_base_rules(&home, task, &mut removal).await;
     }
     removal
+}
+
+/// Removes `AGENTS_HOME/resources/base-<task>.json` if present, recording any non-NotFound error in `removal`.
+async fn remove_resource_base_rules(home: &agent_runtime::store::Home, task: &TaskId, removal: &mut Removal) {
+    let base = home.resource_base_rules_file(task);
+    if let Err(error) = tokio::fs::remove_file(&base).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        removal.left_behind.push(format!(
+            "resource rules of {task} at {}: {}",
+            base.display(),
+            error_chain(&error)
+        ));
+    }
 }
 
 /// The bytes a removal counts for one directory: the ones read before the team left the state, or a fresh walk right
