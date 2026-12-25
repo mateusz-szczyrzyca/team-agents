@@ -28,7 +28,7 @@ const DAEMON_BACK_WITHIN: Duration = Duration::from_secs(60);
 /// How long a restart waits between two asks of the daemon after its restart.
 const DAEMON_BACK_POLL: Duration = Duration::from_secs(1);
 /// The time the client allows beyond the wait for the blockers: the restarts and the wait for the daemon.
-const CLIENT_MARGIN: Duration = Duration::from_secs(10 * 60);
+const CLIENT_MARGIN: Duration = Duration::from_mins(10);
 /// The `from` the client gives: the service logs it and notifies the human with it.
 const FROM: &str = "agent hostctl restart";
 
