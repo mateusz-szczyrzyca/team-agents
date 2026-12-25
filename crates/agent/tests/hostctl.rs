@@ -979,6 +979,31 @@ async fn the_notify_line_is_logged_before_the_command_runs() -> Result<(), TestE
     Ok(())
 }
 
+/// A notify whose log line cannot be written fails, and its command never runs: the log is written first, so a
+/// notification the log does not record is not sent. The log path is made a directory after the service starts, so
+/// that the service cannot open it for appending.
+#[tokio::test]
+async fn a_notify_whose_log_line_cannot_be_written_does_not_run_the_command() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let ran = root.join("ran.txt");
+    let script = root.join("notify.sh");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", ran.to_string_lossy()))?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let (_service, socket) = start_service_with_notify(&root, &home, &script).await?;
+    let log = root.join("service").join("hostctl.log");
+    std::fs::create_dir(&log)?;
+    let reply = ask(&socket, r#"{"verb":"notify","title":"t","text":"x"}"#).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(
+        !ran.exists(),
+        "the notify command ran although its log line was not written"
+    );
+    Ok(())
+}
+
 /// Runs `agent hostctl notify` with the configuration at `config` and the given title and text, and returns its exit
 /// code and its standard output.
 async fn run_notify_client(config: &Path, title: &str, text: &str) -> Result<(Option<i32>, String), TestError> {
