@@ -1,4 +1,4 @@
-//! Optional security review policy for approved pull requests.
+//! Machine-wide confinement level and reader programs, plus approved-pull-request security review policy.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
