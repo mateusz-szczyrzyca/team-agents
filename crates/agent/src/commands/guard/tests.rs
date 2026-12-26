@@ -174,6 +174,7 @@ gate = ["make", "gate"]
 
 use agent_core::protocol::{Failure, FailureKind, Frame, Reply, Request as ProtocolRequest, RequestId, Response};
 use agent_core::state::CommitId;
+use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
@@ -392,15 +393,19 @@ async fn a_silent_daemon_leaves_the_bus_to_answer_after_its_wait() {
     use crate::client::REQUEST_TIMEOUT;
 
     let home = GuardDaemonHome::new(r#"[{"id":42,"step":"1.1","status":"running"}]"#);
-    let _busy = broken_bus(&home.root);
     let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
     let serving = serve_one_and_hold(listener);
 
     // The guard asking for the requests must not wait for the answer for ever: it falls back to the bus when the
-    // daemon takes longer than its request timeout. The wait of the test is that timeout plus a margin.
-    let judged = tokio::time::timeout(REQUEST_TIMEOUT + std::time::Duration::from_secs(5), home.judged())
-        .await
-        .expect("the guard ends: it fell back when the daemon did not answer within its request timeout");
+    // daemon takes longer than its request timeout. The wait of the test is that timeout plus a margin; the
+    // `join!` keeps the silent daemon alive until then, and `judged` ends either way.
+    let (judged, _serving) = tokio::join!(
+        tokio::time::timeout(REQUEST_TIMEOUT + std::time::Duration::from_secs(5), home.judged()),
+        serving
+    );
+
+    let judged =
+        judged.expect("the guard ends: it fell back when the daemon did not answer within its request timeout");
 
     let text = the_worker_refusal(&judged);
     assert!(text.contains("request H42"), "{text}");
@@ -413,7 +418,7 @@ async fn serve_one_and_hold(listener: UnixListener) {
     let Ok(Ok((stream, _))) = tokio::time::timeout(wait, listener.accept()).await else {
         return;
     };
-    let (mut reader, _writer) = stream.into_split();
+    let (reader, _writer) = stream.into_split();
     let mut reader = tokio::io::BufReader::new(reader);
     let mut line = String::new();
     let Ok(Ok(read)) = tokio::time::timeout(wait, reader.read_line(&mut line)).await else {
@@ -422,9 +427,11 @@ async fn serve_one_and_hold(listener: UnixListener) {
     if read == 0 {
         return;
     }
-    // The request is read; the answer never comes. Holding `writer` (unread `reader` with it) keeps the connection
-    // open, so the guard sees a silent daemon, not a closed one.
-    std::future::pending::<()>().await;
+    // The request is read; the answer never comes. The fixture waits for the client to close the connection (the
+    // reader reads until EOF), so it ends when the guard gives up on the daemon and the `join!` of the test can
+    // resolve; until then the connection stays open and the guard sees a silent daemon, not a closed one.
+    let mut closed = Vec::new();
+    let _ = tokio::time::timeout(wait * 10, reader.read_to_end(&mut closed)).await;
 }
 
 /// Serves one request on `listener` with the line `reply` gives for it, within a short wait: a guard that asks
