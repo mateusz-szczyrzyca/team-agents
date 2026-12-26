@@ -77,7 +77,7 @@ pub fn elf_interpreter(bytes: &[u8]) -> Result<Option<&str>, ElfInterpreterError
     Ok(None)
 }
 /// Byte order encoded in the ELF identification bytes.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Order {
     /// Least significant byte first.
     Little,
