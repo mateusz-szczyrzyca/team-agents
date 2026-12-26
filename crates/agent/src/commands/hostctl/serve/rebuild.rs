@@ -220,6 +220,28 @@ async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -
     }
 }
 
+/// The name of the systemd user unit that runs the build of the commit `short` in the daemon with process id `pid`.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired by the next commit: the build runs as a unit"))]
+fn build_unit_name(_pid: u32, _short: &str) -> String {
+    String::new()
+}
+
+/// Runs the program of a build step as the transient systemd user unit of its `command`, within `within`. When the
+/// bound ends, `stop` stops the unit, and with it every process the unit holds, before the step is reported hung.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired by the next commit: the build runs as a unit"))]
+async fn run_unit(
+    _step: &str,
+    _command: ProcessCommand,
+    _stop: ProcessCommand,
+    _within: Duration,
+) -> Result<Output, RebuildError> {
+    Ok(Output {
+        status: std::os::unix::process::ExitStatusExt::from_raw(0),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    })
+}
+
 /// Waits for `child` and reads its standard output and error to their end, in whatever order they finish.
 async fn collect(child: &mut Child) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let stdout = child.stdout.take();
