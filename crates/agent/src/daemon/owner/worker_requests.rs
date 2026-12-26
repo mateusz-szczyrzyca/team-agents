@@ -169,8 +169,9 @@ async fn worker_request_lookup(bus: AgentBus, task: TaskId) -> (TaskId, Result<R
 /// the owner keeps for a lost lookup, so the job's task's askers are refused at once and their task is taken out of
 /// `worker_request_waiters` for the next ask, instead of waiting behind a lookup that will never end. The lookup is
 /// then polled away, and every poll after the panic answers the same refusal. A panic the boundary does not catch —
-/// in the tracing job itself — is a bug; the join of [`LookupEnded`] logs it. The lookup is `Unpin`, the shape of a
-/// plain `async` future, so its polls are begun from a place that means no move and the pinning needs no unsafe.
+/// in the tracing job itself — is a bug; the join of [`LookupEnded`] logs it. The lookup hangs from a `Pin<Box<F>>`,
+/// which frees its polls of any `Unpin` bound on `F`: the box owns the one address the polls count on and moves
+/// freely without moving the future inside, so the pinning needs no unsafe.
 struct Recovering<F> {
     /// The lookup, pinned for its address in the job, until its poll panicked; `None` from then on.
     lookup: Option<Pin<Box<F>>>,
