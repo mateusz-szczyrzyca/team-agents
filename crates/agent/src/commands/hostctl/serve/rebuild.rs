@@ -168,10 +168,20 @@ async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -
     }
 }
 
-/// A git call in the clone at `clone`, with fixed arguments.
+/// A git call in the clone at `clone`, with fixed arguments. The clone is writable by the container, so its own
+/// configuration is not trusted: no hook and no fsmonitor of the clone runs (`hooksPath` and `fsmonitor` are fixed
+/// by `-c`, which beats the repository's configuration), the system and the user configuration are not read, and
+/// `ssh` is the only transport command, whatever `core.sshCommand` of the clone says.
 fn git(clone: &Path, arguments: &[&str]) -> ProcessCommand {
     let mut command = ProcessCommand::new(GIT);
-    command.arg("-C").arg(clone).args(arguments);
+    command
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(clone)
+        .args(arguments)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_SSH_COMMAND", "ssh");
     command
 }
 
