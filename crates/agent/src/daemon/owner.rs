@@ -2232,11 +2232,22 @@ impl Owner {
     }
 
     /// Selects the run's filesystem profile from the authoritative bus investigation kind.
-    async fn select_run_profile(
-        &self,
-        _task: &TaskId,
-        _job: &mut agent_runtime::run::RunJob,
-    ) -> Result<(), OwnerError> {
+    async fn select_run_profile(&self, task: &TaskId, job: &mut agent_runtime::run::RunJob) -> Result<(), OwnerError> {
+        let level = self.parts.settings.config.security().level();
+        if level != agent_core::config::SecurityLevel::Strict || self.locate(task)?.role != Role::Investigator {
+            return Ok(());
+        }
+        let open = self
+            .parts
+            .bus
+            .inv_open()
+            .await
+            .map_err(|source| OwnerError::Bus { source })?;
+        let kind = open
+            .iter()
+            .find(|inv| inv.inv_task.as_ref() == Some(task))
+            .map(|inv| &inv.kind);
+        job.sandbox_profile = agent_runtime::run::SandboxProfile::for_run(task, level, job.cli, kind);
         Ok(())
     }
 
@@ -2249,6 +2260,7 @@ impl Owner {
         (reason, woke): (RunWhy, Option<wakes::WakeNote>),
     ) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
+        self.select_run_profile(task, &mut plan.job).await?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
