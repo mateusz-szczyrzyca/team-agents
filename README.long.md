@@ -618,8 +618,12 @@ Only a reader run's prompt includes a **Strict reader programs** section. It lis
 from the final sandbox rules, including required helpers and loaders; unresolved names are absent. On the run's
 line, `agent status` shows `strict: reader`, or `strict: not reader (<cli>)` for a skipped strict split reader.
 The running task view shows the latest run's label too. These labels describe the selection made for that run,
-not the current configuration. The optional `tasks/<task>/runs/<run>/strict-profile` note retains that selection;
-older runs without it keep their previous status output. Normal runs receive no new prompt section or label.
+not the current configuration. The optional protected `records/<task>/runs/<run>/strict-profile` record retains
+that selection. Status reads only this daemon-owned record; task-directory notes are ignored. Older runs without
+a protected record keep their previous unlabeled status output. Normal runs receive no new prompt section or label.
+
+On resume, the session-prompt copy retains the program list from the session's first run. The current run's
+`runs/<run>/prompt.md` lists its current grants, and the kernel enforces that run's current sandbox rules.
 
 Program folders, every PATH folder, and the Rust and Go toolchains receive no broad read grant: only listed
 program files are readable there. Shared libraries are readable without execution rights, except required loaders.
