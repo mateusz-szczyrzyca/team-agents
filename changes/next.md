@@ -1,5 +1,5 @@
 ### New features
-- [agent] [agent-core] [agent-runtime] With `[security] level = "strict"`, Codex split investigations use an execve/execveat program allowlist and a read-only worktree. Allowed programs can still load readable code, including files the run writes.
+- [agent] [agent-core] [agent-runtime] With `[security] level = "strict"`, a split investigation on Codex can run only the programs you allow through execve/execveat, with a read-only worktree. Allowed programs can still load readable code, including files the run writes.
 
 ### Configuration
 - [agent] [agent-core] [agent-runtime] changed: `[security] level` (default `"normal"`) — `"strict"` now selects the reader filesystem profile for Codex split investigations; other runs keep their usual rules.
