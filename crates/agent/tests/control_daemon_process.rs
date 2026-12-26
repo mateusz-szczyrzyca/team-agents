@@ -1204,7 +1204,6 @@ mod control_daemon_process {
         let (_dir, home) = home();
         let bus = bus_that_says(&home, r#"[{"id":42,"step":"1.1","status":"running"}]"#);
         let (daemon, token) = a_running_task_with_bus(&home, &bus);
-        let task: agent_core::ids::TaskId = TASK.parse().unwrap();
 
         let response = send_request(&home.socket_file(), &worker_requests_request(1, TASK, Some(&token)));
 

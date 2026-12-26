@@ -172,9 +172,7 @@ gate = ["make", "gate"]
 
 // ---- the worker guard through the daemon ---------------------------------------------------------------------------------
 
-use agent_core::protocol::{
-    Failure, FailureKind, Frame, Outcome, Reply, Request as ProtocolRequest, RequestId, Response,
-};
+use agent_core::protocol::{Failure, FailureKind, Frame, Reply, Request as ProtocolRequest, RequestId, Response};
 use agent_core::state::CommitId;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
@@ -302,17 +300,15 @@ fn broken_bus(root: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The line of an answer that tells the command is not known, as an older daemon answers `worker_requests`.
-fn unknown_command_line(request: &ProtocolRequest) -> Option<String> {
+fn unknown_command_line(request: &ProtocolRequest) -> String {
     let _ = request;
     let failure = Failure {
         kind: FailureKind::Invalid,
         message: "the line is not a valid request: send one JSON request per line".to_owned(),
     };
-    Some(
-        Frame::Response(Response::error(RequestId(0), failure))
-            .to_line()
-            .unwrap(),
-    )
+    Frame::Response(Response::error(RequestId(0), failure))
+        .to_line()
+        .unwrap()
 }
 
 /// The line of an answer that carries the requests for workers as the guard reads them.
@@ -357,7 +353,7 @@ async fn a_daemon_answer_refuses_the_commit_when_the_bus_cannot_be_read() {
     let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
     let serving = serve_one(listener, worker_requests_line);
 
-    let (judged, ()) = tokio::join!(home.judged(), serving);
+    let (judged, _serving) = tokio::join!(home.judged(), serving);
 
     let text = the_worker_refusal(&judged);
     assert!(text.contains("Step 1.1 is with a worker"), "{text}");
@@ -368,9 +364,9 @@ async fn a_daemon_answer_refuses_the_commit_when_the_bus_cannot_be_read() {
 async fn an_older_daemon_leaves_the_bus_to_answer() {
     let home = GuardDaemonHome::new(r#"[{"id":42,"step":"1.1","status":"running"}]"#);
     let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
-    let serving = serve_one(listener, unknown_command_line);
+    let serving = serve_one(listener, |request| Some(unknown_command_line(request)));
 
-    let (judged, ()) = tokio::join!(home.judged(), serving);
+    let (judged, _serving) = tokio::join!(home.judged(), serving);
 
     let text = the_worker_refusal(&judged);
     assert!(text.contains("Step 1.1 is with a worker"), "{text}");
@@ -412,10 +408,10 @@ async fn serve_one(listener: UnixListener, reply: fn(&ProtocolRequest) -> Option
     };
     // A wrong command can also be served: the reply says what it is for, or nothing.
     if let Some(response) = reply(&request) {
-        let Ok(Ok(_)) = tokio::time::timeout(wait, writer.write_all(response.as_bytes())).await else {
+        let Ok(Ok(())) = tokio::time::timeout(wait, writer.write_all(response.as_bytes())).await else {
             return;
         };
-        let Ok(Ok(_)) = tokio::time::timeout(wait, writer.flush()).await else {
+        let Ok(Ok(())) = tokio::time::timeout(wait, writer.flush()).await else {
             return;
         };
     }
