@@ -28,7 +28,9 @@ async fn the_daemon_selects_only_a_strict_codex_split_reader() {
         ("normal", "split", CliKind::Codex, 3, SandboxProfile::Standard),
     ] {
         let daemon = Daemon::new(&state, Some(&bus));
-        daemon.append_config(&format!("\n[security]\nlevel = \"{level}\"\n"));
+        daemon.append_config(&format!(
+            "\n[sandbox]\nmode = \"full\"\n[security]\nlevel = \"{level}\"\n"
+        ));
         std::fs::write(
             dir.path().join("request.json"),
             serde_json::to_vec(&serde_json::json!({
