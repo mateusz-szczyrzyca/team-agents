@@ -352,7 +352,9 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   version 2 when an executable list or a nonempty `writable_no_remove` list is attached.
 - **Writes without removal (version 2).** The internal sandbox rules format accepts an optional
   `writable_no_remove` list of absolute paths, empty by default. These places grant reading, creation, writing and
-  truncation, without Execute, RemoveFile or RemoveDir. Unlink, directory removal and renames requiring removal
+  truncation, without granting Execute, RemoveFile or RemoveDir. In `writes` mode without an `executable` list,
+  Execute is unhandled, so a file written there can still run. Execution denial requires `full` mode or an explicit
+  `executable` list that excludes the target. Unlink, directory removal and renames requiring removal
   are denied unless another grant supplies the missing right. Grants are additive: keep these places outside
   ordinary writable grants and their descendants when removal must be denied. Contents can still be overwritten
   or truncated. Old version-1 and version-2 documents keep loading, and ordinary `writable` rights are unchanged.
