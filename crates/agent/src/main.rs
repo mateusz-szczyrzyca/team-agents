@@ -84,6 +84,7 @@ use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
 use crate::commands::hostctl::{self, HostctlVerb};
 use crate::commands::restart_check;
+use crate::commands::unhold::unhold;
 
 use crate::commands::bus_relay::{self, BusRelayArgs};
 use crate::commands::control::ControlError;
@@ -605,6 +606,8 @@ enum Steer {
     Remove(RemoveArgs),
     /// Accepts a team whose closing checks are accepting and closes it as done.
     Accept(AcceptArgs),
+    /// Lifts the hold a provider put on an agent, or on every agent of an account, once its limit is raised: the agents take new runs again at once.
+    Unhold(UnholdArgs),
 }
 
 /// The arguments of `agent add`.
@@ -644,6 +647,13 @@ struct AcceptArgs {
     /// The accepting team to close (`team-…`).
     #[arg(value_parser = parse_team)]
     team: TeamId,
+}
+
+/// The arguments of `agent unhold`.
+#[derive(Debug, Args)]
+struct UnholdArgs {
+    /// An agent or investigator, or an account of `[accounts.NAME]` for all of its agents.
+    name: AgentName,
 }
 
 /// The arguments of `agent renew`.
@@ -1328,6 +1338,7 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
         Steer::Accept(args) => {
             accept(&mut Connection::connect(&socket).await?, args.team, out).await?;
         }
+        Steer::Unhold(args) => unhold(&mut Connection::connect(&socket).await?, args.name, out).await?,
         Steer::Say(args) => {
             // The words are checked before the daemon is asked.
             let text = say_text(&args.words)?;

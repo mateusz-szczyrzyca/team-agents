@@ -181,9 +181,12 @@ enum SupervisorRule {
 const fn supervisor_rule(command: &Command) -> SupervisorRule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
-        Command::Gate(_) | Command::ResourceRun(_) | Command::WorkerRequests(_) | Command::RestartCheck => {
-            SupervisorRule::Never
-        }
+        // Lifting a provider hold spends the account again: only the human decides that the provider accepts it.
+        Command::Gate(_)
+        | Command::ResourceRun(_)
+        | Command::WorkerRequests(_)
+        | Command::RestartCheck
+        | Command::Unhold(_) => SupervisorRule::Never,
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
@@ -347,6 +350,7 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::Swap(_)
         | Command::Add(_)
         | Command::Accept(_)
-        | Command::RestartCheck => false,
+        | Command::RestartCheck
+        | Command::Unhold(_) => false,
     }
 }

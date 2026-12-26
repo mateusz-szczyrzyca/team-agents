@@ -178,6 +178,7 @@ is nothing to answer; incomplete or invalid verdicts are named — fix them and 
 | `agent add <round> <agent>` | add a free agent to the team owning an open round; it takes the next ready item |
 | `agent remove <team> [--force]` | bundle unmerged branches to `removed/<team>.bundle`, close open PRs, delete worktrees; `--force` ends running work first |
 | `agent accept <team>` | close a team whose closing checks are failing or running as done |
+| `agent unhold <agent\|account>` | lift a provider's hold (after the human raised a limit): the agents take new runs at once |
 
 - A refusal exits 1 and says why on stderr (a done task: `it has nothing left to do`); clap usage errors exit 2.
 - A task that waits for answers is not stopped, paused or resumed: answer it first.
