@@ -181,7 +181,7 @@ async fn a_squash_merged_branch_counts_as_merged() {
     for on_round in [false, true] {
         let team = with_squash_receipt(&git, &team, on_round).await;
         for branch in ["item", "prior"] {
-            assert_eq!(
+            assert!(
                 git.is_merged(
                     &Revision::Branch(branch.parse().unwrap()),
                     &Revision::Branch("main".parse().unwrap()),
@@ -189,7 +189,6 @@ async fn a_squash_merged_branch_counts_as_merged() {
                 )
                 .await
                 .unwrap(),
-                true,
                 "{branch}, round={on_round}"
             );
         }
@@ -202,11 +201,10 @@ async fn a_branch_with_commits_after_the_merged_head_is_not_merged() {
     let team = with_squash_receipt(&git, &team, false).await;
     raw(dir.path(), &["switch", "-q", "item"]).unwrap();
     raw(dir.path(), &["commit", "--allow-empty", "-qm", "More work"]).unwrap();
-    assert_eq!(
-        git.is_merged(&Revision::Head, &Revision::Branch("main".parse().unwrap()), &team)
+    assert!(
+        !git.is_merged(&Revision::Head, &Revision::Branch("main".parse().unwrap()), &team)
             .await
-            .unwrap(),
-        false
+            .unwrap()
     );
 }
 
@@ -238,23 +236,22 @@ async fn absent_foreign_and_stale_receipts_do_not_prove_a_merge() {
     let mut foreign = serde_json::to_value(&team).unwrap();
     foreign["id"] = serde_json::json!("team-20261111-193000-z9y8");
     let foreign = serde_json::from_value(foreign).unwrap();
-    assert_eq!(git.is_merged(&tip, &base, &foreign).await.unwrap(), false);
+    assert!(!git.is_merged(&tip, &base, &foreign).await.unwrap());
     let mut missing = serde_json::to_value(&known).unwrap();
     missing["rounds"][0]["merge_receipt"]
         .as_object_mut()
         .unwrap()
         .remove("commit");
     let missing = serde_json::from_value(missing).unwrap();
-    assert_eq!(git.is_merged(&tip, &base, &missing).await.unwrap(), false);
-    assert_eq!(
-        git.is_merged(&tip, &Revision::Branch("old-base".parse().unwrap()), &known)
+    assert!(!git.is_merged(&tip, &base, &missing).await.unwrap());
+    assert!(
+        !git.is_merged(&tip, &Revision::Branch("old-base".parse().unwrap()), &known)
             .await
-            .unwrap(),
-        false
+            .unwrap()
     );
     raw(dir.path(), &["switch", "-qc", "unrelated", "old-base"]).unwrap();
     raw(dir.path(), &["commit", "--allow-empty", "-qm", "Unrelated"]).unwrap();
-    assert_eq!(git.is_merged(&Revision::Head, &base, &known).await.unwrap(), false);
+    assert!(!git.is_merged(&Revision::Head, &base, &known).await.unwrap());
 }
 
 #[tokio::test]
