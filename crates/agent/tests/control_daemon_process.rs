@@ -1459,4 +1459,80 @@ mod control_daemon_process {
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
+
+    /// Reads the history's daemon log rows after the daemon has ended.
+    fn daemon_log_rows(home: &Home) -> Vec<agent_core::log::LogEntry> {
+        agent_runtime::history::Reader::open(&home.history_file())
+            .expect("the daemon wrote history.db")
+            .daemon_logs()
+            .expect("read daemon_logs")
+    }
+
+    /// The rows of one event, in the order they were recorded.
+    fn rows_of_event<'a>(
+        rows: &'a [agent_core::log::LogEntry],
+        event: agent_core::log::LogEvent,
+    ) -> Vec<&'a agent_core::log::LogEntry> {
+        rows.iter().filter(|row| row.event() == event).collect()
+    }
+
+    /// Runs the `agent` command line as a supervisor: `AGENT_SUPERVISOR_DIR` names `home`'s supervisor `name`.
+    fn supervisor_agent(home: &Home, name: &str) -> std::process::Command {
+        let mut command = agent();
+        command.env("AGENTS_HOME", home.root());
+        command.env("AGENT_SUPERVISOR_DIR", supervisor_dir(home, name));
+        command
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN");
+        command
+    }
+
+    /// The directory the supervisor `name` reads its credential from.
+    fn supervisor_dir(home: &Home, name: &str) -> PathBuf {
+        home.root().join("supervisors").join(name)
+    }
+
+    #[test]
+    fn the_cli_in_a_supervisor_uses_its_socket() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+
+        let status = supervisor_agent(&home, "alpha").arg("status").output().unwrap();
+        assert!(
+            status.status.success(),
+            "the supervisor's client makes `agent status`: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let text = String::from_utf8_lossy(&status.stdout);
+        assert!(
+            !text.contains("nothing listens"),
+            "the supervisor's client found a socket: {text}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let rows = daemon_log_rows(&home);
+        let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
+        let served: Vec<_> = requested
+            .iter()
+            .filter(|row| row.fields().get("name").and_then(|name| name.as_str()) == Some("alpha"))
+            .collect();
+        assert!(
+            served.iter().any(
+                |row| row.fields().get("command").and_then(|c| c.as_str()) == Some("status")
+                    && row.fields().get("outcome").and_then(|o| o.as_str()) == Some("served")
+            ),
+            "the CLI's request under AGENT_SUPERVISOR_DIR was served on supervisor.sock as alpha: {requested:?}"
+        );
+        assert!(
+            !served.iter().any(
+                |row| row.fields().get("command").and_then(|c| c.as_str()) == Some("status")
+                    && row.fields().get("outcome").and_then(|o| o.as_str()) != Some("served")
+            ),
+            "the supervisor's status was served, not refused: {requested:?}"
+        );
+    }
 }
