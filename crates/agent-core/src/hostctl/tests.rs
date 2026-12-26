@@ -340,6 +340,10 @@ fn a_configuration_with_the_removed_clone_key_loads_without_an_origin() {
 
     let config = HostConfig::from_toml_str(text, Some(Path::new("/run/user/1000"))).expect("the old file is read");
 
-    assert_eq!(config.origin(), None, "without an origin rebuild refuses; the file itself still loads");
+    assert_eq!(
+        config.origin(),
+        None,
+        "without an origin rebuild refuses; the file itself still loads"
+    );
     assert_eq!(config.ignored_clone(), Some("/home/you/team-agents"));
 }
