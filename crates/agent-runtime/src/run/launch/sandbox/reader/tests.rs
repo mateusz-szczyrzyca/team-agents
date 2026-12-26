@@ -64,3 +64,28 @@ async fn a_program_inside_a_writable_grant_refuses_the_rules() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn reader_resolution_skips_directories_and_nonexecutable_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let early = dir.path().join("early");
+    let later = dir.path().join("later");
+    fs::create_dir_all(early.join("directory")).unwrap();
+    fs::create_dir(&later).unwrap();
+    fs::write(early.join("not-executable"), "data").unwrap();
+    for name in ["directory", "not-executable"] {
+        let file = later.join(name);
+        fs::write(&file, "program").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let names = ["directory", "not-executable"].map(|s| s.parse().unwrap());
+    let result = resolve(&names, &[abs(&early), abs(&later)]).await.unwrap();
+    assert_eq!(
+        result.paths,
+        vec![abs(&later.join("directory")), abs(&later.join("not-executable"))]
+    );
+    assert_eq!(result.missing, Vec::<String>::new());
+    let result = resolve(&names, &[abs(&early)]).await.unwrap();
+    assert_eq!(result.paths, Vec::<AbsolutePath>::new());
+    assert_eq!(result.missing, ["directory", "not-executable"]);
+}
