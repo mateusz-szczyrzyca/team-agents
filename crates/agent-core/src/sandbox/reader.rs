@@ -25,8 +25,11 @@ pub fn reader_rules(
         no_remove.push_trusted(Path::new(device));
     }
     let mut reads = PathList::default();
+    let filter = SafetyFilter::new(task, env);
     for path in readable {
-        reads.push_trusted(path.as_path());
+        if filter.allows_general(path.as_path()) {
+            reads.push_trusted(path.as_path());
+        }
     }
     for path in programs
         .iter()
