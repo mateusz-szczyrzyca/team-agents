@@ -101,6 +101,20 @@ pub(super) async fn rules(
     let rules = agent_core::sandbox::reader_rules(task, agent, env, programs.paths.clone(), readable);
     for grants in [rules.writable(), rules.writable_no_remove()] {
         refuse_writable(&programs.paths, grants).await?;
+        for place in grants {
+            let place = resolve_through_links(place.as_path()).await?;
+            for path in task
+                .worktree
+                .iter()
+                .chain(task.git_common_dir.iter())
+                .chain(task.git_worktree_dir.iter())
+            {
+                let path = resolve_through_links(path.as_path()).await?;
+                if path.starts_with(&place) || place.starts_with(&path) {
+                    return Err(RunError::ReaderWritableProtected { path, place });
+                }
+            }
+        }
     }
     for place in rules
         .readable()
