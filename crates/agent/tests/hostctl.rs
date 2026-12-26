@@ -2544,8 +2544,13 @@ fn fake_build(bin: &Path, log: &Path) -> Result<PathBuf, TestError> {
             log = log.to_string_lossy()
         ),
     )?;
-    // The build runs as a systemd user unit: this fake `systemd-run` runs the command after `--` in the directory and
-    // with the variables the unit is given, and gives its status, as `systemd-run --wait --pipe` does.
+    fake_systemd_run(bin)?;
+    Ok(script)
+}
+
+/// Writes a fake `systemd-run` into `bin`, which the build of a rebuild runs through: it runs the command after `--` in
+/// the directory and with the variables the unit is given, and gives its status, as `systemd-run --wait --pipe` does.
+fn fake_systemd_run(bin: &Path) -> Result<(), TestError> {
     write_script(
         &bin.join("systemd-run"),
         r#"unit=""
@@ -2562,8 +2567,7 @@ done
 export TEAM_AGENTS_FAKE_UNIT="$unit"
 exec "$@"
 "#,
-    )?;
-    Ok(script)
+    )
 }
 
 /// The bare mirror of the pinned origin that `rebuild` keeps in the state directory of the test, `root/state`.
@@ -2760,6 +2764,7 @@ async fn rebuild_refuses_attempts_beyond_the_hourly_limit_when_builds_fail() -> 
     let builds = bin.join("builds.log");
     let build = bin.join("build");
     write_script(&build, &format!("echo \"$IMAGE\" >> '{}'\nexit 1\n", builds.display()))?;
+    fake_systemd_run(&bin)?;
     let (origin, _clone) = origin_and_clone(&root)?;
     let target = advance_origin(&origin, "two\n")?;
     let podman_log = bin.join("podman.log");
