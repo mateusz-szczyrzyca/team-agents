@@ -2740,10 +2740,7 @@ async fn rebuild_refuses_attempts_beyond_the_hourly_limit_when_builds_fail() -> 
     fake_systemctl(&bin, &calls)?;
     let builds = bin.join("builds.log");
     let build = bin.join("build");
-    write_script(
-        &build,
-        &format!("echo \"$IMAGE\" >> '{}'\nexit 1\n", builds.display()),
-    )?;
+    write_script(&build, &format!("echo \"$IMAGE\" >> '{}'\nexit 1\n", builds.display()))?;
     let (origin, _clone) = origin_and_clone(&root)?;
     let target = advance_origin(&origin, "two\n")?;
     let podman_log = bin.join("podman.log");
