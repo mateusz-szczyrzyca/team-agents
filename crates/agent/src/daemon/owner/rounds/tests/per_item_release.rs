@@ -1173,3 +1173,134 @@ async fn a_conflicting_release_revert_messages_the_holder_with_pr_and_release() 
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+/// The observation path used to finish the receipt regression's pull request.
+#[derive(Clone, Copy)]
+enum ReceiptRoute {
+    /// The harness prepares a Release commit and merges the gated head.
+    Automatic,
+    /// Approval discovers that GitHub has already merged the final head.
+    AlreadyMerged,
+    /// An external merge is observed while reviews remain open.
+    InReview,
+    /// An external merge is observed during a fix pass.
+    Fixing,
+}
+
+/// Verify final-head evidence in the saved state for each production merge path.
+async fn final_merge_receipt(route: ReceiptRoute) {
+    let (rig, team) = approved_release(matches!(route, ReceiptRoute::Automatic)).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let reviewed = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    if matches!(route, ReceiptRoute::Automatic) {
+        gate_and_merge(&mut stepped, &rig, &team).await;
+        assert_eq!(
+            super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+            format!("Release agent 0.11.0 for #{}", pr.number)
+        );
+    } else {
+        let mut state = serde_json::to_value(&stepped.owner.parts.state).unwrap();
+        let found = state["teams"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|found| found["id"] == serde_json::json!(team))
+            .unwrap();
+        let item = found["items"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["phase"]["phase"] == "approved")
+            .unwrap();
+        let item_id = item["id"].clone();
+        match route {
+            ReceiptRoute::Automatic => unreachable!(),
+            ReceiptRoute::AlreadyMerged => {}
+            ReceiptRoute::InReview => item["phase"]["phase"] = serde_json::json!("in_review"),
+            ReceiptRoute::Fixing => {
+                let mut reviews = item["phase"]["reviews"].clone();
+                reviews.as_array_mut().unwrap().first_mut().unwrap()["outcome"]["verdict"] =
+                    serde_json::json!("REQUEST_CHANGES");
+                item["fix_passes"] = serde_json::json!([{"requested_by":reviews}]);
+                item["phase"] = serde_json::json!({"phase":"fixing", "assignee":publisher.agent,
+                    "branch":pr.branch, "pr":pr});
+            }
+        }
+        if matches!(route, ReceiptRoute::AlreadyMerged) {
+            found["publication"] = serde_json::json!("integration");
+        } else {
+            let round = found["rounds"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|round| round["item"] == item_id)
+                .unwrap();
+            round["state"] = serde_json::json!({"status":"open"});
+        }
+        stepped.owner.parts.state = serde_json::from_value(state).unwrap();
+        super::rig::git(&tree, &["commit", "--allow-empty", "-m", "Release receipt regression"]);
+        super::rig::git(&tree, &["push", "origin", &format!("HEAD:{}", pr.branch)]);
+        rig.github.merged_by_a_human(pr.number.get().get());
+        match route {
+            ReceiptRoute::Automatic => unreachable!(),
+            ReceiptRoute::AlreadyMerged => merge_look(&mut stepped.owner, &team).await,
+            ReceiptRoute::InReview | ReceiptRoute::Fixing => {
+                let pulls = stepped.owner.pulls.clone().unwrap();
+                stepped
+                    .owner
+                    .complete_merged_elsewhere(&pulls, &team, &mut Look::default())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert_ne!(head, reviewed);
+    let commit = rig.remote_tip("main");
+    let expected = serde_json::json!({"pr":pr,"head":head,"commit":commit});
+    let saved = stepped.owner.parts.store.load().await.unwrap();
+    for state in [&stepped.owner.parts.state, &saved] {
+        let found = state.team(&team).unwrap();
+        let value = serde_json::to_value(found).unwrap();
+        let item = value["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["phase"]["completion"]["pr"] == serde_json::json!(pr))
+            .unwrap();
+        assert_eq!(item["phase"]["completion"]["merged_head"], serde_json::json!(head));
+        assert_eq!(item["phase"]["completion"]["merge_commit"], serde_json::json!(commit));
+        let round = value["rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|round| round["item"] == item["id"])
+            .unwrap();
+        assert_eq!(round["merge_receipt"], expected);
+    }
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn per_item_release_records_the_final_head_and_merge_commit() {
+    final_merge_receipt(ReceiptRoute::Automatic).await;
+}
+
+#[tokio::test]
+async fn an_already_merged_pr_records_its_final_head_and_merge_commit() {
+    final_merge_receipt(ReceiptRoute::AlreadyMerged).await;
+}
+
+#[tokio::test]
+async fn an_external_merge_records_its_final_head_and_merge_commit() {
+    final_merge_receipt(ReceiptRoute::InReview).await;
+}
+
+#[tokio::test]
+async fn an_external_merge_during_fixing_records_its_final_head_and_merge_commit() {
+    final_merge_receipt(ReceiptRoute::Fixing).await;
+}
