@@ -17,12 +17,12 @@ pub(super) const QUEUE: usize = 256;
 pub(super) struct Delivery {
     /// When it happened.
     pub(super) at: Timestamp,
-    /// The team of the task.
-    pub(super) team: TeamId,
+    /// The team of the task; none when the notification names no team, such as a supervisor's report.
+    pub(super) team: Option<TeamId>,
     /// The rounds the task works for: the history links the notification to them.
     pub(super) rounds: Vec<RoundId>,
-    /// The task it is about.
-    pub(super) task: TaskId,
+    /// The task it is about; none when the notification is about no task.
+    pub(super) task: Option<TaskId>,
     /// What to tell.
     pub(super) notification: Notification,
 }
@@ -39,37 +39,43 @@ pub(super) async fn run(mut queue: mpsc::Receiver<Delivery>, notifier: Notifier,
             .map(RoundId::as_str)
             .collect::<Vec<_>>()
             .join(",");
+        // A notification about a team carries the team, its rounds and its task into the log and the history; a
+        // supervisor's report names no team, so the file itself is the whole record of it.
+        let team = delivery.team.as_ref().map(|team| team.to_string()).unwrap_or_default();
+        let task = delivery.task.as_ref().map(|task| task.to_string()).unwrap_or_default();
         let delivery_span = tracing::error_span!(
             "notification",
-            team = %delivery.team,
+            team = %team,
             rounds = %rounds,
-            task = %delivery.task
+            task = %task
         );
         match notifier.notify(delivery.at, &delivery.notification).await {
             Ok(file) => {
                 tracing::info!(
                     parent: &delivery_span,
                     event = agent_core::log::LogEvent::NotificationSent.as_str(),
-                    task = %delivery.task,
+                    task = %task,
                     file = %file.display(),
                     "notification written"
                 );
-                history.record(Record::Event(Box::new(EventRecord {
-                    at: delivery.at,
-                    team: delivery.team.clone(),
-                    rounds: delivery.rounds.clone(),
-                    event: HistoryEvent::Notified {
-                        task: Some(delivery.task.clone()),
-                        title: delivery.notification.title().to_owned(),
-                        body: delivery.notification.body().to_owned(),
-                    },
-                })));
+                if let (Some(team), Some(task)) = (&delivery.team, &delivery.task) {
+                    history.record(Record::Event(Box::new(EventRecord {
+                        at: delivery.at,
+                        team: team.clone(),
+                        rounds: delivery.rounds.clone(),
+                        event: HistoryEvent::Notified {
+                            task: Some(task.clone()),
+                            title: delivery.notification.title().to_owned(),
+                            body: delivery.notification.body().to_owned(),
+                        },
+                    })));
+                }
             }
             Err(error) => {
                 tracing::error!(
                     parent: &delivery_span,
                     event = agent_core::log::LogEvent::NotificationFailed.as_str(),
-                    task = %delivery.task,
+                    task = %task,
                     error = %error_chain(&error),
                     "cannot deliver a notification"
                 );

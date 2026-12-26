@@ -92,6 +92,7 @@ async fn a_run_stop_is_sent_directly_without_negotiation() {
         task: Some(task(1).to_string().into()),
         token: Some("run-only".into()),
         home: Some(dir.path().to_owned()),
+        supervisor: None,
     };
     let mut connection = Connection::connect_with_run(daemon.socket(), run).await.unwrap();
     let command = Command::Stop(ControlRequest {
@@ -120,6 +121,7 @@ async fn a_stop_from_another_home_negotiates_split_replies() {
         task: Some(task(1).to_string().into()),
         token: Some("run-only".into()),
         home: Some(other.path().to_owned()),
+        supervisor: None,
     };
     let mut connection = Connection::connect_with_run(daemon.socket(), run).await.unwrap();
     let command = Command::Stop(ControlRequest {

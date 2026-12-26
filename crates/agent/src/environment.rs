@@ -360,6 +360,9 @@ pub(crate) struct RunEnvironment {
     pub(crate) token: Option<OsString>,
     /// Home of the daemon that launched the run.
     pub(crate) home: Option<PathBuf>,
+    /// The supervisor's own directory, as `AGENT_SUPERVISOR_DIR` names it: a process inside it is the supervisor,
+    /// not a run, and it talks to the daemon through `supervisor.sock`.
+    pub(crate) supervisor: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for RunEnvironment {
@@ -374,15 +377,21 @@ impl RunEnvironment {
         Self::read_from(|name| std::env::var_os(name))
     }
 
-    /// Captures the three run variables through an injected process-environment lookup.
+    /// Captures the run variables and the supervisor's directory through an injected process-environment lookup.
     pub(crate) fn read_from(mut lookup: impl FnMut(&str) -> Option<OsString>) -> Self {
         Self {
             task: lookup(RUN_TASK_VARIABLE),
             token: lookup(RUN_TOKEN_VARIABLE),
             home: lookup(RUN_HOME_VARIABLE).map(PathBuf::from),
+            supervisor: lookup(SUPERVISOR_DIR_VARIABLE)
+                .map(PathBuf::from)
+                .filter(|dir| !dir.as_os_str().is_empty()),
         }
     }
 }
+
+/// The directory whose `token` file carries a supervisor's credential, set for the CLI inside a supervisor.
+pub(crate) const SUPERVISOR_DIR_VARIABLE: &str = "AGENT_SUPERVISOR_DIR";
 
 /// The task whose run launched the command.
 pub(crate) const RUN_TASK_VARIABLE: &str = "AGENT_RUN_TASK";

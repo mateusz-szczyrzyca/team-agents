@@ -75,6 +75,11 @@ impl AccessGate {
         if let Err(refusal) = &decision {
             log_refusal(listener, request, refusal);
         }
+        if listener == Listener::Supervisor {
+            // Every request on the supervisors' socket is audited, refused ones too: the human reads it with
+            // `agent log`, and the credential itself is never written.
+            log_supervisor_request(request, &decision);
+        }
         decision
     }
 
@@ -178,6 +183,34 @@ fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
             event = LogEvent::ControlRefused.as_str(),
             %command,
             "a request was refused by the control authorization"
+        ),
+    }
+}
+
+/// Records one request on the supervisors' socket in the daemon's log: `served` when the access gate granted
+/// authority, or the kind of its refusal.
+fn log_supervisor_request(request: &Request, decision: &Result<Authority, Refusal>) {
+    let outcome = match decision {
+        Ok(_) => "served",
+        Err(Refusal::NotASupervisor) => "refused_without_a_token",
+        Err(Refusal::NotPermitted { .. }) => "refused_permission",
+        Err(_) => "refused",
+    };
+    let command = request.command.name().to_owned();
+    match decision {
+        // The name is only present when a configured supervisor's credential carried the request.
+        Ok(Authority::Supervisor { name }) => tracing::info!(
+            event = LogEvent::SupervisorRequested.as_str(),
+            command = %command,
+            outcome = outcome,
+            name = %name,
+            "a supervisor's request reached the daemon"
+        ),
+        _ => tracing::info!(
+            event = LogEvent::SupervisorRequested.as_str(),
+            command = %command,
+            outcome = outcome,
+            "a supervisor's request reached the daemon"
         ),
     }
 }

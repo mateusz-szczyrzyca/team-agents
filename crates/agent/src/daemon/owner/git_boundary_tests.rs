@@ -74,7 +74,7 @@ async fn drain_git_refusals_fails_idle_task_with_status_event_and_run_failed_not
         "expected TaskStatus::Failed event, got {event:?}"
     );
     let delivery = deliveries.try_recv().expect("RunFailed notice");
-    assert_eq!(delivery.task, target);
+    assert_eq!(delivery.task, Some(target));
     let body = delivery.notification.body();
     assert!(
         body.contains(worktree.to_str().expect("utf8")),
@@ -187,7 +187,7 @@ async fn investigation_prompt_preparation_fails_requester_when_identity_record_r
         TaskStatus::Failed
     );
     let delivery = deliveries.try_recv().expect("RunFailed notice for requester");
-    assert_eq!(delivery.task, requester);
+    assert_eq!(delivery.task, Some(requester));
     let body = delivery.notification.body();
     assert!(
         body.contains(requester_worktree.to_str().expect("utf8")),

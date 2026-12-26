@@ -176,9 +176,9 @@ impl Reporter {
         let notification = if let Some(team) = &self.team {
             match self.notices.try_send(Delivery {
                 at,
-                team: team.clone(),
+                team: Some(team.clone()),
                 rounds: self.rounds.clone(),
-                task: job.task.clone(),
+                task: Some(job.task.clone()),
                 notification,
             }) {
                 Ok(()) => return Ok(()),

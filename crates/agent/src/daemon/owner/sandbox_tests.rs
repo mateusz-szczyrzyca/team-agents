@@ -53,7 +53,7 @@ async fn daemon_fails_sandboxed_task_with_run_failed_notice_when_kernel_lacks_la
     let body = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let received = deliveries.recv().await.expect("notice channel closed");
-            if received.task == task(1) {
+            if received.task == Some(task(1)) {
                 break received.notification.body().to_owned();
             }
         }

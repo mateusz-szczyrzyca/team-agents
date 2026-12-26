@@ -66,6 +66,7 @@ async fn gate_inside_a_matching_run_sends_only_its_run_credential() {
         task: Some(task(1).to_string().into()),
         token: Some("run-only".into()),
         home: Some(dir.path().to_owned()),
+        supervisor: None,
     };
     let mut connection = Connection::connect_with_run(daemon.socket(), run).await.unwrap();
     let error = crate::commands::gate::gate(&mut connection, task(1), &mut Vec::new())
@@ -111,6 +112,7 @@ async fn negotiated_reconnects_keep_the_run_identity_and_never_read_owner_creden
         task: Some(task(1).to_string().into()),
         token: Some("run-only".into()),
         home: Some(dir.path().to_owned()),
+        supervisor: None,
     };
     let mut connection = Connection::connect_with_run(&socket, run).await.unwrap();
     assert_eq!(

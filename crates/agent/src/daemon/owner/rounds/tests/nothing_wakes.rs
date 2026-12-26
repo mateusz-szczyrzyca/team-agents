@@ -303,8 +303,8 @@ async fn a_round_waiting_for_nothing_is_woken_three_times_then_the_human_is_told
         .await
         .unwrap();
     let notice = deliveries.try_recv().expect("one human notice at +2100 seconds");
-    assert_eq!(notice.team, team);
-    assert_eq!(notice.task, task(1));
+    assert_eq!(notice.team.as_ref(), Some(&team));
+    assert_eq!(notice.task, Some(task(1)));
     assert!(
         notice
             .notification

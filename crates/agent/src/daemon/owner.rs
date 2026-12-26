@@ -4893,6 +4893,7 @@ impl Owner {
                         Command::Add(request) => self.add_request(request, decided_by).await?,
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
+                        Command::Notify(request) => self.notify_command(request, decided_by).await?,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -5787,9 +5788,9 @@ impl Owner {
     fn notify(&self, at: Timestamp, located: &Located, task: &TaskId, notification: Notification) {
         let delivery = Delivery {
             at,
-            team: located.team.clone(),
+            team: Some(located.team.clone()),
             rounds: self.rounds_of_tasks(std::slice::from_ref(task)),
-            task: task.clone(),
+            task: Some(task.clone()),
             notification,
         };
         if let Err(error) = self.parts.notices.try_send(delivery) {

@@ -199,8 +199,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         Command::Swap(_) => SupervisorRule::Needs(Permission::Swap),
         Command::Add(_) => SupervisorRule::Needs(Permission::Add),
         Command::Accept(_) => SupervisorRule::Needs(Permission::Accept),
-        // Nothing dispatches a notification yet: the stub keeps it refused until the owner answers it.
-        Command::Notify(_) => SupervisorRule::Never,
+        Command::Notify(_) => SupervisorRule::Needs(Permission::Notify),
     }
 }
 

@@ -139,7 +139,11 @@ impl Connection {
 
     /// Connects using a captured environment, including when protocol negotiation reconnects.
     async fn connect_with_run(socket: &Path, run: RunEnvironment) -> Result<Self, ClientError> {
-        let stream = match timeout(CONNECT_TIMEOUT, UnixStream::connect(socket)).await {
+        let socket = match &run.supervisor {
+            Some(supervisor) => credentials::supervisor_socket_path(supervisor),
+            None => socket.to_path_buf(),
+        };
+        let stream = match timeout(CONNECT_TIMEOUT, UnixStream::connect(&socket)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(source))
                 if matches!(
