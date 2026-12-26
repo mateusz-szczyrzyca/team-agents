@@ -387,11 +387,6 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
         places.null_device.clone(),
     ];
     writable.extend(places.test_lock.iter().cloned());
-    // The nested test runs of the gate create their tasks' socket directories here (see `cli_socket_root`). A
-    // temporary directory that is not absolute grants nothing; the runtime then fails when it creates the root.
-    if let Some(root) = AbsolutePath::from_absolute(cli_socket_root()) {
-        writable.push(root);
-    }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         executable: None,
