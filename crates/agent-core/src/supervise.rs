@@ -92,29 +92,61 @@ impl Supervision {
 
     /// Records an event at `now` and returns what the loop does with it.
     pub fn offer(&mut self, now: Duration, event: WakeEvent) -> Step {
-        let _ = (now, event);
-        Step::Wait
+        self.queue.push(event);
+        self.dispatch(now)
     }
 
     /// Records that the run in progress ended at `now`; returns the step for the events that waited for it.
     pub fn finish(&mut self, now: Duration) -> Step {
-        let _ = now;
-        Step::Wait
+        self.run_started = None;
+        self.dispatch(now)
     }
 
     /// Whether the run in progress has lasted `run_length` at `now`, so the loop must stop it.
     #[must_use]
     pub fn run_expired(&self, now: Duration) -> bool {
-        let _ = now;
-        false
+        self.run_started
+            .is_some_and(|started| now.saturating_sub(started) >= self.limits.run_length)
+    }
+
+    /// Starts a run with the queue when no run goes on, the queue is not empty and the hour has a run to spare.
+    fn dispatch(&mut self, now: Duration) -> Step {
+        if self.run_started.is_some() || self.queue.is_empty() {
+            return Step::Wait;
+        }
+        while self
+            .starts
+            .front()
+            .is_some_and(|oldest| now.saturating_sub(*oldest) >= HOUR)
+        {
+            self.starts.pop_front();
+        }
+        // More starts than a u32 holds are certainly above any limit, so an overflow counts as limited.
+        let limited =
+            u32::try_from(self.starts.len()).map_or(true, |started| started >= self.limits.runs_per_hour.get());
+        if limited {
+            let notify = !self.notified;
+            self.notified = true;
+            return Step::Limited { notify };
+        }
+        self.notified = false;
+        self.starts.push_back(now);
+        self.run_started = Some(now);
+        Step::Start(std::mem::take(&mut self.queue))
     }
 }
+
+/// The length of the window in which `runs_per_hour` counts the starts of runs.
+const HOUR: Duration = Duration::from_mins(60);
 
 /// The stall event of a round that has been idle for `idle`, when `stall_after` (`stall_minutes`) has passed.
 ///
 /// A round the harness works on is never a stall, whatever its idle time.
 #[must_use]
 pub fn stall(idle: Duration, owner: RoundOwner, stall_after: Duration) -> Option<WakeEvent> {
-    let _ = (idle, owner, stall_after);
-    Some(WakeEvent::Stall)
+    if owner == RoundOwner::Agent && idle > stall_after {
+        Some(WakeEvent::Stall)
+    } else {
+        None
+    }
 }
