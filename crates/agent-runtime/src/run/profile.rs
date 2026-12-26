@@ -14,8 +14,22 @@ impl SandboxProfile {
     /// Selects a reader only for strict Codex split investigations.
     #[must_use]
     pub fn select(level: SecurityLevel, cli: CliKind, kind: Option<&InvestigationKind>) -> Self {
-        let _inputs = (level, cli, kind);
-        Self::Standard
+        match level {
+            SecurityLevel::Normal => Self::Standard,
+            SecurityLevel::Strict => match kind {
+                Some(InvestigationKind::Split { .. }) => match cli {
+                    CliKind::Codex => Self::Reader,
+                    CliKind::Claude | CliKind::Gemini | CliKind::Opencode => Self::Standard,
+                },
+                None
+                | Some(
+                    InvestigationKind::Question
+                    | InvestigationKind::Conflict { .. }
+                    | InvestigationKind::Review
+                    | InvestigationKind::Unknown(_),
+                ) => Self::Standard,
+            },
+        }
     }
 }
 #[cfg(test)]
