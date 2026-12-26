@@ -271,3 +271,33 @@ async fn unreadable_merge_evidence_returns_its_git_error() {
         Err(GitError::Failed { .. })
     ));
 }
+
+#[tokio::test]
+async fn delivery_accepts_a_recorded_squash_but_keeps_checkout_safeguards() {
+    let (dir, git, team) = squash_graph();
+    let team = with_squash_receipt(&git, &team, true).await;
+    let item = "item".parse().unwrap();
+    let pr: agent_core::ids::BranchName = "main".parse().unwrap();
+    let base = Revision::Branch(pr.clone());
+    raw(dir.path(), &["switch", "-q", "item"]).unwrap();
+    assert!(matches!(
+        git.verify_delivery_for_team(&item, &pr, &base, &team).await,
+        Ok(())
+    ));
+    std::fs::write(dir.path().join("dirty.txt"), "uncommitted").unwrap();
+    assert!(matches!(
+        git.verify_delivery_for_team(&item, &pr, &base, &team).await,
+        Err(DeliveryGitError::Dirty)
+    ));
+    raw(dir.path(), &["clean", "-fdq"]).unwrap();
+    raw(dir.path(), &["commit", "--allow-empty", "-qm", "Later work"]).unwrap();
+    assert!(matches!(
+        git.verify_delivery_for_team(&item, &pr, &base, &team).await,
+        Err(DeliveryGitError::OwnCommits)
+    ));
+    raw(dir.path(), &["switch", "-q", "main"]).unwrap();
+    assert!(matches!(
+        git.verify_delivery_for_team(&item, &pr, &base, &team).await,
+        Err(DeliveryGitError::Checkout)
+    ));
+}

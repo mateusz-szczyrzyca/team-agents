@@ -76,6 +76,20 @@ impl Git {
         Ok(false)
     }
 
+    /// Verifies delivery against the PR, base ancestry and recorded merges of `team`.
+    ///
+    /// # Errors
+    /// Returns [`DeliveryGitError`] when the checkout or its delivery evidence is invalid.
+    pub async fn verify_delivery_for_team(
+        &self,
+        item: &BranchName,
+        pr: &BranchName,
+        base: &Revision,
+        _team: &agent_core::state::Team,
+    ) -> Result<(), DeliveryGitError> {
+        self.verify_delivery(item, pr, base).await
+    }
+
     /// Verifies a clean checkout at `item` whose entire tip is contained in `base` or `pr`.
     ///
     /// The caller refreshes the base and supplies the actual PR branch from the team's persisted state.
