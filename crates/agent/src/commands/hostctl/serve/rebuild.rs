@@ -195,7 +195,8 @@ async fn run(step: &str, command: ProcessCommand, within: Duration) -> Result<St
 }
 
 /// Runs a prepared program for `step` within `within` and gives its output whatever its status: the caller reads the
-/// status. When the bound ends, the program and every process it started are stopped before the step is reported.
+/// status. When the bound ends, the program is killed when its handle is dropped; the processes it started are not
+/// stopped here.
 async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -> Result<Output, RebuildError> {
     command
         .stdin(Stdio::null())
@@ -206,23 +207,16 @@ async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -
         step: step.to_owned(),
         source,
     })?;
-    // The id is read before the wait: the processes the step started are found through it when the bound ends.
-    let pid = child.id();
     match tokio::time::timeout(within, collect(&mut child)).await {
         Ok(Ok((status, stdout, stderr))) => Ok(Output { status, stdout, stderr }),
         Ok(Err(source)) => Err(RebuildError::Wait {
             step: step.to_owned(),
             source,
         }),
-        Err(_elapsed) => {
-            if let Some(pid) = pid {
-                stop_tree(pid, &mut child).await;
-            }
-            Err(RebuildError::Hung {
-                step: step.to_owned(),
-                seconds: within.as_secs(),
-            })
-        }
+        Err(_elapsed) => Err(RebuildError::Hung {
+            step: step.to_owned(),
+            seconds: within.as_secs(),
+        }),
     }
 }
 
@@ -241,27 +235,6 @@ async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>>
         pipe.read_to_end(&mut bytes).await?;
     }
     Ok(bytes)
-}
-
-/// Stops the processes of a step that timed out, starting with the step's own, and reaps the step. A failure is logged,
-/// not returned: the step is reported as hung either way, and the log names what could not be stopped.
-async fn stop_tree(pid: u32, child: &mut Child) {
-    match tokio::task::spawn_blocking(move || process_tree::kill_tree(pid)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            tracing::warn!(error = %error_chain(&error), pid, "cannot stop every process of a step that timed out");
-        }
-        Err(join_error) => {
-            tracing::warn!(error = %join_error, pid, "stopping the processes of a step that timed out failed");
-        }
-    }
-    // The step itself is killed here if the walk above did not reach it, so the wait below cannot block for ever.
-    if let Err(error) = child.start_kill() {
-        tracing::warn!(error = %error_chain(&error), pid, "cannot kill the step that timed out");
-    }
-    if let Err(error) = child.wait().await {
-        tracing::warn!(error = %error_chain(&error), pid, "cannot reap the step that timed out");
-    }
 }
 
 /// A git call with fixed arguments, on the mirror at `mirror` when it is given. The configuration of git that the mirror
@@ -725,8 +698,6 @@ pub(in crate::commands::hostctl) async fn send(
     let answer_within = BUILD_WITHIN + Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
     notify::send_request(socket, &request, out, answer_within).await
 }
-
-mod process_tree;
 
 #[cfg(test)]
 mod tests;
