@@ -95,6 +95,14 @@ where
     Option::<Vec<String>>::deserialize(deserializer)
 }
 
+/// Keeps an absent execution policy distinct from a malformed null value that would restore legacy permissions.
+fn deserialize_executable<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
 /// Raw JSON layout of `sandbox-rules.json` prior to domain validation.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,7 +115,7 @@ struct RawRules {
     #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
     /// Exact executable file paths, absent in legacy documents.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_executable")]
     executable: Option<Vec<String>>,
     /// Socket paths that grant only connection rights.
     #[serde(default)]
