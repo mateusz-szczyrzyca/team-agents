@@ -36,7 +36,15 @@ fn reader_rules_keep_worktree_and_git_read_only_and_task_without_removal() {
     };
     let programs = vec![abs("/usr/bin/cat"), abs("/lib/loader")];
     let libraries = vec![abs("/lib/libraries")];
-    let rules = reader_rules(&task, &agent, &env, programs.clone(), libraries);
+    let rules = reader_rules_for_places(
+        &task,
+        &agent,
+        &env,
+        ReaderPlaces {
+            programs: programs.clone(),
+            readable: libraries,
+        },
+    );
     assert_eq!(rules.writable(), &[abs("/state/codex")]);
     assert_eq!(
         rules.writable_no_remove(),
@@ -108,14 +116,16 @@ fn reader_system_grants_cannot_reopen_secrets_or_the_installation() {
         account_env: BTreeMap::new(),
         signing_key: None,
     };
-    let rules = reader_rules(
+    let rules = reader_rules_for_places(
         &task,
         &agent,
         &env,
-        Vec::new(),
-        ["/", "/home/user/.ssh", "/agents", "/agents/records", "/lib/allowed"]
-            .map(abs)
-            .to_vec(),
+        ReaderPlaces {
+            programs: Vec::new(),
+            readable: ["/", "/home/user/.ssh", "/agents", "/agents/records", "/lib/allowed"]
+                .map(abs)
+                .to_vec(),
+        },
     );
     assert_eq!(
         rules.readable(),

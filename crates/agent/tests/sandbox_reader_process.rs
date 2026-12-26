@@ -1,7 +1,7 @@
 //! Kernel enforcement of the independent reader grants, without a model CLI.
 use agent_core::config::{AbsolutePath, SandboxMode};
 use agent_core::kinds::CliKind;
-use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, reader_rules};
+use agent_core::sandbox::{AgentSandboxConfig, ReaderPlaces, RunEnvironment, TaskPlaces, reader_rules_for_places};
 use agent_runtime::sandbox::{KernelSupport, SANDBOX_UNAVAILABLE_EXIT, probe_kernel};
 use std::{
     collections::BTreeMap,
@@ -88,7 +88,13 @@ impl World {
         let rules = dir.path().join("rules.json");
         fs::write(
             &rules,
-            serde_json::to_vec(&reader_rules(&places, &agent, &env, programs, readable)).map_err(io::Error::other)?,
+            serde_json::to_vec(&reader_rules_for_places(
+                &places,
+                &agent,
+                &env,
+                ReaderPlaces { programs, readable },
+            ))
+            .map_err(io::Error::other)?,
         )?;
         Ok(Self {
             _dir: dir,
