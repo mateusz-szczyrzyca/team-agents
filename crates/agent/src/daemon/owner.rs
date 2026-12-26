@@ -5025,6 +5025,12 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "an acceptance is carried out by the owner, not answered from the state".to_owned(),
             }),
+            // The notification is filed in the request dispatch of `handle`, above this state-side arm: the notice
+            // goes to the notifier, not from the state. The arm remains for every dispatch path that reaches here.
+            Command::Notify(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "a notification is filed by the owner, not answered from the state".to_owned(),
+            }),
             Command::RestartCheck => Ok(self.restart_check()),
         }
     }

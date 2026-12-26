@@ -196,6 +196,8 @@ pub enum Command {
     RestartCheck,
     /// Lift the hold of an agent, or of every agent of an account, that its provider refused.
     Unhold(UnholdRequest),
+    /// A supervisor reports to the human: the daemon files it as a notification of that supervisor.
+    Notify(NotifyRequest),
 }
 
 /// The task, the team or the round a command is about.
@@ -328,6 +330,18 @@ pub struct SayRequest {
     pub target: Target,
     /// What is said.
     pub text: SayText,
+}
+
+/// `notify`: a supervisor's report to the human.
+///
+/// The daemon checks the request against the notification's bounds when it answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyRequest {
+    /// The first line of the notification file.
+    pub title: String,
+    /// What follows the title in the notification file.
+    pub text: String,
 }
 
 /// `gate`: run the repository's gate in a task's worktree.
@@ -579,6 +593,7 @@ impl Command {
             Command::WorkerRequests(_) => "worker_requests",
             Command::ResourceRun(_) => "resource_run",
             Command::Unhold(_) => "unhold",
+            Command::Notify(_) => "notify",
         }
     }
 }

@@ -199,6 +199,8 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         Command::Swap(_) => SupervisorRule::Needs(Permission::Swap),
         Command::Add(_) => SupervisorRule::Needs(Permission::Add),
         Command::Accept(_) => SupervisorRule::Needs(Permission::Accept),
+        // Nothing dispatches a notification yet: the stub keeps it refused until the owner answers it.
+        Command::Notify(_) => SupervisorRule::Never,
     }
 }
 
@@ -351,6 +353,7 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::Add(_)
         | Command::Accept(_)
         | Command::RestartCheck
-        | Command::Unhold(_) => false,
+        | Command::Unhold(_)
+        | Command::Notify(_) => false,
     }
 }

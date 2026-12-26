@@ -16,6 +16,7 @@ mod control_daemon_process {
     use std::time::{Duration, Instant};
 
     use agent_core::config::AbsolutePath;
+    use agent_core::protocol::NotifyRequest;
     use agent_core::protocol::{
         Client, Command as ProtocolCommand, ControlToken, FailureKind, Frame, Outcome, Request, RequestId, Response,
         StatusRequest, WorkerRequestsRequest,
@@ -1533,6 +1534,50 @@ mod control_daemon_process {
                     && row.fields().get("outcome").and_then(|o| o.as_str()) != Some("served")
             ),
             "the supervisor's status was served, not refused: {requested:?}"
+        );
+    }
+
+    #[test]
+    fn a_supervisor_notice_names_the_supervisor() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+
+        let mut request = Request::new(
+            RequestId(7),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "Unblocked the round".to_owned(),
+                text: "The round waits for nothing now.".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let response = send_request(&socket, &request);
+        let message = refusal_message(&response);
+        assert!(
+            matches!(response.result, Outcome::Ok { .. }),
+            "a supervisor with the notify permission is served: {message}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let notifications: Vec<_> = std::fs::read_dir(home.root().join("notifications"))
+            .expect("the daemon files notifications")
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text: Vec<_> = notifications
+            .iter()
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert!(
+            text.iter().any(|file| file.starts_with("Unblocked the round\n")),
+            "the notification's title is its first line: {text:?}"
+        );
+        assert!(
+            text.iter().any(|file| file.contains("From: supervisor alpha")),
+            "the notification names the supervisor it came from: {text:?}"
         );
     }
 }
