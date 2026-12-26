@@ -165,6 +165,15 @@ pub struct SupervisorConfig {
     /// Whether the supervisor may answer checks questions that only change tests.
     #[serde(default)]
     pub checks: ChecksPermission,
+    /// Minutes a round may stay idle with an agent as its owner before the supervisor is woken about it.
+    #[serde(default)]
+    pub stall_minutes: u32,
+    /// Most model runs of this supervisor started in one hour; further wake-ups wait for the next hour.
+    #[serde(default)]
+    pub runs_per_hour: u32,
+    /// Minutes one model run of this supervisor may last before it is stopped.
+    #[serde(default)]
+    pub run_minutes: u32,
 }
 
 /// Checks the `[supervisors.NAME]` tables against the rest of the configuration.

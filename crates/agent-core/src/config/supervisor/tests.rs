@@ -528,3 +528,36 @@ fn every_permission_variant_is_listed_in_all() {
         "a permission variant is missing from Permission::ALL"
     );
 }
+
+#[test]
+fn a_supervisor_reads_its_wake_limits_with_their_defaults() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+"#
+    );
+
+    let config = Config::from_toml_str(&text).expect("valid supervisors configuration");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+    assert_eq!(supervisor.stall_minutes, 30);
+    assert_eq!(supervisor.runs_per_hour, 6);
+    assert_eq!(supervisor.run_minutes, 20);
+}
+
+#[test]
+fn a_supervisor_wake_limit_of_zero_is_refused() {
+    for key in ["stall_minutes", "runs_per_hour", "run_minutes"] {
+        let text = format!(
+            r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+{key} = 0
+"#
+        );
+
+        let error = Config::from_toml_str(&text).expect_err("a wake limit of zero must be refused");
+        assert!(error.to_string().contains(key), "{key}: {error}");
+    }
+}
