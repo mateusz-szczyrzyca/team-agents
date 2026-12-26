@@ -61,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110, part 2.1a (`hostctl.toml`) in PR #1127, part 2.1b (`agent hostctl status`) in PR #1131, part 2.1c (`agent hostctl serve`) in PR #1134, part 2.1d (`hostctl serve` runs `notify`) in PR #1141, item 2.2 (`restart`: waits for the blockers, restarts the units, revives a dead daemon) in PR #1148 |
+| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110, part 2.1a (`hostctl.toml`) in PR #1127, part 2.1b (`agent hostctl status`) in PR #1131, part 2.1c (`agent hostctl serve`) in PR #1134, part 2.1d (`hostctl serve` runs `notify`) in PR #1141, item 2.2 (`restart`: waits for the blockers, restarts the units, revives a dead daemon) in PR #1148; item 2.3 (`rebuild`) in PR #1177, fixing a security finding |
 | 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 2 |
 
 # Planned
@@ -91,7 +91,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What `strict` adds | For | State |
 |---|---|---|---|
-| 1 | programs allowed by name, program folders closed to reading, no removing | coordinators, investigators | team lf5v, started 25.12; item 1.1 (`[security] level` and `reader_programs`) merged in PR #1176; items 2.1 and 2.2 are being rewritten for a narrower first reader profile (read-only research investigations) |
+| 1 | programs allowed by name, program folders closed to reading, no removing | split investigations on Codex first (coordinators, other investigations and other CLIs later) | `[security] level` and `reader_programs` merged in PR #1176, `sandbox-rules.json` version 2 (execute only on listed files) in PR #1186 (team lf5v, 25.12); the reader profile and its status in team 8npy, started 26.12 |
 | 2 | the git layer: `git` in a run is a shim of the harness | every role | after 1 |
 | 3 | the cargo layer: its own sandbox, the test lock, a warm shared target; reviewers' mutation checks go through it | every role | after 2 and `agent test` |
 | 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |
