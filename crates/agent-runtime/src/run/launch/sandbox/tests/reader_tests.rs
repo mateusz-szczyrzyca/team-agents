@@ -297,7 +297,12 @@ async fn reader_launch_grants_the_hosted_bus_relay_and_socket() {
     std::fs::copy("/usr/bin/true", &relay).unwrap();
     let alias = dir.path().join("relay-alias");
     std::os::unix::fs::symlink(&relay, &alias).unwrap();
-    let socket = parts.store.home().absolute_root().as_path().join("sockets/bus-reader.sock");
+    let socket = parts
+        .store
+        .home()
+        .absolute_root()
+        .as_path()
+        .join("sockets/bus-reader.sock");
     job.mcp_servers.insert(
         agent_core::cli::McpServerKind::Agentbus,
         agent_core::config::CommandLine::try_from(vec![
