@@ -76,7 +76,10 @@ fn is_alive(pid: u32) -> bool {
 fn a_build_unit_name_starts_with_the_prefix_and_differs_by_process() {
     let name = build_unit_name(42, "abc123");
 
-    assert!(name.starts_with("team-agents-rebuild-"), "the unit name says what it is: {name:?}");
+    assert!(
+        name.starts_with("team-agents-rebuild-"),
+        "the unit name says what it is: {name:?}"
+    );
     assert_ne!(
         build_unit_name(43, "abc123"),
         name,
@@ -91,7 +94,11 @@ async fn a_timed_out_build_unit_is_stopped_with_every_process_in_it() {
     std::fs::create_dir(&bin).expect("bin directory");
     let calls = dir.path().join("systemctl.log");
     let systemd_run = write_script(&bin, "systemd-run", FAKE_SYSTEMD_RUN);
-    let systemctl = write_script(&bin, "systemctl", &FAKE_SYSTEMCTL.replace("LOG", &calls.to_string_lossy()));
+    let systemctl = write_script(
+        &bin,
+        "systemctl",
+        &FAKE_SYSTEMCTL.replace("LOG", &calls.to_string_lossy()),
+    );
     let pid_file = dir.path().join("descendant.pid");
     // The descendant gets a session of its own: only the unit, not the process group, reaches it.
     let mut command = ProcessCommand::new(&systemd_run);
@@ -127,7 +134,10 @@ async fn a_timed_out_build_unit_is_stopped_with_every_process_in_it() {
         .trim()
         .parse()
         .expect("the pid is a number");
-    assert!(!is_alive(pid), "the descendant of the unit is stopped before the step is reported");
+    assert!(
+        !is_alive(pid),
+        "the descendant of the unit is stopped before the step is reported"
+    );
     assert_eq!(
         std::fs::read_to_string(&calls).expect("the fake systemctl was called"),
         "--user stop team-agents-rebuild-test\n",
