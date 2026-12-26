@@ -345,6 +345,20 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
 - **A CLI's own fixed state.** The internal sandbox rules format also accepts an optional `cli_state` list: the
   protected CLI directories that the run may write because its CLI cannot move them (only `~/.gemini` for `agy`).
   The daemon writes it only for an `agy` run; old rules files without it still load.
+- **Executable file restrictions (version 2).** The internal sandbox rules format version 2 accepts an optional
+  `executable` list of absolute regular-file paths. When present (including empty), it grants Execute exactly to
+  listed files and nowhere else, including writable paths; missing listed files or directories are refused. When
+  absent, it preserves old Execute grants. Dynamic loaders must be listed when needed. The builder switches to
+  version 2 when an executable list or a nonempty `writable_no_remove` list is attached.
+- **Writes without removal (version 2).** The internal sandbox rules format accepts an optional
+  `writable_no_remove` list of absolute paths, empty by default. These places grant reading, creation, writing and
+  truncation, without granting Execute, RemoveFile or RemoveDir. In `writes` mode without an `executable` list,
+  Execute is unhandled, so a file written there can still run. Execution denial requires `full` mode or an explicit
+  `executable` list that excludes the target. Unlink, directory removal and renames requiring removal
+  are denied unless another grant supplies the missing right. Grants are additive: keep these places outside
+  ordinary writable grants and their descendants when removal must be denied. Contents can still be overwritten
+  or truncated. Old version-1 and version-2 documents keep loading, and ordinary `writable` rights are unchanged.
+  The builder selects version 2 for a nonempty list and omits an empty list from JSON.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
@@ -3093,7 +3107,9 @@ such delegation ends, its full asleep_minutes interval starts again from that ob
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
-delegation, and `[watchdog] asleep_minutes` passed since its run ended. A member whose plan has at least one step
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. A member with a gate asked for and not yet
+answered is not stuck, however long it sleeps; once that gate is answered, the quiet time starts from the gate's answer
+when that is later than the end of its run. A member whose plan has at least one step
 and every step marked `[x]` is not stuck. An item the member already reported done
 (`STATUS: DONE` in a run for that item) does not count while it waits for the lead to take it, also when the member was
 woken after that and slept again; a fix pass or a `RETURNED:` of the lead after that run makes it count again. The daemon then tells it, on the bus, how long it
@@ -3641,7 +3657,7 @@ and whether the live tree was clean before the gate and the verification tree st
 in `tasks/<task>/gate-<n>.log`. That log contains the command’s output, followed, when `[repo.stages]` sets `before_pr_published` checks and the command passed, by each check’s output under the line `== before_pr_published check <name> ==`. The first line `agent gate` prints names this log first, and the record only as the harness's copy that a run cannot read: a sandboxed run cannot read `records/`, and when its shell cuts the command short it waits for the log's line that says the steps passed or failed instead of asking for the gate again. A companion
 `gate-<n>.verification.json` records the judged `head` and `sandbox` mode (`writes` or `off`) without changing the
 strict `gate.json` format; reused results retain their original mode. Missing companions on old gates mean the mode
-is unknown. The daemon also logs sandboxed gates as `sandbox_applied`; private wrapper diagnostics are kept outside
+is unknown. The daemon logs each recorded gate that starts as `gate_started` at `info` with its task and head (a gate answered from an earlier gate without running is not started), and logs sandboxed gates as `sandbox_applied`; private wrapper diagnostics are kept outside
 the command’s writable paths in `gate-<n>.sandbox`. A gate that does not pass also keeps the full output of each of its steps: the daemon copies the `build/gate/<step>.log` files of its checkout, which is removed when the gate ends, to `tasks/<task>/gate-<n>.<step>.log`, and names each copy in the last lines of `gate-<n>.log` as `full log: tasks/<task>/gate-<n>.<step>.log`. A file over 20 MiB keeps its last 20 MiB after a first line `[first <k> bytes cut]`. Symbolic links and other files that are not regular files are not copied, and a file is never read through a link or past its length at the open. A step named `list` is copied as `gate-<n>._list.log`, because `gate-<n>.list.log` is the gate's own census listing; a step whose name starts with `_` is copied with one more `_` in front, so that no two copies share a name. A copy that fails is logged as `gate_log_copy_failed` and does not change the result. When the gate ran in the sandbox and a kept step log shows refused file access (`Permission denied` or `PermissionDenied`), the daemon ends `gate-<n>.log` with a note for the agent, which `agent gate` shows last (`prompts/harness/run/gate-sandbox-refusals.md`): the gate's sandbox is the daemon's and no branch changes it, a test may write only inside the checkout and under `$TMPDIR`, test paths come from `TMPDIR` or the checkout, and a change that needs a new grant is split — the grant first, merged and running in the daemon, then the code that uses it — through a question to the human. The note does not change the result; a note that cannot be written is logged as `gate_log_copy_failed`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
 or when the gate itself changed the tree or `HEAD`: such a gate may run, but its pass is not a pass of the commit. A run

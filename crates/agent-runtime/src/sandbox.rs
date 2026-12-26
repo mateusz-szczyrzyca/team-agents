@@ -18,8 +18,11 @@ mod linux;
 #[cfg(test)]
 mod tests;
 
-/// The only supported schema version of `sandbox-rules.json`.
-pub const RULES_VERSION: u32 = 1;
+/// Latest supported schema version of `sandbox-rules.json`; version 1 remains readable.
+pub const RULES_VERSION: u32 = 2;
+
+/// Schema version before executable-file lists were introduced.
+const LEGACY_RULES_VERSION: u32 = 1;
 
 /// Exit status of `agent sandbox-exec` when the host OS or kernel lacks the Landlock support required by the rules
 /// file (POSIX/GNU wrapper convention, distinct from the wrapped program's own exit codes).
@@ -33,7 +36,7 @@ pub const STRIPPED_DBUS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
 pub enum SandboxMode {
     /// Writes are restricted to `writable`; reads are unrestricted.
     Writes,
-    /// Writes are restricted to `writable`, and reads/executes to `readable` plus `writable`.
+    /// Writes are restricted to `writable`, and reads to `readable` plus `writable`; an execution list narrows exec.
     Full,
 }
 
@@ -92,17 +95,31 @@ where
     Option::<Vec<String>>::deserialize(deserializer)
 }
 
+/// Keeps an absent optional path list distinct from a malformed null value.
+fn deserialize_optional_paths<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
 /// Raw JSON layout of `sandbox-rules.json` prior to domain validation.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRules {
-    /// Schema version (must equal [`RULES_VERSION`]).
+    /// Schema version (legacy or the latest supported version).
     version: u32,
     /// Raw writable path strings.
     writable: Vec<String>,
+    /// Write-without-removal paths, absent in older documents.
+    #[serde(default, deserialize_with = "deserialize_optional_paths")]
+    writable_no_remove: Option<Vec<String>>,
     /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode); key must be present.
     #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
+    /// Exact executable file paths, absent in legacy documents.
+    #[serde(default, deserialize_with = "deserialize_optional_paths")]
+    executable: Option<Vec<String>>,
     /// Socket paths that grant only connection rights.
     #[serde(default)]
     connectable: Vec<String>,
@@ -138,9 +155,13 @@ fn validate_paths(field: &'static str, raw_paths: Vec<String>) -> Result<Vec<Abs
 pub struct SandboxRules {
     /// Absolute paths writable (and readable) with everything beneath them.
     writable: Vec<AbsolutePath>,
-    /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading/executing to these plus `writable`
-    /// (`full` mode).
+    /// Absolute places granting writes without execute or removal rights.
+    writable_no_remove: Vec<AbsolutePath>,
+    /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading to these plus `writable`.
+    /// Execution follows these grants only when no executable list is present.
     readable: Option<Vec<AbsolutePath>>,
+    /// Exact executable files, or legacy execution grants when absent.
+    executable: Option<Vec<AbsolutePath>>,
     /// Socket paths granted only permission to connect.
     connectable: Vec<AbsolutePath>,
     /// Deduplicated optional kernel scopes in canonical order.
@@ -153,6 +174,18 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Places writable without execute or removal rights.
+    #[must_use]
+    pub fn writable_no_remove(&self) -> &[AbsolutePath] {
+        &self.writable_no_remove
+    }
+
+    /// The exact executable files, or legacy execution grants when absent.
+    #[must_use]
+    pub fn executable(&self) -> Option<&[AbsolutePath]> {
+        self.executable.as_deref()
+    }
+
     /// Socket paths granted only permission to connect.
     #[must_use]
     pub fn connectable(&self) -> &[AbsolutePath] {
@@ -175,12 +208,23 @@ impl SandboxRules {
     ///
     /// # Errors
     /// [`RulesError`] when the JSON is malformed, uses an unsupported `version`, contains a relative or invalid path,
-    /// or names an unknown scope.
+    /// names an unknown scope, or attaches an executable or write-without-removal list to version 1.
     pub fn parse(json: &str) -> Result<Self, RulesError> {
         let raw: RawRules = serde_json::from_str(json).map_err(|source| RulesError::Parse { source })?;
-        if raw.version != RULES_VERSION {
+        if raw.version != LEGACY_RULES_VERSION && raw.version != RULES_VERSION {
             return Err(RulesError::UnsupportedVersion { version: raw.version });
         }
+        if raw.version == LEGACY_RULES_VERSION && raw.executable.is_some() {
+            return Err(RulesError::ExecutableRequiresVersion2);
+        }
+        if raw.version == LEGACY_RULES_VERSION && raw.writable_no_remove.is_some() {
+            return Err(RulesError::WritableNoRemoveRequiresVersion2);
+        }
+        let writable_no_remove = validate_paths("writable_no_remove", raw.writable_no_remove.unwrap_or_default())?;
+        let executable = raw
+            .executable
+            .map(|paths| validate_paths("executable", paths))
+            .transpose()?;
         let connectable = validate_paths("connectable", raw.connectable)?;
         let cli_state = validate_paths("cli_state", raw.cli_state)?;
         let writable = validate_paths("writable", raw.writable)?;
@@ -194,6 +238,8 @@ impl SandboxRules {
             scope_set.insert(SandboxScope::parse(scope)?);
         }
         Ok(Self {
+            writable_no_remove,
+            executable,
             writable,
             readable,
             connectable,
@@ -230,7 +276,7 @@ impl SandboxRules {
         &self.writable
     }
 
-    /// Extra readable (and executable) absolute paths in `full` mode, or `None` in `writes` mode.
+    /// Extra readable paths in `full` mode, or `None` in `writes` mode; execution also depends on [`Self::executable`].
     #[must_use]
     pub fn readable(&self) -> Option<&[AbsolutePath]> {
         self.readable.as_deref()
@@ -246,6 +292,14 @@ impl SandboxRules {
 /// Why reading or validating `sandbox-rules.json` failed.
 #[derive(Debug, Error)]
 pub enum RulesError {
+    /// A write-without-removal list requires the version 2 contract.
+    #[error("sandbox writable_no_remove list requires rules version 2")]
+    WritableNoRemoveRequiresVersion2,
+
+    /// An execution list requires the version 2 contract.
+    #[error("sandbox executable list requires rules version 2")]
+    ExecutableRequiresVersion2,
+
     /// The rules file could not be read from disk.
     #[error("cannot read sandbox rules file {path:?}")]
     Read {
@@ -262,24 +316,24 @@ pub enum RulesError {
         #[source]
         source: serde_json::Error,
     },
-    /// The `version` field is not [`RULES_VERSION`].
-    #[error("unsupported sandbox rules version {version} (expected {RULES_VERSION})")]
+    /// The `version` field is neither legacy nor the latest supported version.
+    #[error("unsupported sandbox rules version {version} (expected {LEGACY_RULES_VERSION} or {RULES_VERSION})")]
     UnsupportedVersion {
         /// Version number found in the file.
         version: u32,
     },
-    /// A path in `writable`, `readable` or `connectable` is not absolute.
+    /// A path in a rules path list is not absolute.
     #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
     RelativePath {
-        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
+        /// Field name such as `"writable"` or `"executable"`.
         field: &'static str,
         /// The offending raw path string.
         path: String,
     },
-    /// A path in `writable`, `readable` or `connectable` failed path validation (for example, contains NUL or exceeds length limit).
+    /// A path in a path list failed path validation (for example, contains NUL or exceeds length limit).
     #[error("invalid sandbox rules {field} entry {path:?}")]
     InvalidPath {
-        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
+        /// Field name such as `"writable"` or `"executable"`.
         field: &'static str,
         /// The offending raw path string.
         path: String,
@@ -397,9 +451,9 @@ pub enum SandboxUnavailableError {
         "kernel Landlock ABI does not support filesystem write restrictions (ABI v3+ required); set sandbox = \"off\" to run unrestricted"
     )]
     MissingWriteSupport,
-    /// Linux kernel Landlock ABI does not support filesystem read restrictions required for `full` mode.
+    /// Kernel lacks read/execute restrictions required by full mode or an execution list.
     #[error(
-        "kernel Landlock ABI does not support filesystem read restrictions required for full mode; set sandbox = \"off\" to run unrestricted"
+        "kernel Landlock ABI does not support read/execute restrictions required by these rules; set sandbox = \"off\" to run unrestricted"
     )]
     MissingReadSupport,
 }
@@ -410,7 +464,13 @@ pub enum SandboxApplyError {
     /// Applying Landlock was attempted on a non-Linux system.
     #[error("sandbox is not supported on this system (Landlock requires Linux)")]
     UnsupportedOs,
-    /// Opening an existing path from the rules failed for a reason other than `NotFound`.
+    /// An executable entry resolves to something other than a regular file.
+    #[error("sandbox executable path {path:?} is not a regular file")]
+    ExecutableNotFile {
+        /// Listed path whose opened inode is not a regular file.
+        path: PathBuf,
+    },
+    /// Opening a rules path failed; missing executable entries also refuse the rules.
     #[error("cannot open sandbox path {path:?}")]
     OpenPath {
         /// Path that failed to open.
@@ -473,7 +533,7 @@ pub enum SandboxApplyError {
 ///
 /// # Errors
 /// [`SandboxUnavailableError`] when the OS is not Linux, Landlock is unavailable, or the kernel lacks the filesystem
-/// write (or in `full` mode, read) level required by `rules`.
+/// write, read or execution level required by `rules`.
 pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPlan, SandboxUnavailableError> {
     let caps = match support {
         KernelSupport::UnsupportedOs => return Err(SandboxUnavailableError::UnsupportedOs),
@@ -485,7 +545,7 @@ pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPla
         return Err(SandboxUnavailableError::MissingWriteSupport);
     }
     let mode = rules.mode();
-    if mode == SandboxMode::Full && !caps.fs_read {
+    if (mode == SandboxMode::Full || rules.executable().is_some()) && !caps.fs_read {
         return Err(SandboxUnavailableError::MissingReadSupport);
     }
 

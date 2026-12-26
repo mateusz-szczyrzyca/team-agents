@@ -19,6 +19,9 @@ use crate::kinds::CliKind;
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
 pub const SANDBOX_RULES_VERSION: u32 = 1;
 
+/// Schema version supporting exact executable-file grants.
+const EXECUTABLE_RULES_VERSION: u32 = 2;
+
 /// Subdirectory of the repository's git common directory that a sandboxed run may write, for new objects. Refs and
 /// reflogs are not granted as a whole: all worktrees share one ref store, so a run could move any branch, the base's
 /// remote ref or the harness's refs (see [`AGENT_BRANCH_REF_DIR`]). `config`, `hooks`, `info`, `packed-refs.d` and the
@@ -122,13 +125,19 @@ impl SandboxScope {
 /// Portable `sandbox-rules.json` specification for one sandboxed run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SandboxRules {
-    /// Schema version (always [`SANDBOX_RULES_VERSION`]).
+    /// Schema version: legacy unless version-2 grants are attached.
     version: u32,
     /// Deduplicated absolute paths writable (and readable) with everything beneath them.
     writable: Vec<AbsolutePath>,
+    /// Places granting writes without execute or removal rights; empty preserves legacy JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    writable_no_remove: Vec<AbsolutePath>,
     /// `None` (`null` in JSON) leaves reading unrestricted (`writes` mode); `Some` restricts reading and executing to
     /// these paths plus `writable` (`full` mode).
     readable: Option<Vec<AbsolutePath>>,
+    /// Exact executable files when present; absent preserves legacy execution rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executable: Option<Vec<AbsolutePath>>,
     /// Requested optional kernel scopes.
     scopes: Vec<SandboxScope>,
     /// Socket paths that grant connection permission without read or write access.
@@ -141,10 +150,35 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Adds places writable without execute or removal rights using schema version 2.
+    #[must_use]
+    pub fn with_writable_no_remove(mut self, places: Vec<AbsolutePath>) -> Self {
+        if !places.is_empty() {
+            self.version = EXECUTABLE_RULES_VERSION;
+        }
+        self.writable_no_remove = places;
+        self
+    }
+
+    /// Places writable without execute or removal rights.
+    #[must_use]
+    pub fn writable_no_remove(&self) -> &[AbsolutePath] {
+        &self.writable_no_remove
+    }
+
+    /// Restricts execution to the listed files using schema version 2.
+    #[must_use]
+    pub fn with_executable(mut self, programs: Vec<AbsolutePath>) -> Self {
+        self.version = EXECUTABLE_RULES_VERSION;
+        self.executable = Some(programs);
+        self
+    }
+
     /// Removes an exact place after moving its service outside the sandbox.
     #[must_use]
     pub fn without_place(mut self, path: &Path) -> Self {
         self.writable.retain(|entry| entry.as_path() != path);
+        self.writable_no_remove.retain(|entry| entry.as_path() != path);
         if let Some(readable) = &mut self.readable {
             readable.retain(|entry| entry.as_path() != path);
         }
@@ -318,6 +352,8 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
 
     Some(SandboxRules {
         version: SANDBOX_RULES_VERSION,
+        executable: None,
+        writable_no_remove: Vec::new(),
         writable,
         readable,
         scopes,
@@ -358,6 +394,8 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
     }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
+        executable: None,
+        writable_no_remove: Vec::new(),
         writable,
         readable: None,
         scopes: vec![

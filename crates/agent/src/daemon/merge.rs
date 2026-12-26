@@ -352,6 +352,12 @@ pub(super) fn ran_since(member: &Member, time: Timestamp) -> bool {
     member.runs().last().is_some_and(|run| run.started_at() >= time)
 }
 
+/// Whether `member` started a run in a second after `time`: unlike [`ran_since`], a run of the same whole second does not
+/// count, since it may have started before `time`.
+fn ran_after(member: &Member, time: Timestamp) -> bool {
+    member.runs().last().is_some_and(|run| run.started_at() > time)
+}
+
 /// Whether a run delivered this item's fix request, retaining the single-PR inference for old runs.
 fn ran_for_fix(team: &Team, member: &Member, item: &ItemProgress, since: Timestamp) -> bool {
     let Some(pr) = pull_of(item) else {
@@ -478,7 +484,9 @@ pub(super) fn asking(team: &Team) -> Vec<Asking> {
         .into_iter()
         .filter(|waiting| decision(lead, waiting.requested_at) == Decision::Ask)
         .map(|waiting| {
-            if ran_since(lead, waiting.requested_at) {
+            // A run that started in the request's own second may have started before it: times are whole seconds,
+            // so only a later run counts as told, and a lead woken once too often only asks (#1169).
+            if ran_after(lead, waiting.requested_at) {
                 Asking::Notify { exhausted: waiting }
             } else {
                 Asking::Wake {

@@ -119,9 +119,9 @@ fn parse_invalid_rules_table() {
             Expected::UnsupportedVersion(0),
         ),
         (
-            "version 2",
-            r#"{"version":2,"writable":[],"readable":null,"scopes":[]}"#,
-            Expected::UnsupportedVersion(2),
+            "version 3",
+            r#"{"version":3,"writable":[],"readable":null,"scopes":[]}"#,
+            Expected::UnsupportedVersion(3),
         ),
         (
             "relative writable path",
@@ -718,4 +718,220 @@ fn cli_state_rules_reject_relative_paths() {
         SandboxRules::parse(r#"{"version":1,"writable":[],"readable":null,"scopes":[],"cli_state":[".gemini"]}"#)
             .expect_err("relative CLI state");
     assert!(matches!(error, RulesError::RelativePath { field: "cli_state", path } if path == ".gemini"));
+}
+
+#[test]
+fn a_version_1_rules_file_keeps_legacy_paths_and_execution() {
+    let parsed = SandboxRules::parse(include_str!("../../tests/fixtures/sandbox-rules-v1.json")).unwrap();
+    assert_eq!(
+        parsed.writable(),
+        &[AbsolutePath::try_from("/work".to_owned()).unwrap()]
+    );
+    assert_eq!(
+        parsed.readable(),
+        Some([AbsolutePath::try_from("/usr".to_owned()).unwrap()].as_slice())
+    );
+    assert_eq!(parsed.executable(), None);
+}
+
+#[test]
+fn version_2_preserves_absent_empty_and_populated_executable_lists() {
+    for (field, expected) in [
+        ("", None),
+        (",\"executable\":[]", Some(vec![])),
+        (
+            ",\"executable\":[\"/usr/bin/zażółć\"]",
+            Some(vec![AbsolutePath::try_from("/usr/bin/zażółć".to_owned()).unwrap()]),
+        ),
+    ] {
+        let parsed = SandboxRules::parse(&format!(
+            r#"{{"version":2,"writable":[],"readable":null,"scopes":[]{field}}}"#
+        ));
+        assert!(
+            matches!(&parsed, Ok(rules) if rules.executable() == expected.as_deref()),
+            "{parsed:?}"
+        );
+    }
+}
+
+#[test]
+fn executable_paths_are_validated_at_the_rules_boundary() {
+    for (raw, relative) in [("relative", true), ("/bad\\u0000path", false)] {
+        let error = SandboxRules::parse(&format!(
+            r#"{{"version":2,"writable":[],"readable":[],"scopes":[],"executable":["{raw}"]}}"#
+        ))
+        .unwrap_err();
+        if relative {
+            assert!(matches!(error, RulesError::RelativePath { field: "executable", path } if path == raw));
+        } else {
+            assert!(matches!(
+                error,
+                RulesError::InvalidPath {
+                    field: "executable",
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn version_1_refuses_the_version_2_executable_field() {
+    let error =
+        SandboxRules::parse(r#"{"version":1,"writable":[],"readable":null,"scopes":[],"executable":[]}"#).unwrap_err();
+    assert!(matches!(error, RulesError::ExecutableRequiresVersion2));
+}
+
+#[test]
+fn execution_lists_require_kernel_execution_restrictions_in_writes_mode() {
+    let rules =
+        SandboxRules::parse(r#"{"version":2,"writable":[],"readable":null,"scopes":[],"executable":[]}"#).unwrap();
+    let decision = decide(&rules, landlock_fs(true, false));
+    assert!(matches!(decision, Err(SandboxUnavailableError::MissingReadSupport)));
+}
+
+#[test]
+fn explicit_null_is_not_an_executable_list() {
+    for version in [1, 2] {
+        let parsed = SandboxRules::parse(&format!(
+            r#"{{"version":{version},"writable":[],"readable":null,"scopes":[],"executable":null}}"#
+        ));
+        assert!(
+            matches!(parsed, Err(RulesError::Parse { .. })),
+            "version {version}: {parsed:?}"
+        );
+    }
+}
+
+#[test]
+fn writable_no_remove_accepts_absolute_paths_separately() {
+    let rules = SandboxRules::parse(
+        r#"{"version":2,"writable":["/work"],"readable":[],"scopes":[],"writable_no_remove":["/task/zażółć"]}"#,
+    )
+    .expect("version 2 rules");
+    assert_eq!(
+        rules.writable_no_remove(),
+        [AbsolutePath::try_from("/task/zażółć".to_owned()).expect("absolute path")]
+    );
+    assert_eq!(
+        rules.writable(),
+        [AbsolutePath::try_from("/work".to_owned()).expect("ordinary path")]
+    );
+}
+
+#[test]
+fn writable_no_remove_validates_paths() {
+    for path in [
+        String::new(),
+        "relative".to_owned(),
+        "/nul\0path".to_owned(),
+        format!("/{}", "x".repeat(4096)),
+    ] {
+        let raw =
+            serde_json::json!({"version":2,"writable":[],"readable":null,"scopes":[],"writable_no_remove":[path]})
+                .to_string();
+        let error = SandboxRules::parse(&raw).expect_err("invalid path");
+        if Path::new(&path).is_absolute() {
+            assert!(
+                matches!(error, RulesError::InvalidPath { field: "writable_no_remove", path: got, .. } if got == path)
+            );
+        } else {
+            assert!(
+                matches!(error, RulesError::RelativePath { field: "writable_no_remove", path: got } if got == path)
+            );
+        }
+    }
+}
+
+#[test]
+fn writable_no_remove_rejects_malformed_lists_and_version_1() {
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!("/task"),
+        serde_json::json!([7]),
+    ] {
+        let raw = serde_json::json!({"version":2,"writable":[],"readable":null,"scopes":[],"writable_no_remove":value})
+            .to_string();
+        assert!(matches!(SandboxRules::parse(&raw), Err(RulesError::Parse { .. })));
+    }
+    for paths in [serde_json::json!([]), serde_json::json!(["/task"])] {
+        let raw = serde_json::json!({"version":1,"writable":[],"readable":null,"scopes":[],"writable_no_remove":paths})
+            .to_string();
+        assert!(matches!(
+            SandboxRules::parse(&raw),
+            Err(RulesError::WritableNoRemoveRequiresVersion2)
+        ));
+    }
+}
+
+#[test]
+fn writable_no_remove_defaults_empty_in_old_documents() {
+    for version in [1, 2] {
+        let raw = serde_json::json!({"version":version,"writable":[],"readable":null,"scopes":[]}).to_string();
+        assert_eq!(
+            SandboxRules::parse(&raw).expect("old document").writable_no_remove(),
+            []
+        );
+    }
+    let old = include_str!("../../tests/fixtures/sandbox-rules-before-no-remove.json");
+    let rules = SandboxRules::parse(old).expect("pre-change fixture");
+    let path = |value: &str| AbsolutePath::try_from(value.to_owned()).expect("absolute fixture path");
+    assert_eq!(rules.writable_no_remove(), []);
+    assert_eq!(rules.writable(), [path("/tmp/work")]);
+    assert_eq!(rules.readable(), Some([path("/usr")].as_slice()));
+    assert_eq!(rules.executable(), Some([path("/usr/bin/true")].as_slice()));
+    assert_eq!(rules.connectable(), [path("/tmp/bus.sock")]);
+    assert_eq!(rules.teammate_readable(), [path("/tmp/friend")]);
+    assert_eq!(rules.cli_state(), []);
+    assert_eq!(rules.scopes(), [SandboxScope::Signals]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writable_no_remove_rights_exclude_execute_and_removal() {
+    use super::linux::{EntryKind, InodeKind, entry_access};
+    use landlock::{ABI, AccessFs};
+
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for ioctl in [false, true] {
+            for unix in [false, true] {
+                for target in [InodeKind::Directory, InodeKind::File] {
+                    let mut expected = AccessFs::from_write(ABI::V3);
+                    if mode == SandboxMode::Full {
+                        expected |= AccessFs::from_read(ABI::V3);
+                        if unix {
+                            expected |= AccessFs::ResolveUnix;
+                        }
+                    }
+                    if ioctl {
+                        expected |= AccessFs::IoctlDev;
+                    }
+                    expected.remove(AccessFs::Execute | AccessFs::RemoveFile | AccessFs::RemoveDir);
+                    if target == InodeKind::File {
+                        expected &= AccessFs::from_file(ABI::V10);
+                    }
+                    let actual = entry_access(&linux_plan(mode, ioctl, unix), EntryKind::WritableNoRemove, target);
+                    assert_eq!(actual, expected, "{mode:?} ioctl={ioctl} unix={unix} {target:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn writable_no_remove_accepts_empty_lists_and_boundary_paths() {
+    for paths in [vec![], vec!["/".to_owned(), format!("/{}", "x".repeat(4095))]] {
+        let raw = serde_json::json!({"version":2,"writable":[],"readable":null,"scopes":[],"writable_no_remove":paths})
+            .to_string();
+        let expected = paths
+            .into_iter()
+            .map(|path| AbsolutePath::try_from(path).expect("valid boundary path"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            SandboxRules::parse(&raw)
+                .expect("version 2 boundaries")
+                .writable_no_remove(),
+            expected
+        );
+    }
 }

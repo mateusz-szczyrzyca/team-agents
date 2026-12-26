@@ -751,4 +751,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 98,
         sql: include_str!("098-resource-lock-events.sql"),
     },
+    Migration {
+        version: 99,
+        sql: include_str!("099-gate-started-event.sql"),
+    },
 ];

@@ -954,6 +954,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::InvestigationFailed,
             LogEvent::FindingsShown,
             LogEvent::RecordsMoved,
+            LogEvent::GateStarted,
             LogEvent::GateFinished,
             LogEvent::GateDropped,
             LogEvent::MemberFinishedRepeat,
@@ -2699,6 +2700,18 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
         "the field error gives the reason: {error:?}"
     );
     observed.insert(LogEvent::GateLogCopyFailed);
+    let started = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::GateStarted)
+        .expect("a started gate must be recorded as gate_started");
+    assert_eq!(started.level(), LogLevel::Info);
+    assert_eq!(started.task(), Some(&task(1)));
+    let head = started.fields().get("head").and_then(serde_json::Value::as_str);
+    assert!(
+        head.is_some_and(|head| !head.is_empty()),
+        "the field head names the commit: {head:?}"
+    );
+    observed.insert(LogEvent::GateStarted);
     let finished = logs
         .iter()
         .find(|entry| entry.event() == LogEvent::GateFinished)
