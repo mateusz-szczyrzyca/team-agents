@@ -2994,3 +2994,5 @@ async fn devices_of_a_daemon_that_refuses_protocol_fourteen_are_an_empty_text() 
 }
 
 mod strict_profile;
+
+mod strict_profile_security;
