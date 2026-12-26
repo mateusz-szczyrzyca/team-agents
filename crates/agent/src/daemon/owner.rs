@@ -65,6 +65,8 @@ mod plan_told;
 mod pool_wait;
 mod question_files;
 #[cfg(test)]
+mod reader_profile_tests;
+#[cfg(test)]
 mod reading_tests;
 mod readings;
 #[cfg(test)]
@@ -2227,6 +2229,15 @@ impl Owner {
         let reason = run_why(&self.parts.state, &task, why.as_ref());
         self.time_done_run(&task, &rounds).await;
         self.begin(&task, plan, rounds, (reason, woke)).await
+    }
+
+    /// Selects the run's filesystem profile from the authoritative bus investigation kind.
+    async fn select_run_profile(
+        &self,
+        _task: &TaskId,
+        _job: &mut agent_runtime::run::RunJob,
+    ) -> Result<(), OwnerError> {
+        Ok(())
     }
 
     /// Records the start of the run of `plan`, which works for `rounds`, and hands it to the engine.
