@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.460.0 · agent-core 0.391.0 — 26.12.2026 — PR #1200
-
-### Configuration
-- [agent] [agent-core] new: merge_method in [repos.NAME] or [repo] of rules/<repo>.toml (default "merge") — "squash" makes the harness squash-merge a team's pull requests, titled "<PR title> (#N)"; read when a team is created.
-
 ## agent 0.459.0 · agent-core 0.390.0 — 26.12.2026 — PR #1190
 
 ### Bug fixes
