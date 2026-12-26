@@ -261,3 +261,61 @@ async fn reader_library_symlinks_cannot_reopen_ancestors_or_outside_siblings() {
     symlink(&secret, root.join("outside")).unwrap();
     assert_eq!(readable_roots(&[root], &[closed]).await.unwrap(), vec![abs(&library)]);
 }
+
+#[tokio::test]
+async fn reader_rules_refuse_empty_or_relative_toolchain_paths() {
+    use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces};
+    let dir = tempfile::tempdir().unwrap();
+    let task = TaskPlaces {
+        worktree: Some(abs(&dir.path().join("work"))),
+        task_dir: abs(&dir.path().join("task")),
+        git_common_dir: None,
+        git_worktree_dir: None,
+        repo_checkout: None,
+        agent: None,
+        bus_dir: abs(&dir.path().join("bus")),
+        teammate_places: Vec::new(),
+        teammate_entries: Vec::new(),
+    };
+    let env = RunEnvironment {
+        home: abs(dir.path()),
+        agents_home: abs(&dir.path().join("agents")),
+        temp_dir: abs(&dir.path().join("task/tmp")),
+        path_dirs: vec![abs(&dir.path().join("bin"))],
+        resolved_binaries: Vec::new(),
+    };
+    for key in ["RUSTUP_HOME", "GOROOT"] {
+        for value in ["", "relative/toolchain"] {
+            let agent = AgentSandboxConfig {
+                cli: agent_core::kinds::CliKind::Codex,
+                mode: agent_core::config::SandboxMode::Full,
+                extra_writable: Vec::new(),
+                extra_readable: Vec::new(),
+                signing_key: None,
+                account_env: std::collections::BTreeMap::from([(key.parse().unwrap(), value.to_owned())]),
+            };
+            let result = rules(&task, &agent, &env, &[], &"task-20261226-010000-abcd".parse().unwrap()).await;
+            assert!(
+                matches!(result, Err(RunError::Path { path, .. }) if path == std::path::Path::new(value)),
+                "{key}={value}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reader_discovers_system_go_and_versioned_toolchain_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lib");
+    for name in ["go", "go-1.24", "other"] {
+        fs::create_dir_all(lib.join(name)).unwrap();
+    }
+    symlink(lib.join("go-1.24"), lib.join("go-1.25")).unwrap();
+    let mut actual = go_toolchain_folders(&lib).await.unwrap();
+    actual.sort();
+    assert_eq!(actual, ["go", "go-1.24", "go-1.25"].map(|name| lib.join(name)));
+    assert_eq!(
+        go_toolchain_folders(&dir.path().join("absent")).await.unwrap(),
+        Vec::<PathBuf>::new()
+    );
+}

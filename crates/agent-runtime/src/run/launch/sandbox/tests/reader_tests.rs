@@ -372,3 +372,36 @@ async fn reader_launch_refuses_state_aliases_overlapping_separate_git_storage() 
             if path == storage && place == std::fs::canonicalize(writable).unwrap()));
     }
 }
+
+#[tokio::test]
+async fn reader_launch_refuses_a_relative_elf_interpreter() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut parts, job, ctx, mut spec) = fixture(dir.path()).await;
+    let interpreter = b"relative-loader\0";
+    let mut bytes = vec![0_u8; 120];
+    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[64..68].copy_from_slice(&3_u32.to_le_bytes());
+    bytes[72..80].copy_from_slice(&120_u64.to_le_bytes());
+    bytes[96..104].copy_from_slice(&u64::try_from(interpreter.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(interpreter);
+    let program = dir.path().join("program");
+    std::fs::write(&program, bytes).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    parts.config = Arc::new(
+        Config::from_toml_str(&config.replace(
+            "reader_programs = [\"/usr/bin/true\"]",
+            &format!("reader_programs = [\"{}\"]", program.display()),
+        ))
+        .unwrap(),
+    );
+    let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+    let result = prepare_sandbox(&parts, &job, &git, Some(&ctx), Some(kernel()), None, &mut spec).await;
+    assert!(
+        matches!(result, Err(RunError::LayDown { path, source }) if path == Path::new("relative-loader") && source.kind() == std::io::ErrorKind::InvalidInput)
+    );
+}

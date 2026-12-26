@@ -169,6 +169,10 @@ fn closed_folders(
     }
     closed
 }
+/// Discovers the system Go toolchain entries under a library folder.
+async fn go_toolchain_folders(_root: &std::path::Path) -> Result<Vec<PathBuf>, RunError> {
+    Ok(Vec::new())
+}
 /// Reads only the bounded prefix needed for interpreter and loader configuration discovery.
 async fn prefix(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, RunError> {
     use tokio::io::AsyncReadExt as _;
