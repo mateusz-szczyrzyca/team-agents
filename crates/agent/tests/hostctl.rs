@@ -3194,3 +3194,32 @@ async fn rebuild_refuses_a_clone_with_an_entry_marked_skip_worktree() -> Result<
     assert!(lines_of(&builds)?.is_empty(), "nothing is built");
     Ok(())
 }
+
+#[tokio::test]
+async fn rebuild_refuses_a_clone_with_an_active_hook() -> Result<(), TestError> {
+    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
+        write_script(&clone.join(".git").join("hooks").join("post-merge"), "true\n")?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("post-merge"), "{}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_fails_when_the_hooks_of_the_clone_cannot_be_read() -> Result<(), TestError> {
+    // The hooks directory is replaced by a file: git would not run a hook from it, and rebuild cannot tell which hooks exist.
+    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
+        let hooks = clone.join(".git").join("hooks");
+        std::fs::remove_dir_all(&hooks)?;
+        std::fs::write(&hooks, "not a directory\n")?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("cannot read"), "{}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    Ok(())
+}
