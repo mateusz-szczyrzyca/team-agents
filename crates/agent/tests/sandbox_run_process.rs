@@ -2052,7 +2052,7 @@ report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
 record() { printf '%s=%s\n' "$1" "$2" >> "$report"; }
 record tmpdir_value "$TMPDIR"
 if printf 'own\n' > "$TMPDIR/own" 2>/dev/null; then record own_tmpdir_write ok; else record own_tmpdir_write refused; fi
-other="$(dirname "$TMPDIR")/task-20261209-010000-o1o2"
+other="$(dirname "$TMPDIR")/__OTHER_TASK__"
 if cat "$other/secret" >/dev/null 2>&1; then record other_tmpdir_read unexpectedly_read; else record other_tmpdir_read refused; fi
 printf '{"type":"system","subtype":"init","session_id":"sandbox-sess-1"}\n'
 printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","result":"Probed.\\nSTATUS: DONE"}\n'
@@ -2070,19 +2070,29 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
         let mut world = SandboxWorld::new(Some("full"));
         let fake_cli = world.home.parent().expect("test root").join("bin/cli/fake-claude.sh");
-        std::fs::write(fake_cli, OTHER_TMP_PROBE_CLI).expect("write other-tmp probe cli");
         let root = agent_core::sandbox::cli_socket_root();
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&root)
             .expect("create private socket root");
-        let other = root.join("task-20261209-010000-o1o2");
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&other)
+        // A temporary fixture under the shared socket root: a unique name avoids colliding with a leftover
+        // directory, and its guard removes it even when an assertion panics.
+        let other = tempfile::Builder::new()
+            .prefix("task-20261209-010000-")
+            .tempdir_in(&root)
             .expect("create another task's private directory");
-        std::fs::write(other.join("secret"), "other task secret\n").expect("write other task secret");
+        std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("make another task's directory private");
+        std::fs::write(other.path().join("secret"), "other task secret\n").expect("write other task secret");
+        let other_name = other
+            .path()
+            .file_name()
+            .expect("other task name")
+            .to_str()
+            .expect("utf8");
+        std::fs::write(fake_cli, OTHER_TMP_PROBE_CLI.replace("__OTHER_TASK__", other_name))
+            .expect("write other-tmp probe cli");
         let (task_dir, report) = run_probes(&mut world);
         let task = task_dir.file_name().expect("task name").to_str().expect("utf8");
         let own = agent_core::sandbox::cli_socket_root().join(task);
@@ -2090,10 +2100,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         report_is(&report, "own_tmpdir_write", "ok");
         report_is(&report, "other_tmpdir_read", "refused");
         assert_eq!(
-            std::fs::read_to_string(other.join("secret")).expect("read other task secret"),
+            std::fs::read_to_string(other.path().join("secret")).expect("read other task secret"),
             "other task secret\n"
         );
-        std::fs::remove_dir_all(&other).expect("remove another task's directory");
     }
 
     /// Fake CLI that starts a daemon inside the sandboxed run, with its home under the run's TMPDIR, and runs one task
