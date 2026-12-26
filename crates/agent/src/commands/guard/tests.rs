@@ -431,7 +431,13 @@ async fn serve_one_and_hold(listener: UnixListener) {
     // reader reads until EOF), so it ends when the guard gives up on the daemon and the `join!` of the test can
     // resolve; until then the connection stays open and the guard sees a silent daemon, not a closed one.
     let mut closed = Vec::new();
-    let _ = tokio::time::timeout(wait * 10, reader.read_to_end(&mut closed)).await;
+    let read = tokio::time::timeout(wait * 10, reader.read_to_end(&mut closed));
+    let read = read
+        .await
+        .expect("the guard closed its connection when it gave up on the daemon");
+    // The byte count carries nothing for the fixture; the guard's closing of the connection is what ends the
+    // silent daemon, so dropping it here is the specified behaviour of the fixture.
+    drop(read);
 }
 
 /// Serves one request on `listener` with the line `reply` gives for it, within a short wait: a guard that asks
