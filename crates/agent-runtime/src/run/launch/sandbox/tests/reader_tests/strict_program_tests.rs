@@ -49,6 +49,18 @@ async fn a_normal_run_is_told_nothing_new() {
 }
 
 #[tokio::test]
+async fn a_normal_run_prompt_file_has_no_strict_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parts, mut job, ctx, spec) = fixture(dir.path()).await;
+    job.sandbox_profile = SandboxProfile::Standard;
+    job.prompt = "Unchanged café prompt".to_owned();
+    let _document = prepare_rules(&parts, &job, &ctx, spec).await;
+    let path = parts.store.home().run_dir(&job.task, &job.run).join("prompt.md");
+    let written = tokio::fs::try_exists(&path).await.unwrap();
+    assert!(!written, "a normal run writes no prompt file of its own");
+}
+
+#[tokio::test]
 async fn a_reader_prompt_uses_the_run_file_even_when_short() {
     let dir = tempfile::tempdir().unwrap();
     let (parts, mut job, _, _) = fixture(dir.path()).await;
