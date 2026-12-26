@@ -444,7 +444,7 @@ async fn run_build_unit(
         Err(_elapsed) => {
             // Only the timeout takes the stop out of the guard: it runs here, where its failure can be returned.
             if let Some(stop_command) = guard.take() {
-                let stop = argv_of(&stop_command);
+                let failed_stop = argv_of(&stop_command);
                 if let Err(error) = run(
                     "systemctl --user stop",
                     ProcessCommand::from(stop_command),
@@ -453,7 +453,7 @@ async fn run_build_unit(
                 .await
                 {
                     // The unit may still run: the next rebuild stops it again before it starts anything.
-                    stuck.record(stop);
+                    stuck.record(failed_stop);
                     return Err(error);
                 }
             }
