@@ -298,3 +298,27 @@ async fn delivery_accepts_a_recorded_squash_but_keeps_checkout_safeguards() {
         Err(DeliveryGitError::Checkout)
     ));
 }
+
+#[tokio::test]
+async fn unavailable_receipt_objects_do_not_block_later_merge_evidence() {
+    let (dir, git, legacy) = squash_graph();
+    let known = with_squash_receipt(&git, &legacy, true).await;
+    let tip = Revision::Branch("item".parse().unwrap());
+    let base = Revision::Branch("main".parse().unwrap());
+    raw(dir.path(), &["switch", "-qc", "unmerged", "old-base"]).unwrap();
+    raw(dir.path(), &["commit", "--allow-empty", "-qm", "Unmerged work"]).unwrap();
+    for field in ["head", "commit"] {
+        let mut missing = serde_json::to_value(&known).unwrap();
+        missing["rounds"][0]["merge_receipt"][field] = serde_json::json!("f".repeat(40));
+        let missing: agent_core::state::Team = serde_json::from_value(missing).unwrap();
+        let found = git.is_merged(&Revision::Head, &base, &missing).await;
+        assert!(matches!(found, Ok(false)), "{field}: {found:?}");
+        let found = git.is_merged(&tip, &base, &missing).await;
+        assert!(matches!(found, Ok(false)), "{field}: {found:?}");
+        let later = with_squash_receipt(&git, &missing, false).await;
+        let found = git.is_merged(&tip, &base, &later).await;
+        assert!(matches!(found, Ok(true)), "{field}: {found:?}");
+        let found = git.is_merged(&Revision::Head, &base, &later).await;
+        assert!(matches!(found, Ok(false)), "{field}: {found:?}");
+    }
+}
