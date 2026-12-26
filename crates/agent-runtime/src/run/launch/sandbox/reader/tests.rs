@@ -32,9 +32,12 @@ async fn reader_libraries_split_ancestors_and_skip_closed_directory_aliases() {
     symlink(&root, root.join("cycle")).unwrap();
     symlink(root.join("absent"), root.join("broken")).unwrap();
     assert_eq!(
-        readable_roots(&[root.clone(), dir.path().join("missing")], &[closed])
-            .await
-            .unwrap(),
+        readable_places(LibraryPlaces {
+            roots: &[root.clone(), dir.path().join("missing")],
+            closed: &[closed]
+        })
+        .await
+        .unwrap(),
         vec![abs(&library)]
     );
 }
@@ -44,9 +47,12 @@ async fn reader_library_root_inside_a_closed_folder_is_refused() {
     let closed = dir.path().join("programs");
     let root = closed.join("libraries");
     fs::create_dir_all(&root).unwrap();
-    let error = readable_roots(std::slice::from_ref(&root), std::slice::from_ref(&closed))
-        .await
-        .unwrap_err();
+    let error = readable_places(LibraryPlaces {
+        roots: std::slice::from_ref(&root),
+        closed: std::slice::from_ref(&closed),
+    })
+    .await
+    .unwrap_err();
     assert!(matches!(error, RunError::ReaderClosedPlace { path, closed: found } if path == root && found == closed));
 }
 #[tokio::test]
@@ -58,13 +64,21 @@ async fn a_program_inside_a_writable_grant_refuses_the_rules() {
     fs::write(&program, "tool").unwrap();
     let alias = dir.path().join("alias");
     symlink(&writable, &alias).unwrap();
-    let error = refuse_writable(&[abs(&program)], &[abs(&alias)]).await.unwrap_err();
+    let error = refuse_writable_places(WritablePlaces {
+        programs: &[abs(&program)],
+        writable: &[abs(&alias)],
+    })
+    .await
+    .unwrap_err();
     assert!(
         matches!(error, RunError::ReaderWritableProgram { program: found, place } if found == program && place == writable)
     );
-    refuse_writable(&[abs(&program)], &[abs(&writable.join("other"))])
-        .await
-        .unwrap();
+    refuse_writable_places(WritablePlaces {
+        programs: &[abs(&program)],
+        writable: &[abs(&writable.join("other"))],
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -259,7 +273,15 @@ async fn reader_library_symlinks_cannot_reopen_ancestors_or_outside_siblings() {
     fs::write(secret.join("secret"), b"private").unwrap();
     symlink(dir.path(), root.join("up")).unwrap();
     symlink(&secret, root.join("outside")).unwrap();
-    assert_eq!(readable_roots(&[root], &[closed]).await.unwrap(), vec![abs(&library)]);
+    assert_eq!(
+        readable_places(LibraryPlaces {
+            roots: &[root],
+            closed: &[closed]
+        })
+        .await
+        .unwrap(),
+        vec![abs(&library)]
+    );
 }
 
 #[tokio::test]
