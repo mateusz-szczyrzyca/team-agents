@@ -178,3 +178,71 @@ async fn reader_no_remove_places_cannot_overlap_hosted_bus_or_program_folders() 
         );
     }
 }
+
+#[tokio::test]
+async fn reader_launch_refuses_a_program_in_codex_state_through_an_alias() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut parts, job, ctx, mut spec) = fixture(dir.path()).await;
+    let state = dir.path().join("user/codex");
+    std::fs::create_dir_all(&state).unwrap();
+    let program = state.join("tool");
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&program, &alias).unwrap();
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    parts.config = Arc::new(
+        Config::from_toml_str(&config.replace(
+            "reader_programs = [\"/usr/bin/true\"]",
+            &format!("reader_programs = [\"{}\"]", alias.display()),
+        ))
+        .unwrap(),
+    );
+    let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+    let error = prepare_sandbox(&parts, &job, &git, Some(&ctx), Some(kernel()), None, &mut spec)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunError::ReaderWritableProgram { program: found, place } if found == program && place == state)
+    );
+}
+
+#[tokio::test]
+async fn reader_launch_refuses_a_path_folder_inside_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut parts, job, ctx, mut spec) = fixture(dir.path()).await;
+    let bin = job.working_dir.as_path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    parts.config = Arc::new(
+        Config::from_toml_str(&config.replace(
+            "agent_path = [\"/usr/bin\", \"/bin\"]",
+            &format!("agent_path = [\"/usr/bin\", \"/bin\", \"{}\"]", bin.display()),
+        ))
+        .unwrap(),
+    );
+    let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+    let error = prepare_sandbox(&parts, &job, &git, Some(&ctx), Some(kernel()), None, &mut spec)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunError::ReaderClosedPlace { path, closed } if path == job.working_dir.as_path() && closed == bin)
+    );
+}
+
+#[tokio::test]
+async fn reader_launch_lists_the_elf_loader_without_executing_library_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parts, job, ctx, spec) = fixture(dir.path()).await;
+    let text = prepare_rules(&parts, &job, &ctx, spec).await;
+    let rules: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let bytes = std::fs::read("/usr/bin/true").unwrap();
+    let loader = agent_core::sandbox::elf_interpreter(&bytes).unwrap().unwrap();
+    let loader = std::fs::canonicalize(loader).unwrap();
+    let executable = rules["executable"].as_array().unwrap();
+    assert!(executable.contains(&serde_json::json!(loader)));
+    for path in executable {
+        assert!(std::fs::metadata(path.as_str().unwrap()).unwrap().is_file());
+    }
+}
