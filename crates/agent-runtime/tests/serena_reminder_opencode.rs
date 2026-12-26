@@ -194,6 +194,7 @@ mod serena_reminder_opencode {
                 );
             }
             RunJob {
+                sandbox_profile: Default::default(),
                 task: self.task.clone(),
                 run: self.run.clone(),
                 cli: CliKind::Opencode,

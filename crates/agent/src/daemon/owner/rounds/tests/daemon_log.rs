@@ -2376,6 +2376,7 @@ impl SandboxEventFixture {
         use agent_runtime::run::RunJob;
 
         RunJob {
+            sandbox_profile: Default::default(),
             task: TaskId::from_str(task).unwrap(),
             run: RunId::from_str(run).unwrap(),
             cli: CliKind::Claude,

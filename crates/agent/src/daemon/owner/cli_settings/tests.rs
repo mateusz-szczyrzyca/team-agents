@@ -17,6 +17,7 @@ use crate::fixtures::{at, repo, solo_state, task, team_id};
 /// A reportable run with no external process or network dependencies.
 fn job(daemon: &Daemon, number: u32) -> RunJob {
     RunJob {
+        sandbox_profile: Default::default(),
         task: task(number),
         run: "run-20261215-100000-cs02".parse().unwrap(),
         cli: CliKind::Claude,

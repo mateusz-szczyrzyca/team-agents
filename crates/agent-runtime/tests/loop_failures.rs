@@ -112,6 +112,7 @@ mod loop_failures {
         fn job(&self, scenario: &str) -> RunJob {
             std::fs::write(self.worktree.path().join(".fake-scenario"), scenario).unwrap();
             RunJob {
+                sandbox_profile: Default::default(),
                 task: self.task.clone(),
                 run: RunId::from_str("run-20261112-100001-r1r1").unwrap(),
                 cli: CliKind::Claude,

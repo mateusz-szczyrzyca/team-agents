@@ -152,6 +152,7 @@ mod run_history_results {
             session: None,
         })));
         let job = RunJob {
+            sandbox_profile: Default::default(),
             task,
             run: run.clone(),
             cli,

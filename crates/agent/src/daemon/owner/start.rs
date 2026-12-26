@@ -532,6 +532,7 @@ pub(super) async fn plan(
         recorded_session,
         addition,
         job: RunJob {
+            sandbox_profile: Default::default(),
             task: task.clone(),
             run,
             cli: setup.cli,

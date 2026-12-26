@@ -48,6 +48,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
         let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
         let task: TaskId = "task-20261214-100000-c1c2".parse().expect("task");
         let job = RunJob {
+            sandbox_profile: Default::default(),
             task: task.clone(),
             run: "run-20261214-100000-c1c2".parse().expect("run"),
             cli: CliKind::Claude,
@@ -186,6 +187,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
         std::os::unix::fs::symlink(&shared, cache.join("cargo")).expect("cache alias");
         let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
         let job = RunJob {
+            sandbox_profile: Default::default(),
             task,
             run: "run-20261214-100000-c1c3".parse().expect("run"),
             cli: CliKind::Claude,
@@ -315,6 +317,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
                 engine_with_extra_alias(mode, &home, &cli, &fake_home, &run_tmp, &alias).await
             };
             let job = RunJob {
+                sandbox_profile: Default::default(),
                 task: "task-20261214-100000-c1c2".parse().expect("task"),
                 run: "run-20261214-100000-c1c2".parse().expect("run"),
                 cli: CliKind::Claude,
@@ -455,6 +458,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"protected-
             let engine =
                 engine_with_protected_links(mode, &home, &cli, &fake_home, &run_tmp, &account_dir, extra).await;
             let job = RunJob {
+                sandbox_profile: Default::default(),
                 task: "task-20261214-100000-c3c3".parse().expect("task"),
                 run: "run-20261214-100000-c3c3".parse().expect("run"),
                 cli: CliKind::Claude,

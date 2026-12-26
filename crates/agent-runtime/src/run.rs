@@ -183,6 +183,8 @@ pub struct SandboxRunContext {
 /// One run to carry out.
 #[derive(Debug, Clone)]
 pub struct RunJob {
+    /// Filesystem profile selected from the run's investigation metadata.
+    pub sandbox_profile: SandboxProfile,
     /// The task the run belongs to.
     pub task: TaskId,
     /// The run's ID: the name of its directory.

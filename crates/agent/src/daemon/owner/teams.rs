@@ -2814,6 +2814,7 @@ impl Owner {
                 .map_err(Box::new)?;
             let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), worker_name);
             let job = RunJob {
+                sandbox_profile: Default::default(),
                 task: worker_task.clone(),
                 run,
                 cli: setup_cli,
