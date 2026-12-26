@@ -11,7 +11,7 @@ const DESIGN: &str = r#"
 socket = "%t/team-agents-hostctl/hostctl.sock"
 agents_home = "/home/you/agents"
 units = ["team-agents-daemon.service", "team-agents-web.service"]
-clone = "/home/you/team-agents"
+origin = "https://example.com/you/team-agents.git"
 image = "localhost/team-agents"
 build = ["make", "container-build"]
 notify = ["/home/you/bin/notify-owner"]
@@ -302,4 +302,48 @@ fn a_check_of_the_limit_does_not_use_up_a_request() {
     assert!(limit.has_room(start));
     assert!(limit.has_room(start));
     assert!(limit.admit(start));
+}
+
+#[test]
+fn a_configuration_without_an_origin_is_read_with_none() {
+    let text = DESIGN.replace("origin = \"https://example.com/you/team-agents.git\"\n", "");
+    let config = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000")))
+        .expect("the file is read; rebuild refuses the missing origin");
+    assert_eq!(config.origin(), None);
+}
+
+#[test]
+fn an_empty_origin_is_the_same_as_none() {
+    let text = DESIGN.replace("origin = \"https://example.com/you/team-agents.git\"", "origin = \"\"");
+    let config = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000"))).expect("an empty origin is read");
+    assert_eq!(config.origin(), None);
+}
+
+#[test]
+fn an_origin_that_starts_with_a_dash_is_refused() {
+    let text = DESIGN.replace(
+        "https://example.com/you/team-agents.git",
+        "--upload-pack=touch /tmp/marker",
+    );
+    assert!(
+        matches!(
+            HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000"))),
+            Err(HostConfigError::BadOrigin { .. })
+        ),
+        "git would read a dash as an option of its command"
+    );
+}
+
+#[test]
+fn a_configuration_with_the_removed_clone_key_loads_without_an_origin() {
+    let text = include_str!("../../tests/fixtures/hostctl-clone-without-origin.toml");
+
+    let config = HostConfig::from_toml_str(text, Some(Path::new("/run/user/1000"))).expect("the old file is read");
+
+    assert_eq!(
+        config.origin(),
+        None,
+        "without an origin rebuild refuses; the file itself still loads"
+    );
+    assert_eq!(config.ignored_clone(), Some("/home/you/team-agents"));
 }

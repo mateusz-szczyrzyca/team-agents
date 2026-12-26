@@ -18,9 +18,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
+pub(super) mod rebuild;
 pub(super) mod restart;
 
 use super::status;
+use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
 
 #[cfg(test)]
@@ -134,6 +136,8 @@ struct Service {
     notify: Vec<String>,
     /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
     restart: RestartSettings,
+    /// What `rebuild` keeps: the origin, the image and the build command.
+    rebuild: RebuildSettings,
     /// The directory of the notification files: the socket's directory, which only the owner may enter.
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
@@ -146,11 +150,24 @@ struct Service {
     files: AtomicU64,
 }
 
+/// The notice `serve` logs once at its start when the file still has the removed `clone` key; `None` when it has none.
+pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
+    config.ignored_clone().map(|clone| {
+        format!(
+            "hostctl.toml still has the removed `clone` key ({clone}): rebuild no longer reads it and fetches from \
+             `origin` only; remove the key from hostctl.toml"
+        )
+    })
+}
+
 /// Serves the socket of `config` until an error stops the service.
 ///
 /// # Errors
 /// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
+    if let Some(notice) = clone_notice(config) {
+        tracing::warn!("{notice}");
+    }
     let socket = config.socket();
     let listener = bind(socket).await?;
     let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
@@ -160,6 +177,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         slot: Slot::new(),
         notify: config.notify().to_vec(),
         restart,
+        rebuild: RebuildSettings::from_config(config),
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
         refusal_notices: Mutex::new(RateLimit::new(RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),
@@ -343,8 +361,8 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
 async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
     // A requester that is not plain text is refused before anything else. It is not sent to the human, but it is logged:
     // `Carried::unlogged` leaves the record to `serve_connection`, which writes it with the requester escaped by `{:?}`.
-    if let HostRequest::Restart { from, .. } = request
-        && let Err(error) = restart::check_requester(from)
+    if matches!(request, HostRequest::Restart { .. } | HostRequest::Rebuild { .. })
+        && let Err(error) = restart::check_requester(request.from())
     {
         return Carried::unlogged(HostReply {
             outcome: HostOutcome::Failed,
@@ -362,8 +380,13 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
                 ),
             };
             // A restart that is refused for the slot is a restart the human is told about, as every restart is.
-            if let HostRequest::Restart { mode, from } = request {
-                restart::notify_human(*mode, from, &reply, RestartNotice::Refusal, service).await;
+            let asked = match request {
+                HostRequest::Restart { mode, from } => Some((restart::Asked::Restart(*mode), from)),
+                HostRequest::Rebuild { from } => Some((restart::Asked::Rebuild, from)),
+                HostRequest::Status { .. } | HostRequest::Notify { .. } => None,
+            };
+            if let Some((asked, from)) = asked {
+                restart::notify_human(asked, from, &reply, RestartNotice::Refusal, service).await;
             }
             return Carried::unlogged(reply);
         }
@@ -381,6 +404,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }),
         HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
         HostRequest::Restart { mode, from } => restart::carry_out(*mode, from, service).await,
+        HostRequest::Rebuild { from } => rebuild::carry_out(from, service).await,
     }
 }
 

@@ -907,6 +907,80 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
   `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
   the box under Podman's default seccomp profile.
 
+## The host helper
+
+`agent hostctl` is a small service that runs on the host, outside the container, as the human's user. The daemon
+and a sandboxed supervisor cannot restart the daemon or rebuild its image; the host helper does it for them, through a
+fixed set of verbs on a private socket. It has no model in it and takes no program, path or shell command from a
+client.
+
+### Install
+
+Install the `agent` binary once on the host, from the clone: `cargo install --path crates/agent --locked --root ~/.local`.
+`agent hostctl` never updates itself. Then run the service with the unit `config/systemd/agent-hostctl.service`, which
+starts `agent hostctl serve --config <file>` under `systemd --user`.
+
+### hostctl.toml
+
+The human writes `hostctl.toml`; the template is `config/hostctl.example.toml`. Every value is fixed by the file, and
+the client never sends one. The keys are `socket`, `agents_home`, `units` (restarted in this order), `origin` (the git
+URL or path that `rebuild` fetches `main` from; `rebuild` is refused while it is not set), `image`, `build` (run in an
+export of the fetched commit with `IMAGE` set), `notify` (given the path of a file with the title and the text),
+`wait_minutes`, `restarts_per_hour`, and `allow_force`. The file does not name a clone: `rebuild` never reads or writes
+the human's clone. A file written for an older version may still have the removed `clone` key: it is read and ignored,
+so the file still loads, and `serve` logs once at its start that the key is no longer used. Without `origin` the file
+loads, and `rebuild` is refused. See
+[`agent hostctl restart`](#agent-hostctl-restart) and [`agent hostctl rebuild`](#agent-hostctl-rebuild) for what
+each one does.
+
+### Verbs
+
+- `status` asks the daemon for its version and for what a restart would cut now; it changes nothing. See
+  [`agent hostctl status`](#agent-hostctl-status).
+- `notify` sends the human a notification: a title of at most 120 characters and a text of at most 8 KiB, both plain
+  text. See [`agent hostctl notify`](#agent-hostctl-notify).
+- `restart` restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
+  `--force` is accepted only with `allow_force = true`. See [`agent hostctl restart`](#agent-hostctl-restart).
+- `rebuild` fetches `main` of the pinned `origin` into a private mirror, builds the image from an export of that commit,
+  tags it `latest` (the old one becomes `previous`), restarts the daemon and prunes old images. See
+  [`agent hostctl rebuild`](#agent-hostctl-rebuild).
+
+### Security model
+
+- **Fixed verbs.** The service knows these four verbs and no others; an unknown verb is `failed`. The programs it runs
+  (`systemctl --user`, `git`, `podman`, the build command and the notify command of the file) have fixed arguments,
+  and none runs through a shell.
+- **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and a
+  free-text `from` that is logged and shown in the notice. `from` of a restart or a rebuild must be plain text of at
+  most 120 characters.
+- **The clone is not used.** `rebuild` never reads, fetches into, merges into or builds in the human's clone, so
+  what the clone holds (hooks, settings, excluded or untracked files, a remote URL) cannot reach a program of the host.
+- **The origin is pinned and the build runs in an export.** The `origin` key is the only source of what is fetched. It
+  is fetched into a bare mirror in the state directory of the service (`XDG_STATE_HOME`, else `HOME/.local/state`, then
+  `team-agents-hostctl`, mode `0700`, not mounted into the container) with git whose system and user configuration are
+  not read, whose hooks, fsmonitor and external diff are off and whose transport is `ssh`. The build runs in a fresh
+  directory that holds the files of the fetched commit (`git archive`, unpacked by `tar`) and no repository; the directory
+  is removed after the build. The build command itself is trusted: it runs the code of `origin` `main` on the host, so
+  the origin must be one the human trusts.
+- **Private socket.** The directory of the socket is `0700` and the socket is `0600`.
+- **Rate limits.** `restarts_per_hour` admits the restarts and rebuilds of an hour; more are refused (exit 75). Notices
+  are limited too: 30 an hour for `notify`, and 30 an hour apiece for the notices of refused restarts and of restarts
+  that ran. One request runs at a time; a second one is refused (exit 75) while it runs.
+- **Log and notice.** Every request is written to `hostctl.log` beside the socket. A restart or a rebuild notifies the
+  human with what was asked, by whom and how it ended, including a refusal.
+
+### Rollback
+
+A rebuilt image that does not work is replaced by the one before it, which `rebuild` keeps as `previous`:
+
+```sh
+podman tag localhost/team-agents:previous localhost/team-agents:latest
+agent hostctl restart --config ~/.config/team-agents/hostctl.toml
+```
+
+The first command makes `latest` the previous image again; the restart runs the daemon's units on it. Replace the path
+of the configuration with the one you use.
+
 ## Configuration
 
 `agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
@@ -1340,6 +1414,10 @@ agent hostctl restart --config FILE [--force]
                                       restarts the daemon's units once no blocker would be cut, or at once when the
                                       daemon does not answer: 0 when done, 75 when refused for now, 1 when it failed
                                       (`--force` only when `allow_force` is set; `--socket PATH` overrides the socket)
+agent hostctl rebuild --config FILE   the image of origin/main built and tagged, the daemon restarted on it,
+                                      old images pruned: 0 when done, 75 when refused for now (no origin in FILE, origin/main
+                                      moved three times while the restart waited, or another request runs), 1 when it
+                                      failed (`--socket PATH` overrides the socket; rebuild has no `--force`)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2152,6 +2230,14 @@ The service exits `1` with the reason when it cannot serve its socket.
 A restart is admitted by `restarts_per_hour` of `FILE` (default `4` in the template): the restarts beyond it are `refused` (exit `75`) until the hour has passed, and a refused one restarts nothing. The limit is charged when the restart runs, after its wait for the blockers. A request is logged in `hostctl.log` when it is admitted, as a notify is: that first line says `outcome=done` and means admitted, not that the units were restarted; a second line with the real outcome follows when the restart does not end done. Every restart notifies the human with a notification titled `hostctl restart: <outcome>`, whose text says who asked (`from`), the mode (`wait` or `force`) and the result, through the `notify` command of `FILE`. That includes a restart the service refuses: `force` without `allow_force`, the hourly limit, and a restart that comes while another request runs. The restart notices have two budgets of their own, apart from the 30 notifications an hour of `notify`: 30 an hour for refused restarts and 30 an hour for restarts that ran, so refusals cannot use up the notice of a restart that really happened. A notice past its budget is logged and not sent. The requester (`from`) of a restart must be plain text of at most 120 characters with no control character; otherwise the request is `failed` (exit `1`), nothing is notified, and the request is logged with the requester escaped. A notification that cannot be delivered is logged; the restart stands either way. One request runs at a time: a restart that comes while another request runs is `refused`, naming the verb that runs.
 
 The client waits for the answer for the configured `wait_minutes` plus ten minutes. The exit status is `0` for `done`, `75` for `refused` and `1` for `failed`.
+
+### `agent hostctl rebuild`
+
+`agent hostctl rebuild --config FILE` asks the service to rebuild the image from `origin/main` and restart the daemon on it. The service does, in order: it refuses a request when `FILE` names no `origin` (`refused`, exit `75`, nothing else runs); it fetches `main` of the pinned `origin` into its private mirror, never touching the human's clone; it exports that commit to a fresh directory and runs the `build` command of `FILE` there with `IMAGE=<image>:main-<short sha>` in its environment, the short sha being the first twelve characters of the commit, then removes the directory; it tags that image `latest`, and the image `latest` was before as `previous` when there was one; it restarts the daemon's units as `agent hostctl restart` does, waiting for the blockers for at most `wait_minutes`; and it prunes the `main-*` images of `image` beyond the newest two, so `latest` and `previous` stay. Each `git`, `podman` and restart call that does not end in time is stopped and the rebuild fails naming it. The build command runs as a transient systemd user unit (`systemd-run --user`, named `team-agents-rebuild-<pid>-<short sha>`, with `IMAGE` set in the unit) and is given two hours; when it does not end in time, `systemctl --user stop` stops the unit and every process in it, including those in other process groups, before the rebuild fails. A rebuild whose request is dropped while the build runs (the service drops a request when another connection fails) stops the unit the same way before it ends. The unit is `PartOf` the service (`-p PartOf=agent-hostctl.service`), so when systemd stops or restarts the service, systemd stops the unit too. When the stop itself fails, the rebuild fails with that error and the unit may still run: stop it by hand with `systemctl --user stop <unit>` before the next rebuild. When `origin/main` moves while the restart waits, the rebuild starts over with the newer commit at most twice; a third move is `refused` (exit `75`), and the image tagged last stays `latest` until the next rebuild.
+
+While a rebuild waits for the blockers, the service asks origin once a minute whether `origin/main` moved; when it did, the rebuild starts over with the newer commit: fetch, export, build, tags, restart. A prune that fails is reported in the reply, and the rebuild is `done`: the new image is in place already. There is no `--force`; a rebuild waits for the blockers as a restart does. A rebuild counts against `restarts_per_hour` and is refused before its build when the hour is full.
+
+The reply is `done`, `refused` or `failed`, and the client exits `0`, `75` and `1` for them. The rebuild is logged in `hostctl.log` as a restart is, and the human is notified with a notice titled `hostctl rebuild: <outcome>`. The rollback is in [the host helper](#the-host-helper).
 
 ### Snapshots, restarts and disk
 
