@@ -3127,3 +3127,70 @@ async fn rebuild_does_not_run_the_hooks_or_the_fsmonitor_of_the_clone() -> Resul
     assert!(lines_of(&builds)?.is_empty(), "nothing is built");
     Ok(())
 }
+
+/// Runs `rebuild` on a clone that `prepare` changed before the request. Gives the reply, the clone, the log of the
+/// builds and the temporary directory, which must live as long as the paths are read.
+async fn rebuild_of_a_prepared_clone(
+    prepare: impl FnOnce(&Path) -> Result<(), TestError>,
+) -> Result<(HostReply, PathBuf, PathBuf, tempfile::TempDir), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    prepare(&clone)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    Ok((reply?, clone, builds, dir))
+}
+
+#[tokio::test]
+async fn rebuild_refuses_a_clone_with_an_ignored_file() -> Result<(), TestError> {
+    // make reads GNUmakefile before Makefile, and git status does not show an excluded file.
+    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
+        std::fs::write(clone.join("GNUmakefile"), "all:\n")?;
+        std::fs::write(clone.join(".git").join("info").join("exclude"), "GNUmakefile\n")?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("untracked or ignored"), "{}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_refuses_a_clone_with_a_setting_it_does_not_trust() -> Result<(), TestError> {
+    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
+        git(clone, &["config", "core.sshCommand", "ssh"])?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("rebuild does not trust"), "{}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_refuses_a_clone_with_an_entry_marked_skip_worktree() -> Result<(), TestError> {
+    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
+        git(clone, &["update-index", "--skip-worktree", "README"])?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("skip-worktree"), "{}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    Ok(())
+}
