@@ -24,6 +24,10 @@ fn delivery_completion_retains_observed_merge_evidence_across_split_advancement(
                 .collect();
             found.activate_split(SplitPlan::new(item, parts).unwrap()).unwrap();
         }
+        found
+            .open_round(round_id(2), Some("2.1".parse().unwrap()), at(1))
+            .unwrap();
+        drive(&mut found, "2.1", PhaseKind::InReview);
         let receipt = MergeReceipt {
             pr: pr(7),
             head: "a".repeat(40).parse().unwrap(),
