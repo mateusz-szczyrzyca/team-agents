@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.455.0 — 26.12.2026 — PR #1185
+
+### Bug fixes
+- [agent] When a review used up the fix passes, the lead is now woken to ask you even when its last run started in the same second as the review; before, the harness took that run for one that had seen the review, told you directly and never woke the lead.
+
 ## agent 0.454.0 · agent-core 0.383.0 — 25.12.2026 — PR #1176
 
 ### Enhancements
