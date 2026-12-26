@@ -924,10 +924,17 @@ each one does.
 - **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and a
   free-text `from` that is logged and shown in the notice. `from` of a restart or a rebuild must be plain text of at
   most 120 characters.
-- **The clone is trusted.** `rebuild` runs git in `clone` with the clone's own hooks and fsmonitor switched off, the
-  system and user git configuration not read, and `ssh` as the transport command. The build then runs the
-  `Makefile` of the clone on the host, so the clone must be one that the container cannot write. A credential
-  helper configured in `~/.gitconfig` is not used by these calls: fetch over ssh, or a helper set in the clone.
+- **The clone is checked before it is used.** `rebuild` refuses the clone (exit 75, with the reason) when it has a
+  setting other than its remote, its branches and git's format keys (`core.fsmonitor`, `core.sshCommand`,
+  `url.*.insteadOf`, `include.path`, ...), an active hook, an untracked or ignored file (a build reads `GNUmakefile`
+  before `Makefile`), or an entry marked skip-worktree or assume-unchanged. A build output such as `target/` in the
+  clone therefore refuses the rebuild: keep it outside the clone. The git calls run with the clone's hooks and
+  fsmonitor switched off, `diff.external` and `protocol.ext.allow` fixed, the system and user git configuration not
+  read (a credential helper in `~/.gitconfig` is not used: fetch over ssh), and `ssh` as the transport command.
+- **The clone must not be writable by the container.** The build runs the `Makefile` of the clone on the host, and the
+  check above does not see the clone's remote URL or its tracked files. A container that can write the clone can
+  therefore make `origin/main` something else and have it built on the host. Give `clone` a checkout that the
+  container cannot write. `rebuild` does not verify this.
 - **Private socket.** The directory of the socket is `0700` and the socket is `0600`.
 - **Rate limits.** `restarts_per_hour` admits the restarts and rebuilds of an hour; more are refused (exit 75). Notices
   are limited too: 30 an hour for `notify`, and 30 an hour apiece for the notices of refused restarts and of restarts
