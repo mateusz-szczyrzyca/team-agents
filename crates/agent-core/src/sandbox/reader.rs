@@ -16,7 +16,8 @@ pub struct ReaderPlaces {
     pub readable: Vec<AbsolutePath>,
 }
 
-/// Builds independent reader rules from named program and system grants.
+/// Builds reader rules from canonical executable files and prefiltered readable library/system places.
+/// The caller must reject canonical writable overlaps and exclude program folders from `readable`.
 #[must_use]
 pub fn reader_rules_for_places(
     task: &TaskPlaces,
@@ -24,19 +25,7 @@ pub fn reader_rules_for_places(
     env: &RunEnvironment,
     places: ReaderPlaces,
 ) -> SandboxRules {
-    reader_rules(task, agent, env, places.programs, places.readable)
-}
-
-/// Builds reader rules from canonical executable files and prefiltered readable library/system places.
-/// The caller must reject canonical writable overlaps and exclude program folders from `readable`.
-#[must_use]
-pub fn reader_rules(
-    task: &TaskPlaces,
-    agent: &AgentSandboxConfig,
-    env: &RunEnvironment,
-    programs: Vec<AbsolutePath>,
-    readable: Vec<AbsolutePath>,
-) -> SandboxRules {
+    let ReaderPlaces { programs, readable } = places;
     let mut writable = PathList::default();
     add_cli_dirs(&mut writable, agent, &SafetyFilter::new(task, env), env.home.as_path());
     let mut no_remove = PathList::default();

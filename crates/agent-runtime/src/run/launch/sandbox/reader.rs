@@ -49,6 +49,82 @@ pub(super) async fn rules(
     }
     let mut programs = resolve(&names, &env.path_dirs).await?;
     programs.log_missing(id);
+    add_interpreters(&mut programs).await?;
+    let mut closed = closed_folders(agent, env)?;
+    closed.extend(go_toolchain_folders(std::path::Path::new("/usr/lib")).await?);
+    let mut roots = library_roots().await?;
+    roots.extend(
+        [
+            "/etc/ld.so.cache",
+            "/etc/ssl",
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/nsswitch.conf",
+            "/etc/localtime",
+            "/proc",
+            "/sys/devices/system/cpu",
+            "/dev/urandom",
+            "/dev/random",
+        ]
+        .map(PathBuf::from),
+    );
+    let readable = readable_places(LibraryPlaces {
+        roots: &roots,
+        closed: &closed,
+    })
+    .await?;
+    let rules = agent_core::sandbox::reader_rules_for_places(
+        task,
+        agent,
+        env,
+        agent_core::sandbox::ReaderPlaces {
+            programs: programs.paths.clone(),
+            readable,
+        },
+    );
+    for grants in [rules.writable(), rules.writable_no_remove()] {
+        refuse_writable_places(WritablePlaces {
+            programs: &programs.paths,
+            writable: grants,
+        })
+        .await?;
+        for place in grants {
+            let place = resolve_through_links(place.as_path()).await?;
+            for path in task
+                .worktree
+                .iter()
+                .chain(task.git_common_dir.iter())
+                .chain(task.git_worktree_dir.iter())
+            {
+                let path = resolve_through_links(path.as_path()).await?;
+                if path.starts_with(&place) || place.starts_with(&path) {
+                    return Err(RunError::ReaderWritableProtected { path, place });
+                }
+            }
+        }
+    }
+    for place in rules
+        .readable()
+        .unwrap_or_default()
+        .iter()
+        .chain(rules.writable())
+        .chain(rules.writable_no_remove())
+    {
+        let path = resolve_through_links(place.as_path()).await?;
+        if programs.paths.iter().any(|program| program.as_path() == path) {
+            continue;
+        }
+        for closed in &closed {
+            let closed = resolve_through_links(closed).await?;
+            if path.starts_with(&closed) || closed.starts_with(&path) {
+                return Err(RunError::ReaderClosedPlace { path, closed });
+            }
+        }
+    }
+    Ok(rules)
+}
+/// Adds validated executable ELF interpreter files to canonical program grants.
+async fn add_interpreters(programs: &mut Programs) -> Result<(), RunError> {
     let original = programs.paths.clone();
     for program in original {
         let bytes = prefix(program.as_path(), 65536).await?;
@@ -84,62 +160,7 @@ pub(super) async fn rules(
             }
         }
     }
-    let mut closed = closed_folders(agent, env)?;
-    closed.extend(go_toolchain_folders(std::path::Path::new("/usr/lib")).await?);
-    let mut roots = library_roots().await?;
-    roots.extend(
-        [
-            "/etc/ld.so.cache",
-            "/etc/ssl",
-            "/etc/resolv.conf",
-            "/etc/hosts",
-            "/etc/nsswitch.conf",
-            "/etc/localtime",
-            "/proc",
-            "/sys/devices/system/cpu",
-            "/dev/urandom",
-            "/dev/random",
-        ]
-        .map(PathBuf::from),
-    );
-    let readable = readable_roots(&roots, &closed).await?;
-    let rules = agent_core::sandbox::reader_rules(task, agent, env, programs.paths.clone(), readable);
-    for grants in [rules.writable(), rules.writable_no_remove()] {
-        refuse_writable(&programs.paths, grants).await?;
-        for place in grants {
-            let place = resolve_through_links(place.as_path()).await?;
-            for path in task
-                .worktree
-                .iter()
-                .chain(task.git_common_dir.iter())
-                .chain(task.git_worktree_dir.iter())
-            {
-                let path = resolve_through_links(path.as_path()).await?;
-                if path.starts_with(&place) || place.starts_with(&path) {
-                    return Err(RunError::ReaderWritableProtected { path, place });
-                }
-            }
-        }
-    }
-    for place in rules
-        .readable()
-        .unwrap_or_default()
-        .iter()
-        .chain(rules.writable())
-        .chain(rules.writable_no_remove())
-    {
-        let path = resolve_through_links(place.as_path()).await?;
-        if programs.paths.iter().any(|program| program.as_path() == path) {
-            continue;
-        }
-        for closed in &closed {
-            let closed = resolve_through_links(closed).await?;
-            if path.starts_with(&closed) || closed.starts_with(&path) {
-                return Err(RunError::ReaderClosedPlace { path, closed });
-            }
-        }
-    }
-    Ok(rules)
+    Ok(())
 }
 /// Lists program and toolchain folders that must never receive broad readable grants.
 fn closed_folders(
@@ -333,6 +354,28 @@ pub(super) async fn resolve(names: &[Program], path: &[AbsolutePath]) -> Result<
         }
     }
     Ok(result)
+}
+/// Canonical library roots and canonical program folders to exclude.
+struct LibraryPlaces<'a> {
+    /// Roots permitted to contribute readable paths.
+    roots: &'a [PathBuf],
+    /// Canonical program folders that must remain closed.
+    closed: &'a [PathBuf],
+}
+/// Splits named library roots around program folders.
+async fn readable_places(places: LibraryPlaces<'_>) -> Result<Vec<AbsolutePath>, RunError> {
+    readable_roots(places.roots, places.closed).await
+}
+/// Canonical executable files and writable grants checked for overlap.
+struct WritablePlaces<'a> {
+    /// Files that must never be writable.
+    programs: &'a [AbsolutePath],
+    /// Writable places that must not contain program files.
+    writable: &'a [AbsolutePath],
+}
+/// Checks named writable and executable places.
+async fn refuse_writable_places(places: WritablePlaces<'_>) -> Result<(), RunError> {
+    refuse_writable(places.programs, places.writable).await
 }
 /// Splits library roots around canonical closed program directories.
 pub(super) async fn readable_roots(roots: &[PathBuf], closed: &[PathBuf]) -> Result<Vec<AbsolutePath>, RunError> {
