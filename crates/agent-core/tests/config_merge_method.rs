@@ -51,9 +51,14 @@ fn an_unknown_merge_method_is_refused_with_its_value() {
         );
         let rules = BTreeMap::from([(repo.clone(), format!("[repo]\n{setting}"))]);
         let error = Config::for_repos(&config(""), &rules).unwrap_err();
-        let ConfigError::Parse(source) = error else {
-            panic!("expected a TOML parse error")
+        let ConfigError::RulesParse {
+            repo: invalid_repo,
+            source,
+        } = error
+        else {
+            panic!("expected a rules-file parse error")
         };
+        assert_eq!(invalid_repo, repo);
         assert!(
             source.message().contains(&format!("unknown variant `{value}`")),
             "{source}"
