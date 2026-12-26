@@ -64,6 +64,16 @@ pub(super) async fn rules(
                     path: PathBuf::from(loader),
                     source,
                 })?;
+            let metadata = tokio::fs::metadata(&path).await.map_err(|source| RunError::LayDown {
+                path: path.clone(),
+                source,
+            })?;
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return Err(RunError::LayDown {
+                    path,
+                    source: io::Error::new(io::ErrorKind::InvalidInput, "interpreter is not an executable file"),
+                });
+            }
             let path = absolute(&path)?;
             if !programs.paths.contains(&path) {
                 programs.paths.push(path);
