@@ -17,5 +17,8 @@ fn a_status_read_that_finds_no_process_means_the_process_ended() {
 fn a_status_read_that_is_denied_is_still_a_failure() {
     let denied = std::io::Error::from_raw_os_error(Errno::ACCESS.raw_os_error());
 
-    assert!(!has_ended(&denied), "a denied read says nothing about the process ending");
+    assert!(
+        !has_ended(&denied),
+        "a denied read says nothing about the process ending"
+    );
 }
