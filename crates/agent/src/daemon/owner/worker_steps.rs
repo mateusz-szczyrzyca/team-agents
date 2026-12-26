@@ -530,7 +530,7 @@ impl Owner {
 }
 
 /// Adapts the bus's closed status enum to the pure decision's facts.
-fn request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker_steps::TaskRequest {
+pub(super) fn request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker_steps::TaskRequest {
     worker_steps::TaskRequest {
         id: worker_steps::RequestId(request.id.number()),
         step: request.step,

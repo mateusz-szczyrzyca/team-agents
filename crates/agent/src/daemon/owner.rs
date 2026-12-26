@@ -108,6 +108,7 @@ mod unasked;
 mod verify_cleanup;
 mod wakes;
 mod worker_quality;
+mod worker_requests;
 mod worker_result;
 mod worker_seconds;
 #[cfg(test)]
@@ -4808,6 +4809,10 @@ impl Owner {
                             self.resource_run_request(request, reply);
                             return Ok(());
                         }
+                        Command::WorkerRequests(request) => {
+                            self.worker_requests(request, reply).await;
+                            return Ok(());
+                        }
                         Command::Run(request) => return self.run_request(request, reply).await,
                         other => other,
                     };
@@ -4941,10 +4946,11 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a resource run is answered by its own job, not from the state".to_owned(),
             }),
-            // A stub for the RED step of the daemon answers: the owner does not answer this yet.
+            // A worker request is answered where the gate is queued: the dispatch above takes it before this arm.
+            // The arm remains for every new dispatch path that reaches the state's answer.
             Command::WorkerRequests(_) => Err(Failure {
                 kind: FailureKind::Internal,
-                message: "worker requests are answered by the owner, not yet from the state".to_owned(),
+                message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
             Command::Subscribe(_) => Err(Failure {
                 kind: FailureKind::Internal,
