@@ -57,9 +57,26 @@ impl Owner {
     /// Queues the run's ask and answers `reply` when its lookup is over.
     ///
     /// The facts are read by one [`AgentBus::helper_dump`] per task at a time: a lookup already running serves the
-    /// new asker with the same result, so a run that asks twice in a row runs the subprocess once.
+    /// new asker with the same result, so a run that asks twice in a row runs the subprocess once. The asks that
+    /// coalesce onto one lookup are bounded by [`WORKER_REQUEST_WAITERS_LIMIT`]: an asker above it is refused at
+    /// once instead of a kept list growing past every asker whose connection already went away.
     fn worker_requests_request(&mut self, task: &TaskId, reply: oneshot::Sender<Result<Reply, Failure>>) {
         if let Some(waiters) = self.worker_request_waiters.get_mut(task) {
+            // A caller whose connection closed while its lookup runs leaves nothing behind: pruning makes the kept
+            // state proportional to the callers still asking, and frees the slots of the gone ones.
+            waiters.retain(|waiter| !waiter.is_closed());
+            if waiters.len() >= WORKER_REQUEST_WAITERS_LIMIT {
+                answer(
+                    reply,
+                    Err(Failure {
+                        kind: FailureKind::Conflict,
+                        message: format!(
+                            "the asks already waiting for {task} have reached the limit of {WORKER_REQUEST_WAITERS_LIMIT}; ask again a little later"
+                        ),
+                    }),
+                );
+                return;
+            }
             waiters.push(reply);
             return;
         }
@@ -107,6 +124,9 @@ impl Owner {
             // The waiters were already answered by the shutdown sweep; the subprocess's work is served to nobody.
             return;
         };
+        // A caller whose connection went away while its lookup ran is not answered again, and its slot's answer is
+        // not built for it: the work of completion is proportional to the callers still asking.
+        let waiters = waiters.into_iter().filter(|waiter| !waiter.is_closed());
         match result {
             Ok(reply) => {
                 for waiter in waiters {
