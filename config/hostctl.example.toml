@@ -15,6 +15,7 @@ units = ["team-agents-daemon.service", "team-agents-web.service"]
 # helper, which the container does not mount, and the build runs on the code of its `main`, so use a repository you trust.
 # `rebuild` is refused while this key is not set.
 origin = "https://example.com/you/team-agents.git"
+# An older file may still have the removed `clone` key: it is read and ignored, and `serve` notes it once at its start.
 
 # The image name. `rebuild` tags the new image main-<sha>, latest and previous.
 image = "localhost/team-agents"

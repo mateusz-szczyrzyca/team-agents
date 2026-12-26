@@ -902,7 +902,9 @@ the client never sends one. The keys are `socket`, `agents_home`, `units` (resta
 URL or path that `rebuild` fetches `main` from; `rebuild` is refused while it is not set), `image`, `build` (run in an
 export of the fetched commit with `IMAGE` set), `notify` (given the path of a file with the title and the text),
 `wait_minutes`, `restarts_per_hour`, and `allow_force`. The file does not name a clone: `rebuild` never reads or writes
-the human's clone. See
+the human's clone. A file written for an older version may still have the removed `clone` key: it is read and ignored,
+so the file still loads, and `serve` logs once at its start that the key is no longer used. Without `origin` the file
+loads, and `rebuild` is refused. See
 [`agent hostctl restart`](#agent-hostctl-restart) and [`agent hostctl rebuild`](#agent-hostctl-rebuild) for what
 each one does.
 
