@@ -58,12 +58,18 @@ async fn a_lookup_that_panics_frees_the_task_and_answers_its_asker() {
         "the asker is refused the way a failed lookup of the owner refuses: {insisted:?}"
     );
 
-    // The task is askable again: the ask starts a lookup of its own and is answered, refused by the failed bus.
+    // The task is askable again: the ask starts a lookup of its own, whose answer the owner loop takes in and
+    // serves; the not-a-bus binary makes the answer the refusal of a failed lookup, on its own.
     let (second, second_answer) = oneshot::channel::<Result<Reply, Failure>>();
     owner.worker_requests_request(&task, second);
+    let joined = tokio::time::timeout(fixture::PATIENCE, owner.worker_requests_lookups.join_next_with_id())
+        .await
+        .expect("the fresh lookup ends")
+        .expect("the fresh lookup of the owner is a job");
+    owner.worker_request_lookup_done(joined);
     let again = tokio::time::timeout(fixture::PATIENCE, second_answer)
         .await
-        .expect("the ask after the panic starts a lookup of its own and is answered")
+        .expect("the ask after the panic is answered by its lookup of its own")
         .expect("the second asking channel is open");
     assert!(
         matches!(&again, Err(failure) if failure.kind == FailureKind::Internal),
