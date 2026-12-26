@@ -169,3 +169,239 @@ gate = ["make", "gate"]
         "guard-commit must not open secrets.toml: {outcome:?}"
     );
 }
+
+// ---- the worker guard through the daemon ---------------------------------------------------------------------------------
+
+use agent_core::protocol::{
+    Failure, FailureKind, Frame, Outcome, Reply, Request as ProtocolRequest, RequestId, Response,
+};
+use agent_core::state::CommitId;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::net::UnixListener;
+
+/// A task with a protected file staged in a git worktree of its own home, for the daemon-first guard.
+struct GuardDaemonHome {
+    /// Owns every fixture file.
+    _temp: tempfile::TempDir,
+    /// The home's root, as `Environment` takes it.
+    root: std::path::PathBuf,
+    /// The holder's worktree, `worktrees/team-agents/<task>`.
+    worktree: std::path::PathBuf,
+    /// The file with the message of the commit, `Step: 1.1` included.
+    message: std::path::PathBuf,
+}
+
+impl GuardDaemonHome {
+    /// Builds the fixture: a git worktree with a staged change over a worker file, the plan, the record and the
+    /// prompts directory.
+    fn new(requests: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let task: agent_core::ids::TaskId = "task-20261207-060001-a1b2".parse().unwrap();
+        let worktree = root.join("worktrees/team-agents").join(task.as_str());
+        std::fs::create_dir_all(&worktree).unwrap();
+        git(&["init", "-q", "-b", "main"], &worktree);
+        std::fs::write(worktree.join("first.txt"), "base\n").unwrap();
+        git(&["add", "first.txt"], &worktree);
+        git(
+            &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "Start"],
+            &worktree,
+        );
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"], &worktree);
+        std::fs::write(worktree.join("first.txt"), "holder\n").unwrap();
+        git(&["add", "first.txt"], &worktree);
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+            root.join("prompts"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+        std::fs::write(
+            worktree.join(".agent/plan.md"),
+            "Protect worker files.\n\n1. Work\n[ ] 1.1 Change file\n    For: R1\n    Files: first.txt\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("tasks").join(task.as_str())).unwrap();
+        std::fs::write(
+            root.join("tasks").join(task.as_str()).join("worker-steps.json"),
+            r#"{"steps":{"1.1":{"state":"out","request":42,"given":"2026-12-07T06:00:00Z"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("agents.toml"),
+            format!(
+                "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nagentbus = \"{}\"\n\
+                 [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                bus(&root, requests).display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("secrets.toml"), "").unwrap();
+        let message = temp.path().join("COMMIT_EDITMSG");
+        std::fs::write(&message, "Change file\n\nStep: 1.1\n").unwrap();
+        Self { _temp: temp, root, worktree, message }
+    }
+
+    /// Judges `the message` as the hook would, `run_dir` left out: the verdict needs no note.
+    async fn judged(self) -> Result<Judgment, Unjudged> {
+        let environment = Environment::new(Some(self.root.into_os_string())).in_directory(self.worktree);
+        judge(&environment, &self.message, None).await
+    }
+}
+
+/// Runs git in `directory` and unwraps its success.
+fn git(args: &[&str], directory: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(directory)
+        .env("GIT_CONFIG_COUNT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// An executable `agentbus` that prints `requests` for `helper-dump`, written into the home `root`.
+fn bus(root: &std::path::Path, requests: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bus = root.join("guard-agentbus");
+    std::fs::write(&bus, format!("#!/bin/sh\ncat <<'BUS'\n{requests}\nBUS\n")).unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bus
+}
+
+/// An executable `agentbus` that refuses every subcommand as a sandboxed run is not granted the bus.
+fn broken_bus(root: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bus = root.join("guard-agentbus");
+    std::fs::write(&bus, "#!/bin/sh\nexit 23\n").unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bus
+}
+
+/// The line of an answer that tells the command is not known, as an older daemon answers `worker_requests`.
+fn unknown_command_line(request: &ProtocolRequest) -> Option<String> {
+    let _ = request;
+    let failure = Failure {
+        kind: FailureKind::Invalid,
+        message: "the line is not a valid request: send one JSON request per line".to_owned(),
+    };
+    Some(Frame::Response(Response::error(RequestId(0), failure)).to_line().unwrap())
+}
+
+/// The line of an answer that carries the requests for workers as the guard reads them.
+fn worker_requests_line(request: &ProtocolRequest) -> Option<String> {
+    let ProtocolRequest {
+        id,
+        command: agent_core::protocol::Command::WorkerRequests(_),
+        ..
+    } = request
+    else {
+        return None;
+    };
+    let requests = vec![agent_core::decide::worker_steps::TaskRequest {
+        id: agent_core::decide::worker_steps::RequestId(std::num::NonZeroU64::new(42).expect("42 is not zero")),
+        step: Some("1.1".parse().expect("a valid item id")),
+        status: agent_core::decide::worker_steps::RequestStatus::Running,
+    }];
+    let reply = Reply::WorkerRequests { requests };
+    Some(Frame::Response(Response::ok(*id, reply)).to_line().unwrap())
+}
+
+/// A refusal of the worker guard names the step and the request that holds the file.
+fn the_worker_refusal(judged: &Result<Judgment, Unjudged>) -> String {
+    match judged {
+        Ok(Judgment::Refused(text)) => text.clone(),
+        other => panic!("the worker guard was expected to refuse: {other:?}"),
+    }
+}
+
+/// The warning that keeps a commit allowed when the worker files could not be judged.
+fn the_worker_warning(judged: &Result<Judgment, Unjudged>) -> String {
+    match judged {
+        Ok(Judgment::Warning(text)) => text.clone(),
+        other => panic!("the worker guard was expected to warn: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_answer_refuses_the_commit_when_the_bus_cannot_be_read() {
+    let home = GuardDaemonHome::new("");
+    let _busy = broken_bus(&home.root);
+    let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
+    let serving = serve_one(listener, worker_requests_line);
+
+    let judged = home.judged().await;
+
+    serving.await;
+    let text = the_worker_refusal(&judged);
+    assert!(text.contains("Step 1.1 is with a worker"), "{text}");
+    assert!(text.contains("first.txt"), "{text}");
+}
+
+#[tokio::test]
+async fn an_older_daemon_leaves_the_bus_to_answer() {
+    let home = GuardDaemonHome::new(r#"[{"id":42,"step":"1.1","status":"running"}]"#);
+    let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
+    let serving = serve_one(listener, unknown_command_line);
+
+    let judged = home.judged().await;
+
+    serving.await;
+    let text = the_worker_refusal(&judged);
+    assert!(text.contains("Step 1.1 is with a worker"), "{text}");
+    assert!(text.contains("request H42"), "{text}");
+}
+
+#[tokio::test]
+async fn the_guard_warns_when_the_daemon_cannot_be_asked_and_the_bus_cannot_be_read() {
+    let home = GuardDaemonHome::new("");
+    let _busy = broken_bus(&home.root);
+
+    let judged = home.judged().await;
+
+    let text = the_worker_warning(&judged);
+    assert!(
+        text.contains("cannot read worker requests for the commit guard"),
+        "{text}"
+    );
+}
+
+/// Serves one request on `listener` with the line `reply` gives for it, within a short wait: a guard that asks
+/// nothing keeps the fixture from waiting for ever, and the judged commit carries the fail.
+async fn serve_one(listener: UnixListener, reply: fn(&ProtocolRequest) -> Option<String>) {
+    let wait = std::time::Duration::from_secs(5);
+    let Ok(Ok((stream, _))) = tokio::time::timeout(wait, listener.accept()).await else {
+        return;
+    };
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = tokio::io::BufReader::new(reader);
+    let mut line = String::new();
+    let Ok(Ok(read)) = tokio::time::timeout(wait, reader.read_line(&mut line)).await else {
+        return;
+    };
+    if read == 0 {
+        return;
+    }
+    let Ok(request) = ProtocolRequest::from_line(line.trim()) else {
+        return;
+    };
+    // A wrong command can also be served: the reply says what it is for, or nothing.
+    if let Some(response) = reply(&request) {
+        let Ok(Ok(_)) = tokio::time::timeout(wait, writer.write_all(response.as_bytes())).await else {
+            return;
+        };
+        let Ok(Ok(_)) = tokio::time::timeout(wait, writer.flush()).await else {
+            return;
+        };
+    }
+}
+
