@@ -234,7 +234,7 @@ investigator name. The table has all keys of an investigator and two of its own:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, …); `status`, `show` and `subscribe` are always allowed, `gate` and `restart_check` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
+| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, …); `status`, `show` and `subscribe` are always allowed, `gate`, `restart_check` and `worker_requests` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
@@ -489,8 +489,10 @@ mode to `"full"` to cover agents without overrides.
 
 The level is validated when the configuration is read. Under `strict`, the headers of `agent status` and
 `agent status --running` display `security: strict`; targeted team and task status omit installation headers.
-Reader program enforcement is deferred: setting `strict` or `reader_programs` does not yet
-restrict which programs a run can execute. Existing configurations without these keys continue to load, and
+Under `strict`, Codex split investigations use a reader filesystem profile and the `reader_programs`
+execve/execveat allowlist alongside required CLI helpers and loaders. Allowed programs can load or interpret
+readable code, including files the run writes. Coordinators, reviewers, conflict and question investigations,
+and other CLIs keep their usual rules. Existing configurations without these keys continue to load, and
 `normal` adds no status header.
 
 The security review policy checks approved pull requests before merging. With `check = "always"` the daemon starts
@@ -500,7 +502,7 @@ checks only the approved pull requests whose diff touches a path of `paths`. Omi
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `level` | `"normal"`, `"strict"` | `"normal"` | confinement level; strict requires effective full sandboxes as described above; stays machine-wide (only in `agents.toml`) |
-| `reader_programs` | list of program names or absolute paths | `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]` | programs intended for coordinators and investigators under strict policies; an empty list is accepted; program resolution and enforcement are deferred; stays machine-wide (only in `agents.toml`) |
+| `reader_programs` | list of program names or absolute paths | `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]` | programs allowed through execve/execveat for strict Codex split investigations, alongside required helpers and loaders; an empty list is accepted; readable code can still be loaded or interpreted; stays machine-wide (only in `agents.toml`) |
 | `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or (`"paths"`) check only one whose diff matches `paths`; other values are refused; may also be set per repository in `rules/<repo>.toml` |
 | `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing; may also be set per repository in `rules/<repo>.toml` |
 | `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused; stays machine-wide (only in `agents.toml`) |
@@ -755,6 +757,7 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 | `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 | `gates_at_once` | `1` | how many gates of different tasks run at once (1 to 3); the tests step of each still waits for the machine's test lock, so the others build and lint meanwhile; two gates of one task never run at once |
 | `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `merge_method` | `"merge"` | how the harness merges a team's pull requests: `"merge"` creates a merge commit; `"squash"` combines the PR into one commit titled `<PR title> (#N)` with GitHub's default message. Read when a team is created; a running team keeps its method. May be set in `[repos.NAME]` of `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both; other values, including `"rebase"`, are refused |
 | `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,

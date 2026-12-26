@@ -248,6 +248,7 @@ mod tests {
         std::fs::write(worktree.path().join(".fake-scenario"), stream).expect("a scenario");
         record_start(history, run, cli, worktree.path());
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: TaskId::from_str(TASK).expect("a literal ID"),
             run: run.clone(),
             cli,

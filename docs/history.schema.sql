@@ -1,4 +1,4 @@
-PRAGMA user_version = 99;
+PRAGMA user_version = 100;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -413,7 +413,7 @@ CREATE TABLE daemon_logs (
         'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
         'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'cli_settings_changed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'member_finished_repeat', 'owner_busy', 'gate_triage_asked', 'gate_triage_not_asked', 'review_checklist_asked', 'review_checklist_ended',
         'run_limits_applied', 'run_limits_not_applied', 'run_cgroup_failed', 'security_check_started', 'security_check_skipped', 'security_check_ended', 'rules_entry_ignored', 'stage_check_finished', 'resource_device_missing',
-        'resource_acquired', 'resource_released', 'resource_wait_refused'
+        'resource_acquired', 'resource_released', 'resource_wait_refused', 'strict_reader_skipped', 'reader_program_missing'
     )),
     team TEXT,
     task TEXT,
@@ -439,7 +439,7 @@ CREATE TABLE daemon_logs (
             'merge_base_gate_failed', 'round_nothing_woken', 'plan_check_not_judged',
             'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
             'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'owner_busy', 'gate_triage_not_asked',
-            'run_limits_not_applied', 'run_cgroup_failed', 'rules_entry_ignored', 'stage_check_finished', 'resource_device_missing', 'resource_wait_refused'
+            'run_limits_not_applied', 'run_cgroup_failed', 'rules_entry_ignored', 'stage_check_finished', 'resource_device_missing', 'resource_wait_refused', 'strict_reader_skipped', 'reader_program_missing'
         ))
         OR (level = 'info' AND event IN (
             'gate_started', 'gate_finished', 'gate_triage_asked', 'review_checklist_asked', 'review_checklist_ended', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',

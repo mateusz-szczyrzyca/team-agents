@@ -283,6 +283,7 @@ pub(in crate::daemon) fn form_avoiding(
         crew,
     );
     team.record_publication(repo.publication);
+    team.record_merge_method(repo.merge_method);
     if !repo.stages().checks(StageName::BeforeTaskCloses).is_empty() || list.has_acceptance_section() {
         team.record_acceptance(Acceptance::Pending);
     }
@@ -485,3 +486,6 @@ pub(in crate::daemon) fn cli_of(config: &Config, participant: &Participant) -> R
 mod publication_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod merge_method_tests;

@@ -101,6 +101,7 @@ mod run_hold {
         fn job(&self, scenario: &str) -> RunJob {
             std::fs::write(self.worktree.path().join(".fake-scenario"), scenario).unwrap();
             RunJob {
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: TaskId::from_str("task-20261112-100000-t1t1").unwrap(),
                 run: RunId::from_str("run-20261112-100001-r1r1").unwrap(),
                 cli: CliKind::Claude,

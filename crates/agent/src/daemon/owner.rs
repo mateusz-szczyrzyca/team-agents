@@ -65,6 +65,8 @@ mod plan_told;
 mod pool_wait;
 mod question_files;
 #[cfg(test)]
+mod reader_profile_tests;
+#[cfg(test)]
 mod reading_tests;
 mod readings;
 #[cfg(test)]
@@ -108,6 +110,7 @@ mod unasked;
 mod verify_cleanup;
 mod wakes;
 mod worker_quality;
+mod worker_requests;
 mod worker_result;
 mod worker_seconds;
 #[cfg(test)]
@@ -268,6 +271,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The selected strict profile could not be retained with its run.
+    #[error("cannot retain strict run profile")]
+    StrictProfile(#[source] Box<agent_runtime::run::RunError>),
     /// The first run could not create its task-authored worker plan.
     #[error("cannot seed worker plan")]
     SeedPlan(#[from] seed_plan::SeedPlanError),
@@ -1011,6 +1017,12 @@ pub(super) struct Owner {
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
     /// The member of each triage in `gate_triages`, by the id of its task.
     gate_triage_members: HashMap<tokio::task::Id, gate::triage::TriageMember>,
+    /// The worker-request lookups of the runs' commit guards: the bus subprocess runs outside the owner loop, and
+    /// the asks already coalesced onto each are in `worker_request_waiters`. Aborted on shutdown.
+    worker_requests_lookups: JoinSet<(TaskId, Result<Reply, Failure>)>,
+    /// The askers of the lookups above, by the task they ask for; a task in this map has one lookup at work, and
+    /// asks for it are coalesced onto it.
+    worker_request_waiters: HashMap<TaskId, Vec<oneshot::Sender<Result<Reply, Failure>>>>,
     /// The checklist requests this daemon made and the passes whose checklist was not asked; boxed to keep owner
     /// lifecycle futures compact. Empty after a restart: a request of an earlier daemon is found on the bus, but its
     /// report goes out bare.
@@ -1250,6 +1262,8 @@ impl Owner {
             gate_stops: HashMap::new(),
             resources: Arc::new(Board::default()),
             resource_runs: JoinSet::new(),
+            worker_requests_lookups: JoinSet::new(),
+            worker_request_waiters: HashMap::new(),
             gate_answers: JoinSet::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
@@ -1449,6 +1463,12 @@ impl Owner {
                         tracing::error!(%error, "resource run task panicked");
                     }
                 }
+                Some(joined) = self.worker_requests_lookups.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.worker_request_lookup_done(joined);
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::WorkerRequests, started, ended);
+                }
                 Some(joined) = self.gate_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.gate_answer_done(joined)?;
@@ -1577,6 +1597,15 @@ impl Owner {
         while let Some(joined) = self.gate_triages.join_next_with_id().await {
             self.gate_triage_done(joined)?;
         }
+        self.worker_requests_lookups.abort_all();
+        while let Some(joined) = self.worker_requests_lookups.join_next().await {
+            if let Err(joined) = joined
+                && !joined.is_cancelled()
+            {
+                tracing::error!(%joined, "the worker requests lookup panicked");
+            }
+        }
+        self.shutdown_worker_requests();
         census_stopped?;
         checks_stopped?;
         stopped
@@ -2180,7 +2209,7 @@ impl Owner {
             last_message.as_ref(),
         ))
         .await;
-        let plan = match planned {
+        let mut plan = match planned {
             Ok(plan) => plan,
             Err(problem) => {
                 if let Ok(located) = self.locate(&task) {
@@ -2224,9 +2253,37 @@ impl Owner {
                 return self.fail_to_start(&task, error_chain(&problem)).await;
             }
         };
+        // A run without its selected profile must not start under other rules: only this task's start fails.
+        if let Err(problem) = self.select_run_profile(&task, &mut plan.job).await {
+            return self.fail_to_start(&task, error_chain(&problem)).await;
+        }
         let reason = run_why(&self.parts.state, &task, why.as_ref());
         self.time_done_run(&task, &rounds).await;
         self.begin(&task, plan, rounds, (reason, woke)).await
+    }
+
+    /// Selects the run's filesystem profile from the authoritative bus investigation kind.
+    async fn select_run_profile(&self, task: &TaskId, job: &mut agent_runtime::run::RunJob) -> Result<(), OwnerError> {
+        let level = self.parts.settings.config.security().level();
+        if level != agent_core::config::SecurityLevel::Strict || self.locate(task)?.role != Role::Investigator {
+            return Ok(());
+        }
+        let open = self
+            .parts
+            .bus
+            .inv_open()
+            .await
+            .map_err(|source| OwnerError::Bus { source })?;
+        let kind = open
+            .iter()
+            .find(|inv| inv.inv_task.as_ref() == Some(task))
+            .map(|inv| &inv.kind);
+        job.sandbox_profile = agent_runtime::run::SandboxProfile::for_run(task, level, job.cli, kind);
+        job.sandbox_profile
+            .keep_strict_status(self.parts.store.home(), job, kind)
+            .await
+            .map_err(|source| OwnerError::StrictProfile(Box::new(source)))?;
+        Ok(())
     }
 
     /// Records the start of the run of `plan`, which works for `rounds`, and hands it to the engine.
@@ -4798,18 +4855,14 @@ impl Owner {
                     authority,
                     reply,
                 } => {
-                    // A gate is answered when it has run, by the service: the reply goes with the job.
+                    // A run starts when its team and its task exist, and its fetch of the base may take a while:
+                    // it is handled before the rest, outside the state.
                     let command = match command {
-                        Command::Gate(request) => {
-                            self.gate_request(request, reply);
-                            return Ok(());
-                        }
-                        Command::ResourceRun(request) => {
-                            self.resource_run_request(request, reply);
-                            return Ok(());
-                        }
                         Command::Run(request) => return self.run_request(request, reply).await,
                         other => other,
+                    };
+                    let Some((command, reply)) = self.job_command(command, reply) else {
+                        return Ok(());
                     };
                     let decided_by = DecidedBy::from(&authority);
                     let answer = match command {
@@ -4940,6 +4993,12 @@ impl Owner {
             Command::ResourceRun(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a resource run is answered by its own job, not from the state".to_owned(),
+            }),
+            // A worker request is answered in the request dispatch of `handle`, above this state-side arm: the
+            // owner reaches for the bus there. The arm remains for every new dispatch path that reaches the state's answer.
+            Command::WorkerRequests(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
             Command::Subscribe(_) => Err(Failure {
                 kind: FailureKind::Internal,

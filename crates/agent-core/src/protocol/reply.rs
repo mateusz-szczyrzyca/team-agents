@@ -226,6 +226,12 @@ pub enum Reply {
         /// The record.
         record: GateRecord,
     },
+    /// `worker_requests`: the requests for workers that runs of the asked task made, oldest first. A task that made
+    /// none answers an empty list.
+    WorkerRequests {
+        /// The requests.
+        requests: Vec<crate::decide::worker_steps::TaskRequest>,
+    },
     /// `resource_run`: how the command ended, or why it was not run. The daemon answers with it once the command has
     /// ended, timed out or been refused; a refusal is an answer, not a failure of the request.
     ResourceRun {

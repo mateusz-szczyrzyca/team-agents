@@ -33,6 +33,8 @@ pub(super) enum OwnerStep {
     Census,
     /// The end of a run, and what it told the bus.
     RunEnd,
+    /// A worker-request lookup whose answer came from the bus subprocess.
+    WorkerRequests,
     /// The report of a run that finished, read from its files.
     Report,
     /// A job that writes files on the disk.
@@ -58,6 +60,7 @@ impl OwnerStep {
             Self::StageAnswer => "stage_answer",
             Self::Census => "census",
             Self::RunEnd => "run_end",
+            Self::WorkerRequests => "worker_request_lookup",
             Self::Report => "report",
             Self::DiskJob => "disk_job",
             Self::CheckBatch => "check_batch",
@@ -79,6 +82,7 @@ impl OwnerStep {
             | Self::StageAnswer
             | Self::Census
             | Self::RunEnd
+            | Self::WorkerRequests
             | Self::Report
             | Self::DiskJob
             | Self::CheckBatch

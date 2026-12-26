@@ -44,6 +44,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 
 - [How it works](#how-it-works)
 - [Security](#security)
+- [Security level](#security-level)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -187,13 +188,8 @@ On Linux, the daemon can restrict each agent CLI and every child process it star
 required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mode`, `extra_writable`,
 `extra_readable`) and override it per agent or investigator with `sandbox = "off" | "writes" | "full"`.
 
-The machine-wide `[security] level` defaults to `"normal"`, preserving existing run policies. `"strict"` requires
-every configured agent and investigator's effective sandbox mode to be `"full"`, after per-agent overrides; an
-invalid configuration names the agent. `agent status` and `agent status --running` then show `security: strict` in
-their headers. `[security] reader_programs` accepts program names or absolute paths for future strict coordinator
-and investigator policies. Program resolution and enforcement are deferred. See the
-[security configuration reference](docs/configuration.md#security) for both keys and their defaults. Existing
-configurations need no changes.
+The machine-wide `[security] level` selects the run policy. See [Security level](#security-level) for the
+strict Codex split reader profile, its program list and its limits. Existing configurations default to `normal`.
 
 The `[security] check`, `paths` and `document` settings may be overridden in `rules/<repo>.toml`. The `agents`,
 `level` and `reader_programs` keys stay machine-wide.
@@ -214,7 +210,7 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-  sandbox if you want it). Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), for `agy` its fixed `~/.gemini`, `/dev/null`, `/dev/tty`, and terminal devices; and
+  sandbox if you want it). Also writable: the run's private temporary and socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), for `agy` its fixed `~/.gemini`, `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. The one exception is `~/.gemini` for `agy` (`cli = "gemini"`): agy has no variable that moves its state, so its own runs (and no other CLI's) may write `~/.gemini`, all agy accounts of a host share that directory and its login, and `GEMINI_CLI_HOME` is not needed — an account that still sets it loads as before and the sandbox ignores it. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
@@ -227,20 +223,30 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
-- **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates `tmp/` in the task's
-  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/`, `TEST_LOCK_FILE` set to
-  `tmp/.make.command.lck` and `SERENA_HOME` set to `cache/serena/`, overriding account and secret values of the same
-  names. The test lock in `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside
-  the sandbox and queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
-  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The shared `/tmp` and
-  `~/.serena` are not writable for a sandboxed run, and in `full` not readable either: a run cannot read or change
-  another task's temporary files, nor leave text that another Serena reads. `claude` and `opencode` bind their sockets
-  under `/tmp` whatever `TMPDIR` says, so the daemon creates `/tmp/tam/<task>` (mode `0700`, refused when another user
-  owns it) and names it in `XDG_RUNTIME_DIR` (claude) and `OPENCODE_PTY_SOCKET_DIR` (opencode); it is the only place
-  of `/tmp` a run is granted. `codex` and `agy` need nothing in `/tmp`. The socket directory is not removed with the
-  task yet and stays in `/tmp` as an empty directory. `make` targets that take the test lock need its three paths
-  granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck", "/tmp/.make.command.lck.queue",
-  "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue is a directory).
+- **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates the run's private
+  directory `/tmp/tam/<task>` (mode `0700`, refused when another user owns it) and `cache/serena/` in the task's
+  directory, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `/tmp/tam/<task>`, `TEST_LOCK_FILE` set to
+  `tasks/<task>/tmp/.make.command.lck` and `SERENA_HOME` set to `tasks/<task>/cache/serena/`, overriding account and
+  secret values of the same names. A strict Codex split investigation is the exception: its reader rules grant no
+  write outside the task folder, so it keeps `TMPDIR`, `TMP` and `TEMP` in `tasks/<task>/tmp` and gets no directory
+  under `/tmp/tam`. For every other sandboxed run `/tmp/tam/<task>` is the only place of `/tmp` it is granted: the
+  shared `/tmp` and `~/.serena`
+  are not writable for a sandboxed run, and in `full` not readable either, so a run cannot read or change another
+  task's temporary files or another task's directory under `/tmp/tam`, nor leave text that another Serena reads. The
+  directory is short enough for tests that start a daemon inside a run: a daemon home under it plus
+  `home/sockets/bus-<task>.sock` fits the 107-byte socket path limit, and a run whose temporary directory plus 64
+  bytes would exceed 107 bytes is refused with the path when the run is laid down. `claude` and `opencode` bind
+  their sockets under `/tmp` whatever `TMPDIR` says, so the directory is also named in `XDG_RUNTIME_DIR` (claude) and
+  `OPENCODE_PTY_SOCKET_DIR` (opencode); `codex` and `agy` need no CLI-specific variable. The test lock in the task's
+  `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside the sandbox and
+  queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
+  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The root `/tmp/tam` is the
+  daemon's temporary directory plus `tam`, so with a different `TMPDIR` the directory is `$TMPDIR/tam/<task>`. The
+  run's private directory `/tmp/tam/<task>` holds the run's temporary files and is not removed with the task yet; its
+  contents remain in `/tmp` until they are cleaned separately. `make` targets that take the test lock need its three
+  paths granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck",
+  "/tmp/.make.command.lck.queue", "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue
+  is a directory).
 - **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
   `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
   A retained baseline for each settings root is kept in `records/cli-settings-trusted/` (directories `0700`,
@@ -329,9 +335,10 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   `off` or `writes`, a run can still read `~/.config/gh/hosts.yml` and, in the container installation,
   `/run/secrets/team-agents-gh-token`; use sandbox `full` to make those paths unreadable.
 
-  In `writes` and `full` a run's `TMPDIR`, `TMP` and `TEMP` name its own `tasks/<task>/tmp/` directory: without them
-  SQLite and other programs choose `/var/tmp`, which the sandbox does not let them write. A `TMPDIR`, `TMP` or `TEMP`
-  set in an account's or a secret's variables does not win; the run's temporary files stay in its task.
+  In `writes` and `full` a run's `TMPDIR`, `TMP` and `TEMP` name its own private directory `/tmp/tam/<task>`: without
+  them SQLite and other programs choose `/var/tmp`, which the sandbox does not let them write. A `TMPDIR`, `TMP` or
+  `TEMP` set in an account's or a secret's variables does not win; the run's temporary files stay in its private
+  directory.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
   processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
@@ -359,6 +366,30 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   ordinary writable grants and their descendants when removal must be denied. Contents can still be overwritten
   or truncated. Old version-1 and version-2 documents keep loading, and ordinary `writable` rights are unchanged.
   The builder selects version 2 for a nonempty list and omits an empty list from JSON.
+- **Strict Codex split investigations.** With `[security] level = "strict"`, only a Codex split investigation
+  receives the independent reader profile. Coordinators, reviewers, conflict and question investigations keep their
+  usual rules, as do all runs under `normal`. A split investigation on another CLI keeps its usual rules and logs
+  `strict_reader_skipped` once for that run.
+  The reader can read its worktree and git storage but cannot write them. Its task folder permits creating, writing
+  and truncating files without removing them; Codex's own state keeps its usual rights. Its temporary files stay in
+  the task's `tmp` directory (`TMPDIR`, `TMP`, `TEMP`) instead of `/tmp/tam/<task>`, because this profile grants no
+  write outside the task folder. Ordinary extra read/write grants do not widen this profile. The bus stays reachable through `sockets/bus-<task>.sock`; no bus write grant is added.
+  The execve/execveat allowlist contains `[security] reader_programs`, Codex's own program, `codex-code-mode-host`,
+  `codex-exec-server`, `agentbus`, the snapshot helpers `env`, `awk`, `sed`, `wc`, `tr`, and required ELF loaders.
+  Names resolve on the run's PATH to canonical regular executable files. A missing name is logged once as
+  `reader_program_missing` and omitted; a canonical executable inside a writable place refuses the run's rules.
+  History schema 100 admits both warnings while preserving existing rows, round links, search and cursors.
+  Older daemons refuse this schema; restore a pre-upgrade history backup before downgrading.
+  Program folders, every PATH folder, and the Rust and Go toolchains receive no broad read grant: only listed
+  program files are readable there. Shared libraries are readable without execution rights, except required loaders.
+  Library discovery uses standard Linux roots and absolute directory lines in `/etc/ld.so.conf` and
+  `/etc/ld.so.conf.d/*.conf`; it does not follow arbitrary include layouts or discover private RUNPATH directories.
+  **This is a filesystem restriction and an execve/execveat allowlist.** What is unreadable cannot be loaded;
+  anything readable, including a file the run writes, can be loaded or interpreted by an allowed program.
+  `rust-coreutils` is one multicall file: allowing `ls` allows its other applets through the same inode, each still
+  subject to file and execution rights. Codex's code-mode host embeds V8. Truncate denial alone cannot prevent
+  overwriting through an open file. These rules restrict filesystem access, not operations the daemon or bus
+  performs when asked through its sockets.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
@@ -412,9 +443,12 @@ a clean shutdown. A new token is written at every restart, so a token copied bef
 
 Every run of an agent receives its own token in `AGENT_RUN_TOKEN`, with its task in `AGENT_RUN_TASK`. The token is
 valid only while that run goes: after the run ends, or after a restart of the daemon, it is refused. A run is served
-only the `gate` of its own task. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`, `run`,
-`status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs it as
-`control_refused` with the command, the task and the run. A refused request changes nothing.
+the `gate` and the `worker_requests` of its own task; the second is what the commit guard of the run asks for the
+files of a step given to a worker. Its lookup runs outside the owner loop as a job: a slow or contended bus cannot
+keep stop, status or gate traffic waiting, and queries that arrive while one is out for the same task are answered
+from that one. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`,
+`run`, `status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs
+it as `control_refused` with the command, the task and the run. A refused request changes nothing.
 
 The key `[control] require_token` (default `false`) decides what happens to a request of the command line or the
 dashboard without a valid owner's token. With `false` such a request is served as before, so older scripts keep
@@ -463,7 +497,7 @@ the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `su
 out of the run's readable places, so a run cannot steal a supervisor's credential.
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
-`status`, `show` and `subscribe` are always allowed to a supervisor, `gate` and `restart_check` are never, and every
+`status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
 other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). A command the
 supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
@@ -585,6 +619,63 @@ hooks, and the hooks path of an outer run (a `cargo test` started by an agent) i
 - After an incident: stop everything, revoke the agents' keys and tokens (GitHub, providers, SSH), check the
   transcripts and the git history of the affected repositories, and rebuild the host if in doubt.
 
+
+## Security level
+
+`[security] level = "normal"` is the default and preserves the usual rules of every run. `"strict"` requires every
+configured agent and investigator's effective sandbox mode to be `"full"`, after per-agent overrides; invalid
+configuration names the agent. `agent status` and `agent status --running` show `security: strict` in their headers.
+The keys below are machine-wide; repository rules cannot override them. Existing configurations need no changes.
+
+Only a **Codex split investigation** receives the strict reader profile. Coordinators need to write code, commit
+and run the gate. Conflict and question investigations may merge, test and commit, and reviewers run mutation
+checks, so they keep their usual rules. The reader program tables for Claude, Antigravity and OpenCode have not
+been established. A strict split investigation on one of those CLIs keeps its usual rules and logs
+`strict_reader_skipped` once for that run, with `task`, `cli` and `reason`.
+
+`[security] reader_programs` accepts program names or absolute paths. Its default is
+`["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]`.
+An empty list is allowed; the CLI's required programs are still included. See the
+[configuration reference](docs/configuration.md#security) for both keys.
+
+The reader can read its worktree and git storage but cannot write them. Its task folder permits creating, writing
+and truncating files without removing them; Codex's own state keeps its usual rights. Ordinary extra read/write
+grants do not widen this profile. A writable state alias cannot reopen the worktree or git storage. The bus stays
+reachable through `sockets/bus-<task>.sock`; no bus write grant is added.
+
+The execve/execveat allowlist contains `reader_programs`, Codex's own program, `codex-code-mode-host`,
+`codex-exec-server`, `agentbus`, the hosted `agent _bus-relay` executable, the snapshot helpers `env`, `awk`, `sed`,
+`wc`, `tr`, and required ELF loaders. Names resolve on the run's PATH to canonical regular executable files.
+A missing name is logged once as `reader_program_missing`, with `task` and `program`, and omitted; a canonical
+executable inside a writable place refuses the run's rules. History schema 100 admits both warnings while
+preserving existing rows, round links, search and cursors. Older daemons refuse this schema; restore a pre-upgrade
+history backup before downgrading.
+
+Only a reader run's prompt includes a **Strict reader programs** section. It lists the canonical executable files
+from the final sandbox rules, including required helpers and loaders; unresolved names are absent. On the run's
+line, `agent status` shows `strict: reader`, or `strict: not reader (<cli>)` for a skipped strict split reader.
+The running task view shows the latest run's label too. These labels describe the selection made for that run,
+not the current configuration. The optional protected `records/<task>/runs/<run>/strict-profile` record retains
+that selection. Status reads only this daemon-owned record; task-directory notes are ignored. Older runs without
+a protected record keep their previous unlabeled status output. Normal runs receive no new prompt section or label.
+
+On resume, the session-prompt copy retains the program list from the session's first run. The current run's
+`runs/<run>/prompt.md` lists its current grants, and the kernel enforces that run's current sandbox rules.
+
+Program folders, every PATH folder, and the Rust and Go toolchains receive no broad read grant: only listed
+program files are readable there. Shared libraries are readable without execution rights, except required loaders.
+Library discovery uses standard Linux roots and absolute directory lines in `/etc/ld.so.conf` and
+`/etc/ld.so.conf.d/*.conf`; it does not follow arbitrary include layouts or discover private RUNPATH directories.
+
+**This is a filesystem restriction and an execve/execveat allowlist.** What is unreadable cannot be loaded;
+anything readable, including a file the run writes, can be loaded or interpreted by an allowed program.
+`rust-coreutils` is one multicall file: allowing `ls` allows its other applets through the same inode, each still
+subject to file and execution rights. Codex's code-mode host embeds V8. Truncate denial alone cannot prevent
+overwriting through an open file. These rules restrict filesystem access, not operations the daemon or bus
+performs when asked through its sockets.
+
+Further work is still needed for a git layer, a cargo layer, a tool table, and reader profiles for more roles
+and CLIs. The current reader profile does not provide those layers.
 
 ## Requirements
 
@@ -1000,7 +1091,7 @@ file for this repository and two short examples, for a TypeScript project and fo
 [`docs/rules-keys.md`](docs/rules-keys.md) lists them all.
 
 **What goes in it.** The `[repo]` table holds the keys of `[repos.<repo>]`: `base_branch`, `gate`,
-`gate_timeout_minutes`, `publication`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
+`gate_timeout_minutes`, `publication`, `merge_method`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
 before a review: test, code and protected paths, versioned crates, worker paths and checklist), `[repo.release]` (the
 release notes file, the notes fragment and the tags for `publication = "per-item"`), `[repo.stages]` (the checks for
 the stages of a task: before the task starts, before PR published, after PR published, before PR merged, after PR merged
@@ -2971,6 +3062,17 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 `remote-cli` directory in either server layout. Directory symlinks are followed; other listing errors are reported.
 
 ### Pull requests, reviews and merges
+
+Set `merge_method` in `[repos.NAME]` of `agents.toml` or `[repo]` of `rules/<repo>.toml`,
+never both. The default, `"merge"`, creates a merge commit. With `"squash"`, the harness
+combines each pull request into one commit titled `<PR title> (#N)`, with GitHub's default
+message. Other values, including `"rebase"`, are refused. Each team saves its method when
+it is created and keeps it after configuration changes and daemon restarts. This setting
+applies to merges performed by the harness.
+
+Older team states without `merge_method` load as `"merge"`, and default teams omit the
+field from `state.json`. No migration is needed. An older binary rejects the new field
+of a squash team; keep a state backup if you need to downgrade.
 
 A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
 lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team

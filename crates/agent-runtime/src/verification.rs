@@ -9,7 +9,6 @@ use agent_core::sandbox::{VerificationPlaces, verification_rules};
 use agent_core::state::CommitId;
 use tokio::io::AsyncWriteExt as _;
 
-use crate::cli_socket::ensure_private_root;
 use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
 use crate::process::ProcessSpec;
 use crate::sandbox::{KernelSupport, RulesError, SandboxPlan, SandboxRules, SandboxUnavailableError, decide};
@@ -19,6 +18,9 @@ pub const VERIFY_DIAGNOSTICS: &str = "AGENT_VERIFY_DIAGNOSTICS";
 
 /// Mode bits the daemon needs on a directory to list it and remove what it holds.
 const OWNER_ACCESS: u32 = 0o700;
+/// Prefix of the verification temporary directory: short enough that a nested run's private directory under `/tmp/tam`
+/// still leaves the 64-byte reserve of the 107-byte socket path limit.
+const VERIFICATION_TEMP_PREFIX: &str = "v";
 
 /// Inputs resolved by the daemon before checking a commit.
 #[derive(Debug)]
@@ -217,7 +219,7 @@ impl VerificationCheckout {
         let temporary_root = request.temporary_root;
         let temporary = tokio::task::spawn_blocking(move || {
             tempfile::Builder::new()
-                .prefix("agent-verify-")
+                .prefix(VERIFICATION_TEMP_PREFIX)
                 .tempdir_in(temporary_root.as_path())
                 .map(tempfile::TempDir::keep)
                 .map_err(|source| io("create temporary directory in", temporary_root.as_path(), source))
@@ -319,11 +321,6 @@ impl VerificationCheckout {
                 .map_err(|source| io("open machine lock", path, source))?;
         }
         let json = rules_json(&self.directory, &self.temporary, lock, &[])?;
-        // The rules grant the shared root of the socket directories (item 7.1); a run cannot create it itself.
-        let socket_root = agent_core::sandbox::cli_socket_root();
-        ensure_private_root(&socket_root, self.directory.as_path())
-            .await
-            .map_err(|source| io("create the CLI socket root", &socket_root, source))?;
         tokio::fs::write(rules_file.as_path(), json)
             .await
             .map_err(|source| io("write sandbox rules", rules_file.as_path(), source))

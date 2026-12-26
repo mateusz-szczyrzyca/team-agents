@@ -12,6 +12,12 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - the harness raises the versions and writes `WhatsNew.md` right before the merge;
 - a team writes only its lines in `changes/next.md` (AGENTS.md, PR #633).
 
+## Squash merges by the harness
+
+Every merge to `main` is a squash merge (owner, 26.12). Team fbkp, started 26.12, gives the harness a `merge_method`
+per repository and finds merged work from the recorded merge instead of the git ancestry; an investigation of every
+"merged" check comes first.
+
 ## Agent isolation, layers A–E
 
 | Layer | What it does | State |
@@ -91,14 +97,12 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What `strict` adds | For | State |
 |---|---|---|---|
-| 1 | programs allowed by name, program folders closed to reading, no removing | split investigations on Codex first (coordinators, other investigations and other CLIs later) | `[security] level` and `reader_programs` merged in PR #1176, `sandbox-rules.json` version 2 (execute only on listed files) in PR #1186 (team lf5v, 25.12); the reader profile and its status in team 8npy, started 26.12 |
+| 1 | programs allowed by name, program folders closed to reading, no removing | split investigations on Codex first (coordinators, other investigations and other CLIs later) | in main since 26.12 (PRs #1176, #1186, #1193, #1197); off on the live installation until the owner sets `level = "strict"` |
 | 2 | the git layer: `git` in a run is a shim of the harness | every role | after 1 |
 | 3 | the cargo layer: its own sandbox, the test lock, a warm shared target; reviewers' mutation checks go through it | every role | after 2 and `agent test` |
 | 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |
 
 ## Remaining bugs
-
-- in team svxf since 25.12: #1175 (a member whose gate runs is taken for stuck), #1174 (the commit guard cannot read the bus in a sandboxed run), #1182 (a run cannot start a test daemon: its TMPDIR is too long).
 
 | Group | Issues |
 |---|---|

@@ -176,6 +176,7 @@ mod serena_resume {
                 CommandLine::try_from(vec!["serena".to_owned(), "start-mcp-server".to_owned()]).unwrap(),
             );
             let job = RunJob {
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: self.task.clone(),
                 run,
                 cli: CliKind::Claude,

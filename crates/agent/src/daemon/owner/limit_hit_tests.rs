@@ -165,6 +165,7 @@ async fn owner_with_fake_cgroup(
 
 async fn run_engine_job(owner: &Owner, task_id: TaskId, run_id: RunId, worktree: &Path) -> FinishedRun {
     let job = RunJob {
+        sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
         task: task_id,
         run: run_id,
         cli: CliKind::Claude,

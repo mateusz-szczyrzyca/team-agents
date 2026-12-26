@@ -11,7 +11,7 @@ use super::member::{Member, MemberMut, Participant};
 use super::round::{Round, RoundEnd};
 use super::strict::checked;
 use super::values::Timestamp;
-use crate::config::{CheckName, PublicationMode, RepoName, StageName};
+use crate::config::{CheckName, MergeMethod, PublicationMode, RepoName, StageName};
 use crate::ids::{ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::{Keyword, Role, Tier, UnknownKeyword};
 use crate::task_list::{AllowLines, ItemMark, ShortDescLines, TaskList, TaskListError};
@@ -563,6 +563,9 @@ pub struct Team {
     /// How the items are published, chosen when the team is created; absent in teams that publish through the lead.
     #[serde(default, skip_serializing_if = "is_integration")]
     publication: PublicationMode,
+    /// The GitHub merge method selected at creation; older teams use merge commits.
+    #[serde(default, skip_serializing_if = "MergeMethod::is_merge")]
+    merge_method: MergeMethod,
     /// Where the team is in the checks of `before_task_closes` before it becomes done; absent on teams that close as
     /// soon as every item is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +662,9 @@ struct TeamWire {
     /// Older teams publish through the lead's integration branch.
     #[serde(default)]
     publication: PublicationMode,
+    /// Older teams retain the original merge-commit method.
+    #[serde(default)]
+    merge_method: MergeMethod,
     /// Older teams close as soon as every item is done.
     #[serde(default)]
     acceptance: Option<Acceptance>,
@@ -840,6 +846,17 @@ impl Team {
         self.publication = mode;
     }
 
+    /// The GitHub merge method chosen when the team was formed.
+    #[must_use]
+    pub const fn merge_method(&self) -> MergeMethod {
+        self.merge_method
+    }
+
+    /// Records the merge method at team creation, independently of later configuration changes.
+    pub fn record_merge_method(&mut self, method: MergeMethod) {
+        self.merge_method = method;
+    }
+
     /// A team that has just been formed: every item pending, except those the task list marks done.
     #[must_use]
     pub fn new(
@@ -865,6 +882,7 @@ impl Team {
             investigation_failures: std::collections::BTreeMap::new(),
             unpushed_base: None,
             publication: PublicationMode::Integration,
+            merge_method: MergeMethod::Merge,
             acceptance: None,
             idle_watch: None,
             splits: Vec::new(),

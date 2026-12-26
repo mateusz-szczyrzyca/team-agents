@@ -331,7 +331,8 @@ pub enum HandBack {
 }
 
 /// Bus request status as facts for a core decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RequestStatus {
     /// Waiting for an available worker.
     Queued,
@@ -348,7 +349,8 @@ pub enum RequestStatus {
 }
 
 /// Only the bus facts needed to decide which step may go out next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskRequest {
     /// Bus request number, increasing in creation order.
     pub id: RequestId,

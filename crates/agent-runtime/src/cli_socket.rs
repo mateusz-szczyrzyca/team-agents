@@ -19,7 +19,7 @@ const OTHER_ACCESS_MASK: u32 = 0o077;
 /// # Errors
 /// The I/O error of the creation or of the inspection, or an [`io::ErrorKind::AlreadyExists`] error when `root` is not
 /// a private directory of the owner's user.
-pub(crate) async fn ensure_private_root(root: &Path, owner: &Path) -> io::Result<()> {
+async fn ensure_private_root(root: &Path, owner: &Path) -> io::Result<()> {
     create_private(root).await?;
     check_private(root, owner).await
 }

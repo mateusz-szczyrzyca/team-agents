@@ -42,7 +42,7 @@ pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
     Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
     RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText, ShowRequest,
-    StatusRequest, SubscribeRequest, SwapRequest, Target,
+    StatusRequest, SubscribeRequest, SwapRequest, Target, WorkerRequestsRequest,
 };
 
 /// The legacy protocol version, retained for strict clients predating split execution.

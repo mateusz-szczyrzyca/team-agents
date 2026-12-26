@@ -139,6 +139,7 @@ exec "$@"
 
     fn make_job(task: &str, run: &str, worktree: &Path) -> RunJob {
         RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: TaskId::from_str(task).expect("task"),
             run: RunId::from_str(run).expect("run"),
             cli: CliKind::Claude,

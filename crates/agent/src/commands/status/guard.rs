@@ -36,7 +36,7 @@ pub(crate) fn lines(home: &Home, task: &TaskId) -> String {
 ///
 /// # Errors
 /// [`agent_runtime::history::ReadError`] when the history cannot be read.
-fn newest_run(home: &Home, task: &TaskId) -> Result<Option<RunId>, agent_runtime::history::ReadError> {
+pub(super) fn newest_run(home: &Home, task: &TaskId) -> Result<Option<RunId>, agent_runtime::history::ReadError> {
     let reader = Reader::open(&home.history_file())?;
     let newest = reader.newest_runs_of_task(task, NonZeroUsize::MIN)?;
     Ok(newest.runs.last().map(|row| row.start.value.run.clone()))

@@ -9,6 +9,40 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.460.0 · agent-core 0.391.0 — 26.12.2026 — PR #1200
+
+### Configuration
+- [agent] [agent-core] new: merge_method in [repos.NAME] or [repo] of rules/<repo>.toml (default "merge") — "squash" makes the harness squash-merge a team's pull requests, titled "<PR title> (#N)"; read when a team is created.
+
+## agent 0.459.0 · agent-core 0.390.0 — 26.12.2026 — PR #1190
+
+### Bug fixes
+- [agent] [agent-core] In a sandboxed run the commit guard again refuses a commit over the files of a step given to a worker; before, it could not read the bus and let every such commit through with a warning.
+
+## agent 0.458.0 · agent-core 0.389.0 · agent-runtime 0.306.0 — 26.12.2026 — PR #1197
+
+### New features
+- [agent] [agent-core] [agent-runtime] Under the strict level a split investigation on Codex is told which programs it may run, and `agent status` shows its run as `strict: reader` (or `strict: not reader (<cli>)`).
+
+## agent-core 0.388.0 · agent-runtime 0.305.0 — 26.12.2026 — PR #1195
+
+### Bug fixes
+- [agent-core] [agent-runtime] A sandboxed run can run tests that start a daemon: its temporary directory is short enough for the daemon's sockets.
+
+## agent 0.457.0 · agent-core 0.387.0 · agent-runtime 0.304.0 — 26.12.2026 — PR #1193
+
+### New features
+- [agent] [agent-core] [agent-runtime] With `[security] level = "strict"`, a split investigation on Codex can run only the programs you allow through execve/execveat, with a read-only worktree. Allowed programs can still load readable code, including files the run writes.
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] changed: `[security] level` (default `"normal"`) — `"strict"` now selects the reader filesystem profile for Codex split investigations; other runs keep their usual rules.
+- [agent] [agent-core] [agent-runtime] changed: `[security] reader_programs` (default `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]`) — supplies the reader's execve/execveat allowlist alongside Codex helpers and required loaders.
+
+## agent-runtime 0.303.0 — 26.12.2026 — PR #1194
+
+### Bug fixes
+- [agent-runtime] A run checked by `agent gate` has room for a test daemon's socket: the gate's checkout under `/tmp` has a shorter name (`/tmp/vXXXXXX` instead of `/tmp/agent-verify-XXXXXX`).
+
 ## agent-core 0.386.0 · agent-runtime 0.302.0 — 26.12.2026 — PR #1189
 
 ### Enhancements
