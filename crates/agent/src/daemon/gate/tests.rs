@@ -3853,10 +3853,7 @@ async fn a_recorded_gate_logs_gate_started() {
     writer.close().unwrap();
 
     let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
-    let started: Vec<_> = logs
-        .iter()
-        .filter(|row| row.event() == LogEvent::GateStarted)
-        .collect();
+    let started: Vec<_> = logs.iter().filter(|row| row.event() == LogEvent::GateStarted).collect();
     assert_eq!(started.len(), 1, "{started:?}");
     let row = started[0];
     assert_eq!(row.level(), LogLevel::Info);
