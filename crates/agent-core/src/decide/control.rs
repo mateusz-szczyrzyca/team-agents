@@ -181,7 +181,9 @@ enum SupervisorRule {
 const fn supervisor_rule(command: &Command) -> SupervisorRule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
-        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::WorkerRequests(_) | Command::RestartCheck => {
+            SupervisorRule::Never
+        }
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
@@ -329,6 +331,8 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
     match command {
         Command::Gate(gate) => &gate.task == task,
         Command::ResourceRun(request) => &request.task == task,
+        // A stub for the RED step: the daemon never answers a run's `worker_requests` yet.
+        Command::WorkerRequests(_) => false,
         Command::Run(_)
         | Command::Status(_)
         | Command::Show(_)

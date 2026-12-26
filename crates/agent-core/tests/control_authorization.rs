@@ -58,6 +58,7 @@ fn command_index(command: &Command) -> usize {
         Command::Accept(_) => 15,
         Command::RestartCheck => 16,
         Command::ResourceRun(_) => 17,
+        Command::WorkerRequests(_) => 18,
     }
 }
 
@@ -261,6 +262,82 @@ fn live_run_credentials_take_precedence_over_a_colliding_owner_value() {
             &[]
         ),
         Ok(Authority::Run { task, run })
+    );
+}
+
+/// `worker_requests` is the commit guard's command: authorized exactly like a gate of one's own task, so that a run
+/// can read the worker requests of its own task and no other task's.
+#[test]
+fn a_run_may_ask_for_the_worker_requests_of_its_own_task_and_of_no_other() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let token = ControlToken::new("live-run-test-credential".to_owned());
+    let task = TASK.parse().unwrap();
+    let run = "run-20261111-193004-a1b2".parse().unwrap();
+    let runs = [LiveRun {
+        task: &task,
+        run: &run,
+        token: &token,
+    }];
+    let mut request = requests().unwrap().remove(0);
+
+    request.client = Client::Run { task: task.clone() };
+    request.token = Some(token.clone());
+    request.command = Command::WorkerRequests(agent_core::protocol::WorkerRequestsRequest {
+        task: task.clone(),
+    });
+    assert_eq!(
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &owner,
+            &runs,
+            &[]
+        ),
+        Ok(Authority::Run {
+            task: task.clone(),
+            run: run.clone()
+        })
+    );
+
+    request.command = Command::WorkerRequests(agent_core::protocol::WorkerRequestsRequest {
+        task: OTHER.parse().unwrap(),
+    });
+    assert_eq!(
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &owner,
+            &runs,
+            &[]
+        ),
+        Err(Refusal::RunOnlyOwnGate {
+            task: task.clone(),
+            run: run.clone()
+        })
+    );
+
+    // A claim of the other task under the run's own credential is refused like any other mismatch.
+    request.client = Client::Run {
+        task: OTHER.parse().unwrap(),
+    };
+    request.command = Command::WorkerRequests(agent_core::protocol::WorkerRequestsRequest {
+        task: OTHER.parse().unwrap(),
+    });
+    assert_eq!(
+        authorize(
+            &request,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &owner,
+            &runs,
+            &[]
+        ),
+        Err(Refusal::RunOnlyOwnGate {
+            task: task.clone(),
+            run: run.clone()
+        })
     );
 }
 
@@ -469,7 +546,7 @@ enum Rule {
 fn rule_of(command: &Command) -> Rule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => Rule::Always,
-        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => Rule::Never,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck | Command::WorkerRequests(_) => Rule::Never,
         Command::Run(_) => Rule::Needs(Permission::Run),
         Command::Answer(_) => Rule::Needs(Permission::Answer),
         Command::Stop(_) => Rule::Needs(Permission::Stop),
