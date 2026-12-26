@@ -25,9 +25,11 @@ pub fn reader_rules(
         no_remove.push_trusted(Path::new(device));
     }
     let mut reads = PathList::default();
-    for path in readable
+    for path in readable {
+        reads.push_trusted(path.as_path());
+    }
+    for path in programs
         .iter()
-        .chain(&programs)
         .chain(task.worktree.iter())
         .chain(task.git_common_dir.iter())
         .chain(task.git_worktree_dir.iter())

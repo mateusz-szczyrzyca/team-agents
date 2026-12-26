@@ -9,7 +9,7 @@ pub enum ElfInterpreterError {
     #[error("invalid ELF interpreter path")]
     Interpreter(#[source] std::str::Utf8Error),
 }
-/// Reads PT_INTERP from an ELF32 or ELF64 prefix in either byte order.
+/// Reads `PT_INTERP` from an ELF32 or ELF64 prefix in either byte order.
 /// Non-ELF programs and static ELF programs have no interpreter.
 ///
 /// # Errors

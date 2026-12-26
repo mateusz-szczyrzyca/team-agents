@@ -80,32 +80,7 @@ pub(super) async fn rules(
             }
         }
     }
-    let mut closed = [
-        "/usr/bin",
-        "/bin",
-        "/sbin",
-        "/usr/sbin",
-        "/usr/local/bin",
-        "/usr/libexec",
-        "/usr/lib/git-core",
-        "/usr/lib/cargo",
-        "/usr/lib/apt",
-        "/usr/lib/openssh",
-        "/usr/local/go",
-    ]
-    .map(PathBuf::from)
-    .to_vec();
-    closed.extend(env.path_dirs.iter().map(|path| path.as_path().to_owned()));
-    closed.push(env.home.as_path().join(".rustup/toolchains"));
-    for name in ["RUSTUP_HOME", "GOROOT"] {
-        if let Some(value) = agent
-            .account_env
-            .iter()
-            .find_map(|(key, value)| (key.as_str() == name).then_some(value))
-        {
-            closed.push(PathBuf::from(value));
-        }
-    }
+    let closed = closed_folders(agent, env);
     let mut roots = library_roots().await?;
     roots.extend(
         [
@@ -146,6 +121,39 @@ pub(super) async fn rules(
         }
     }
     Ok(rules)
+}
+/// Lists program and toolchain folders that must never receive broad readable grants.
+fn closed_folders(
+    agent: &agent_core::sandbox::AgentSandboxConfig,
+    env: &agent_core::sandbox::RunEnvironment,
+) -> Vec<PathBuf> {
+    let mut closed = [
+        "/usr/bin",
+        "/bin",
+        "/sbin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        "/usr/libexec",
+        "/usr/lib/git-core",
+        "/usr/lib/cargo",
+        "/usr/lib/apt",
+        "/usr/lib/openssh",
+        "/usr/local/go",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    closed.extend(env.path_dirs.iter().map(|path| path.as_path().to_owned()));
+    closed.push(env.home.as_path().join(".rustup/toolchains"));
+    for name in ["RUSTUP_HOME", "GOROOT"] {
+        if let Some(value) = agent
+            .account_env
+            .iter()
+            .find_map(|(key, value)| (key.as_str() == name).then_some(value))
+        {
+            closed.push(PathBuf::from(value));
+        }
+    }
+    closed
 }
 /// Reads only the bounded prefix needed for interpreter and loader configuration discovery.
 async fn prefix(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, RunError> {

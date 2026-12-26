@@ -170,20 +170,7 @@ async fn prepare_sandbox(
     let mut grant_env = process.env.clone();
     grant_env.extend(account_variables(parts, &context));
     let git_common_dir = common_dir_of(job, git).await?;
-    let owner_places = match job.sandbox_profile {
-        crate::run::SandboxProfile::Standard => {
-            let branch_owner = prepare_sandbox_refs(
-                job,
-                git,
-                context.agent.as_ref(),
-                context.base_branch.as_ref(),
-                git_common_dir.as_ref(),
-            )
-            .await?;
-            branch_owner_places(git_common_dir.as_ref(), branch_owner.as_ref())?
-        }
-        crate::run::SandboxProfile::Reader => Vec::new(),
-    };
+    let owner_places = owner_places_for_run(job, git, &context, git_common_dir.as_ref()).await?;
     let task_places = build_task_places(parts, job, git, &context, git_common_dir).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
@@ -256,6 +243,23 @@ async fn prepare_sandbox(
         run_env.home.as_path(),
         &process.env,
     )))
+}
+
+/// Prepares writable branch namespaces only for runs that may change git storage.
+async fn owner_places_for_run(
+    job: &RunJob,
+    git: &crate::git::Git,
+    context: &ResolvedContext,
+    common: Option<&AbsolutePath>,
+) -> Result<Vec<AbsolutePath>, RunError> {
+    match job.sandbox_profile {
+        crate::run::SandboxProfile::Standard => {
+            let owner =
+                prepare_sandbox_refs(job, git, context.agent.as_ref(), context.base_branch.as_ref(), common).await?;
+            branch_owner_places(common, owner.as_ref())
+        }
+        crate::run::SandboxProfile::Reader => Ok(Vec::new()),
+    }
 }
 
 /// Points git's global configuration at `/dev/null` unless `env` names one already (from `[agent_env]`).
