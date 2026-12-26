@@ -19,6 +19,8 @@ pub enum HarnessPrompt {
     /// What a sandboxed run with a worktree is told about the git refs: what the harness fetched before it, and which
     /// commands fail in the sandbox.
     Sandbox,
+    /// The canonical executable grants of a strict reader run.
+    StrictPrograms,
     /// The role of the only agent of a task.
     RoleSolo,
     /// Findings from other agents on paths the run touches.
@@ -280,6 +282,7 @@ impl HarnessPrompt {
         Self::Serena,
         Self::SerenaRemind,
         Self::Sandbox,
+        Self::StrictPrograms,
         Self::RoleSolo,
         Self::Findings,
         Self::RoleCoordinatorPerItem,
@@ -408,6 +411,7 @@ impl HarnessPrompt {
             ),
             Self::Serena => PromptSpec::new("harness/run/serena.md", Audience::Model, &[]),
             Self::SerenaRemind => PromptSpec::new("harness/run/serena-remind.md", Audience::Model, &["count"]),
+            Self::StrictPrograms => PromptSpec::new("harness/run/strict-programs.md", Audience::Model, &["programs"]),
             Self::Sandbox => PromptSpec::new("harness/run/sandbox.md", Audience::Model, &[]),
             Self::Findings => PromptSpec::new("harness/run/findings.md", Audience::Model, &["findings"]),
             Self::RoleSolo => PromptSpec::new("harness/run/role-solo.md", Audience::Model, &[]),

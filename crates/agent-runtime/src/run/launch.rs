@@ -560,7 +560,7 @@ async fn prepare_unsandboxed_with_git(
 /// The prompt as the CLI gets it: itself (`false`), or — when it is too long for a command line — the text that sends
 /// the agent to a file that holds it (`true`).
 async fn argument_prompt(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> Result<(String, bool), RunError> {
-    if job.prompt.len() <= MAX_PROMPT_ARGUMENT_BYTES {
+    if job.sandbox_profile != super::SandboxProfile::Reader && job.prompt.len() <= MAX_PROMPT_ARGUMENT_BYTES {
         return Ok((job.prompt.clone(), false));
     }
     let file: PathBuf = run_dir.join(PROMPT_FILE);
@@ -573,6 +573,29 @@ async fn argument_prompt(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> R
         .render(HarnessPrompt::PromptFile, &values)
         .map_err(|source| RunError::PromptFile { source })?;
     Ok((prompt, true))
+}
+
+/// Completes the reader prompt after canonical executable grants have been assembled.
+async fn reader_prompt(parts: &EngineParts, job: &RunJob, programs: &[AbsolutePath]) -> Result<(), RunError> {
+    let programs = programs
+        .iter()
+        .map(|path| format!("- {}", path.as_path().display()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let values = Variables::new()
+        .with("programs", programs)
+        .map_err(|source| RunError::StrictProgramsVariable { source })?;
+    let section = parts
+        .texts
+        .render(HarnessPrompt::StrictPrograms, &values)
+        .map_err(|source| RunError::StrictPrograms { source })?;
+    let prompt = format!("{}\n\n{section}", job.prompt);
+    let home = parts.store.home();
+    write_file(&home.run_dir(&job.task, &job.run).join(PROMPT_FILE), &prompt).await?;
+    if matches!(job.mode, RunMode::New { .. }) {
+        write_file(&home.session_prompt_file(&job.task), &prompt).await?;
+    }
+    lay_down_session_prompt_copy(parts, job).await
 }
 
 /// The directories of the `PATH` the agents run with: the daemon executable directory first, then the configured
