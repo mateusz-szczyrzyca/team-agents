@@ -169,7 +169,7 @@ async fn a_cancelled_build_unit_is_stopped_with_every_process_in_it() {
             "--quiet",
             "-p",
             "RuntimeMaxSec=60",
-            "--unit=team-agents-rebuild-test",
+            "--unit=team-agents-rebuild-cancelled",
             "--setenv=IMAGE=localhost/team-agents:main-abc",
             "--",
             "sh",
@@ -179,7 +179,7 @@ async fn a_cancelled_build_unit_is_stopped_with_every_process_in_it() {
         ])
         .arg(&pid_file);
     let mut stop = ProcessCommand::new(&systemctl);
-    stop.args(["--user", "stop", "team-agents-rebuild-test"]);
+    stop.args(["--user", "stop", "team-agents-rebuild-cancelled"]);
 
     // The request is cancelled while the build still runs: its step future is dropped before the bound of the unit.
     let cancelled = tokio::time::timeout(
@@ -194,7 +194,7 @@ async fn a_cancelled_build_unit_is_stopped_with_every_process_in_it() {
     );
     assert_eq!(
         std::fs::read_to_string(&calls).unwrap_or_default(),
-        "--user stop team-agents-rebuild-test\n",
+        "--user stop team-agents-rebuild-cancelled\n",
         "a cancelled request stops its unit by name"
     );
     let pid: u32 = std::fs::read_to_string(&pid_file)
