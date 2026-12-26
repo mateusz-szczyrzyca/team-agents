@@ -370,6 +370,8 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   `codex-exec-server`, `agentbus`, the snapshot helpers `env`, `awk`, `sed`, `wc`, `tr`, and required ELF loaders.
   Names resolve on the run's PATH to canonical regular executable files. A missing name is logged once as
   `reader_program_missing` and omitted; a canonical executable inside a writable place refuses the run's rules.
+  History schema 100 admits both warnings while preserving existing rows, round links, search and cursors.
+  Older daemons refuse this schema; restore a pre-upgrade history backup before downgrading.
   Program folders, every PATH folder, and the Rust and Go toolchains receive no broad read grant: only listed
   program files are readable there. Shared libraries are readable without execution rights, except required loaders.
   Library discovery uses standard Linux roots and absolute directory lines in `/etc/ld.so.conf` and
