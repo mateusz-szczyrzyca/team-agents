@@ -194,6 +194,9 @@ fn merge_evidence_cannot_be_attached_to_an_earlier_round_of_the_item() {
     let mut saved = serde_json::to_value(&found).unwrap();
     let mut later = saved["rounds"][0].clone();
     later["id"] = json!(round_id(2));
+    saved["rounds"][0]["state"]["how"] = json!("abandoned");
+    saved["rounds"][0]["delivery"] = json!(pr(7));
+    saved["rounds"][0]["delivery_closed_at"] = json!(at(70));
     saved["rounds"].as_array_mut().unwrap().push(later);
     let mut found: Team = serde_json::from_value(saved).unwrap();
     let before = found.clone();
