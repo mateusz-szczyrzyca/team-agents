@@ -1,7 +1,7 @@
 //! Reader discovery tests use only isolated filesystem fixtures.
 use super::*;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 fn abs(path: &std::path::Path) -> AbsolutePath {
     path.to_str().unwrap().parse().unwrap()
 }
@@ -10,6 +10,7 @@ async fn an_unresolved_program_name_is_logged_once_and_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("żółw");
     fs::write(&file, b"program").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     symlink(&file, dir.path().join("alias")).unwrap();
     let names = ["missing", "missing", "żółw", "alias"].map(|s| s.parse().unwrap());
     let result = resolve(&names, &[abs(dir.path())]).await.unwrap();
