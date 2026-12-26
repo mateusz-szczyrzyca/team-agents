@@ -2134,6 +2134,14 @@ agentbus = "__AGENTBUS__"
 owner = "claude"
 [accounts.fixture.env]
 CLAUDE_CONFIG_DIR = "$home/claude-config"
+[accounts.inv]
+owner = "inv"
+[investigators.inv-1]
+cli = "claude"
+account = "inv"
+[investigators.inv-2]
+cli = "claude"
+account = "inv"
 [repos.example]
 base_branch = "main"
 gate = ["true"]
