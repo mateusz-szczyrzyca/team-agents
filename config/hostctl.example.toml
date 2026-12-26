@@ -11,14 +11,16 @@ agents_home = "/home/you/agents"
 # The systemd user units that `restart` restarts, in this order.
 units = ["team-agents-daemon.service", "team-agents-web.service"]
 
-# The clone that `rebuild` updates. It must be clean, and a clone the container cannot write (its Makefile is run).
-clone = "/home/you/team-agents"
+# The origin that `rebuild` fetches `main` from: a git URL or a path. It is fetched into a private mirror of the host
+# helper, which the container does not mount, and the build runs on the code of its `main`, so use a repository you trust.
+# `rebuild` is refused while this key is not set.
+origin = "https://example.com/you/team-agents.git"
 
 # The image name. `rebuild` tags the new image main-<sha>, latest and previous.
 image = "localhost/team-agents"
 
-# The build command of `rebuild`: a program and its arguments, run in `clone` with IMAGE=<image>:main-<sha> in its
-# environment. It must not be empty.
+# The build command of `rebuild`: a program and its arguments, run in a fresh export of the fetched `main` with
+# IMAGE=<image>:main-<sha> in its environment. It must not be empty.
 build = ["make", "container-build"]
 
 # The command that tells the human. It is given the path of a file whose first line is the title, and whose following
