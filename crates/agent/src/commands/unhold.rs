@@ -38,6 +38,15 @@ pub(crate) async fn unhold(
 /// What `agent unhold` prints: a line for each agent whose hold was lifted, one for an ended account pause, and a line
 /// saying nothing was held when neither.
 pub(crate) fn unheld_text(name: &AgentName, agents: &[AgentName], account_pause_ended: bool) -> String {
-    let _ = (name, agents, account_pause_ended);
-    String::new()
+    let mut lines: Vec<String> = agents
+        .iter()
+        .map(|agent| format!("lifted the provider hold of {agent}: it takes new runs again\n"))
+        .collect();
+    if account_pause_ended {
+        lines.push(format!("ended the pause of account {name}\n"));
+    }
+    if lines.is_empty() {
+        lines.push(format!("{name} was not held by its provider: nothing to lift\n"));
+    }
+    lines.concat()
 }
