@@ -243,6 +243,12 @@ fn build_unit_name(pid: u32, short: &str) -> String {
     format!("team-agents-rebuild-{pid}-{short}")
 }
 
+/// How long the stop of a cancelled build unit may run: `drop` cannot await it, so a stop still running then is killed.
+const DROP_STOP_WITHIN: Duration = Duration::from_secs(5);
+
+/// How often `drop` looks at a stop that it waits for.
+const DROP_POLL: Duration = Duration::from_millis(50);
+
 /// The stop of a build unit whose stop failed: the unit may still run, so no rebuild starts until a stop of it is
 /// confirmed. The record holds the stop command itself (program first, then its arguments), so the next rebuild runs
 /// the same stop again.
@@ -330,21 +336,29 @@ impl<'stuck> UnitStop<'stuck> {
 }
 
 impl Drop for UnitStop<'_> {
-    /// Stops the unit if the guard is still armed; a stop that fails or cannot start is logged and recorded as stuck.
+    /// Stops the unit if the guard is still armed; a stop that fails, cannot start or does not end in time is logged
+    /// and recorded as stuck.
     fn drop(&mut self) {
-        let Some(mut command) = self.command.take() else {
+        let Some(command) = self.command.take() else {
             return;
         };
         let stop = argv_of(&command);
-        match command.output() {
-            Ok(output) if output.status.success() => {}
+        match run_bounded(command, DROP_STOP_WITHIN) {
+            Ok(Some(output)) if output.status.success() => {}
             // The stderr is only written to the log, so a lossy conversion loses nothing that is acted on.
-            Ok(output) => {
+            Ok(Some(output)) => {
                 self.stuck.record(stop);
                 tracing::warn!(
                     status = %output.status,
                     stderr = %String::from_utf8_lossy(&output.stderr),
                     "cannot stop the build unit of a cancelled request"
+                );
+            }
+            Ok(None) => {
+                self.stuck.record(stop);
+                tracing::warn!(
+                    within_seconds = DROP_STOP_WITHIN.as_secs(),
+                    "the stop of the build unit of a cancelled request did not end in time and was killed"
                 );
             }
             Err(source) => {
@@ -356,6 +370,29 @@ impl Drop for UnitStop<'_> {
             }
         }
     }
+}
+
+/// Runs `command` to its end, or kills it once `within` has passed, and gives its output; `None` when it was killed.
+/// Only `drop` uses it: a drop cannot await, so it polls, and the bound keeps the wait short.
+///
+/// # Errors
+/// [`io::Error`] when the command cannot start, or its status cannot be read or killed.
+fn run_bounded(mut command: StdCommand, within: Duration) -> io::Result<Option<Output>> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + within;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep(DROP_POLL);
+    }
+    child.wait_with_output().map(Some)
 }
 
 /// [`run_build_unit`] for the tests of this module, which keep no record of a stop that failed.
