@@ -789,3 +789,16 @@ fn execution_lists_require_kernel_execution_restrictions_in_writes_mode() {
     let decision = decide(&rules, landlock_fs(true, false));
     assert!(matches!(decision, Err(SandboxUnavailableError::MissingReadSupport)));
 }
+
+#[test]
+fn explicit_null_is_not_an_executable_list() {
+    for version in [1, 2] {
+        let parsed = SandboxRules::parse(&format!(
+            r#"{{"version":{version},"writable":[],"readable":null,"scopes":[],"executable":null}}"#
+        ));
+        assert!(
+            matches!(parsed, Err(RulesError::Parse { .. })),
+            "version {version}: {parsed:?}"
+        );
+    }
+}
