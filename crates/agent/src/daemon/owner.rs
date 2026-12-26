@@ -4809,10 +4809,6 @@ impl Owner {
                             self.resource_run_request(request, reply);
                             return Ok(());
                         }
-                        Command::WorkerRequests(request) => {
-                            self.worker_requests(request, reply).await;
-                            return Ok(());
-                        }
                         Command::Run(request) => return self.run_request(request, reply).await,
                         other => other,
                     };
@@ -4822,6 +4818,7 @@ impl Owner {
                             .answer_request(&client, request, decided_by)
                             .await?
                             .map(|(reply, _split)| reply),
+                        Command::WorkerRequests(request) => self.worker_requests(request).await,
                         Command::Stop(request) => {
                             self.control_request(&client, Steer::Stop, &request.target, decided_by)
                                 .await?

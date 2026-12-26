@@ -6,39 +6,35 @@
 
 use agent_core::protocol::{Failure, FailureKind, Reply, WorkerRequestsRequest};
 use agent_runtime::process::error_chain;
-use tokio::sync::oneshot;
 
-use super::{Owner, deliver_answer};
+use super::Owner;
 
 impl Owner {
     /// Answers with the requests for workers that runs of `request.task` made, oldest first.
     ///
     /// The answer is given at once: the bus is read here and now, and it does not depend on how long a run of the
-    /// underlying task lasts. When the bus cannot be read, the client is told the operation failed; the guard keeps
-    /// working from its fallback, because a refusal alone would stop no commit that another check allows.
-    pub(super) async fn worker_requests(
-        &self,
-        request: WorkerRequestsRequest,
-        reply: oneshot::Sender<Result<Reply, Failure>>,
-    ) {
+    /// underlying task lasts.
+    ///
+    /// # Errors
+    /// [`FailureKind::Internal`] when the bus cannot be read; the caveat says so, and the asking guard reads its own
+    /// fallback. The authorization has allowed only the asking run's own task, so a name that cannot be a key of
+    /// the state never reaches this; nothing is looked up in it.
+    pub(super) async fn worker_requests(&self, request: WorkerRequestsRequest) -> Result<Reply, Failure> {
         let requests = match self.parts.bus.helper_dump(&request.task).await {
             Ok(requests) => requests,
             Err(error) => {
-                deliver_answer(
-                    reply,
-                    Err(Failure {
-                        kind: FailureKind::Internal,
-                        message: format!(
-                            "the requests for workers of {} cannot be read from the bus: {}",
-                            request.task,
-                            error_chain(&error)
-                        ),
-                    }),
-                );
-                return;
+                return Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!(
+                        "the requests for workers of {} cannot be read from the bus: {}",
+                        request.task,
+                        error_chain(&error)
+                    ),
+                });
             }
         };
-        let facts = requests.iter().map(super::worker_steps::request_fact).collect();
-        deliver_answer(reply, Ok(Reply::WorkerRequests { requests: facts }));
+        Ok(Reply::WorkerRequests {
+            requests: requests.iter().map(super::worker_steps::request_fact).collect(),
+        })
     }
 }
