@@ -236,6 +236,9 @@ investigator name. The table has all keys of an investigator and two of its own:
 |---|---|---|---|
 | `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, …); `status`, `show` and `subscribe` are always allowed, `gate`, `restart_check` and `worker_requests` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
+| `stall_minutes` | integer, at least 1 | `30` | minutes a round may stay idle with an agent as its owner before the supervisor is woken about it; a round the harness works on is never a stall |
+| `runs_per_hour` | integer, at least 1 | `6` | most model runs of this supervisor started in one hour; further wake-ups wait for the next hour and the human is notified once |
+| `run_minutes` | integer, at least 1 | `20` | minutes one model run of this supervisor may last before it is stopped |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
 `[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting
