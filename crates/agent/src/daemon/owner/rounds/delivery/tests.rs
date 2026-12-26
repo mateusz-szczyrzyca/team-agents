@@ -95,3 +95,68 @@ async fn check_delivery_claim_keeps_existing_result_for_integration_team() {
         "got {err:?}"
     );
 }
+
+/// Builds an actual two-commit squash with a team-local receipt.
+async fn published_squash() -> (tempfile::TempDir, agent_runtime::git::Git, Team) {
+    let dir = tempfile::tempdir().unwrap();
+    let git_cmd = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["commit", "--allow-empty", "-qm", "Base"],
+        vec!["switch", "-qc", "item"],
+    ] {
+        git_cmd(&args);
+    }
+    for name in ["内容.txt", "second.txt"] {
+        std::fs::write(dir.path().join(name), name).unwrap();
+        git_cmd(&["add", "."]);
+        git_cmd(&["commit", "-qm", name]);
+    }
+    git_cmd(&["switch", "-q", "main"]);
+    git_cmd(&["merge", "--squash", "item"]);
+    git_cmd(&["commit", "-qm", "Squash"]);
+    let git = agent_runtime::git::Git::new(
+        dir.path().to_str().unwrap().parse().unwrap(),
+        agent_runtime::git::CommitIdentity::new("Fixture".into(), "fixture@example.com".into(), None),
+    );
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../agent-core/tests/fixtures/team-before-merge-receipts.json"
+    ))
+    .unwrap();
+    value["items"][1]["phase"]["completion"]["merged_head"] =
+        serde_json::json!(git.rev_parse(&Revision::Branch("item".parse().unwrap())).await.unwrap());
+    value["items"][1]["phase"]["completion"]["merge_commit"] =
+        serde_json::json!(git.rev_parse(&Revision::Head).await.unwrap());
+    (dir, git, serde_json::from_value(value).unwrap())
+}
+
+#[tokio::test]
+async fn published_delivery_accepts_only_the_same_teams_recorded_squash() {
+    let (_dir, git, team) = published_squash().await;
+    let item = "item".parse().unwrap();
+    let base = Revision::Branch("main".parse().unwrap());
+    let head = git.rev_parse(&base).await.unwrap();
+    let result = verify_published_tip(&git, &item, &base, &head, &team).await;
+    assert!(
+        matches!(result, Ok(())),
+        "recorded squash must be delivered: {result:?}"
+    );
+    let legacy: Team = serde_json::from_str(include_str!(
+        "../../../../../../agent-core/tests/fixtures/team-before-merge-receipts.json"
+    ))
+    .unwrap();
+    assert!(matches!(
+        verify_published_tip(&git, &item, &base, &head, &legacy).await,
+        Err(DeliveryGitError::OwnCommits)
+    ));
+}
