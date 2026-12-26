@@ -229,3 +229,53 @@ async fn closed_and_missing_teams_lose_their_worker_quiet_floor() {
     owner.drop_closed_waits();
     assert_eq!(owner.watch.requests.ended, HashMap::new());
 }
+
+// Rule: once the gate of a sleeping member is answered, the usual steps start from the gate's answer, not from the end
+// of the member's run.
+#[tokio::test]
+async fn a_member_is_looked_at_again_after_its_gate_answered() {
+    let state = sleeping_state(RunOutcome::Sleeping, RunOutcome::Sleeping);
+    let (daemon, mut owner, _sinks, pulls) = owner_of(&state).await;
+    worker_running(&mut owner);
+    let run_end = at(2);
+    let answered = at(2 + 4 * 60);
+    owner.shift_tracking.gate_spans.insert(
+        task(2),
+        vec![agent_core::decide::round_limit::HumanWait {
+            asked_at: run_end,
+            answered_at: Some(answered),
+        }],
+    );
+    let team = team_id(0);
+    let found = owner.look_at_sleep(&team).unwrap();
+    let lead = owner.lead_of(&team).unwrap();
+    let candidate = owner
+        .stuck_candidates(&team)
+        .into_iter()
+        .find(|candidate| candidate.task == task(2))
+        .unwrap();
+    let step_at = |now: Timestamp| {
+        let context = Context {
+            pulls: &pulls,
+            team_id: &team,
+            lead: &lead,
+            found: &found,
+            now,
+        };
+        owner.step_of(&candidate, &context, &Asking::default())
+    };
+
+    // Four minutes after the gate's answer, eight minutes after the run ended.
+    daemon.clock.advance(time::Duration::seconds(2 + 8 * 60));
+    assert_eq!(step_at(Timestamp::now(&owner.parts.clock).unwrap()), StuckStep::Nothing);
+
+    // One second short of the five minutes a member may sleep after the gate's answer.
+    daemon.clock.advance(time::Duration::seconds(59));
+    assert_eq!(step_at(Timestamp::now(&owner.parts.clock).unwrap()), StuckStep::Nothing);
+
+    daemon.clock.advance(time::Duration::seconds(1));
+    assert_eq!(
+        step_at(Timestamp::now(&owner.parts.clock).unwrap()),
+        StuckStep::WakeMember
+    );
+}

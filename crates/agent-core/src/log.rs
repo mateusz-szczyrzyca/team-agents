@@ -145,6 +145,8 @@ pub enum LogEvent {
     GateDirtyTree,
     /// A full log of a failed gate step cannot be copied next to the gate's log; the gate's outcome is not changed.
     GateLogCopyFailed,
+    /// A recorded gate started running for a task at a commit. Fields: `task`, `head`.
+    GateStarted,
     /// A gate ended with a record (`task`, `team`, `head`, `outcome`, `log`).
     GateFinished,
     /// A queued gate was not run because the reviewer's or investigator's run that asked for it has ended (`task`, `team`).
@@ -557,6 +559,7 @@ impl LogEvent {
             | Self::TaskStatusChanged
             | Self::ResourceAcquired
             | Self::ResourceReleased
+            | Self::GateStarted
             | Self::GateFinished
             | Self::GateDropped
             | Self::RunStarted

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use agent_core::ids::{RoundId, TeamId};
 use agent_runtime::history::Reader;
+use agent_runtime::history::schema::MIGRATIONS;
 use rusqlite::Connection;
 
 use super::*;
@@ -225,12 +226,13 @@ fn a_home_without_a_history_and_a_history_of_a_newer_version_are_failures_with_s
 
     assert_eq!((missing, out.as_str()), (ExitCode::FAILURE, ""));
     assert!(err.contains("history.db"), "{err}");
+    let newer_version = MIGRATIONS.last().unwrap().version + 1;
     let raw = Connection::open(home.join("history.db")).unwrap();
-    raw.pragma_update(None, "user_version", 99).unwrap();
+    raw.pragma_update(None, "user_version", newer_version).unwrap();
     drop(raw);
     let (newer, out, err) = agent(&environment(&home), &["log", "--team", "team-20261111-193001-t5m8"]);
     assert_eq!((newer, out.as_str()), (ExitCode::FAILURE, ""));
-    assert!(err.contains("version 99"), "{err}");
+    assert!(err.contains(&format!("version {newer_version}")), "{err}");
 }
 
 #[test]
