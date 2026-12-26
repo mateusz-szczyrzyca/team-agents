@@ -4,6 +4,7 @@ use super::{absolute, resolve_through_links};
 use agent_core::config::{AbsolutePath, Program};
 use std::collections::BTreeSet;
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 /// Canonical programs and distinct configured names that were absent from the run's PATH.
 #[derive(Debug, Default)]
@@ -31,8 +32,14 @@ pub(super) async fn resolve(names: &[Program], path: &[AbsolutePath]) -> Result<
         for candidate in candidates {
             match tokio::fs::canonicalize(&candidate).await {
                 Ok(file) => {
-                    found = Some(file);
-                    break;
+                    let metadata = tokio::fs::metadata(&file).await.map_err(|source| RunError::LayDown {
+                        path: file.clone(),
+                        source,
+                    })?;
+                    if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+                        found = Some(file);
+                        break;
+                    }
                 }
                 Err(source) if source.kind() == io::ErrorKind::NotFound => {}
                 Err(source) => {
