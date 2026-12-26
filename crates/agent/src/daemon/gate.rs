@@ -1708,12 +1708,7 @@ impl Service {
             return self.reuse(job, reused).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
-        tracing::info!(
-            event = LogEvent::GateStarted.as_str(),
-            task = %job.task,
-            head = before.head.as_str(),
-            "a gate started"
-        );
+        announce_gate_started(job, &before.head);
         let (mode, mut outcome, check, finished_at, after) = self
             .run_verification_checkout(job, &before.head, &log, started_at.as_ref().ok().copied())
             .await?;
@@ -2603,6 +2598,16 @@ impl Service {
             tracing::trace!("an event had no subscriber");
         }
     }
+}
+
+/// Logs that the recorded gate of `job` started at `head`.
+fn announce_gate_started(job: &GateJob, head: &CommitId) {
+    tracing::info!(
+        event = LogEvent::GateStarted.as_str(),
+        task = %job.task,
+        head = head.as_str(),
+        "a gate started"
+    );
 }
 
 /// Answers `job`'s client that its plan does not parse: drops the job's hold, logs the refusal at warn and sends the
