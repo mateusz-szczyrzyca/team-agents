@@ -87,6 +87,9 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
         }
     };
 
+    if kind == EntryKind::WritableNoRemove {
+        access.remove(AccessFs::Execute | AccessFs::RemoveFile | AccessFs::RemoveDir);
+    }
     if target == InodeKind::File {
         access &= AccessFs::from_file(ABI::V10);
     }
