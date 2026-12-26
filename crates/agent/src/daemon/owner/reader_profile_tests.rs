@@ -47,7 +47,7 @@ async fn the_daemon_selects_only_a_strict_codex_split_reader() {
             run: "run-20261226-010000-abcd".parse().unwrap(),
             cli,
             model: None,
-            extra_args: Default::default(),
+            extra_args: agent_core::config::CliArgs::default(),
             mode: agent_core::cli::RunMode::New {
                 session_id: "reader-session".parse().unwrap(),
             },
