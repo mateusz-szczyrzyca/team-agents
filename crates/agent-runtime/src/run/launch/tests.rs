@@ -2619,9 +2619,13 @@ claude = \"/usr/bin/true\"
         job.task = TaskId::from_str(task).expect("task id");
         job.cli = cli;
         ctx.agent = AgentName::from_str(&format!("{cli_name}-1")).expect("agent name");
+        let binary = match cli {
+            CliKind::Gemini => "agy",
+            CliKind::Claude | CliKind::Codex | CliKind::Opencode => cli_name,
+        };
         parts.config = Arc::new(
             Config::from_toml_str(&format!(
-                "[sandbox]\nmode = \"{mode}\"\n[agents.{cli_name}-1]\ncli = \"{cli_name}\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"{cli_name}-1\"]\n[binaries]\n{cli_name} = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"{cli_name}\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\nCODEX_HOME = \"{}\"\nXDG_CONFIG_HOME = \"{}\"\nXDG_DATA_HOME = \"{}\"\nXDG_STATE_HOME = \"{}\"\n{account_env}",
+                "[sandbox]\nmode = \"{mode}\"\n[agents.{cli_name}-1]\ncli = \"{cli_name}\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"{cli_name}-1\"]\n[binaries]\n{binary} = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"{cli_name}\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\nCODEX_HOME = \"{}\"\nXDG_CONFIG_HOME = \"{}\"\nXDG_DATA_HOME = \"{}\"\nXDG_STATE_HOME = \"{}\"\n{account_env}",
                 fake_home.join(".claude-agent").display(),
                 fake_home.join(".codex-agent").display(),
                 fake_home.join("xdg-config").display(),

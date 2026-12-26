@@ -1190,7 +1190,14 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         // The run's TMPDIR is its private directory under the socket root, where the fake CLI looks for the teammate
         // path.
         let run_tmpdir = agent_core::sandbox::cli_socket_root().join(&task);
-        std::fs::create_dir_all(&run_tmpdir).expect("create the run's TMPDIR");
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&run_tmpdir)
+                .expect("create the run's TMPDIR");
+        }
         std::fs::write(run_tmpdir.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
 
         if !(fs_write && fs_read) {
@@ -2100,8 +2107,10 @@ record() { printf '%s=%s\n' "$1" "$2" >> "$report"; }
 record tmpdir_value "$TMPDIR"
 home="$TMPDIR/daemon-home"
 repo="$TMPDIR/example"
+origin="$TMPDIR/example.git"
 cli="$TMPDIR/nested-cli.sh"
 mkdir -p "$home/home" "$home/claude-config" "$repo"
+cp -R "$AGENTS_HOME/prompts" "$home/prompts"
 cat > "$cli" <<'CLI'
 #!/usr/bin/env bash
 printf '{"type":"system","subtype":"init","session_id":"nested-1"}\n'
@@ -2137,6 +2146,7 @@ cat > "$home/secrets.toml" <<EOF
 HOME = "$home/home"
 EOF
 chmod 600 "$home/secrets.toml"
+git init -q --bare -b main "$origin"
 git -C "$repo" init -q -b main
 git -C "$repo" config user.name "Fixture"
 git -C "$repo" config user.email "fixture@example.com"
@@ -2144,7 +2154,9 @@ git -C "$repo" config commit.gpgsign false
 printf 'hello\n' > "$repo/README.md"
 git -C "$repo" add README.md
 git -C "$repo" commit -q -m Initial
-AGENTS_HOME="$home" agent daemon --prompts-dir "$AGENTS_HOME/prompts" >"$home/daemon.out" 2>"$home/daemon.err" &
+git -C "$repo" remote add origin "$origin"
+git -C "$repo" push -q origin main
+AGENTS_HOME="$home" agent daemon --prompts-dir "$home/prompts" >"$home/daemon.out" 2>"$home/daemon.err" &
 daemon_pid=$!
 cleanup() {
     kill -TERM "$daemon_pid" 2>/dev/null || true
