@@ -1851,3 +1851,99 @@ async fn a_recorded_squash_is_not_the_finished_publishers_own_work() {
         .unwrap();
     assert!(found.1);
 }
+
+/// A completed first split part leaves its merge evidence only on its durable round.
+fn recorded_split_squash_publication() -> (
+    tempfile::TempDir,
+    Git,
+    agent_core::state::State,
+    agent_core::state::MergeReceipt,
+) {
+    use agent_core::state::split::{PartDefinition, SplitPlan};
+    let (dir, git, _) = recorded_squash_publication();
+    let receipt = agent_core::state::MergeReceipt {
+        pr: crate::fixtures::pr(1),
+        head: run_git(dir.path(), &["rev-parse", CARRIED_BRANCH]).parse().unwrap(),
+        commit: Some(run_git(dir.path(), &["rev-parse", "main"]).parse().unwrap()),
+    };
+    let mut state = carried_state(Holder::Member, Merged::No, RoundOf::Open);
+    {
+        let mut team = state.team_mut(&crate::fixtures::team_id(0)).unwrap();
+        let parent = "1.1".parse().unwrap();
+        let round: agent_core::ids::RoundId = "round-20261119-100000-splt".parse().unwrap();
+        team.open_round(round.clone(), Some(parent), crate::fixtures::at(31))
+            .unwrap();
+        team.advance_item(
+            parent,
+            ItemPhase::InProgress {
+                assignee: "inv-opus".parse().unwrap(),
+                branch: receipt.pr.branch.clone(),
+            },
+        )
+        .unwrap();
+        let parts = ["First part", "Second part"]
+            .into_iter()
+            .map(|title| PartDefinition {
+                title: title.into(),
+                delivers: "Merged work".into(),
+                checks: "cargo test".into(),
+                depends_on: Vec::new(),
+            })
+            .collect();
+        team.activate_split(SplitPlan::new(parent, parts).unwrap()).unwrap();
+        {
+            let mut item = team.item_mut(parent).unwrap();
+            item.advance(ItemPhase::InReview {
+                pr: receipt.pr.clone(),
+                reviews: Vec::new(),
+            })
+            .unwrap();
+            item.complete_merged_by_human(&receipt.pr, crate::fixtures::at(40))
+                .unwrap();
+            item.record_merge(&receipt.head, receipt.commit.as_ref()).unwrap();
+        }
+        team.close_round(&round, crate::fixtures::at(41), agent_core::state::RoundEnd::Merged)
+            .unwrap();
+        assert_eq!(team.item(parent).unwrap().phase(), &ItemPhase::Pending);
+        assert_eq!(team.newest_merged_pr(), None);
+    }
+    let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+    (dir, git, state, receipt)
+}
+
+#[tokio::test]
+async fn a_completed_split_round_receipt_classifies_recorded_squash_as_carried() {
+    let (_dir, git, state, _) = recorded_split_squash_publication();
+    let (_daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    let team_id = crate::fixtures::team_id(0);
+    let team = owner.parts.state.team(&team_id).unwrap();
+    let lead = owner.publisher_of(&team_id, &crate::fixtures::task(1)).unwrap();
+    let joining = [Joining {
+        item: "1.2".parse().unwrap(),
+        branch: CARRIED_BRANCH.parse().unwrap(),
+    }];
+    let base = Revision::Branch("main".parse().unwrap());
+    let tip = Revision::Branch(joining[0].branch.clone());
+    assert!(git.is_merged(&tip, &base, team).await.unwrap());
+    assert!(!git.cherry(&base, &tip).await.unwrap().carried());
+    let found = owner
+        .classify_no_commit(team, &lead, &joining, (&git, &base))
+        .await
+        .unwrap();
+    assert_eq!(lists(&found), [vec!["1.2".to_owned()], vec![], vec![], vec![]]);
+}
+
+#[tokio::test]
+async fn a_completed_split_round_receipt_delivers_carried_work() {
+    let (_dir, _git, state, receipt) = recorded_split_squash_publication();
+    let (_daemon, mut owner, _sinks, _pulls) = owner_of(&state).await;
+    let team_id = crate::fixtures::team_id(0);
+    let item = "1.2".parse().unwrap();
+    owner
+        .deliver_in_base(&team_id, &[item], crate::fixtures::at(50), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id).unwrap();
+    assert_eq!(team.item(item).unwrap().phase().merge_receipt(), Some(receipt.clone()));
+    assert_eq!(team.round(&carried_round()).unwrap().merge_receipt(), Some(&receipt));
+}
