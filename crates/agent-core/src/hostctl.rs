@@ -18,11 +18,12 @@ pub struct HostConfig {
     agents_home: PathBuf,
     /// The units that `restart` restarts, in this order.
     units: Vec<String>,
-    /// The clone that `rebuild` updates; it must be clean.
-    clone: PathBuf,
+    /// The git URL or path of the origin that `rebuild` fetches `main` from; `None` when `hostctl.toml` names none, and
+    /// then `rebuild` is refused.
+    origin: Option<String>,
     /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
     image: String,
-    /// The build command, run in `clone` with the new image name in `IMAGE`; never empty.
+    /// The build command, run in an export of the fetched commit with the new image name in `IMAGE`; never empty.
     build: Vec<String>,
     /// The notify command, given the path of a file with the title and the text; never empty.
     notify: Vec<String>,
@@ -65,6 +66,12 @@ pub enum HostConfigError {
     /// `units` names no unit, so a restart would restart nothing.
     #[error("units must name at least one unit")]
     NoUnits,
+    /// `origin` starts with `-`, so git would read it as an option of its command, not as the origin.
+    #[error("origin {origin:?} must not start with -: give a git URL or a path")]
+    BadOrigin {
+        /// The origin as the file has it.
+        origin: String,
+    },
 }
 
 impl HostConfig {
@@ -86,10 +93,10 @@ impl HostConfig {
         &self.units
     }
 
-    /// The clone that `rebuild` updates; it must be clean.
+    /// The origin that `rebuild` fetches `main` from; `None` when `hostctl.toml` names none.
     #[must_use]
-    pub fn clone_path(&self) -> &Path {
-        &self.clone
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
     }
 
     /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
@@ -153,11 +160,16 @@ impl HostConfig {
         if raw.restarts_per_hour == 0 {
             return Err(HostConfigError::NoRestartRate);
         }
+        if let Some(origin) = raw.origin.as_deref().filter(|origin| origin.starts_with('-')) {
+            return Err(HostConfigError::BadOrigin {
+                origin: origin.to_owned(),
+            });
+        }
         Ok(Self {
             socket,
             agents_home: raw.agents_home,
             units: raw.units,
-            clone: raw.clone,
+            origin: raw.origin.filter(|origin| !origin.is_empty()),
             image: raw.image,
             build: raw.build,
             notify: raw.notify,
@@ -189,8 +201,8 @@ struct RawHostConfig {
     agents_home: PathBuf,
     /// The units that `restart` restarts, in this order.
     units: Vec<String>,
-    /// The clone that `rebuild` updates; it must be clean.
-    clone: PathBuf,
+    /// The origin that `rebuild` fetches `main` from; an empty value is the same as no value.
+    origin: Option<String>,
     /// The image name.
     image: String,
     /// The build command.
@@ -328,7 +340,7 @@ pub enum HostVerb {
     Notify,
     /// Restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
     Restart,
-    /// Brings the clone up to `origin/main`, builds and tags the image, then restarts the daemon and prunes old images.
+    /// Fetches `main` of the pinned origin, builds and tags the image, then restarts the daemon and prunes old images.
     Rebuild,
 }
 
@@ -374,7 +386,7 @@ pub enum HostRequest {
         #[serde(default)]
         from: String,
     },
-    /// Rebuilds the image from `origin/main` and restarts the daemon on it. It takes no values: the clone, the image and
+    /// Rebuilds the image from `origin/main` and restarts the daemon on it. It takes no values: the origin, the image and
     /// the build command are the configuration's.
     Rebuild {
         /// Who asks, as free text: the service logs it and notifies the human with it.

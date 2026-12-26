@@ -1,8 +1,11 @@
-//! `rebuild`: brings the clone up to `origin/main`, builds the image, tags it `latest` (the old one `previous`), restarts
-//! the daemon on it and prunes the old `main-*` images. Every program runs with fixed arguments; the configuration is
-//! the only source of values, and the requester is text for the log and the notice only.
+//! `rebuild`: fetches `main` of the pinned origin into a private mirror, builds the image from an export of that commit,
+//! tags it `latest` (the old one `previous`), restarts the daemon on it and prunes the old `main-*` images. The clone
+//! of the human is never read or written: a clone the container can write must not reach a program of the host. Every
+//! program runs with fixed arguments; the configuration is the only source of values, and the requester is text for the
+//! log and the notice only.
 
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -17,19 +20,22 @@ use agent_runtime::process::error_chain;
 use crate::commands::hostctl::HostctlError;
 use crate::commands::hostctl::notify;
 
-/// The version control program that updates the clone.
+/// The version control program that fetches the pinned origin and exports its commits.
 const GIT: &str = "git";
 
 /// The container tool that tags, lists and removes images.
 const PODMAN: &str = "podman";
 
-/// The bound of each git and podman call: a call that does not end is stopped, and the rebuild fails naming it.
+/// The archiver that unpacks the export of a commit.
+const TAR: &str = "tar";
+
+/// The bound of each git, tar and podman call: a call that does not end is stopped, and the rebuild fails naming it.
 const COMMAND_WITHIN: Duration = Duration::from_secs(120);
 
 /// The bound of the build command, which compiles the whole workspace before it makes the image.
 const BUILD_WITHIN: Duration = Duration::from_hours(2);
 
-/// How long a rebuild that waits for the blockers goes between two asks of origin about `main`.
+/// How long a rebuild that waits for the blockers goes between two fetches of origin's `main`.
 const MAIN_POLL: Duration = Duration::from_secs(60);
 
 /// How many `main-*` images stay after a prune, the newest ones; `latest` and `previous` are never pruned.
@@ -41,8 +47,23 @@ const SHORT_SHA_CHARS: usize = 12;
 /// The prefix of the tags that a build gives its image: `main-<short sha>`.
 const MAIN_TAG_PREFIX: &str = "main-";
 
-/// The ref of `origin` that a rebuild brings the clone up to.
-const ORIGIN_MAIN: &str = "origin/main";
+/// The ref of the mirror that holds `main` of the pinned origin, as the last fetch left it.
+const MIRROR_MAIN: &str = "refs/hostctl/main";
+
+/// The name of the bare mirror of the pinned origin, inside the state directory.
+const MIRROR_NAME: &str = "origin.git";
+
+/// The name of the state directory of the service, inside `$XDG_STATE_HOME` or `$HOME/.local/state`.
+const STATE_DIR_NAME: &str = "team-agents-hostctl";
+
+/// The name of the directory a build runs in: a fresh export of the commit it builds, removed after the build.
+const EXPORT_NAME: &str = "build";
+
+/// The name of the tar file that `git archive` writes before tar unpacks it into the export.
+const ARCHIVE_NAME: &str = "build.tar";
+
+/// The mode of the state directory, its mirror and its export: only the owner may enter them.
+const PRIVATE_DIR_MODE: u32 = 0o700;
 
 /// How many passes a rebuild makes at most: the first one, and a new one each time origin/main moves while the restart
 /// waits. The service holds its one slot for all of them, so the number is bounded.
@@ -53,10 +74,11 @@ fn may_start_over(passes: u32) -> bool {
     passes < MAX_PASSES
 }
 
-/// What `rebuild` keeps for itself: the clone it updates, the image it tags, and the build command it runs in the clone.
+/// What `rebuild` keeps for itself: the origin it fetches `main` from, the image it tags, and the build command it runs in
+/// the export.
 pub(super) struct Settings {
-    /// The clone that is updated and built in; it must be clean.
-    clone: PathBuf,
+    /// The git URL or path of the pinned origin; `None` when `hostctl.toml` names none, and then a rebuild is refused.
+    origin: Option<String>,
     /// The image name; the build makes `<image>:main-<sha>`.
     image: String,
     /// The build command, with its arguments; never empty, as the configuration checks.
@@ -67,7 +89,7 @@ impl Settings {
     /// The settings of `config`.
     pub(super) fn from_config(config: &HostConfig) -> Self {
         Self {
-            clone: config.clone_path().to_owned(),
+            origin: config.origin().map(str::to_owned),
             image: config.image().to_owned(),
             build: config.build().to_vec(),
         }
@@ -107,11 +129,14 @@ pub(super) enum RebuildError {
     /// The build command is missing; the configuration refuses that, so this is a guard for a broken caller.
     #[error("the build command names no program")]
     NoBuildCommand,
-    /// A directory of the clone cannot be read, so the hooks that git would run are not known.
-    #[error("cannot read {path:?}")]
-    Read {
-        /// The directory that could not be read.
-        path: std::path::PathBuf,
+    /// Neither `XDG_STATE_HOME` nor `HOME` gives a directory for the state of the service.
+    #[error("neither XDG_STATE_HOME nor HOME is set to a directory for the state of the service")]
+    NoStateDir,
+    /// A directory of the state of the service cannot be made private.
+    #[error("cannot prepare the directory {path:?}")]
+    Prepare {
+        /// The directory that could not be made.
+        path: PathBuf,
         /// What the operating system said.
         #[source]
         source: io::Error,
@@ -129,8 +154,7 @@ pub(super) enum RebuildError {
     },
 }
 
-/// Why a rebuild stops: a refusal for now (the clone is dirty, it cannot be fast-forwarded, the restart is refused), or a
-/// failure.
+/// Why a rebuild stops: a refusal for now (no origin is named, the restart is refused), or a failure.
 enum Halt {
     /// The rebuild is not carried out now; the text says why.
     Refused(String),
@@ -177,25 +201,25 @@ async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -
     }
 }
 
-/// A git call in the clone at `clone`, with fixed arguments. The clone is writable by the container, so its own
-/// configuration is not trusted: no hook and no fsmonitor of the clone runs (`hooksPath` and `fsmonitor` are fixed
-/// by `-c`, which beats the repository's configuration), the system and the user configuration are not read, and
-/// `ssh` is the only transport command, whatever `core.sshCommand` of the clone says.
-fn git(clone: &Path, arguments: &[&str]) -> ProcessCommand {
+/// A git call with fixed arguments, on the mirror at `mirror` when it is given. The configuration of git that the mirror
+/// or the environment could carry is not read: the system and user configuration are off, and the hooks, the fsmonitor
+/// and the external diff are fixed by `-c`, which beats any configuration. `ssh` is the only transport command.
+fn git(mirror: Option<&Path>, arguments: &[&str]) -> ProcessCommand {
     let mut command = ProcessCommand::new(GIT);
+    command.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        "protocol.ext.allow=never",
+    ]);
+    if let Some(mirror) = mirror {
+        command.arg(format!("--git-dir={}", mirror.display()));
+    }
     command
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "diff.external=",
-            "-c",
-            "protocol.ext.allow=never",
-        ])
-        .arg("-C")
-        .arg(clone)
         .args(arguments)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -220,173 +244,144 @@ fn main_reference(image: &str, short: &str) -> String {
     format!("{image}:{MAIN_TAG_PREFIX}{short}")
 }
 
-/// Brings the clone up to `origin/main`: refuses a clone with changes, fetches, fast-forwards, and gives the commit it
-/// stands on.
+/// The state directory of the service: `$XDG_STATE_HOME/team-agents-hostctl`, or the same under `$HOME/.local/state`
+/// when `XDG_STATE_HOME` is not an absolute path. The container does not mount it.
 ///
 /// # Errors
-/// [`Halt::Refused`] when the clone has changes or cannot be fast-forwarded, [`Halt::Failed`] when a git call fails.
-async fn update_clone(clone: &Path) -> Result<String, Halt> {
-    check_clone_is_trusted(clone).await?;
+/// [`RebuildError::NoStateDir`] when neither variable gives a directory.
+fn state_dir() -> Result<PathBuf, RebuildError> {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state")))
+        .map(|base| base.join(STATE_DIR_NAME))
+        .ok_or(RebuildError::NoStateDir)
+}
+
+/// Makes `path` and its missing parents a directory that only the owner may enter, and gives it.
+///
+/// # Errors
+/// [`RebuildError::Prepare`] when the directory cannot be made or its mode cannot be set.
+async fn private_dir(path: &Path) -> Result<(), RebuildError> {
+    tokio::fs::DirBuilder::new()
+        .recursive(true)
+        .create(path)
+        .await
+        .map_err(|source| RebuildError::Prepare {
+            path: path.to_owned(),
+            source,
+        })?;
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+        .await
+        .map_err(|source| RebuildError::Prepare {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// Makes the bare mirror of the pinned origin in `state`, if it is not there yet, and gives its path. `git init` on an
+/// existing repository changes nothing.
+///
+/// # Errors
+/// [`RebuildError`] when the state directory cannot be made or git cannot make the repository.
+async fn prepare_mirror(state: &Path) -> Result<PathBuf, RebuildError> {
+    private_dir(state).await?;
+    let mirror = state.join(MIRROR_NAME);
+    let mut command = git(None, &["init", "--bare", "--quiet"]);
+    command.arg(&mirror);
+    run("git init", command, COMMAND_WITHIN).await?;
+    Ok(mirror)
+}
+
+/// Fetches `main` of `origin` into the mirror and gives the commit the mirror holds for it afterwards.
+///
+/// # Errors
+/// [`RebuildError`] when git cannot fetch, or the fetched ref cannot be read.
+async fn fetch_main(mirror: &Path, origin: &str) -> Result<String, RebuildError> {
+    let refspec = format!("+refs/heads/main:{MIRROR_MAIN}");
     run(
         "git fetch origin",
-        git(clone, &["fetch", "--quiet", "origin"]),
+        git(Some(mirror), &["fetch", "--quiet", "--no-tags", origin, &refspec]),
         COMMAND_WITHIN,
     )
     .await?;
-    // A clone that has diverged from origin/main is not a failure of the service: the human decides what to do with it.
-    if let Err(error) = run(
-        "git merge --ff-only origin/main",
-        git(clone, &["merge", "--ff-only", "--quiet", ORIGIN_MAIN]),
+    run(
+        "git rev-parse main",
+        git(Some(mirror), &["rev-parse", "--verify", MIRROR_MAIN]),
         COMMAND_WITHIN,
     )
     .await
-    {
-        return Err(merge_halt(clone, error));
-    }
-    Ok(run("git rev-parse HEAD", git(clone, &["rev-parse", "HEAD"]), COMMAND_WITHIN).await?)
 }
 
-/// Settings a clone may keep: its remote, its branches and the format keys git writes itself. Any other setting can run a
-/// command or redirect git (`core.fsmonitor`, `core.sshCommand`, `url.*.insteadOf`, `include.path`, ...) as the human, so
-/// such a clone is refused rather than trusted.
-fn trusted_config_key(key: &str) -> bool {
-    const FIXED: [&str; 9] = [
-        "core.repositoryformatversion",
-        "core.filemode",
-        "core.bare",
-        "core.logallrefupdates",
-        "core.ignorecase",
-        "core.precomposeunicode",
-        "core.symlinks",
-        "remote.origin.url",
-        "remote.origin.fetch",
-    ];
-    FIXED.contains(&key)
-        || key
-            .strip_prefix("branch.")
-            .and_then(|rest| rest.rsplit_once('.'))
-            .is_some_and(|(_, last)| matches!(last, "remote" | "merge" | "rebase" | "pushremote"))
-}
-
-/// The active hooks of a git hooks directory: every entry that is not a `*.sample` file, which git never runs.
+/// Exports `commit` of the mirror into a fresh directory of `state` and gives its path. `git archive` writes a tar file
+/// and tar unpacks it, so the export holds the files of the commit and no repository.
 ///
 /// # Errors
-/// [`Halt::Failed`] when the directory cannot be read; a directory that does not exist has no hooks.
-fn active_hooks(dir: &Path) -> Result<Vec<String>, Halt> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(Halt::Failed(RebuildError::Read {
-                path: dir.to_owned(),
-                source,
-            }));
-        }
-    };
-    let mut active = Vec::new();
-    for entry in entries {
-        let name = entry
-            .map_err(|source| {
-                Halt::Failed(RebuildError::Read {
-                    path: dir.to_owned(),
-                    source,
-                })
-            })?
-            .file_name();
-        let name = name.to_string_lossy().into_owned();
-        if !name.ends_with(".sample") {
-            active.push(name);
-        }
-    }
-    Ok(active)
-}
-
-/// Refuses a clone that the human's git would act on in a way rebuild does not trust: a setting outside
-/// [`trusted_config_key`], an active hook, a file that is untracked or ignored (a build reads `GNUmakefile` before
-/// `Makefile`, and an excluded file is not in `git status`), or an entry marked skip-worktree or assume-unchanged.
-///
-/// # Errors
-/// [`Halt::Refused`] with the reason when the clone is not trusted, [`Halt::Failed`] when a check cannot run.
-async fn check_clone_is_trusted(clone: &Path) -> Result<(), Halt> {
-    let settings = run(
-        "git config --list",
-        git(clone, &["config", "--local", "--name-only", "--list"]),
+/// [`RebuildError`] when the directory cannot be made, or git or tar cannot make the export.
+async fn export(mirror: &Path, commit: &str, state: &Path) -> Result<PathBuf, RebuildError> {
+    let dir = state.join(EXPORT_NAME);
+    let archive = state.join(ARCHIVE_NAME);
+    // A previous export that a stopped service left behind is replaced, not merged with the new one.
+    remove_export(&dir).await;
+    tokio::fs::create_dir(&dir)
+        .await
+        .map_err(|source| RebuildError::Prepare {
+            path: dir.clone(),
+            source,
+        })?;
+    run(
+        "git archive",
+        git(
+            Some(mirror),
+            &[
+                "archive",
+                "--format=tar",
+                &format!("--output={}", archive.display()),
+                commit,
+            ],
+        ),
         COMMAND_WITHIN,
     )
     .await?;
-    if let Some(key) = settings.lines().find(|key| !trusted_config_key(key)) {
-        return Err(refused_clone(
-            clone,
-            &format!("has the setting `{key}`, which rebuild does not trust"),
-        ));
+    let mut unpack = ProcessCommand::new(TAR);
+    unpack.arg("-x").arg("-f").arg(&archive).arg("-C").arg(&dir);
+    run("tar", unpack, COMMAND_WITHIN).await?;
+    if let Err(source) = tokio::fs::remove_file(&archive).await {
+        // The archive is only a copy of the export: a leftover is replaced by the next export.
+        tracing::warn!(
+            error = %error_chain(&source),
+            path = %archive.display(),
+            "cannot remove the archive of a build export"
+        );
     }
-    // `--git-path hooks` would answer with core.hooksPath, which this call fixes to /dev/null: the git directory is asked.
-    let git_dir = run(
-        "git rev-parse --absolute-git-dir",
-        git(clone, &["rev-parse", "--absolute-git-dir"]),
-        COMMAND_WITHIN,
-    )
-    .await?;
-    if let Some(hook) = active_hooks(&Path::new(&git_dir).join("hooks"))?.first() {
-        return Err(refused_clone(
-            clone,
-            &format!("has the hook `{hook}`, which rebuild does not run"),
-        ));
-    }
-    let changes = run(
-        "git status",
-        git(clone, &["status", "--porcelain", "--ignored"]),
-        COMMAND_WITHIN,
-    )
-    .await?;
-    if !changes.is_empty() {
-        return Err(refused_clone(
-            clone,
-            "has changes that are not committed, or untracked or ignored files",
-        ));
-    }
-    let index = run("git ls-files", git(clone, &["ls-files", "-v"]), COMMAND_WITHIN).await?;
-    if index.lines().any(|line| !line.starts_with('H')) {
-        return Err(refused_clone(
-            clone,
-            "has entries marked skip-worktree or assume-unchanged",
-        ));
-    }
-    Ok(())
+    Ok(dir)
 }
 
-/// The refusal of a clone, with the reason and what to do: the clone is named so the human can find it.
-fn refused_clone(clone: &Path, reason: &str) -> Halt {
-    Halt::Refused(format!(
-        "refused: the clone {} {reason}; commit or remove them, or use a clone the container cannot write, then ask again",
-        clone.display()
-    ))
-}
-
-/// What a failed fast-forward means: the clone is refused, with the reason, when git ends unsuccessfully; a git that cannot
-/// start or does not end is a failure of the rebuild.
-fn merge_halt(clone: &Path, error: RebuildError) -> Halt {
-    match error {
-        error @ RebuildError::Ended { .. } => Halt::Refused(format!(
-            "refused: the clone {} cannot be fast-forwarded to origin/main: {error}",
-            clone.display()
-        )),
-        error => Halt::Failed(error),
+/// Removes the export of a build. A removal that fails is logged and not an error: the next export replaces the directory.
+async fn remove_export(dir: &Path) {
+    match tokio::fs::remove_dir_all(dir).await {
+        Ok(()) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => tracing::warn!(
+            error = %error_chain(&source),
+            path = %dir.display(),
+            "cannot remove the export of a build"
+        ),
     }
 }
 
-/// Runs the build command in the clone with `IMAGE` set to the image of `short`.
+/// Runs the build command in `export` with `IMAGE` set to the image of `short`.
 ///
 /// # Errors
 /// [`Halt::Failed`] when the build command cannot run, does not end in time, or ends unsuccessfully.
-async fn build(settings: &Settings, short: &str) -> Result<(), Halt> {
+async fn build(settings: &Settings, export: &Path, short: &str) -> Result<(), Halt> {
     let Some((program, arguments)) = settings.build.split_first() else {
         return Err(Halt::Failed(RebuildError::NoBuildCommand));
     };
     let mut command = ProcessCommand::new(program);
     command
         .args(arguments)
-        .current_dir(&settings.clone)
+        .current_dir(export)
         .env("IMAGE", main_reference(&settings.image, short));
     run("the build command", command, BUILD_WITHIN).await?;
     Ok(())
@@ -508,11 +503,13 @@ async fn prune(settings: &Settings) -> String {
     }
 }
 
-/// Watches whether `origin/main` moved while a rebuild waits for the blockers: it asks origin once a minute, and says
+/// Watches whether `origin/main` moved while a rebuild waits for the blockers: it fetches origin once a minute, and says
 /// so when `main` is not the commit the rebuild stands on.
 pub(super) struct MainWatch {
-    /// The clone whose `origin/main` is asked.
-    clone: PathBuf,
+    /// The mirror that is fetched into.
+    mirror: PathBuf,
+    /// The origin that is fetched from; the configured one of the rebuild.
+    origin: String,
     /// The commit the rebuild stands on.
     target: String,
     /// The instant from which origin is asked again.
@@ -520,10 +517,11 @@ pub(super) struct MainWatch {
 }
 
 impl MainWatch {
-    /// A watch on `clone` for a rebuild of `target`; the first ask comes after [`MAIN_POLL`].
-    pub(super) fn new(clone: PathBuf, target: String) -> Self {
+    /// A watch on `origin` for a rebuild of `target`; the first ask comes after [`MAIN_POLL`].
+    pub(super) fn new(mirror: PathBuf, origin: String, target: String) -> Self {
         Self {
-            clone,
+            mirror,
+            origin,
             target,
             next_ask: Instant::now() + MAIN_POLL,
         }
@@ -536,47 +534,42 @@ impl MainWatch {
             return false;
         }
         self.next_ask = Instant::now() + MAIN_POLL;
-        if let Err(error) = run(
-            "git fetch origin",
-            git(&self.clone, &["fetch", "--quiet", "origin"]),
-            COMMAND_WITHIN,
-        )
-        .await
-        {
-            tracing::warn!(error = %error_chain(&error), "cannot ask origin whether main moved");
-            return false;
-        }
-        match run(
-            "git rev-parse origin/main",
-            git(&self.clone, &["rev-parse", ORIGIN_MAIN]),
-            COMMAND_WITHIN,
-        )
-        .await
-        {
+        match fetch_main(&self.mirror, &self.origin).await {
             Ok(head) => head != self.target,
             Err(error) => {
-                tracing::warn!(error = %error_chain(&error), "cannot read origin/main after a fetch");
+                tracing::warn!(error = %error_chain(&error), "cannot ask origin whether main moved");
                 false
             }
         }
     }
 }
 
-/// Updates the clone, builds, tags, and restarts the daemon on the image; starts over when `origin/main` moves while the
-/// restart waits. Gives the text of the reply when the restart is done.
+/// Fetches, builds, tags, and restarts the daemon on the image; starts over when `origin/main` moves while the restart
+/// waits. Gives the text of the reply when the restart is done.
 ///
 /// # Errors
 /// [`Halt`] for a refusal, a failed step or a restart that stops.
 async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<String, Halt> {
+    let Some(origin) = settings.origin.as_deref() else {
+        return Err(Halt::Refused(
+            "refused: hostctl.toml names no origin, which rebuild fetches main from; add `origin = \"<url>\"` and ask again"
+                .to_owned(),
+        ));
+    };
+    let state = state_dir()?;
+    let mirror = prepare_mirror(&state).await?;
     let mut pass = Pass::First;
     let mut passes = 0_u32;
     loop {
         passes = passes.saturating_add(1);
-        let target = update_clone(&settings.clone).await?;
+        let target = fetch_main(&mirror, origin).await?;
         let short = short_sha(&target);
-        build(settings, &short).await?;
+        let export = export(&mirror, &target, &state).await?;
+        let built = build(settings, &export, &short).await;
+        remove_export(&export).await;
+        built?;
         tag(settings, &short, pass).await?;
-        let mut watch = MainWatch::new(settings.clone.clone(), target);
+        let mut watch = MainWatch::new(mirror.clone(), origin.to_owned(), target);
         match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch)).await {
             Ok(restarted) => {
                 let pruned = prune(settings).await;

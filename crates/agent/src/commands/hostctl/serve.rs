@@ -136,7 +136,7 @@ struct Service {
     notify: Vec<String>,
     /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
     restart: RestartSettings,
-    /// What `rebuild` keeps: the clone, the image and the build command.
+    /// What `rebuild` keeps: the origin, the image and the build command.
     rebuild: RebuildSettings,
     /// The directory of the notification files: the socket's directory, which only the owner may enter.
     directory: PathBuf,
