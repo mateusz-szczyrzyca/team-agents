@@ -192,7 +192,7 @@ fn read_stat(pid: u32) -> Result<Option<Stat>, TreeError> {
 /// Whether a read of a status file says that the process has ended. A process that ends while its file is opened or
 /// read gives `ESRCH` (the file is then not `NotFound`), and that means the same as a missing file.
 fn has_ended(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error().map(Errno::from_raw_os_error) == Some(Errno::SRCH)
 }
 
 #[cfg(test)]
