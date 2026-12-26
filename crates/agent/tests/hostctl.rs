@@ -37,7 +37,6 @@ fn configuration(dir: &Path, agents_home: &Path) -> String {
         "socket = {socket:?}\n\
          agents_home = {home:?}\n\
          units = [\"team-agents-daemon.service\"]\n\
-         clone = {clone:?}\n\
          image = \"localhost/team-agents\"\n\
          build = [\"true\"]\n\
          notify = [\"true\"]\n\
@@ -46,7 +45,6 @@ fn configuration(dir: &Path, agents_home: &Path) -> String {
          allow_force = false\n",
         socket = dir.join("hostctl.sock").to_string_lossy().into_owned(),
         home = agents_home.to_string_lossy().into_owned(),
-        clone = dir.join("clone").to_string_lossy().into_owned(),
     )
 }
 
@@ -2467,5 +2465,921 @@ async fn restart_logs_a_refused_requester_by_its_escaped_text() -> Result<(), Te
     );
     assert!(lines[0].contains(r"\u{1b}[2Jsupervisor"), "{}", lines[0]);
     assert!(!log.contains('\u{1b}'), "{log:?}");
+    Ok(())
+}
+
+/// The request that asks for a rebuild of the image.
+const REBUILD: &str = r#"{"verb":"rebuild","from":"tester"}"#;
+
+/// The image name that the rebuild tests give the configuration.
+const IMAGE: &str = "localhost/team-agents";
+
+/// How long a rebuild test waits for the service to start over when `origin/main` moves: the service polls it once a minute.
+const MAIN_MOVES_WITHIN: Duration = Duration::from_secs(150);
+
+/// Runs `git` in `dir` with a fixed identity and returns its standard output without the final newline; fails when git
+/// fails, with its standard error.
+fn git(dir: &Path, args: &[&str]) -> Result<String, TestError> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr)).into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
+}
+
+/// Writes an executable script at `path` that runs `body` with `/bin/sh`.
+fn write_script(path: &Path, body: &str) -> Result<(), TestError> {
+    std::fs::write(path, format!("#!/bin/sh\n{body}"))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// The lines a fake command appended to `log`, none when it was never called.
+fn lines_of(log: &Path) -> Result<Vec<String>, TestError> {
+    match std::fs::read_to_string(log) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(source.into()),
+    }
+}
+
+/// Creates `root/origin`, a repository with one commit on `main`, and clones it to `root/service/clone`, the clone that
+/// `rebuild` updates. Returns the two paths.
+fn origin_and_clone(root: &Path) -> Result<(PathBuf, PathBuf), TestError> {
+    let origin = root.join("origin");
+    std::fs::create_dir(&origin)?;
+    git(&origin, &["init", "-q", "-b", "main"])?;
+    advance_origin(&origin, "one\n")?;
+    let clone = root.join("service").join("clone");
+    std::fs::create_dir_all(root.join("service"))?;
+    git(
+        root,
+        &["clone", "-q", &origin.to_string_lossy(), &clone.to_string_lossy()],
+    )?;
+    Ok((origin, clone))
+}
+
+/// Commits `text` to `README` on the branch of `origin` and returns the new commit.
+fn advance_origin(origin: &Path, text: &str) -> Result<String, TestError> {
+    std::fs::write(origin.join("README"), text)?;
+    git(origin, &["add", "README"])?;
+    git(origin, &["commit", "-q", "-m", "advance"])?;
+    git(origin, &["rev-parse", "HEAD"])
+}
+
+/// Writes a fake `build` command into `bin`: it appends the image it is given in `IMAGE` to `log`, one build a line, and
+/// the names in its directory to `log.files`, one listing a build.
+fn fake_build(bin: &Path, log: &Path) -> Result<PathBuf, TestError> {
+    std::fs::create_dir_all(bin)?;
+    let script = bin.join("build");
+    write_script(
+        &script,
+        &format!(
+            "echo \"$IMAGE\" >> '{log}'\nls -A >> '{log}.files'\n",
+            log = log.to_string_lossy()
+        ),
+    )?;
+    fake_systemd_run(bin)?;
+    Ok(script)
+}
+
+/// Writes a fake `systemd-run` into `bin`, which the build of a rebuild runs through: it runs the command after `--` in
+/// the directory and with the variables the unit is given, and gives its status, as `systemd-run --wait --pipe` does.
+fn fake_systemd_run(bin: &Path) -> Result<(), TestError> {
+    write_script(
+        &bin.join("systemd-run"),
+        r#"unit=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    --unit=*) unit="${1#--unit=}" ;;
+    --setenv=*) export "${1#--setenv=}" ;;
+    --working-directory=*) cd "${1#--working-directory=}" || exit 1 ;;
+    -p) shift ;;
+  esac
+  shift
+done
+export TEAM_AGENTS_FAKE_UNIT="$unit"
+exec "$@"
+"#,
+    )
+}
+
+/// The bare mirror of the pinned origin that `rebuild` keeps in the state directory of the test, `root/state`.
+fn mirror_of(root: &Path) -> PathBuf {
+    root.join("state").join("team-agents-hostctl").join("origin.git")
+}
+
+/// Writes a fake `podman` into `bin` that appends its arguments to `log`. The image `main-<sha>` named `new_tag` is the
+/// newest one; the older `main-*` images are `aaa`, `bbb` and `ccc` in that order. `rmi` fails while `bin/rmi-fails`
+/// exists.
+/// `image exists` for `latest` answers 1 while `bin/no-latest` exists.
+fn fake_podman(bin: &Path, log: &Path, new_tag: &str) -> Result<(), TestError> {
+    let template = r#"echo "$@" >> 'LOG'
+case "$*" in
+  "image exists "*latest)
+    if [ -e 'BIN/no-latest' ]; then exit 1; fi
+    exit 0 ;;
+  "image exists "*) exit 0 ;;
+  "images --format {{.Tag}} "*) printf 'latest\nprevious\nmain-aaa\nmain-bbb\nmain-ccc\nNEW\n'; exit 0 ;;
+  "image inspect --format {{.Created.Unix}} "*)
+    case "$*" in
+      *main-aaa) echo 100 ;;
+      *main-bbb) echo 200 ;;
+      *main-ccc) echo 300 ;;
+      *) echo 400 ;;
+    esac
+    exit 0 ;;
+  "rmi "*)
+    if [ -e 'BIN/rmi-fails' ]; then echo "rmi refused" >&2; exit 1; fi
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+"#;
+    let body = template
+        .replace("LOG", &log.to_string_lossy())
+        .replace("NEW", new_tag)
+        .replace("BIN", &bin.to_string_lossy());
+    write_script(&bin.join("podman"), &body)
+}
+
+/// Starts `agent hostctl serve` for the rebuild tests with `origin` as the pinned origin: `build` is the build command,
+/// the state directory is `root/state`, and the `PATH` is `bin` followed by the system directories. Waits until the
+/// socket accepts connections.
+async fn start_service_for_rebuild(
+    root: &Path,
+    agents_home: &Path,
+    bin: &Path,
+    build: &Path,
+) -> Result<(Child, PathBuf), TestError> {
+    start_service_with_origin(root, agents_home, bin, build, Some(&root.join("origin"))).await
+}
+
+/// Starts `agent hostctl serve` like [`start_service_for_rebuild`], with `origin` as the `origin` key of the
+/// configuration, or without the key when it is `None`.
+async fn start_service_with_origin(
+    root: &Path,
+    agents_home: &Path,
+    bin: &Path,
+    build: &Path,
+    origin: Option<&Path>,
+) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    let mut text = configuration(&service, agents_home)
+        .replace(
+            "build = [\"true\"]",
+            &format!("build = [{:?}]", build.to_string_lossy().into_owned()),
+        )
+        .replace(
+            "notify = [\"true\"]",
+            &format!("notify = [{:?}]", root.join("notify.sh").to_string_lossy().into_owned()),
+        );
+    if let Some(origin) = origin {
+        text = format!("{text}origin = {:?}\n", origin.to_string_lossy().into_owned());
+    }
+    std::fs::write(&config, text)?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .current_dir(root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+/// Waits until `log` has at least `count` lines, for at most [`MAIN_MOVES_WITHIN`].
+async fn wait_for_lines(log: &Path, count: usize) -> Result<(), TestError> {
+    tokio::time::timeout(MAIN_MOVES_WITHIN, async {
+        while lines_of(log)?.len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<(), TestError>(())
+    })
+    .await?
+}
+
+/// Sends one request line to the service and waits up to `within` for its reply line; for a rebuild that waits
+/// through several polls of `origin/main`, which takes longer than [`LONG_ANSWER`].
+async fn ask_within(socket: &Path, line: &str, within: Duration) -> Result<HostReply, TestError> {
+    let stream = UnixStream::connect(socket).await?;
+    let (reader, mut writer) = stream.into_split();
+    writer.write_all(format!("{line}\n").as_bytes()).await?;
+    let mut reply = String::new();
+    tokio::time::timeout(within, BufReader::new(reader).read_line(&mut reply)).await??;
+    Ok(serde_json::from_str(&reply)?)
+}
+
+/// How long the reply to a rebuild that makes three passes may take: three polls of `origin/main` and the builds.
+const THREE_PASSES_WITHIN: Duration = Duration::from_secs(400);
+
+/// The short sha that the image of a build is tagged with.
+fn short(sha: &str) -> String {
+    sha.chars().take(12).collect()
+}
+
+#[tokio::test]
+async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    let before = git(&clone, &["rev-parse", "HEAD"])?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        git(&mirror_of(&root), &["rev-parse", "refs/hostctl/main"])?,
+        target,
+        "the mirror of the pinned origin holds its main"
+    );
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        before,
+        "the clone is not used: it is not fetched, merged or built in"
+    );
+    assert_eq!(
+        lines_of(&builds)?,
+        vec![format!("{IMAGE}:main-{}", short(&target))],
+        "the build names the image of the new commit"
+    );
+    assert!(
+        !root.join("state").join("team-agents-hostctl").join("build").exists(),
+        "the export of the build is removed"
+    );
+    let podman = lines_of(&podman_log)?;
+    assert!(
+        podman.contains(&format!("tag {IMAGE}:latest {IMAGE}:previous")),
+        "the old latest becomes previous: {podman:?}"
+    );
+    assert!(
+        podman.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest: {podman:?}"
+    );
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+/// The part of a fake `systemd-run` that runs the command after `--` as [`fake_systemd_run`] does: it names the unit,
+/// sets its variables and directory, and runs the command.
+const FAKE_SYSTEMD_RUN_RUNS: &str = r#"unit=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    --unit=*) unit="${1#--unit=}" ;;
+    --setenv=*) export "${1#--setenv=}" ;;
+    --working-directory=*) cd "${1#--working-directory=}" || exit 1 ;;
+    -p) shift ;;
+  esac
+  shift
+done
+export TEAM_AGENTS_FAKE_UNIT="$unit"
+exec "$@"
+"#;
+
+/// Writes a fake `systemd-run` into `bin` that appends each of its arguments to `log`, one per line, and then runs
+/// the command after `--` as [`fake_systemd_run`] does.
+fn recording_systemd_run(bin: &Path, log: &Path) -> Result<(), TestError> {
+    let record = format!("printf '%s\\n' \"$@\" >> '{}'\n", log.to_string_lossy());
+    write_script(&bin.join("systemd-run"), &(record + FAKE_SYSTEMD_RUN_RUNS))
+}
+
+#[tokio::test]
+async fn rebuild_builds_in_a_unit_that_is_part_of_the_service() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let units = bin.join("systemd-run.log");
+    recording_systemd_run(&bin, &units)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        lines_of(&units)?.contains(&"PartOf=agent-hostctl.service".to_owned()),
+        "the build unit is part of the hostctl service, so systemd stops it when the service stops or restarts"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_refuses_attempts_beyond_the_hourly_limit_when_builds_fail() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = bin.join("build");
+    write_script(&build, &format!("echo \"$IMAGE\" >> '{}'\nexit 1\n", builds.display()))?;
+    fake_systemd_run(&bin)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    // The limit is restarts_per_hour = 4 in the test configuration: the fifth attempt of the hour is refused.
+    let mut outcomes = Vec::new();
+    for _ in 0..5 {
+        match ask_long(&socket, REBUILD).await {
+            Ok(reply) => outcomes.push(reply.outcome),
+            Err(error) => {
+                stop(daemon).await?;
+                return Err(error);
+            }
+        }
+    }
+    stop(daemon).await?;
+    assert_eq!(
+        outcomes,
+        vec![
+            HostOutcome::Failed,
+            HostOutcome::Failed,
+            HostOutcome::Failed,
+            HostOutcome::Failed,
+            HostOutcome::Refused,
+        ],
+        "a failed build still uses one of the attempts of the hour"
+    );
+    assert_eq!(
+        lines_of(&builds)?.len(),
+        4,
+        "the fifth attempt is refused before anything is fetched or built"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_removes_the_export_when_the_build_fails() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let build = bin.join("build");
+    write_script(&build, "exit 1\n")?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(
+        !root.join("state").join("team-agents-hostctl").join("build").exists(),
+        "the export of a build that failed is removed"
+    );
+    if podman_log.exists() {
+        assert!(
+            !lines_of(&podman_log)?.iter().any(|line| line.starts_with("tag")),
+            "no image is tagged after a failed build"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_ignores_a_dirty_clone() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    std::fs::write(clone.join("README"), "edited by hand\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        std::fs::read_to_string(clone.join("README"))?,
+        "edited by hand\n",
+        "the clone is left as it is"
+    );
+    assert_eq!(lines_of(&builds)?, vec![format!("{IMAGE}:main-{}", short(&target))]);
+    assert!(
+        lines_of(&podman_log)?.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest"
+    );
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_ignores_a_diverged_clone() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    // The clone commits what origin/main does not have, and origin/main moves on: the clone cannot be fast-forwarded.
+    std::fs::write(clone.join("LOCAL"), "local\n")?;
+    git(&clone, &["add", "LOCAL"])?;
+    git(&clone, &["commit", "-q", "-m", "local"])?;
+    let before = git(&clone, &["rev-parse", "HEAD"])?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        before,
+        "the clone is not reset or moved"
+    );
+    assert_eq!(lines_of(&builds)?, vec![format!("{IMAGE}:main-{}", short(&target))]);
+    assert!(
+        lines_of(&podman_log)?.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let asking = tokio::spawn(async move { ask_long(&socket, REBUILD).await });
+    // The restart waits for the blocker, which stays, so the rebuild is still waiting when origin/main moves.
+    wait_for_lines(&builds, 1).await?;
+    let newer = advance_origin(&origin, "three\n")?;
+    wait_for_lines(&builds, 2).await?;
+    state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    let reply = asking.await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        git(&mirror_of(&root), &["rev-parse", "refs/hostctl/main"])?,
+        newer,
+        "the rebuild went on from the newer commit"
+    );
+    let images = lines_of(&builds)?;
+    assert_eq!(
+        images.last().map(String::as_str),
+        Some(format!("{IMAGE}:main-{}", short(&newer)).as_str()),
+        "the last build is the newer commit: {images:?}"
+    );
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()],
+        "the daemon is restarted once, after the blocker cleared"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_refuses_a_third_move_of_main_while_it_waits() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let asking = tokio::spawn(async move { ask_within(&socket, REBUILD, THREE_PASSES_WITHIN).await });
+    // The blocker never clears, so each pass waits until origin/main moves again: three passes, then a refusal.
+    for pass in 1..=3 {
+        wait_for_lines(&builds, pass).await?;
+        advance_origin(&origin, &format!("move {pass}\n"))?;
+    }
+    let reply = asking.await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(
+        reply.text.contains("moved while the rebuild waited"),
+        "the reply gives the reason: {}",
+        reply.text
+    );
+    assert_eq!(lines_of(&builds)?.len(), 3, "three passes are built, no fourth");
+    assert!(systemctl_calls(&calls)?.is_empty(), "the daemon is not restarted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_keeps_previous_on_the_image_the_daemon_ran_when_main_moves() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, "main-000000000000")?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let asking = tokio::spawn(async move { ask_long(&socket, REBUILD).await });
+    // The first build is made and tagged `latest` before the restart waits; origin/main then moves, so a second pass runs.
+    wait_for_lines(&builds, 1).await?;
+    advance_origin(&origin, "three\n")?;
+    wait_for_lines(&builds, 2).await?;
+    state.blockers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    let reply = asking.await?;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let moves = lines_of(&podman_log)?
+        .into_iter()
+        .filter(|line| line == &format!("tag {IMAGE}:latest {IMAGE}:previous"))
+        .count();
+    assert_eq!(
+        moves, 1,
+        "`latest` moves to `previous` once: after a start-over `previous` still names the image the daemon ran"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_tags_the_first_image_latest_when_there_is_no_latest_yet() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    // No image is `latest` yet: there is nothing to make `previous` of.
+    std::fs::write(bin.join("no-latest"), "")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let podman = lines_of(&podman_log)?;
+    assert!(
+        podman
+            .iter()
+            .all(|line| !line.starts_with("tag ") || !line.ends_with(&format!(" {IMAGE}:previous"))),
+        "no image becomes previous when there was no latest: {podman:?}"
+    );
+    assert!(
+        podman.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest: {podman:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_reports_a_failed_prune_and_succeeds() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    std::fs::write(bin.join("rmi-fails"), "")?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        reply.text.contains(&format!("{IMAGE}:main-aaa")),
+        "the reply names the image that was not removed: {}",
+        reply.text
+    );
+    assert_eq!(
+        lines_of(&podman_log)?
+            .iter()
+            .filter(|line| line.starts_with("rmi "))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![format!("rmi {IMAGE}:main-aaa"), format!("rmi {IMAGE}:main-bbb")],
+        "the two oldest main-* images are the ones removed"
+    );
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_client_exits_0_when_the_rebuild_is_done() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let build = fake_build(&bin, &bin.join("builds.log"))?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, _socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let path = format!("{}:{}", bin.to_string_lossy(), std::env::var("PATH")?);
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("rebuild")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    stop(daemon).await?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1.2.3"), "the client prints the new version: {stdout}");
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_client_exits_0_when_the_clone_is_dirty() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
+    let (_origin, clone) = origin_and_clone(&root)?;
+    std::fs::write(clone.join("README"), "edited by hand\n")?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, _socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let path = format!("{}:{}", bin.to_string_lossy(), std::env::var("PATH")?);
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("rebuild")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    stop(daemon).await?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("built "),
+        "the client prints the reply: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(lines_of(&builds)?.len(), 1, "the build runs on origin/main");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_does_not_run_what_the_clone_plants() -> Result<(), TestError> {
+    // The clone is writable by the container: its post-merge hook, its core.fsmonitor command, a GNUmakefile that git
+    // does not show (excluded) and an entry marked skip-worktree are planted. rebuild reads origin, never the clone.
+    let (reply, clone, builds, dir) = rebuild_of_a_prepared_clone(|clone| {
+        write_script(
+            &clone.join(".git").join("hooks").join("post-merge"),
+            &format!("touch '{}'\n", clone.join("hook-ran").to_string_lossy()),
+        )?;
+        // The index is refreshed before the fsmonitor is planted: update-index would run the planted command itself.
+        git(clone, &["update-index", "--skip-worktree", "README"])?;
+        let fsmonitor = clone.join("fsmonitor.sh");
+        write_script(
+            &fsmonitor,
+            &format!("touch '{}'\n", clone.join("fsmonitor-ran").to_string_lossy()),
+        )?;
+        git(clone, &["config", "core.fsmonitor", &fsmonitor.to_string_lossy()])?;
+        std::fs::write(clone.join("GNUmakefile"), "all:\n\ttouch make-ran\n")?;
+        std::fs::write(clone.join(".git").join("info").join("exclude"), "GNUmakefile\n")?;
+        Ok(())
+    })
+    .await?;
+    let root = dir.path().canonicalize()?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    for marker in ["hook-ran", "fsmonitor-ran", "make-ran"] {
+        assert!(
+            !clone.join(marker).exists(),
+            "{marker} is not written: the clone is not run"
+        );
+    }
+    let files = std::fs::read_to_string(format!("{}.files", builds.to_string_lossy()))?;
+    assert!(
+        !files.lines().any(|name| name == "GNUmakefile" || name == ".git"),
+        "the build runs in an export of origin/main, not in the clone: {files}"
+    );
+    assert!(mirror_of(&root).is_dir(), "the mirror of the pinned origin is kept");
+    Ok(())
+}
+
+/// Runs `rebuild` on a clone that `prepare` changed before the request. Gives the reply, the clone, the log of the
+/// builds and the temporary directory, which must live as long as the paths are read.
+async fn rebuild_of_a_prepared_clone(
+    prepare: impl FnOnce(&Path) -> Result<(), TestError>,
+) -> Result<(HostReply, PathBuf, PathBuf, tempfile::TempDir), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    prepare(&clone)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    Ok((reply?, clone, builds, dir))
+}
+
+#[tokio::test]
+async fn rebuild_refuses_when_hostctl_names_no_origin() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    origin_and_clone(&root)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, socket) = start_service_with_origin(&root, &home, &bin, &build, None).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(
+        reply.text.contains("origin"),
+        "the reply names the missing key: {}",
+        reply.text
+    );
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    assert!(!mirror_of(&root).exists(), "nothing is fetched");
     Ok(())
 }

@@ -1,0 +1,11 @@
+# A hostctl.toml as the human wrote it before `rebuild` pinned its origin: the removed `clone` key, no `origin` key.
+socket = "%t/team-agents-hostctl/hostctl.sock"
+agents_home = "/home/you/agents"
+units = ["team-agents-daemon.service", "team-agents-web.service"]
+clone = "/home/you/team-agents"
+image = "localhost/team-agents"
+build = ["make", "container-build"]
+notify = ["/home/you/bin/notify-owner"]
+wait_minutes = 240
+restarts_per_hour = 4
+allow_force = false

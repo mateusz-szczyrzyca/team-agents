@@ -42,7 +42,6 @@ fn configuration(dir: &Path) -> String {
         "socket = {socket:?}\n\
          agents_home = {home:?}\n\
          units = [\"team-agents-daemon.service\"]\n\
-         clone = {clone:?}\n\
          image = \"localhost/team-agents\"\n\
          build = [\"true\"]\n\
          notify = [\"true\"]\n\
@@ -51,7 +50,6 @@ fn configuration(dir: &Path) -> String {
          allow_force = false\n",
         socket = dir.join("hostctl.sock").to_string_lossy().into_owned(),
         home = dir.join("home").to_string_lossy().into_owned(),
-        clone = dir.join("clone").to_string_lossy().into_owned(),
     )
 }
 

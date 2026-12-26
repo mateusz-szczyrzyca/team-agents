@@ -34,6 +34,21 @@ pub(crate) enum HostctlVerb {
     /// answer, and prints its answer; exits 0 when it is done, 75 when it is refused for now (blockers still there, the
     /// hourly limit, or a request already running in the service), 1 when it failed.
     Restart(RestartArgs),
+    /// Asks the service to rebuild the image from `origin/main` and restart the daemon on it, and prints its answer; exits
+    /// 0 when it is done, 75 when it is refused for now (a dirty clone, the hourly limit, blockers still there, or a
+    /// request already running in the service), 1 when it failed.
+    Rebuild(RebuildArgs),
+}
+
+/// The arguments of `agent hostctl rebuild`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct RebuildArgs {
+    /// The configuration file, `hostctl.toml`, whose socket the service listens on and whose wait the answer allows.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
+    /// The socket of the service, instead of the one the configuration names.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
 }
 
 /// The arguments of `agent hostctl restart`.
@@ -155,6 +170,15 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .build()
                 .map_err(HostctlError::Runtime)?;
             runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), out))
+        }
+        HostctlVerb::Rebuild(args) => {
+            let config = read_config(&args.config)?;
+            let socket = args.socket.unwrap_or_else(|| config.socket().to_owned());
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(HostctlError::Runtime)?;
+            runtime.block_on(serve::rebuild::send(&socket, config.wait_minutes(), out))
         }
         HostctlVerb::Notify(args) => {
             let config = read_config(&args.config)?;
