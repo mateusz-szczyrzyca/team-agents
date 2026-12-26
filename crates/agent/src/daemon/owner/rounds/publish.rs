@@ -1215,18 +1215,20 @@ impl Owner {
             let working = team
                 .round_of(joining.item)
                 .is_some_and(agent_core::state::Round::is_open);
-            if done
-                && holder.is_some_and(|member| member.task() != &lead.task)
-                && has_merged_pr
-                && working
-                && comparison
-                    .0
-                    .cherry(comparison.1, &Revision::Branch(joining.branch.clone()))
-                    .await?
-                    .carried()
-            {
-                split.in_base.push(joining.clone());
-                continue;
+            if done && holder.is_some_and(|member| member.task() != &lead.task) && has_merged_pr && working {
+                let (git, base) = comparison;
+                let branch = Revision::Branch(joining.branch.clone());
+                let carried = if git.cherry(base, &branch).await?.carried() {
+                    true
+                } else {
+                    let tip = git.rev_parse(&branch).await?;
+                    git.is_merged(&Revision::Commit(tip.clone()), base, team).await?
+                        && !git.on_first_parent_line(base, &tip).await?
+                };
+                if carried {
+                    split.in_base.push(joining.clone());
+                    continue;
+                }
             }
             let destination = match holder {
                 Some(member) if member.task() != &lead.task && member.status() == TaskStatus::Waiting => {
@@ -1266,7 +1268,10 @@ impl Owner {
                 self.base_tip(&lead.repo, git, &base).await?
             };
             let base = Revision::Commit(commit);
-            let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
+            let team = self.parts.state.team(site.team).ok_or_else(|| OwnerError::LostTeam {
+                team: site.team.clone(),
+            })?;
+            let own_work = !git.is_merged(&Revision::Commit(tip.clone()), &base, team).await?;
             Ok((Some(base), own_work))
         } else {
             // The waiting decision uses ancestry only after the lead finishes.
