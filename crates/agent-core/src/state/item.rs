@@ -10,7 +10,7 @@ use super::checked::CheckedMut;
 use super::gate::GateResult;
 use super::strict::strict_enum;
 use super::values::{PrNumber, Timestamp};
-use super::{CommitId, Findings};
+use super::{CommitId, Findings, MergeReceipt};
 use crate::ids::{AgentName, BranchName, InvestigatorName, ItemId, TaskId};
 use crate::kinds::{Keyword, UnknownKeyword};
 use crate::status::{ItemStatus, ReviewVerdict};
@@ -333,6 +333,32 @@ impl ItemPhase {
             Self::Fixing { .. } => PhaseKind::Fixing,
             Self::Approved { .. } => PhaseKind::Approved,
             Self::Done { .. } => PhaseKind::Done,
+        }
+    }
+
+    /// The observed final PR head and optional merge commit, when this item has retained them.
+    #[must_use]
+    pub fn merge_receipt(&self) -> Option<MergeReceipt> {
+        match self {
+            Self::Done {
+                completion:
+                    Completion::Merged {
+                        pr,
+                        merged_head: Some(head),
+                        merge_commit,
+                        ..
+                    },
+            } => Some(MergeReceipt {
+                pr: pr.clone(),
+                head: head.clone(),
+                commit: merge_commit.clone(),
+            }),
+            Self::Pending
+            | Self::InProgress { .. }
+            | Self::InReview { .. }
+            | Self::Fixing { .. }
+            | Self::Approved { .. }
+            | Self::Done { .. } => None,
         }
     }
 

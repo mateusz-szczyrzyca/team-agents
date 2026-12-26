@@ -19,7 +19,7 @@ use crate::ids::{ItemId, RoundId, RunId, TaskId};
 use crate::kinds::Role;
 use crate::state::item::{AdvanceError, Completion, ItemPhase, ItemProgress, PhaseKind};
 use crate::state::member::Member;
-use crate::state::round::{ClosedBeforeOpened, MergeReceipt, Round, RoundEnd};
+use crate::state::round::{ClosedBeforeOpened, Round, RoundEnd};
 use crate::state::run::{Run, RunError};
 use crate::state::values::{SessionId, Timestamp};
 
@@ -390,25 +390,9 @@ impl Team {
                 item: phase.map(ItemPhase::kind),
             });
         }
-        let receipt = if how == RoundEnd::Merged
-            && let Some(ItemPhase::Done {
-                completion:
-                    Completion::Merged {
-                        pr,
-                        merged_head: Some(head),
-                        merge_commit,
-                        ..
-                    },
-            }) = phase
-        {
-            Some(MergeReceipt {
-                pr: pr.clone(),
-                head: head.clone(),
-                commit: merge_commit.clone(),
-            })
-        } else {
-            None
-        };
+        let receipt = phase
+            .filter(|_| how == RoundEnd::Merged)
+            .and_then(ItemPhase::merge_receipt);
         let merged_part = if how == RoundEnd::Merged && round.part().is_some() {
             match phase {
                 Some(ItemPhase::Done {
@@ -463,26 +447,12 @@ impl Team {
             .item()
             .and_then(|item| self.round_of(item))
             .is_some_and(|latest| latest.id() == id);
-        let Some(ItemPhase::Done {
-            completion:
-                Completion::Merged {
-                    pr,
-                    merged_head: Some(head),
-                    merge_commit,
-                    ..
-                },
-        }) = phase.filter(|_| latest)
-        else {
+        let Some(receipt) = phase.filter(|_| latest).and_then(ItemPhase::merge_receipt) else {
             return Err(CloseRoundError::EndDoesNotFit {
                 round: id.clone(),
                 how: RoundEnd::Merged,
                 item: phase.map(ItemPhase::kind),
             });
-        };
-        let receipt = MergeReceipt {
-            pr: pr.clone(),
-            head: head.clone(),
-            commit: merge_commit.clone(),
         };
         let target = self
             .rounds
