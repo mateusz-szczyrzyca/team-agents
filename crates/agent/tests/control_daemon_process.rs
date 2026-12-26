@@ -1540,6 +1540,15 @@ mod control_daemon_process {
     #[test]
     fn a_supervisor_notice_names_the_supervisor() {
         let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
         let daemon = start_daemon(&home);
         let socket = supervisor_socket(&home);
         eventually("the supervisor socket", || socket.exists());
@@ -1555,10 +1564,13 @@ mod control_daemon_process {
         );
         request.token = Some(ControlToken::new(token));
         let response = send_request(&socket, &request);
-        let message = refusal_message(&response);
         assert!(
             matches!(response.result, Outcome::Ok { .. }),
-            "a supervisor with the notify permission is served: {message}"
+            "a supervisor with the notify permission is served: {}",
+            match &response.result {
+                Outcome::Error { error } => error.message.clone(),
+                _ => String::new(),
+            }
         );
 
         let ended = stop(daemon);
