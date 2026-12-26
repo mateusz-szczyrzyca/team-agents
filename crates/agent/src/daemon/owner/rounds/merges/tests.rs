@@ -70,7 +70,7 @@ async fn merge_delivery_waits_for_durable_completion_and_restart_does_not_repeat
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let result = async {
-        owner.complete(&about, &[item], &mut Look::default()).await?;
+        owner.complete(&about, &[item], &mut Look::default(), None).await?;
         owner.save().await
     }
     .await;
@@ -84,7 +84,10 @@ async fn merge_delivery_waits_for_durable_completion_and_restart_does_not_repeat
     restarted.parts.settings = settings;
     let (sender, mut deliveries) = mpsc::channel(8);
     restarted.parts.notices = sender;
-    restarted.complete(&about, &[item], &mut Look::default()).await.unwrap();
+    restarted
+        .complete(&about, &[item], &mut Look::default(), None)
+        .await
+        .unwrap();
     let notice = deliveries.try_recv().unwrap();
     assert_eq!(notice.notification.title(), "🟣 example");
     let persisted = restarted.parts.store.load().await.unwrap();
