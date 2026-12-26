@@ -1,5 +1,7 @@
 //! Fail-closed evidence that an item branch adds no work outside a team's PR or base.
 
+use std::collections::HashSet;
+
 use super::{Git, GitError, Revision, TreeState};
 use agent_core::ids::BranchName;
 
@@ -63,10 +65,15 @@ impl Git {
             .filter_map(agent_core::state::Round::merge_receipt)
             .cloned()
             .chain(team.items().iter().filter_map(|item| item.phase().merge_receipt()));
+        let mut checked = HashSet::new();
         for receipt in receipts {
             let Some(commit) = receipt.commit else {
                 continue;
             };
+            // Items and their completed rounds retain the same receipt; one git check per (head, commit) suffices.
+            if !checked.insert((receipt.head.clone(), commit.clone())) {
+                continue;
+            }
             // Remote merges and pruned squash heads may leave receipts whose objects are not available here.
             if self.resolve_commit(commit.as_str()).await?.is_none()
                 || self.resolve_commit(receipt.head.as_str()).await?.is_none()
