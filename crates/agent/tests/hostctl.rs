@@ -3180,3 +3180,31 @@ async fn rebuild_of_a_prepared_clone(
     stop(daemon).await?;
     Ok((reply?, clone, builds, dir))
 }
+
+#[tokio::test]
+async fn rebuild_refuses_when_hostctl_names_no_origin() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    origin_and_clone(&root)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::new(FakeDaemon::default()),
+    ));
+    let (_service, socket) = start_service_with_origin(&root, &home, &bin, &build, None).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("origin"), "the reply names the missing key: {}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    assert!(!mirror_of(&root).exists(), "nothing is fetched");
+    Ok(())
+}
