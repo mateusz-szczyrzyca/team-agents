@@ -322,3 +322,43 @@ async fn reader_launch_grants_the_hosted_bus_relay_and_socket() {
     );
     assert_eq!(rules["connectable"], serde_json::json!([socket]));
 }
+
+#[tokio::test]
+async fn reader_launch_refuses_state_aliases_overlapping_worktree_and_git() {
+    for relative in ["work", "work/subdir", "work/.git", "work/.git/objects", "."] {
+        let dir = tempfile::tempdir().unwrap();
+        let (parts, job, ctx, mut spec) = fixture(dir.path()).await;
+        let protected = dir.path().join(relative);
+        std::fs::create_dir_all(&protected).unwrap();
+        let protected = std::fs::canonicalize(protected).unwrap();
+        std::os::unix::fs::symlink(&protected, dir.path().join("user/codex")).unwrap();
+        let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+        let result = prepare_sandbox(&parts, &job, &git, Some(&ctx), Some(kernel()), None, &mut spec).await;
+        assert!(
+            matches!(result, Err(RunError::ReaderWritableProtected { path, place })
+                if place == protected && (path == job.working_dir.as_path() || path == job.working_dir.as_path().join(".git"))),
+            "state alias {relative} must not reopen protected storage"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reader_launch_refuses_state_aliases_overlapping_separate_git_storage() {
+    for suffix in ["", "objects"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (parts, job, ctx, mut spec) = fixture(dir.path()).await;
+        let storage = dir.path().join("git-storage");
+        std::fs::rename(job.working_dir.as_path().join(".git"), &storage).unwrap();
+        std::fs::write(
+            job.working_dir.as_path().join(".git"),
+            format!("gitdir: {}\n", storage.display()),
+        )
+        .unwrap();
+        let writable = storage.join(suffix);
+        std::os::unix::fs::symlink(&writable, dir.path().join("user/codex")).unwrap();
+        let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+        let result = prepare_sandbox(&parts, &job, &git, Some(&ctx), Some(kernel()), None, &mut spec).await;
+        assert!(matches!(result, Err(RunError::ReaderWritableProtected { path, place })
+            if path == storage && place == std::fs::canonicalize(writable).unwrap()));
+    }
+}

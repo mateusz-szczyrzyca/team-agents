@@ -269,6 +269,14 @@ pub enum RunError {
         /// Canonical writable grant containing it.
         place: PathBuf,
     },
+    /// A writable grant overlaps the reader's worktree or git storage.
+    #[error("reader writable place {place:?} overlaps read-only place {path:?}")]
+    ReaderWritableProtected {
+        /// Canonical worktree or git storage that must remain read-only.
+        path: PathBuf,
+        /// Canonical writable grant overlapping it.
+        place: PathBuf,
+    },
     /// A requested readable root would reopen a closed program folder.
     #[error("reader place {path:?} is inside closed program folder {closed:?}")]
     ReaderClosedPlace {
