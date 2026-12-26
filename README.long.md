@@ -214,7 +214,7 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-  sandbox if you want it). Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), for `agy` its fixed `~/.gemini`, `/dev/null`, `/dev/tty`, and terminal devices; and
+  sandbox if you want it). Also writable: the run's private temporary and socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), for `agy` its fixed `~/.gemini`, `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. The one exception is `~/.gemini` for `agy` (`cli = "gemini"`): agy has no variable that moves its state, so its own runs (and no other CLI's) may write `~/.gemini`, all agy accounts of a host share that directory and its login, and `GEMINI_CLI_HOME` is not needed — an account that still sets it loads as before and the sandbox ignores it. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
@@ -227,20 +227,25 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
-- **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates `tmp/` in the task's
-  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/`, `TEST_LOCK_FILE` set to
-  `tmp/.make.command.lck` and `SERENA_HOME` set to `cache/serena/`, overriding account and secret values of the same
-  names. The test lock in `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside
-  the sandbox and queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
-  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The shared `/tmp` and
-  `~/.serena` are not writable for a sandboxed run, and in `full` not readable either: a run cannot read or change
-  another task's temporary files, nor leave text that another Serena reads. `claude` and `opencode` bind their sockets
-  under `/tmp` whatever `TMPDIR` says, so the daemon creates `/tmp/tam/<task>` (mode `0700`, refused when another user
-  owns it) and names it in `XDG_RUNTIME_DIR` (claude) and `OPENCODE_PTY_SOCKET_DIR` (opencode); it is the only place
-  of `/tmp` a run is granted. `codex` and `agy` need nothing in `/tmp`. The socket directory is not removed with the
-  task yet and stays in `/tmp` as an empty directory. `make` targets that take the test lock need its three paths
-  granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck", "/tmp/.make.command.lck.queue",
-  "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue is a directory).
+- **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates the run's private
+  directory `/tmp/tam/<task>` (mode `0700`, refused when another user owns it) and `cache/serena/` in the task's
+  directory, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `/tmp/tam/<task>`, `TEST_LOCK_FILE` set to
+  `tasks/<task>/tmp/.make.command.lck` and `SERENA_HOME` set to `tasks/<task>/cache/serena/`, overriding account and
+  secret values of the same names. It is the only place of `/tmp` a run is granted: the shared `/tmp` and `~/.serena`
+  are not writable for a sandboxed run, and in `full` not readable either, so a run cannot read or change another
+  task's temporary files or another task's directory under `/tmp/tam`, nor leave text that another Serena reads. The
+  directory is short enough for tests that start a daemon inside a run: a daemon home under it plus
+  `home/sockets/bus-<task>.sock` fits the 107-byte socket path limit, and a run whose temporary directory plus 64
+  bytes would exceed 107 bytes is refused with the path when the run is laid down. `claude` and `opencode` bind
+  their sockets under `/tmp` whatever `TMPDIR` says, so the directory is also named in `XDG_RUNTIME_DIR` (claude) and
+  `OPENCODE_PTY_SOCKET_DIR` (opencode); `codex` and `agy` need no CLI-specific variable. The test lock in the task's
+  `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside the sandbox and
+  queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
+  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The directory under
+  `/tmp/tam` is not removed with the task yet and stays in `/tmp` as an empty directory. `make` targets that take the
+  test lock need its three paths granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck",
+  "/tmp/.make.command.lck.queue", "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue
+  is a directory).
 - **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
   `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
   A retained baseline for each settings root is kept in `records/cli-settings-trusted/` (directories `0700`,
@@ -329,9 +334,10 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   `off` or `writes`, a run can still read `~/.config/gh/hosts.yml` and, in the container installation,
   `/run/secrets/team-agents-gh-token`; use sandbox `full` to make those paths unreadable.
 
-  In `writes` and `full` a run's `TMPDIR`, `TMP` and `TEMP` name its own `tasks/<task>/tmp/` directory: without them
-  SQLite and other programs choose `/var/tmp`, which the sandbox does not let them write. A `TMPDIR`, `TMP` or `TEMP`
-  set in an account's or a secret's variables does not win; the run's temporary files stay in its task.
+  In `writes` and `full` a run's `TMPDIR`, `TMP` and `TEMP` name its own private directory `/tmp/tam/<task>`: without
+  them SQLite and other programs choose `/var/tmp`, which the sandbox does not let them write. A `TMPDIR`, `TMP` or
+  `TEMP` set in an account's or a secret's variables does not win; the run's temporary files stay in its private
+  directory.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
   processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
