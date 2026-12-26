@@ -607,10 +607,10 @@ fn halt_reply(halt: Halt) -> HostReply {
     }
 }
 
-/// Carries out a rebuild asked by `from`: admits it by the hourly limit of the restarts, logs it when admitted (and again
+/// Carries out a rebuild asked by `from`: admits it by the hourly limit of the restarts and of the rebuilds, logs it when admitted (and again
 /// when it does not end done), and notifies the human with how it ended.
 pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
-    if !service.restart.has_room(Instant::now()) {
+    if !service.restart.admit_rebuild(Instant::now()) {
         let reply = HostReply {
             outcome: HostOutcome::Refused,
             text: service.restart.refusal_text(),

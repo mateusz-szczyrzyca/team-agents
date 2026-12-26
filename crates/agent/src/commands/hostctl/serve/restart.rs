@@ -49,6 +49,9 @@ pub(super) struct Settings {
     per_hour: usize,
     /// The restarts admitted in the last hour; a mutex that is never held across an await.
     limit: Mutex<RateLimit>,
+    /// The rebuilds admitted in the last hour, counted when they are admitted, so a rebuild whose build fails still uses
+    /// one; a mutex that is never held across an await.
+    rebuilds: Mutex<RateLimit>,
 }
 
 impl Settings {
@@ -64,6 +67,7 @@ impl Settings {
             allow_force: config.allow_force(),
             per_hour,
             limit: Mutex::new(RateLimit::new(per_hour, serve::HOUR)),
+            rebuilds: Mutex::new(RateLimit::new(per_hour, serve::HOUR)),
         })
     }
 
@@ -71,6 +75,14 @@ impl Settings {
     pub(super) fn has_room(&self, now: Instant) -> bool {
         // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).has_room(now)
+    }
+
+    /// Admits a rebuild that comes at `now`: it needs room in the hourly limit of restarts, and it takes one of the
+    /// rebuilds of the hour before anything is fetched or built, so a rebuild whose build fails still counts. Nothing is
+    /// taken when it is refused.
+    pub(super) fn admit_rebuild(&self, now: Instant) -> bool {
+        // A poisoned lock still holds a limit whose state is written in whole steps, so the poison is ignored.
+        self.has_room(now) && self.rebuilds.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
     }
 
     /// The reply text of a restart that the hourly limit refuses.
