@@ -885,3 +885,53 @@ fn writable_no_remove_defaults_empty_in_old_documents() {
     assert_eq!(rules.cli_state(), []);
     assert_eq!(rules.scopes(), [SandboxScope::Signals]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writable_no_remove_rights_exclude_execute_and_removal() {
+    use super::linux::{EntryKind, InodeKind, entry_access};
+    use landlock::{ABI, AccessFs};
+
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for ioctl in [false, true] {
+            for unix in [false, true] {
+                for target in [InodeKind::Directory, InodeKind::File] {
+                    let mut expected = AccessFs::from_write(ABI::V3);
+                    if mode == SandboxMode::Full {
+                        expected |= AccessFs::from_read(ABI::V3);
+                        if unix {
+                            expected |= AccessFs::ResolveUnix;
+                        }
+                    }
+                    if ioctl {
+                        expected |= AccessFs::IoctlDev;
+                    }
+                    expected.remove(AccessFs::Execute | AccessFs::RemoveFile | AccessFs::RemoveDir);
+                    if target == InodeKind::File {
+                        expected &= AccessFs::from_file(ABI::V10);
+                    }
+                    let actual = entry_access(&linux_plan(mode, ioctl, unix), EntryKind::WritableNoRemove, target);
+                    assert_eq!(actual, expected, "{mode:?} ioctl={ioctl} unix={unix} {target:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn writable_no_remove_accepts_empty_lists_and_boundary_paths() {
+    for paths in [vec![], vec!["/".to_owned(), format!("/{}", "x".repeat(4095))]] {
+        let raw = serde_json::json!({"version":2,"writable":[],"readable":null,"scopes":[],"writable_no_remove":paths})
+            .to_string();
+        let expected = paths
+            .into_iter()
+            .map(|path| AbsolutePath::try_from(path).expect("valid boundary path"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            SandboxRules::parse(&raw)
+                .expect("version 2 boundaries")
+                .writable_no_remove(),
+            expected
+        );
+    }
+}

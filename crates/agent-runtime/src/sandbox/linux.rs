@@ -30,6 +30,8 @@ pub(super) enum EntryKind {
     Connectable,
     /// Entry from `writable`.
     Writable,
+    /// Entry from `writable_no_remove`.
+    WritableNoRemove,
     /// Entry from `readable`.
     Readable,
     /// An exact file from `executable`.
@@ -67,9 +69,9 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
                 BitFlags::empty()
             }
         }
-        (SandboxMode::Writes, EntryKind::Writable) => write_rights,
+        (SandboxMode::Writes, EntryKind::Writable | EntryKind::WritableNoRemove) => write_rights,
         (SandboxMode::Writes, EntryKind::Readable) => BitFlags::empty(),
-        (SandboxMode::Full, EntryKind::Writable) => {
+        (SandboxMode::Full, EntryKind::Writable | EntryKind::WritableNoRemove) => {
             let mut rights = write_rights | read_rights;
             if unix_paths {
                 rights |= AccessFs::ResolveUnix;
@@ -338,7 +340,7 @@ fn add_path_rule(
         path: path.to_owned(),
         source: io::Error::from(errno),
     })?;
-    if kind == EntryKind::Writable {
+    if matches!(kind, EntryKind::Writable | EntryKind::WritableNoRemove) {
         check_writable_grant(path, &fd, &stat, policy.rules.cli_state())?;
     }
     if kind == EntryKind::Executable && FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
@@ -425,6 +427,10 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
 
     for path in rules.writable() {
         created = add_path_rule(created, path.as_path(), &policy, EntryKind::Writable)?;
+    }
+
+    for path in rules.writable_no_remove() {
+        created = add_path_rule(created, path.as_path(), &policy, EntryKind::WritableNoRemove)?;
     }
 
     if let Some(readable) = rules.readable() {
