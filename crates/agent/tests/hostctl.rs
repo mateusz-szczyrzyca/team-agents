@@ -2710,7 +2710,7 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
         "the build names the image of the new commit"
     );
     assert!(
-        !root.join("state").join("build").exists(),
+        !root.join("state").join("team-agents-hostctl").join("build").exists(),
         "the export of the build is removed"
     );
     let podman = lines_of(&podman_log)?;
