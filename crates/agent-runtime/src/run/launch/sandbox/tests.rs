@@ -217,7 +217,7 @@ async fn apply_sandbox_and_cgroup_with_git_full_mode_wraps_cgroup_and_excludes_c
     let run = agent_core::ids::RunId::from_str("run-20261218-100000-sbx1").expect("run");
     let identity = crate::run::CommitIdentity::new("Agent".to_owned(), "agent@example.com".to_owned(), None);
     let job = RunJob {
-        sandbox_profile: Default::default(),
+        sandbox_profile: crate::run::SandboxProfile::Standard,
         task: task.clone(),
         run,
         cli: agent_core::kinds::CliKind::Claude,
@@ -317,7 +317,7 @@ async fn sandbox_without_declared_resources_creates_no_resources_dir() {
     let run = agent_core::ids::RunId::from_str("run-20261225-100000-nors").expect("run");
     let identity = crate::run::CommitIdentity::new("Agent".to_owned(), "agent@example.com".to_owned(), None);
     let job = RunJob {
-        sandbox_profile: Default::default(),
+        sandbox_profile: crate::run::SandboxProfile::Standard,
         task: task.clone(),
         run,
         cli: agent_core::kinds::CliKind::Claude,

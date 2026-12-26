@@ -104,7 +104,7 @@ mod tests {
         });
         std::fs::write(tree.path().join(".fake-scenario"), format!("env-names {name}")).unwrap();
         let job = RunJob {
-            sandbox_profile: Default::default(),
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: task(),
             run: RunId::from_str("run-20261112-100001-r1r1").unwrap(),
             cli: CliKind::Claude,

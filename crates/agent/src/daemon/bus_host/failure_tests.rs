@@ -27,7 +27,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
 }
 fn job(root: &Path) -> RunJob {
     RunJob {
-        sandbox_profile: Default::default(),
+        sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
         task: "task-20261210-100000-t1t1".parse().unwrap(),
         run: "run-20261210-100001-r1r1".parse().unwrap(),
         cli: agent_core::kinds::CliKind::Claude,

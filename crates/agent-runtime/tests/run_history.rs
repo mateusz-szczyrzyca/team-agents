@@ -212,7 +212,7 @@ mod run_history {
         fn job(&self, scenario: &str, prompt: &str) -> RunJob {
             std::fs::write(self.worktree.path().join(".fake-scenario"), scenario).unwrap();
             RunJob {
-                sandbox_profile: Default::default(),
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: self.task.clone(),
                 run: self.run.clone(),
                 cli: CliKind::Claude,
@@ -693,7 +693,7 @@ mod run_history {
         })));
         std::fs::write(rig.worktree.path().join(".fake-scenario"), scenario).unwrap();
         let job = RunJob {
-            sandbox_profile: Default::default(),
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: rig.task.clone(),
             run: run.clone(),
             cli: CliKind::Claude,

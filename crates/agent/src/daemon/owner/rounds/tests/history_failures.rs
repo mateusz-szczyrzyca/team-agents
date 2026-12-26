@@ -326,7 +326,7 @@ async fn a_fix_pass_whose_event_cannot_be_built_is_counted_as_lost() {
         recorded_session: None,
         addition,
         job: RunJob {
-            sandbox_profile: Default::default(),
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: task(1),
             run: run_id.parse::<RunId>().unwrap(),
             cli: CliKind::Claude,
@@ -385,7 +385,7 @@ fn fix_pass_plan(run_id: &str, addition: Option<String>) -> crate::daemon::owner
         recorded_session: None,
         addition,
         job: RunJob {
-            sandbox_profile: Default::default(),
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: crate::fixtures::task(1),
             run: run_id.parse::<RunId>().unwrap(),
             cli: CliKind::Claude,

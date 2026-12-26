@@ -44,7 +44,7 @@ reader_programs = ["/usr/bin/true"]
         run: "run-20261226-010000-abcd".parse().unwrap(),
         cli: agent_core::kinds::CliKind::Codex,
         model: None,
-        extra_args: Default::default(),
+        extra_args: agent_core::config::CliArgs::default(),
         mode: crate::run::RunMode::New {
             session_id: "reader-session".parse().unwrap(),
         },

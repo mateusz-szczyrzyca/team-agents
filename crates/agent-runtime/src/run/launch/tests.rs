@@ -306,7 +306,7 @@ mod sandbox_prepare_tests {
             agent_binary_dir: abs(Path::new("/opt/agent/bin")),
         };
         let job = RunJob {
-            sandbox_profile: Default::default(),
+            sandbox_profile: crate::run::SandboxProfile::Standard,
             task: TaskId::from_str("task-20261209-100000-a1b2").expect("task id"),
             run: RunId::from_str("run-20261209-100000-r1r2").expect("run id"),
             cli: CliKind::Claude,

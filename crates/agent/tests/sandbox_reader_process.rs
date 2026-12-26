@@ -73,7 +73,7 @@ impl World {
                 state
                     .into_os_string()
                     .into_string()
-                    .map_err(|value| io::Error::other(format!("non-UTF-8 state {value:?}")))?,
+                    .map_err(|value| io::Error::other(format!("non-UTF-8 state {}", value.display())))?,
             )]),
             signing_key: None,
         };

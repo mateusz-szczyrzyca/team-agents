@@ -83,7 +83,7 @@ mod tests {
                 std::fs::write(tree.path().join(".fake-scenario"), "env-incremental").unwrap();
                 let session_id: SessionId = "0c4e9a52-7a11-4d0b-8f3e-5b2c6d1e9a07".parse().unwrap();
                 let job = RunJob {
-                    sandbox_profile: Default::default(),
+                    sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                     task: "task-20261112-100000-t1t1".parse().unwrap(),
                     run: "run-20261112-100001-r1r1".parse().unwrap(),
                     cli: CliKind::Claude,

@@ -196,7 +196,7 @@ mod serena_reminder {
                 );
             }
             RunJob {
-                sandbox_profile: Default::default(),
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: self.task.clone(),
                 run: self.run.clone(),
                 cli: CliKind::Claude,

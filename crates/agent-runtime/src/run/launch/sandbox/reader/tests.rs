@@ -44,7 +44,9 @@ async fn reader_library_root_inside_a_closed_folder_is_refused() {
     let closed = dir.path().join("programs");
     let root = closed.join("libraries");
     fs::create_dir_all(&root).unwrap();
-    let error = readable_roots(&[root.clone()], &[closed.clone()]).await.unwrap_err();
+    let error = readable_roots(std::slice::from_ref(&root), std::slice::from_ref(&closed))
+        .await
+        .unwrap_err();
     assert!(matches!(error, RunError::ReaderClosedPlace { path, closed: found } if path == root && found == closed));
 }
 #[tokio::test]
@@ -109,7 +111,7 @@ async fn reader_missing_program_emits_one_warning_per_distinct_name() {
     let dir = tempfile::tempdir().unwrap();
     let names = ["missing", "missing", "żółw"].map(|s| s.parse().unwrap());
     let programs = resolve(&names, &[abs(dir.path())]).await.unwrap();
-    let captured = Captured(Default::default());
+    let captured = Captured(std::sync::Arc::default());
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -117,7 +119,7 @@ async fn reader_missing_program_emits_one_warning_per_distinct_name() {
         .with_writer(move || writer.clone())
         .finish();
     tracing::subscriber::with_default(subscriber, || {
-        programs.log_missing(&"task-20261226-010000-abcd".parse().unwrap())
+        programs.log_missing(&"task-20261226-010000-abcd".parse().unwrap());
     });
     let bytes = captured.0.lock().unwrap();
     let output = std::str::from_utf8(&bytes).unwrap();
@@ -217,7 +219,7 @@ async fn reader_rule_assembly_logs_each_missing_name_once() {
         account_env: std::collections::BTreeMap::new(),
         signing_key: None,
     };
-    let captured = Captured(Default::default());
+    let captured = Captured(std::sync::Arc::default());
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()

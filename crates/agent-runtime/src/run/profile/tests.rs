@@ -67,7 +67,7 @@ fn a_claude_split_investigation_under_strict_is_skipped_and_logged() {
     let split = InvestigationKind::Split {
         item: "1.1".parse().unwrap(),
     };
-    let captured = Captured(Default::default());
+    let captured = Captured(std::sync::Arc::default());
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
