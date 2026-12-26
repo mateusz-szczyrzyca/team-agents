@@ -632,6 +632,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::publication`].
     #[serde(default)]
     publication: PublicationMode,
+    /// See [`RepoConfig::merge_method`].
+    #[serde(default)]
+    merge_method: MergeMethod,
     /// See [`RepoConfig::prompts`].
     #[serde(default)]
     prompts: RepoPrompts,
@@ -726,7 +729,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             versioned_dirs,
             worker_checklist,
             publication: raw.publication,
-            merge_method: MergeMethod::Merge,
+            merge_method: raw.merge_method,
             size_exclude: raw.size_exclude,
             worker_paths,
             prompts: raw.prompts,

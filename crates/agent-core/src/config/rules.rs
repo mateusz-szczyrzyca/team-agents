@@ -20,7 +20,7 @@ use super::{
 const SECTION_RULES: &[(&str, &str, &str)] = &[
     (
         "repo",
-        "release,base_branch,gate,gate_timeout_minutes,build_dirs,checks,publication,prompts,stages,size_exclude",
+        "release,base_branch,gate,gate_timeout_minutes,build_dirs,checks,publication,merge_method,prompts,stages,size_exclude",
         "",
     ),
     (
