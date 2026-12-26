@@ -8,7 +8,7 @@ use std::str::FromStr;
 use agent_core::config::{AbsolutePath, Config, EnvName, Program};
 use agent_core::state::CommitId;
 
-use super::{VerificationCheckout, VerificationRequest};
+use super::{VERIFICATION_TEMP_PREFIX, VerificationCheckout, VerificationRequest};
 use crate::process::ProcessSpec;
 use crate::sandbox::KernelSupport;
 
@@ -779,4 +779,14 @@ async fn remove_tree_accepts_an_absent_path() {
     super::remove_tree(&absent)
         .await
         .expect("a tree that is already gone counts as removed");
+}
+
+/// A run inside a gate's checkout under `/tmp` gets `/tmp/<checkout>/tam/<task>` as its TMPDIR. That path plus the
+/// 64 bytes a daemon socket needs must stay within the 107-byte socket path limit, or the run cannot start a test daemon.
+#[test]
+fn a_run_under_the_verification_checkout_has_room_for_a_socket() {
+    // `tempfile` adds six random characters to the prefix.
+    let checkout = format!("/tmp/{VERIFICATION_TEMP_PREFIX}XXXXXX");
+    let tmpdir = format!("{checkout}/tam/task-20261225-234451-ooqp");
+    assert!(tmpdir.len() + 64 <= 107, "{tmpdir} is {} bytes", tmpdir.len());
 }
