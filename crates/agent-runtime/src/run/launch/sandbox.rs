@@ -262,7 +262,7 @@ fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), 
 /// The directories a sandboxed run keeps its temporary files, Serena's data and its test lock in (item 7.1). The
 /// temporary files live in the run's private directory under the daemon's temporary root; the test lock and Serena's
 /// home stay in the task.
-pub(super) struct PrivateDirs {
+struct PrivateDirs {
     /// `<socket root>/<task>`: the run's TMPDIR, TMP and TEMP, and its CLI's socket directory.
     temp: AbsolutePath,
     /// `<task dir>/tmp`: holds the run's `TEST_LOCK_FILE`.
@@ -282,7 +282,7 @@ fn private_dirs(parts: &EngineParts, job: &RunJob) -> Result<PrivateDirs, RunErr
 }
 
 /// Works out the [`PrivateDirs`] of the run of `job` under `socket_root`.
-pub(super) fn private_dirs_in(parts: &EngineParts, job: &RunJob, socket_root: &Path) -> Result<PrivateDirs, RunError> {
+fn private_dirs_in(parts: &EngineParts, job: &RunJob, socket_root: &Path) -> Result<PrivateDirs, RunError> {
     let task_dir = absolute(&parts.store.home().task_dir(&job.task))?;
     let Some(temp_path) = cli_socket_dir_in(socket_root, &task_dir) else {
         return Err(RunError::LayDown {
