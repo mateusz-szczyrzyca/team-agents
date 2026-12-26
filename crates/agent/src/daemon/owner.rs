@@ -110,6 +110,7 @@ mod unasked;
 mod verify_cleanup;
 mod wakes;
 mod worker_quality;
+mod worker_requests;
 mod worker_result;
 mod worker_seconds;
 #[cfg(test)]
@@ -1016,6 +1017,12 @@ pub(super) struct Owner {
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
     /// The member of each triage in `gate_triages`, by the id of its task.
     gate_triage_members: HashMap<tokio::task::Id, gate::triage::TriageMember>,
+    /// The worker-request lookups of the runs' commit guards: the bus subprocess runs outside the owner loop, and
+    /// the asks already coalesced onto each are in `worker_request_waiters`. Aborted on shutdown.
+    worker_requests_lookups: JoinSet<(TaskId, Result<Reply, Failure>)>,
+    /// The askers of the lookups above, by the task they ask for; a task in this map has one lookup at work, and
+    /// asks for it are coalesced onto it.
+    worker_request_waiters: HashMap<TaskId, Vec<oneshot::Sender<Result<Reply, Failure>>>>,
     /// The checklist requests this daemon made and the passes whose checklist was not asked; boxed to keep owner
     /// lifecycle futures compact. Empty after a restart: a request of an earlier daemon is found on the bus, but its
     /// report goes out bare.
@@ -1255,6 +1262,8 @@ impl Owner {
             gate_stops: HashMap::new(),
             resources: Arc::new(Board::default()),
             resource_runs: JoinSet::new(),
+            worker_requests_lookups: JoinSet::new(),
+            worker_request_waiters: HashMap::new(),
             gate_answers: JoinSet::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
@@ -1454,6 +1463,12 @@ impl Owner {
                         tracing::error!(%error, "resource run task panicked");
                     }
                 }
+                Some(joined) = self.worker_requests_lookups.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.worker_request_lookup_done(joined);
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::WorkerRequests, started, ended);
+                }
                 Some(joined) = self.gate_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.gate_answer_done(joined)?;
@@ -1582,6 +1597,15 @@ impl Owner {
         while let Some(joined) = self.gate_triages.join_next_with_id().await {
             self.gate_triage_done(joined)?;
         }
+        self.worker_requests_lookups.abort_all();
+        while let Some(joined) = self.worker_requests_lookups.join_next().await {
+            if let Err(joined) = joined
+                && !joined.is_cancelled()
+            {
+                tracing::error!(%joined, "the worker requests lookup panicked");
+            }
+        }
+        self.shutdown_worker_requests();
         census_stopped?;
         checks_stopped?;
         stopped
@@ -4831,18 +4855,14 @@ impl Owner {
                     authority,
                     reply,
                 } => {
-                    // A gate is answered when it has run, by the service: the reply goes with the job.
+                    // A run starts when its team and its task exist, and its fetch of the base may take a while:
+                    // it is handled before the rest, outside the state.
                     let command = match command {
-                        Command::Gate(request) => {
-                            self.gate_request(request, reply);
-                            return Ok(());
-                        }
-                        Command::ResourceRun(request) => {
-                            self.resource_run_request(request, reply);
-                            return Ok(());
-                        }
                         Command::Run(request) => return self.run_request(request, reply).await,
                         other => other,
+                    };
+                    let Some((command, reply)) = self.job_command(command, reply) else {
+                        return Ok(());
                     };
                     let decided_by = DecidedBy::from(&authority);
                     let answer = match command {
@@ -4973,6 +4993,12 @@ impl Owner {
             Command::ResourceRun(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a resource run is answered by its own job, not from the state".to_owned(),
+            }),
+            // A worker request is answered in the request dispatch of `handle`, above this state-side arm: the
+            // owner reaches for the bus there. The arm remains for every new dispatch path that reaches the state's answer.
+            Command::WorkerRequests(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
             Command::Subscribe(_) => Err(Failure {
                 kind: FailureKind::Internal,

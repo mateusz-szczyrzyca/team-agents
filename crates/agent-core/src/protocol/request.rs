@@ -176,6 +176,10 @@ pub enum Command {
     Say(SayRequest),
     /// Run the repository's gate for a task.
     Gate(GateRequest),
+    /// Read the requests for workers that runs of a task made, for that task's commit guard.
+    ///
+    /// Like a gate, a run may ask only for its own task.
+    WorkerRequests(WorkerRequestsRequest),
     /// Run a command with a shared device declared by a `[resources.NAME]`, one task at a time.
     ResourceRun(ResourceRunRequest),
     /// Receive the events of the state until the connection closes.
@@ -320,6 +324,14 @@ pub struct SayRequest {
 #[serde(deny_unknown_fields)]
 pub struct GateRequest {
     /// The task whose worktree the gate runs in.
+    pub task: TaskId,
+}
+
+/// `worker_requests`: read the requests for workers of one task, for its commit guard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerRequestsRequest {
+    /// The task whose requests for workers are read; a run may ask for its own task only.
     pub task: TaskId,
 }
 
@@ -553,6 +565,7 @@ impl Command {
             Command::Accept(_) => "accept",
             Command::RestartCheck => "restart_check",
             Command::Gate(_) => "gate",
+            Command::WorkerRequests(_) => "worker_requests",
             Command::ResourceRun(_) => "resource_run",
         }
     }
@@ -866,6 +879,16 @@ mod tests {
             assert_eq!(value, expected);
             assert_eq!(serde_json::from_value::<Command>(value).unwrap(), command);
         }
+    }
+
+    #[test]
+    fn a_worker_requests_command_writes_its_json_and_reads_back_equal() {
+        let command = Command::WorkerRequests(WorkerRequestsRequest { task: task(2) });
+
+        let value = body(&command);
+
+        assert_eq!(value, json!({"command": "worker_requests", "task": TASK}));
+        assert_eq!(serde_json::from_value::<Command>(value).unwrap(), command);
     }
 
     #[test]

@@ -443,9 +443,12 @@ a clean shutdown. A new token is written at every restart, so a token copied bef
 
 Every run of an agent receives its own token in `AGENT_RUN_TOKEN`, with its task in `AGENT_RUN_TASK`. The token is
 valid only while that run goes: after the run ends, or after a restart of the daemon, it is refused. A run is served
-only the `gate` of its own task. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`, `run`,
-`status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs it as
-`control_refused` with the command, the task and the run. A refused request changes nothing.
+the `gate` and the `worker_requests` of its own task; the second is what the commit guard of the run asks for the
+files of a step given to a worker. Its lookup runs outside the owner loop as a job: a slow or contended bus cannot
+keep stop, status or gate traffic waiting, and queries that arrive while one is out for the same task are answered
+from that one. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`,
+`run`, `status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs
+it as `control_refused` with the command, the task and the run. A refused request changes nothing.
 
 The key `[control] require_token` (default `false`) decides what happens to a request of the command line or the
 dashboard without a valid owner's token. With `false` such a request is served as before, so older scripts keep
@@ -494,7 +497,7 @@ the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `su
 out of the run's readable places, so a run cannot steal a supervisor's credential.
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
-`status`, `show` and `subscribe` are always allowed to a supervisor, `gate` and `restart_check` are never, and every
+`status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
 other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). A command the
 supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is

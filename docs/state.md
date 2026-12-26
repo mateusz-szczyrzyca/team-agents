@@ -899,6 +899,7 @@ of a task (`answer`, `question_asked`, `question_answered`) to `number`.
 | `remove` | `team`, `force?` (absent means false) | `removed` (`team`, `stopped`, `tasks`, `bundle?`, `bundled`, `branches`, `closed_pull_requests`, `dirty_worktrees`, `freed_bytes`, `left_behind`) |
 | `accept` | `team` | `accepted` (`team`) |
 | `gate` | `task` | `gate_recorded` |
+| `worker_requests` | `task` (a run may ask for its own task only) | `worker_requests` (`requests`, empty when none) |
 | `restart_check` | — | `restart_check` (`blockers`: a list of `{"kind": "run" \| "pool_worker" \| "harness" \| "stage_job", …}`; empty when a restart would cut nothing) |
 | `subscribe` | `team?` | `subscribed`, then events |
 
