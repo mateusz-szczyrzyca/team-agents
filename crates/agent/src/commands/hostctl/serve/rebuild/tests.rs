@@ -341,3 +341,31 @@ async fn a_stuck_unit_is_refused_until_its_stop_is_confirmed() {
         .expect("a confirmed stop releases the record");
     assert_eq!(stuck.recorded(), None, "a confirmed stop forgets the unit");
 }
+
+#[tokio::test]
+async fn a_cancelled_unit_whose_stop_hangs_is_given_up_after_a_bound_and_recorded() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin directory");
+    let systemd_run = write_script(&bin, "systemd-run", FAKE_SYSTEMD_RUN);
+    // The stop is the sleep itself, so a stop that is killed is a stop that has ended.
+    let systemctl = write_script(&bin, "systemctl", "exec sleep 30\n");
+    let command = unit_command(&systemd_run, "team-agents-rebuild-hung", "sleep 2");
+    let stop = stop_command(&systemctl, "team-agents-rebuild-hung");
+    let stuck = StuckUnit::default();
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_build_unit("the build command", command, stop, Duration::from_secs(60), &stuck),
+    )
+    .await;
+
+    let Err(_elapsed) = cancelled else {
+        panic!("the build was still running when its request was cancelled");
+    };
+    assert_eq!(
+        stuck.recorded(),
+        Some(stop_argv(&systemctl, "team-agents-rebuild-hung")),
+        "a stop that does not end within the bound is killed, and the unit is recorded as stuck"
+    );
+}
