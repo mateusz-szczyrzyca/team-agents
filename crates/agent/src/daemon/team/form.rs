@@ -485,3 +485,6 @@ pub(in crate::daemon) fn cli_of(config: &Config, participant: &Participant) -> R
 mod publication_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod merge_method_tests;

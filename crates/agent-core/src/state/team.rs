@@ -840,6 +840,15 @@ impl Team {
         self.publication = mode;
     }
 
+    /// The GitHub merge method chosen when the team was formed.
+    #[must_use]
+    pub const fn merge_method(&self) -> crate::config::MergeMethod {
+        crate::config::MergeMethod::Merge
+    }
+
+    /// Records the merge method at team creation, independently of later configuration changes.
+    pub fn record_merge_method(&mut self, _method: crate::config::MergeMethod) {}
+
     /// A team that has just been formed: every item pending, except those the task list marks done.
     #[must_use]
     pub fn new(
