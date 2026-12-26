@@ -1580,4 +1580,77 @@ mod control_daemon_process {
             "the notification names the supervisor it came from: {text:?}"
         );
     }
+
+    #[test]
+    fn every_supervisor_request_is_in_the_history_refused_ones_too() {
+        let (_dir, home) = supervisor_home(&["alpha", "beta"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let beta = supervisor_token(&home, "beta");
+
+        let mut refused = Request::new(
+            RequestId(1),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "t".to_owned(),
+                text: "x".to_owned(),
+            }),
+        );
+        refused.token = Some(ControlToken::new(beta));
+        let served = send_request(&socket, &status_request(2, Client::Cli, Some(&alpha)));
+        let refused_answer = send_request(&socket, &refused);
+        let no_token = send_request(&socket, &status_request(3, Client::Cli, None));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "the request of a configured supervisor is served: {served:?}"
+        );
+        assert!(
+            matches!(
+                refusal_message(&refused_answer),
+                message if message.contains("notify")
+            ),
+            "the unpermitted notify of beta is refused: the answer was an error"
+        );
+        assert!(
+            matches!(no_token.result, Outcome::Error { .. }),
+            "a request without a token is refused: {no_token:?}"
+        );
+
+        let rows = daemon_log_rows(&home);
+        let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
+        fn outcome_of(row: &agent_core::log::LogEntry) -> &str {
+            row.fields()
+                .get("outcome")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+        }
+        assert!(
+            requested.len() == 3,
+            "the three supervisor requests are in the history: {requested:?}"
+        );
+        assert!(
+            requested.iter().any(|row| outcome_of(row) == "served"
+                && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
+                && row.fields().get("command").and_then(|value| value.as_str()) == Some("status")),
+            "the served request is in the history with its name and command: {requested:?}"
+        );
+        assert!(
+            requested.iter().any(
+                |row| row.fields().get("name").and_then(|value| value.as_str()) != Some("beta")
+                    && row.fields().get("command").and_then(|value| value.as_str()) == Some("notify")
+            ),
+            "the refused notify of a supervisor is in the history: {requested:?}"
+        );
+        assert!(
+            requested.iter().any(|row| row.fields().get("name").is_none()
+                && row.fields().get("command").and_then(|value| value.as_str()) == Some("status")
+                && outcome_of(row).contains("refused")),
+            "the request without a token is in the history without a name: {requested:?}"
+        );
+    }
 }
