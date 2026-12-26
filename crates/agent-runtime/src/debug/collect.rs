@@ -216,6 +216,8 @@ pub(super) struct Collection {
     pub(super) rustup_program: PathBuf,
     /// Per-task sandbox status lines (`tasks/<task>/sandbox-status`), omitted for tasks without one.
     pub(super) sandbox: std::collections::BTreeMap<TaskId, String>,
+    /// Root of the per-task private directories that runs use as `TMPDIR`, under the daemon's temporary directory.
+    socket_root: PathBuf,
 }
 
 impl std::fmt::Debug for Collection {
@@ -340,6 +342,7 @@ impl Collection {
             git_program: PathBuf::from("git"),
             rustup_program: PathBuf::from("rustup"),
             sandbox: std::collections::BTreeMap::new(),
+            socket_root: agent_core::sandbox::cli_socket_root(),
         })
     }
 
