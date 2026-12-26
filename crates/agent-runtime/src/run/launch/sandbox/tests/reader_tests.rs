@@ -288,3 +288,32 @@ async fn reader_launch_refuses_a_directory_or_nonexecutable_elf_loader() {
         );
     }
 }
+
+#[tokio::test]
+async fn reader_launch_grants_the_hosted_bus_relay_and_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parts, mut job, ctx, spec) = fixture(dir.path()).await;
+    let relay = dir.path().join("agent-relay");
+    std::fs::copy("/usr/bin/true", &relay).unwrap();
+    let alias = dir.path().join("relay-alias");
+    std::os::unix::fs::symlink(&relay, &alias).unwrap();
+    let socket = parts.store.home().absolute_root().as_path().join("sockets/bus-reader.sock");
+    job.mcp_servers.insert(
+        agent_core::cli::McpServerKind::Agentbus,
+        agent_core::config::CommandLine::try_from(vec![
+            alias.to_str().unwrap().to_owned(),
+            "_bus-relay".to_owned(),
+            socket.to_str().unwrap().to_owned(),
+        ])
+        .unwrap(),
+    );
+    let text = prepare_rules(&parts, &job, &ctx, spec).await;
+    let rules: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        rules["executable"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(relay))
+    );
+    assert_eq!(rules["connectable"], serde_json::json!([socket]));
+}
