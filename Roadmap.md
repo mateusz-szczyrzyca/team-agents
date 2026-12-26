@@ -18,6 +18,11 @@ Every merge to `main` is a squash merge (owner, 26.12). Team fbkp, started 26.12
 per repository and finds merged work from the recorded merge instead of the git ancestry; an investigation of every
 "merged" check comes first.
 
+- the `merge_method` key (`merge` by default, `squash`) is in main (PR #1200);
+- part 1.2a, which records the final head and merge commit of every merged item and round, is in main (PR #1202);
+- next: parts 1.2b and 1.2c (the "merged" checks read that record), then item 1.3; after them `merge_method = "squash"`
+  is set on the live installation.
+
 ## Agent isolation, layers A–E
 
 | Layer | What it does | State |
