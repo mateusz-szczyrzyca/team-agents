@@ -240,7 +240,7 @@ async fn reader_rule_assembly_logs_each_missing_name_once() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    use tracing::instrument::WithSubscriber as _;
     rules(
         &task,
         &agent,
@@ -252,6 +252,7 @@ async fn reader_rule_assembly_logs_each_missing_name_once() {
         ],
         &"task-20261226-010000-abcd".parse().unwrap(),
     )
+    .with_subscriber(subscriber)
     .await
     .unwrap();
     let bytes = captured.0.lock().unwrap();
@@ -286,19 +287,8 @@ async fn reader_library_symlinks_cannot_reopen_ancestors_or_outside_siblings() {
 
 #[tokio::test]
 async fn reader_rules_refuse_empty_or_relative_toolchain_paths() {
-    use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces};
+    use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment};
     let dir = tempfile::tempdir().unwrap();
-    let task = TaskPlaces {
-        worktree: Some(abs(&dir.path().join("work"))),
-        task_dir: abs(&dir.path().join("task")),
-        git_common_dir: None,
-        git_worktree_dir: None,
-        repo_checkout: None,
-        agent: None,
-        bus_dir: abs(&dir.path().join("bus")),
-        teammate_places: Vec::new(),
-        teammate_entries: Vec::new(),
-    };
     let env = RunEnvironment {
         home: abs(dir.path()),
         agents_home: abs(&dir.path().join("agents")),
@@ -316,7 +306,7 @@ async fn reader_rules_refuse_empty_or_relative_toolchain_paths() {
                 signing_key: None,
                 account_env: std::collections::BTreeMap::from([(key.parse().unwrap(), value.to_owned())]),
             };
-            let result = rules(&task, &agent, &env, &[], &"task-20261226-010000-abcd".parse().unwrap()).await;
+            let result = closed_folders(&agent, &env).await;
             assert!(
                 matches!(result, Err(RunError::Path { path, .. }) if path == std::path::Path::new(value)),
                 "{key}={value}"
