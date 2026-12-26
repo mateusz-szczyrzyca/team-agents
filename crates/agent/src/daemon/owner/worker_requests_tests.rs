@@ -4,7 +4,7 @@
 use agent_core::protocol::{Failure, FailureKind, Reply};
 use tokio::sync::oneshot;
 
-use super::fixture::{self, Daemon};
+use crate::daemon::owner::fixture::{self, Daemon};
 
 /// Gives the daemon a bus binary that answers nothing: spawning it fails, and the lookup carries that back as a
 /// refusal.
