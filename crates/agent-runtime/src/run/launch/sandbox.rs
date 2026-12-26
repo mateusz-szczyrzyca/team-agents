@@ -283,17 +283,22 @@ fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), 
     Ok(())
 }
 
-/// The directories a sandboxed run keeps its temporary files, Serena's data and its test lock in (item 7.1). The
-/// temporary files live in the run's private directory under the daemon's temporary root; the test lock and Serena's
+/// The directories a sandboxed run keeps its temporary files, Serena's data and its test lock in (item 7.1). A
+/// standard run's temporary files live in its private directory under the daemon's temporary root; a strict reader
+/// keeps them in the task's `tmp` because its rules grant no write outside the task folder. The test lock and Serena's
 /// home stay in the task.
 struct PrivateDirs {
-    /// `<socket root>/<task>`: the run's TMPDIR, TMP and TEMP, and its CLI's socket directory.
+    /// The run's `TMPDIR`, `TMP` and `TEMP`: `<socket root>/<task>` for a standard run, `<task dir>/tmp` for a strict
+    /// reader.
     temp: AbsolutePath,
-    /// `<task dir>/tmp`: holds the run's `TEST_LOCK_FILE`.
+    /// `<socket root>/<task>` when the run has a private CLI socket directory; `None` for a strict reader, whose
+    /// rules grant no write outside the task folder.
+    socket_dir: Option<AbsolutePath>,
+    /// `<task dir>/tmp`: holds the run's `TEST_LOCK_FILE` and a strict reader's temporary files.
     task_tmp: AbsolutePath,
     /// `<task dir>/cache/serena`: the run's `SERENA_HOME`.
     serena: AbsolutePath,
-    /// The task's directory: the private directory must belong to the same user as it.
+    /// The task's directory: the private socket directory must belong to the same user as it.
     task_dir: AbsolutePath,
 }
 
@@ -308,20 +313,28 @@ fn private_dirs(parts: &EngineParts, job: &RunJob) -> Result<PrivateDirs, RunErr
 /// Works out the [`PrivateDirs`] of the run of `job` under `socket_root`.
 fn private_dirs_in(parts: &EngineParts, job: &RunJob, socket_root: &Path) -> Result<PrivateDirs, RunError> {
     let task_dir = absolute(&parts.store.home().task_dir(&job.task))?;
-    let Some(temp_path) = cli_socket_dir_in(socket_root, &task_dir) else {
-        return Err(RunError::LayDown {
-            path: task_dir.as_path().to_path_buf(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the task directory has no name for its private directory",
-            ),
-        });
+    let task_tmp = absolute(&task_dir.as_path().join("tmp"))?;
+    let (temp, socket_dir) = match job.sandbox_profile {
+        crate::run::SandboxProfile::Standard => {
+            let Some(temp_path) = cli_socket_dir_in(socket_root, &task_dir) else {
+                return Err(RunError::LayDown {
+                    path: task_dir.as_path().to_path_buf(),
+                    source: io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the task directory has no name for its private directory",
+                    ),
+                });
+            };
+            let temp = absolute(&temp_path)?;
+            check_temporary_dir_length(&temp)?;
+            (temp.clone(), Some(temp))
+        }
+        crate::run::SandboxProfile::Reader => (task_tmp.clone(), None),
     };
-    let temp = absolute(&temp_path)?;
-    check_temporary_dir_length(&temp)?;
     Ok(PrivateDirs {
         temp,
-        task_tmp: absolute(&task_dir.as_path().join("tmp"))?,
+        socket_dir,
+        task_tmp,
         serena: absolute(&task_dir.as_path().join("cache").join("serena"))?,
         task_dir,
     })
@@ -342,12 +355,14 @@ fn check_temporary_dir_length(temp: &AbsolutePath) -> Result<(), RunError> {
     Ok(())
 }
 
-/// Creates the private directories of a run before its start: the run's private temporary and socket directory (mode
-/// `0700`), the task's `tmp` for its test lock, and the Serena home with a copy of the human's Serena configuration
-/// (when it exists and the copy is not there yet).
+/// Creates the private directories of a run before its start: the task's `tmp` for its test lock and a strict
+/// reader's temporary files, the run's private socket directory (mode `0700`) when it has one, and the Serena home
+/// with a copy of the human's Serena configuration (when it exists and the copy is not there yet).
 async fn prepare_private_dirs(dirs: &PrivateDirs, home: &Path) -> Result<(), RunError> {
-    create_socket_dir(&dirs.temp, &dirs.task_dir).await?;
     create_dir_all_at(dirs.task_tmp.as_path()).await?;
+    if let Some(socket) = &dirs.socket_dir {
+        create_socket_dir(socket, &dirs.task_dir).await?;
+    }
     create_dir_all_at(dirs.serena.as_path()).await?;
     copy_serena_config(
         &home.join(".serena").join(SERENA_CONFIG_FILE),
@@ -423,8 +438,8 @@ async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Re
         })
 }
 
-/// Names the run's private directories in its environment (item 7.1): TMPDIR, TMP and TEMP name the run's private
-/// directory, `SERENA_HOME` its Serena home, and the CLI's socket variable that same private directory. `TEST_LOCK_FILE`
+/// Names the run's private directories in its environment (item 7.1): TMPDIR, TMP and TEMP name the run's temporary
+/// directory, `SERENA_HOME` its Serena home, and the CLI's socket variable its private socket directory. `TEST_LOCK_FILE`
 /// names a test lock in the task's `tmp` (#901): the run may not write the machine's `/tmp/.make.command.lck`, and the
 /// tests it starts itself never queue on the machine lock anyway; `agent gate` runs outside the sandbox under the real
 /// one. They win over the account's and the secrets' variables of the same names: a variable of the human's must not
@@ -439,13 +454,15 @@ fn name_private_dirs(env: &mut BTreeMap<EnvName, String>, cli: CliKind, dirs: &P
         dirs.task_tmp.as_path().join(TEST_LOCK_FILE_NAME).display().to_string(),
     );
     env.insert(env_name("SERENA_HOME")?, dirs.serena.as_path().display().to_string());
-    let variable = match cli {
-        CliKind::Claude => Some("XDG_RUNTIME_DIR"),
-        CliKind::Opencode => Some("OPENCODE_PTY_SOCKET_DIR"),
-        CliKind::Codex | CliKind::Gemini => None,
-    };
-    if let Some(variable) = variable {
-        env.insert(env_name(variable)?, temp);
+    if let Some(socket) = &dirs.socket_dir {
+        let variable = match cli {
+            CliKind::Claude => Some("XDG_RUNTIME_DIR"),
+            CliKind::Opencode => Some("OPENCODE_PTY_SOCKET_DIR"),
+            CliKind::Codex | CliKind::Gemini => None,
+        };
+        if let Some(variable) = variable {
+            env.insert(env_name(variable)?, socket.as_path().display().to_string());
+        }
     }
     Ok(())
 }

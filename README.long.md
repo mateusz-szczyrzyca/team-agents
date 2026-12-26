@@ -231,7 +231,10 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   directory `/tmp/tam/<task>` (mode `0700`, refused when another user owns it) and `cache/serena/` in the task's
   directory, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `/tmp/tam/<task>`, `TEST_LOCK_FILE` set to
   `tasks/<task>/tmp/.make.command.lck` and `SERENA_HOME` set to `tasks/<task>/cache/serena/`, overriding account and
-  secret values of the same names. It is the only place of `/tmp` a run is granted: the shared `/tmp` and `~/.serena`
+  secret values of the same names. A strict Codex split investigation is the exception: its reader rules grant no
+  write outside the task folder, so it keeps `TMPDIR`, `TMP` and `TEMP` in `tasks/<task>/tmp` and gets no directory
+  under `/tmp/tam`. For every other sandboxed run `/tmp/tam/<task>` is the only place of `/tmp` it is granted: the
+  shared `/tmp` and `~/.serena`
   are not writable for a sandboxed run, and in `full` not readable either, so a run cannot read or change another
   task's temporary files or another task's directory under `/tmp/tam`, nor leave text that another Serena reads. The
   directory is short enough for tests that start a daemon inside a run: a daemon home under it plus
@@ -372,8 +375,9 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   usual rules, as do all runs under `normal`. A split investigation on another CLI keeps its usual rules and logs
   `strict_reader_skipped` once for that run.
   The reader can read its worktree and git storage but cannot write them. Its task folder permits creating, writing
-  and truncating files without removing them; Codex's own state keeps its usual rights. Ordinary extra read/write
-  grants do not widen this profile. The bus stays reachable through `sockets/bus-<task>.sock`; no bus write grant is added.
+  and truncating files without removing them; Codex's own state keeps its usual rights. Its temporary files stay in
+  the task's `tmp` directory (`TMPDIR`, `TMP`, `TEMP`) instead of `/tmp/tam/<task>`, because this profile grants no
+  write outside the task folder. Ordinary extra read/write grants do not widen this profile. The bus stays reachable through `sockets/bus-<task>.sock`; no bus write grant is added.
   The execve/execveat allowlist contains `[security] reader_programs`, Codex's own program, `codex-code-mode-host`,
   `codex-exec-server`, `agentbus`, the snapshot helpers `env`, `awk`, `sed`, `wc`, `tr`, and required ELF loaders.
   Names resolve on the run's PATH to canonical regular executable files. A missing name is logged once as
