@@ -15,6 +15,10 @@ use tokio::sync::oneshot;
 
 use super::Owner;
 
+/// The taking in of one lookup job: its answer with the job's id, or the join that says the job ended without one —
+/// by its id, the only thing a panicked job still answers with.
+type LookupEnded = Result<(tokio::task::Id, (TaskId, Result<Reply, Failure>)), tokio::task::JoinError>;
+
 impl Owner {
     /// Dispatches the commands whose answers are given by jobs of the owner instead of its state: a gate runs
     /// through the gate service, a resource run through its job, and a worker request through its lookup. The rest
@@ -56,35 +60,38 @@ impl Owner {
         }
         self.worker_request_waiters.insert(task.clone(), vec![reply]);
         let lookup = worker_request_lookup(self.parts.bus.clone(), task.clone());
-        let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let _tracked = self.worker_requests_lookups.spawn(Scoped::new(lookup, dispatch));
+        self.track_lookup(task.clone(), lookup);
     }
 
-    /// Runs `lookup` as a job of the owner's lookups, tracked so the owner can tell which task's answer a job ends
-    /// without, even when it panics.
+    /// Runs `lookup` as one job of the owner's lookups, and answers its task's askers with what it brings.
+    ///
+    /// The job always brings its task's answer: [`seek`] runs the lookup in a task of its own, so a lookup that
+    /// panics answers as the owner's failure about the lost answer, and no job keeps its task's askers waiting
+    /// behind a lookup that will never end (findings 12 and 13 of fix pass 3 of PR #1190).
     pub(super) fn track_lookup(
         &mut self,
-        _task: TaskId,
+        task: TaskId,
         lookup: impl std::future::Future<Output = (TaskId, Result<Reply, Failure>)> + Send + 'static,
     ) {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let _tracked = self.worker_requests_lookups.spawn(Scoped::new(lookup, dispatch));
+        let _joined_by_the_owner_loop = self
+            .worker_requests_lookups
+            .spawn(Scoped::new(seek(lookup, task), dispatch));
     }
 
-    /// Serves the waiters of a lookup that is over.
+    /// Serves the waiters of a lookup that is over, by the id of the job the owner loop took in.
     ///
-    /// A lookup without an answer (the daemon was ending, or its task ended wrong) leaves its askers to the
-    /// client's own request timeout, as a connection lost mid-request does; everything else answers with the
-    /// lookup's answer once, including the askers that coalesced onto it.
-    pub(super) fn worker_request_lookup_done(
-        &mut self,
-        joined: Result<(tokio::task::Id, (TaskId, Result<Reply, Failure>)), tokio::task::JoinError>,
-    ) {
+    /// Everything answers with the lookup's answer once, including the askers that coalesced onto it. A lookup that
+    /// ended without its answer — a job that panicked, or one lost to the daemon's end — refused its askers and
+    /// freed their task for the next ask, so no asker waits behind the job for ever and none joins it again.
+    pub(super) fn worker_request_lookup_done(&mut self, joined: LookupEnded) {
         let (task, result) = match joined {
             Ok((_, pair)) => pair,
             Err(joined) => {
-                // Silence is carried by the askers' own request timeout: the client falls back to the bus, exactly
-                // as it does for a daemon that went away mid-request. A lookup that panicked is a bug; it is logged.
+                // The owner's jobs, in [`Owner::worker_requests_lookups`], are the wrapped lookups of
+                // [`seek`], which bring their task's answer even when the lookup inside breaks; an `Err` here can
+                // only be the daemon's end (`abort_all` in the shutdown sweep), whose waiters the sweep itself
+                // answers. A lookup that panics is a bug; it is logged.
                 if !joined.is_cancelled() {
                     tracing::error!(%joined, "the worker requests lookup ended without an answer");
                 }
@@ -151,6 +158,40 @@ async fn worker_request_lookup(bus: AgentBus, task: TaskId) -> (TaskId, Result<R
         }),
     };
     (task, result)
+}
+
+/// Runs `lookup` in a task of its own and brings its answer, whatever the lookup does.
+///
+/// # Errors
+/// The owner's failure when the lookup's task ended without its answer — a panic in the lookup (a bug, logged
+/// `error`) or the runtime that went down under it. The answer is then the refusal the owner has about a lost
+/// lookup, so its task's askers are refused at once and their task is taken out of
+/// `worker_request_waiters` for the next ask, instead of waiting behind a lookup that will never end.
+async fn seek<F>(lookup: F, task: TaskId) -> (TaskId, Result<Reply, Failure>)
+where
+    F: std::future::Future<Output = (TaskId, Result<Reply, Failure>)> + Send + 'static,
+{
+    let work = tokio::spawn(lookup);
+    match work.await {
+        Ok(pair) => pair,
+        Err(joined) => {
+            tracing::error!(
+                event = agent_core::log::LogEvent::RequestRefused.as_str(),
+                %joined,
+                task = %task,
+                "the lookup of the requests for workers ended without its answer"
+            );
+            (
+                task,
+                Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!(
+                        "the lookup of the requests for workers ended without its answer: {joined}; ask again"
+                    ),
+                }),
+            )
+        }
+    }
 }
 
 /// Sends an answer to one ask of the commands, or notes the asker's connection that closed first.
