@@ -1,0 +1,94 @@
+//! Unit tests of the wake-up rules of a supervisor.
+
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use super::*;
+
+/// Minutes as a [`Duration`], so the tests read as the clock of the loop.
+fn minutes(count: u64) -> Duration {
+    Duration::from_secs(count * 60)
+}
+
+/// Limits of `runs_per_hour` runs an hour, each lasting `run_minutes`.
+fn limits(runs_per_hour: u32, run_minutes: u64) -> Limits {
+    Limits {
+        runs_per_hour: NonZeroU32::new(runs_per_hour).expect("a test limit above zero"),
+        run_length: minutes(run_minutes),
+    }
+}
+
+#[test]
+fn a_question_wakes_the_supervisor() {
+    let mut supervision = Supervision::new(limits(6, 20));
+
+    let step = supervision.offer(minutes(0), WakeEvent::Question);
+
+    assert_eq!(step, Step::Start(vec![WakeEvent::Question]));
+}
+
+#[test]
+fn events_during_a_run_go_to_the_next_run() {
+    let mut supervision = Supervision::new(limits(6, 20));
+    assert_eq!(
+        supervision.offer(minutes(0), WakeEvent::Question),
+        Step::Start(vec![WakeEvent::Question])
+    );
+
+    let during = supervision.offer(minutes(2), WakeEvent::Notice);
+    let after = supervision.finish(minutes(3));
+
+    assert_eq!(during, Step::Wait);
+    assert_eq!(after, Step::Start(vec![WakeEvent::Notice]));
+}
+
+#[test]
+fn runs_beyond_the_hourly_limit_wait_and_notify_once() {
+    let mut supervision = Supervision::new(limits(2, 20));
+    assert_eq!(
+        supervision.offer(minutes(0), WakeEvent::Question),
+        Step::Start(vec![WakeEvent::Question])
+    );
+    assert_eq!(supervision.finish(minutes(1)), Step::Wait);
+    assert_eq!(
+        supervision.offer(minutes(2), WakeEvent::Notice),
+        Step::Start(vec![WakeEvent::Notice])
+    );
+    assert_eq!(supervision.finish(minutes(3)), Step::Wait);
+
+    let first_refusal = supervision.offer(minutes(4), WakeEvent::Merge);
+    let second_refusal = supervision.offer(minutes(5), WakeEvent::Tick);
+    // The first start, at minute 0, leaves the hour at minute 60: one run is then allowed again.
+    let next_hour = supervision.offer(minutes(61), WakeEvent::Stall);
+
+    assert_eq!(first_refusal, Step::Limited { notify: true });
+    assert_eq!(second_refusal, Step::Limited { notify: false });
+    assert_eq!(
+        next_hour,
+        Step::Start(vec![WakeEvent::Merge, WakeEvent::Tick, WakeEvent::Stall])
+    );
+}
+
+#[test]
+fn a_run_is_expired_after_run_minutes() {
+    let mut supervision = Supervision::new(limits(6, 20));
+    assert_eq!(
+        supervision.offer(minutes(0), WakeEvent::Question),
+        Step::Start(vec![WakeEvent::Question])
+    );
+
+    assert!(!supervision.run_expired(minutes(19)));
+    assert!(supervision.run_expired(minutes(20)));
+}
+
+#[test]
+fn a_round_waiting_for_the_harness_is_no_stall() {
+    let stall_after = minutes(30);
+
+    assert_eq!(stall(minutes(45), RoundOwner::Harness, stall_after), None);
+    assert_eq!(
+        stall(minutes(45), RoundOwner::Agent, stall_after),
+        Some(WakeEvent::Stall)
+    );
+    assert_eq!(stall(minutes(30), RoundOwner::Agent, stall_after), None);
+}

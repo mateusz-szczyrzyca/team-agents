@@ -1,0 +1,120 @@
+//! When a supervisor is woken: the events that start a model run, the runs an hour it may make and the events that
+//! wait for the next run.
+//!
+//! The loop of `agent supervise` feeds this module with events and the clock; it starts a model run for each
+//! [`Step::Start`] and calls [`Supervision::finish`] when the run ends. Nothing here reads the clock or starts a
+//! process, so the rules are tested with fixed times.
+
+use std::collections::VecDeque;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
+
+/// What woke the supervisor: one event of the list in the wake-up design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeEvent {
+    /// A questions file was opened.
+    Question,
+    /// A notification was filed.
+    Notice,
+    /// A pull request was merged.
+    Merge,
+    /// A round stayed idle past `stall_minutes` with an agent as its owner.
+    Stall,
+    /// The daemon did not answer for two minutes.
+    DaemonSilent,
+    /// The hourly tick.
+    Tick,
+}
+
+/// Who a round is waiting for, when it is idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundOwner {
+    /// The harness itself works on the round: an idle round is not a stall.
+    Harness,
+    /// An agent is the owner of the round: an idle round is a stall.
+    Agent,
+}
+
+/// The limits of one supervisor, from its `[supervisors.NAME]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Most runs started in any one hour.
+    pub runs_per_hour: NonZeroU32,
+    /// The longest a run may last before it is stopped.
+    pub run_length: Duration,
+}
+
+/// What the loop does after an event or the end of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Start a model run with these events, in the order they arrived.
+    Start(Vec<WakeEvent>),
+    /// Nothing starts now: a run goes on, or the queue is empty.
+    Wait,
+    /// The hourly limit holds the queued events back. `notify` is true for the first refusal of the hour only, so
+    /// the human is told once.
+    Limited {
+        /// Whether this refusal is the first of its hour.
+        notify: bool,
+    },
+}
+
+/// The wake-up state of one supervisor: the run in progress, the queue and the starts of the last hour.
+#[derive(Debug, Clone)]
+pub struct Supervision {
+    /// The limits this supervisor was configured with.
+    limits: Limits,
+    /// Events that arrived and wait for a run to start, in arrival order.
+    queue: Vec<WakeEvent>,
+    /// When the run in progress started, from the same origin as the clock the caller passes in; `None` when idle.
+    run_started: Option<Duration>,
+    /// The starts of runs within the last hour, oldest first.
+    starts: VecDeque<Duration>,
+    /// Whether the human was already notified of a refusal in the current hour.
+    notified: bool,
+}
+
+impl Supervision {
+    /// A supervisor with no run, an empty queue and no starts yet.
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            queue: Vec::new(),
+            run_started: None,
+            starts: VecDeque::new(),
+            notified: false,
+        }
+    }
+
+    /// Records an event at `now` and returns what the loop does with it.
+    pub fn offer(&mut self, now: Duration, event: WakeEvent) -> Step {
+        let _ = (now, event);
+        Step::Wait
+    }
+
+    /// Records that the run in progress ended at `now`; returns the step for the events that waited for it.
+    pub fn finish(&mut self, now: Duration) -> Step {
+        let _ = now;
+        Step::Wait
+    }
+
+    /// Whether the run in progress has lasted `run_length` at `now`, so the loop must stop it.
+    #[must_use]
+    pub fn run_expired(&self, now: Duration) -> bool {
+        let _ = now;
+        false
+    }
+}
+
+/// The stall event of a round that has been idle for `idle`, when `stall_after` (`stall_minutes`) has passed.
+///
+/// A round the harness works on is never a stall, whatever its idle time.
+#[must_use]
+pub fn stall(idle: Duration, owner: RoundOwner, stall_after: Duration) -> Option<WakeEvent> {
+    let _ = (idle, owner, stall_after);
+    Some(WakeEvent::Stall)
+}
