@@ -21,6 +21,8 @@ pub struct HostConfig {
     /// The git URL or path of the origin that `rebuild` fetches `main` from; `None` when `hostctl.toml` names none, and
     /// then `rebuild` is refused.
     origin: Option<String>,
+    /// The value of the removed `clone` key when the file still has it; `rebuild` never reads it, `serve` notes it once.
+    ignored_clone: Option<String>,
     /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
     image: String,
     /// The build command, run in an export of the fetched commit with the new image name in `IMAGE`; never empty.
@@ -102,7 +104,7 @@ impl HostConfig {
     /// The value of the removed `clone` key, when the file still has it; `rebuild` never reads it.
     #[must_use]
     pub fn ignored_clone(&self) -> Option<&str> {
-        None
+        self.ignored_clone.as_deref()
     }
 
     /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
@@ -176,6 +178,7 @@ impl HostConfig {
             agents_home: raw.agents_home,
             units: raw.units,
             origin: raw.origin.filter(|origin| !origin.is_empty()),
+            ignored_clone: raw.clone,
             image: raw.image,
             build: raw.build,
             notify: raw.notify,
@@ -209,6 +212,8 @@ struct RawHostConfig {
     units: Vec<String>,
     /// The origin that `rebuild` fetches `main` from; an empty value is the same as no value.
     origin: Option<String>,
+    /// The removed `clone` key, kept readable so that an old file still loads; read and ignored.
+    clone: Option<String>,
     /// The image name.
     image: String,
     /// The build command.
