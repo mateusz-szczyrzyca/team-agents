@@ -28,7 +28,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 ## Lifecycle stages of a task
 
-- plan: `plan-external-rules.md`, "Stage 5"; three tasks, the first two (all six stages, the *accepting* state, follow-up tasks, `## Acceptance`) in `WhatsNew.md`;
+- plan: `plan-external-rules.md`, "Stage 5"; three tasks, all three in `WhatsNew.md` (the last, task 3, finished 25.12); the stages count as done after the live pilot;
 - the rules file of a project lists checks for six stages: `before_task_starts`, `before_pr_published`,
   `after_pr_published`, `before_pr_merged`, `after_pr_merged`, `before_task_closes`;
 - a `before_*` stage can stop its event; an `after_*` stage only reacts (a follow-up task, a question, a notification);
@@ -38,7 +38,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | team jg1g, started 24.12; item 1.1 (agent checks read and validated) merged in PR #1112, item 2.1 (`[resources.NAME]` read and validated) in PR #1114, item 1.2 (a worker's checklist verdict read) in PR #1122, item 2.2 (`agent status` shows the shared devices, `--devices`) in PR #1128, item 1.3 (agent checks done by a pool worker with a checklist) in PR #1133, part 2.3a (`agent resource run <name> -- <command…>`: a run reaches a shared device through the harness) in PR #1139, part 2.3b (the lock events `resource_acquired`, `resource_released`, `resource_wait_refused`) in PR #1147, item 3.1 (observation checks: `observe_minutes` and `every_minutes`, kept across a restart) in PR #1144, item 2.4 (stage checks with `needs = [...]`: a check reaches shared devices) in PR #1150, item 5.1 (a documents repository goes from `agent run` to done through a passing check in each of the six stages) in PR #1167, item 4.1 (`token = "NAME"` and `[stage_tokens]` of `secrets.toml`) in PR #1162, item 5.2 (one failing check per stage on the documents repository) in PR #1173 |
+| pilot | one task of a small separate repository of the human (documents or TypeScript) with its own rules file, from `agent run` to *done* with no step-in; the RP2350 board as a second pilot of the shared devices | waits for the human to name the repository; task 3 (agent and observation checks, shared devices, stage tokens, the documents-repository proof) is in `WhatsNew.md`, PRs #1112–#1180 |
 
 ## Supervisor outside the daemon
 
@@ -97,6 +97,8 @@ the bug fixes, report to the human — without becoming a hole:
 | 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |
 
 ## Remaining bugs
+
+- in team svxf since 25.12: #1175 (a member whose gate runs is taken for stuck), #1174 (the commit guard cannot read the bus in a sandboxed run), #1182 (a run cannot start a test daemon: its TMPDIR is too long).
 
 | Group | Issues |
 |---|---|
