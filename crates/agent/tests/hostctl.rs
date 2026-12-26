@@ -2544,6 +2544,25 @@ fn fake_build(bin: &Path, log: &Path) -> Result<PathBuf, TestError> {
             log = log.to_string_lossy()
         ),
     )?;
+    // The build runs as a systemd user unit: this fake `systemd-run` runs the command after `--` in the directory and
+    // with the variables the unit is given, and gives its status, as `systemd-run --wait --pipe` does.
+    write_script(
+        &bin.join("systemd-run"),
+        r#"unit=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    --unit=*) unit="${1#--unit=}" ;;
+    --setenv=*) export "${1#--setenv=}" ;;
+    --working-directory=*) cd "${1#--working-directory=}" || exit 1 ;;
+    -p) shift ;;
+  esac
+  shift
+done
+export TEAM_AGENTS_FAKE_UNIT="$unit"
+exec "$@"
+"#,
+    )?;
     Ok(script)
 }
 
