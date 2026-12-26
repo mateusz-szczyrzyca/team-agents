@@ -1614,6 +1614,7 @@ impl ItemProgress {
         round: &crate::ids::RoundId,
         pr: PullRequest,
         at: Timestamp,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), super::CompleteDeliveryError> {
         if !matches!(self.phase, ItemPhase::InProgress { .. }) {
             return Err(super::CompleteDeliveryError::NotWorking { round: round.clone() });
@@ -1622,8 +1623,8 @@ impl ItemProgress {
             completion: Completion::Merged {
                 pr,
                 at,
-                merged_head: None,
-                merge_commit: None,
+                merged_head: receipt.map(|receipt| receipt.head.clone()),
+                merge_commit: receipt.and_then(|receipt| receipt.commit.clone()),
             },
         };
         Ok(())

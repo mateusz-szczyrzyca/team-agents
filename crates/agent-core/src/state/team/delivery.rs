@@ -115,19 +115,6 @@ pub enum EndDeliveryError {
 }
 
 impl Team {
-    /// Completes a delivery while retaining observed merge evidence.
-    ///
-    /// # Errors
-    /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot complete.
-    pub fn complete_delivery_with(
-        &mut self,
-        id: &RoundId,
-        at: Timestamp,
-        _receipt: Option<&MergeReceipt>,
-    ) -> Result<(), CompleteDeliveryError> {
-        self.complete_delivery(id, at)
-    }
-
     /// The pull request of the item merged most recently, or none when no item has merged.
     #[must_use]
     pub fn newest_merged_pr(&self) -> Option<PrNumber> {
@@ -261,6 +248,19 @@ impl Team {
     /// # Errors
     /// Returns [`CompleteDeliveryError`] for an unknown, non-working or unclaimed round, or an invalid completion time.
     pub fn complete_delivery(&mut self, id: &RoundId, at: Timestamp) -> Result<(), CompleteDeliveryError> {
+        self.complete_delivery_with(id, at, None)
+    }
+
+    /// Completes a delivery while retaining observed merge evidence.
+    ///
+    /// # Errors
+    /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot complete.
+    pub fn complete_delivery_with(
+        &mut self,
+        id: &RoundId,
+        at: Timestamp,
+        receipt: Option<&MergeReceipt>,
+    ) -> Result<(), CompleteDeliveryError> {
         let round = self.waiting_delivery_round(id)?;
         let pr = round
             .delivered_by()
@@ -270,6 +270,12 @@ impl Team {
         // Stage the fallible close before changing either the item or the durable round. A round that a stop
         // abandoned is closed already and stays as it was: its end is recorded once.
         let mut completed = round.clone();
+        if let Some(receipt) = receipt {
+            completed.record_merge(MergeReceipt {
+                pr: pr.clone(),
+                ..receipt.clone()
+            });
+        }
         if completed.is_open() {
             completed.close(at, RoundEnd::Merged)?;
         } else {
@@ -291,7 +297,7 @@ impl Team {
             .iter_mut()
             .find(|progress| progress.id() == item)
             .ok_or_else(|| CompleteDeliveryError::NotWorking { round: id.clone() })?;
-        progress.complete_delivery(id, pr, at)?;
+        progress.complete_delivery(id, pr, at, receipt)?;
         *target = completed;
         if self.next_part(item).is_some()
             && let Some(progress) = self.items.iter_mut().find(|progress| progress.id() == item)
@@ -363,6 +369,18 @@ impl CheckedMut<'_, Team> {
     /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot be completed.
     pub fn complete_delivery(&mut self, round: &RoundId, at: Timestamp) -> Result<(), CompleteDeliveryError> {
         self.value.complete_delivery(round, at)
+    }
+    /// See [`Team::complete_delivery_with`].
+    ///
+    /// # Errors
+    /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot complete.
+    pub fn complete_delivery_with(
+        &mut self,
+        round: &RoundId,
+        at: Timestamp,
+        receipt: Option<&MergeReceipt>,
+    ) -> Result<(), CompleteDeliveryError> {
+        self.value.complete_delivery_with(round, at, receipt)
     }
 }
 
