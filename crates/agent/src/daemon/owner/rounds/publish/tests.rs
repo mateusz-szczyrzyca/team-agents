@@ -1947,3 +1947,118 @@ async fn a_completed_split_round_receipt_delivers_carried_work() {
     assert_eq!(team.item(item).unwrap().phase().merge_receipt(), Some(receipt.clone()));
     assert_eq!(team.round(&carried_round()).unwrap().merge_receipt(), Some(&receipt));
 }
+
+/// An older merged item and a newer completed split part whose receipt lives on its round.
+fn split_round_receipt_after_an_earlier_merge() -> (agent_core::state::State, agent_core::state::MergeReceipt) {
+    use agent_core::state::split::{PartDefinition, SplitPlan};
+    let mut state = crate::fixtures::team_state();
+    let receipt = agent_core::state::MergeReceipt {
+        pr: crate::fixtures::pr(2),
+        head: "a".repeat(40).parse().unwrap(),
+        commit: Some("b".repeat(40).parse().unwrap()),
+    };
+    {
+        let mut team = state.team_mut(&crate::fixtures::team_id(0)).unwrap();
+        let earlier = "1.1".parse().unwrap();
+        let earlier_round: agent_core::ids::RoundId = "round-20261119-080000-mrgd".parse().unwrap();
+        team.open_round(earlier_round.clone(), Some(earlier), crate::fixtures::at(1))
+            .unwrap();
+        team.advance_item(
+            earlier,
+            ItemPhase::InProgress {
+                assignee: "inv-opus".parse().unwrap(),
+                branch: crate::fixtures::pr(1).branch,
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            earlier,
+            ItemPhase::InReview {
+                pr: crate::fixtures::pr(1),
+                reviews: Vec::new(),
+            },
+        )
+        .unwrap();
+        team.item_mut(earlier)
+            .unwrap()
+            .complete_merged_by_human(&crate::fixtures::pr(1), crate::fixtures::at(5))
+            .unwrap();
+        team.close_round(
+            &earlier_round,
+            crate::fixtures::at(5),
+            agent_core::state::RoundEnd::Merged,
+        )
+        .unwrap();
+
+        let parent = "1.2".parse().unwrap();
+        let part_round: agent_core::ids::RoundId = "round-20261119-090000-splt".parse().unwrap();
+        team.open_round(part_round.clone(), Some(parent), crate::fixtures::at(31))
+            .unwrap();
+        team.advance_item(
+            parent,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: receipt.pr.branch.clone(),
+            },
+        )
+        .unwrap();
+        let parts = ["First part", "Second part"]
+            .into_iter()
+            .map(|title| PartDefinition {
+                title: title.into(),
+                delivers: "Merged work".into(),
+                checks: "cargo test".into(),
+                depends_on: Vec::new(),
+            })
+            .collect();
+        team.activate_split(SplitPlan::new(parent, parts).unwrap()).unwrap();
+        {
+            let mut item = team.item_mut(parent).unwrap();
+            item.advance(ItemPhase::InReview {
+                pr: receipt.pr.clone(),
+                reviews: Vec::new(),
+            })
+            .unwrap();
+            item.complete_merged_by_human(&receipt.pr, crate::fixtures::at(40))
+                .unwrap();
+            item.record_merge(&receipt.head, receipt.commit.as_ref()).unwrap();
+        }
+        team.close_round(
+            &part_round,
+            crate::fixtures::at(41),
+            agent_core::state::RoundEnd::Merged,
+        )
+        .unwrap();
+        assert_eq!(team.item(parent).unwrap().phase(), &ItemPhase::Pending);
+        assert_eq!(team.newest_merged_pr(), Some(crate::fixtures::pr(1).number));
+
+        let next_round: agent_core::ids::RoundId = "round-20261119-100000-next".parse().unwrap();
+        team.open_round(next_round, Some(parent), crate::fixtures::at(45))
+            .unwrap();
+        team.advance_item(
+            parent,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: CARRIED_BRANCH.parse().unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    (state, receipt)
+}
+
+#[tokio::test]
+async fn a_newer_split_round_receipt_wins_over_an_earlier_merged_item() {
+    let (state, receipt) = split_round_receipt_after_an_earlier_merge();
+    let (_daemon, mut owner, _sinks, _pulls) = owner_of(&state).await;
+    let team_id = crate::fixtures::team_id(0);
+    let item = "1.2".parse().unwrap();
+    let next_round: agent_core::ids::RoundId = "round-20261119-100000-next".parse().unwrap();
+    owner
+        .deliver_in_base(&team_id, &[item], crate::fixtures::at(50), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id).unwrap();
+    assert_eq!(team.item(item).unwrap().phase().merge_receipt(), Some(receipt.clone()));
+    assert_eq!(team.round(&next_round).unwrap().merge_receipt(), Some(&receipt));
+}
