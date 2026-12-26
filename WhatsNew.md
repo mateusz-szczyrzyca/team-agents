@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.464.0 · agent-core 0.395.0 · agent-runtime 0.307.0 — 26.12.2026 — PR #1209
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] Delivery and publication recognize work squash-merged through a recorded pull request of the same team, while keeping later commits open.
+
 ## agent 0.463.0 · agent-core 0.394.0 — 26.12.2026 — PR #1202
 
 ### Enhancements
