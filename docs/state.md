@@ -82,6 +82,20 @@ An intermediate merge records its pull request permanently and resets the parent
 ready part; only the last merge completes the parent. Split rounds remain open on review approval in `--no-merge`.
 Deserialization checks part membership, uniqueness and previously merged dependencies.
 
+### Merged pull-request evidence
+
+Schema remains 15. A merged item completion may retain `merged_head` (the final PR head, including
+Release) and `merge_commit` (the commit GitHub reports for the merge). Both are optional commit-ID
+strings: absent means unknown, and unknown fields are omitted when saving. Automatic merges and
+merges made outside the harness retain the observed final head.
+
+A completed round may retain `merge_receipt`: an object with `pr` (the ordinary pull-request record),
+`head` (the final PR head) and optional `commit` (the merge commit). The receipt survives an intermediate
+split part resetting its parent to pending. `commit` is omitted when GitHub does not report it.
+The pre-change [team and round fixture](../crates/agent-core/tests/fixtures/team-before-merge-receipts.json)
+loads with unknown evidence. No migration is needed; older binaries may reject these additional fields,
+so keep a state backup before upgrading if you need to downgrade.
+
 ### Split proposal preparation
 
 Schema remains 14. Approved parts may additionally retain `estimate` (`amount`, a JSON number, and `unit`, text)
