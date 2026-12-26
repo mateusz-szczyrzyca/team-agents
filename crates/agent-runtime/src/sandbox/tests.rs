@@ -822,7 +822,7 @@ fn writable_no_remove_accepts_absolute_paths_separately() {
 #[test]
 fn writable_no_remove_validates_paths() {
     for path in [
-        "".to_owned(),
+        String::new(),
         "relative".to_owned(),
         "/nul\0path".to_owned(),
         format!("/{}", "x".repeat(4096)),
