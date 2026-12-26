@@ -1916,13 +1916,7 @@ pub(crate) fn render_round(detail: &RoundDetail) -> String {
 /// the review passes, and the tasks that worked for it with where they work and their runs, its times in `zone`.
 #[cfg(test)]
 pub(crate) fn render_round_in(detail: &RoundDetail, zone: Zone) -> String {
-    render_round_with_accounts(detail, zone, &BTreeMap::new())
-}
-
-/// `render_round_in` with the account each agent runs with: an agent that has one is followed by it in brackets.
-#[cfg(test)]
-pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accounts: &members::Accounts) -> String {
-    render_round_with_profiles(detail, zone, accounts, None)
+    render_round_with_profiles(detail, zone, &BTreeMap::new(), None)
 }
 
 /// Renders the round with any per-run strict profile retained in `home`.
@@ -2074,6 +2068,9 @@ mod workers;
 mod history_tests;
 #[cfg(test)]
 mod tests;
+// The account tests import the test-only renderer from this module; its definition lives in the tests module.
+#[cfg(test)]
+use self::tests::render_round_with_accounts;
 
 #[cfg(test)]
 #[path = "status/tests/splits.rs"]

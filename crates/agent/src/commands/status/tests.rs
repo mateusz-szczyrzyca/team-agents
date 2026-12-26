@@ -17,6 +17,12 @@ fn sample() -> Vec<TeamSummary> {
     vec![TeamSummary::from(&team_state().teams()[0])]
 }
 
+/// `render_round_in` with the account each agent runs with: an agent that has one is followed by it in brackets.
+/// Test-only: production renders a round with [`render_round_with_profiles`] and its strict profiles.
+pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accounts: &members::Accounts) -> String {
+    render_round_with_profiles(detail, zone, accounts, None)
+}
+
 /// Shows the running view against an isolated daemon, with a fixed activity timestamp.
 async fn visibility_text(team: TeamSummary, round: Option<RoundDetail>) -> String {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
