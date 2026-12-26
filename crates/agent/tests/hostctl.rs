@@ -2752,6 +2752,61 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
     Ok(())
 }
 
+/// The part of a fake `systemd-run` that runs the command after `--` as [`fake_systemd_run`] does: it names the unit,
+/// sets its variables and directory, and runs the command.
+const FAKE_SYSTEMD_RUN_RUNS: &str = r#"unit=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    --unit=*) unit="${1#--unit=}" ;;
+    --setenv=*) export "${1#--setenv=}" ;;
+    --working-directory=*) cd "${1#--working-directory=}" || exit 1 ;;
+    -p) shift ;;
+  esac
+  shift
+done
+export TEAM_AGENTS_FAKE_UNIT="$unit"
+exec "$@"
+"#;
+
+/// Writes a fake `systemd-run` into `bin` that appends each of its arguments to `log`, one per line, and then runs
+/// the command after `--` as [`fake_systemd_run`] does.
+fn recording_systemd_run(bin: &Path, log: &Path) -> Result<(), TestError> {
+    let record = format!("printf '%s\\n' \"$@\" >> '{}'\n", log.to_string_lossy());
+    write_script(&bin.join("systemd-run"), &(record + FAKE_SYSTEMD_RUN_RUNS))
+}
+
+#[tokio::test]
+async fn rebuild_builds_in_a_unit_that_is_part_of_the_service() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let units = bin.join("systemd-run.log");
+    recording_systemd_run(&bin, &units)?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        lines_of(&units)?.contains(&"PartOf=agent-hostctl.service".to_owned()),
+        "the build unit is part of the hostctl service, so systemd stops it when the service stops or restarts"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn rebuild_refuses_attempts_beyond_the_hourly_limit_when_builds_fail() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
