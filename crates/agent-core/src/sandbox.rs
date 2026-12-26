@@ -125,10 +125,13 @@ impl SandboxScope {
 /// Portable `sandbox-rules.json` specification for one sandboxed run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SandboxRules {
-    /// Schema version: legacy unless an executable list is attached.
+    /// Schema version: legacy unless version-2 grants are attached.
     version: u32,
     /// Deduplicated absolute paths writable (and readable) with everything beneath them.
     writable: Vec<AbsolutePath>,
+    /// Places granting writes without execute or removal rights; empty preserves legacy JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    writable_no_remove: Vec<AbsolutePath>,
     /// `None` (`null` in JSON) leaves reading unrestricted (`writes` mode); `Some` restricts reading and executing to
     /// these paths plus `writable` (`full` mode).
     readable: Option<Vec<AbsolutePath>>,
@@ -149,14 +152,18 @@ pub struct SandboxRules {
 impl SandboxRules {
     /// Adds places writable without execute or removal rights using schema version 2.
     #[must_use]
-    pub fn with_writable_no_remove(self, _places: Vec<AbsolutePath>) -> Self {
+    pub fn with_writable_no_remove(mut self, places: Vec<AbsolutePath>) -> Self {
+        if !places.is_empty() {
+            self.version = EXECUTABLE_RULES_VERSION;
+        }
+        self.writable_no_remove = places;
         self
     }
 
     /// Places writable without execute or removal rights.
     #[must_use]
     pub fn writable_no_remove(&self) -> &[AbsolutePath] {
-        &[]
+        &self.writable_no_remove
     }
 
     /// Restricts execution to the listed files using schema version 2.
@@ -171,6 +178,7 @@ impl SandboxRules {
     #[must_use]
     pub fn without_place(mut self, path: &Path) -> Self {
         self.writable.retain(|entry| entry.as_path() != path);
+        self.writable_no_remove.retain(|entry| entry.as_path() != path);
         if let Some(readable) = &mut self.readable {
             readable.retain(|entry| entry.as_path() != path);
         }
@@ -345,6 +353,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
     Some(SandboxRules {
         version: SANDBOX_RULES_VERSION,
         executable: None,
+        writable_no_remove: Vec::new(),
         writable,
         readable,
         scopes,
@@ -386,6 +395,7 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         executable: None,
+        writable_no_remove: Vec::new(),
         writable,
         readable: None,
         scopes: vec![

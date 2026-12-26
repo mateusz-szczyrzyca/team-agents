@@ -9,6 +9,7 @@ fn hosted_bus_is_neither_a_writable_nor_a_readable_place() {
         let rules = SandboxRules {
             version: SANDBOX_RULES_VERSION,
             executable: None,
+            writable_no_remove: Vec::new(),
             writable: vec![bus.clone(), task.clone()],
             readable: (mode == SandboxMode::Full).then(|| vec![bus.clone()]),
             scopes: vec![],

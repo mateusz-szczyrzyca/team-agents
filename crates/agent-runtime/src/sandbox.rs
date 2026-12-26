@@ -95,8 +95,8 @@ where
     Option::<Vec<String>>::deserialize(deserializer)
 }
 
-/// Keeps an absent execution policy distinct from a malformed null value that would restore legacy permissions.
-fn deserialize_executable<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+/// Keeps an absent optional path list distinct from a malformed null value.
+fn deserialize_optional_paths<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -111,11 +111,14 @@ struct RawRules {
     version: u32,
     /// Raw writable path strings.
     writable: Vec<String>,
+    /// Write-without-removal paths, absent in older documents.
+    #[serde(default, deserialize_with = "deserialize_optional_paths")]
+    writable_no_remove: Option<Vec<String>>,
     /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode); key must be present.
     #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
     /// Exact executable file paths, absent in legacy documents.
-    #[serde(default, deserialize_with = "deserialize_executable")]
+    #[serde(default, deserialize_with = "deserialize_optional_paths")]
     executable: Option<Vec<String>>,
     /// Socket paths that grant only connection rights.
     #[serde(default)]
@@ -152,6 +155,8 @@ fn validate_paths(field: &'static str, raw_paths: Vec<String>) -> Result<Vec<Abs
 pub struct SandboxRules {
     /// Absolute paths writable (and readable) with everything beneath them.
     writable: Vec<AbsolutePath>,
+    /// Absolute places granting writes without execute or removal rights.
+    writable_no_remove: Vec<AbsolutePath>,
     /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading to these plus `writable`.
     /// Execution follows these grants only when no executable list is present.
     readable: Option<Vec<AbsolutePath>>,
@@ -172,7 +177,7 @@ impl SandboxRules {
     /// Places writable without execute or removal rights.
     #[must_use]
     pub fn writable_no_remove(&self) -> &[AbsolutePath] {
-        &[]
+        &self.writable_no_remove
     }
 
     /// The exact executable files, or legacy execution grants when absent.
@@ -203,7 +208,7 @@ impl SandboxRules {
     ///
     /// # Errors
     /// [`RulesError`] when the JSON is malformed, uses an unsupported `version`, contains a relative or invalid path,
-    /// names an unknown scope, or attaches an executable list to version 1.
+    /// names an unknown scope, or attaches an executable or write-without-removal list to version 1.
     pub fn parse(json: &str) -> Result<Self, RulesError> {
         let raw: RawRules = serde_json::from_str(json).map_err(|source| RulesError::Parse { source })?;
         if raw.version != LEGACY_RULES_VERSION && raw.version != RULES_VERSION {
@@ -212,6 +217,10 @@ impl SandboxRules {
         if raw.version == LEGACY_RULES_VERSION && raw.executable.is_some() {
             return Err(RulesError::ExecutableRequiresVersion2);
         }
+        if raw.version == LEGACY_RULES_VERSION && raw.writable_no_remove.is_some() {
+            return Err(RulesError::WritableNoRemoveRequiresVersion2);
+        }
+        let writable_no_remove = validate_paths("writable_no_remove", raw.writable_no_remove.unwrap_or_default())?;
         let executable = raw
             .executable
             .map(|paths| validate_paths("executable", paths))
@@ -229,6 +238,7 @@ impl SandboxRules {
             scope_set.insert(SandboxScope::parse(scope)?);
         }
         Ok(Self {
+            writable_no_remove,
             executable,
             writable,
             readable,
