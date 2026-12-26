@@ -503,14 +503,13 @@ impl Owner {
                     commit: remote.merge_commit_sha,
                 },
             );
-            let site = Site {
-                pulls,
-                team: team_id,
-                lead: &lead,
-            };
             self.complete_with(
                 &About {
-                    site,
+                    site: Site {
+                        pulls,
+                        team: team_id,
+                        lead: &lead,
+                    },
                     pr: &pr,
                     url: &remote.url,
                     now,
@@ -918,6 +917,72 @@ impl Owner {
             .await
     }
 
+    /// Completes one item and retains evidence before its round can reset a split parent.
+    fn complete_item_phase<'a>(
+        &mut self,
+        about: &About<'_>,
+        id: ItemId,
+        method: CompleteMethod<'a>,
+    ) -> Result<Option<&'a MergeReceipt>, OwnerError> {
+        let About { site, pr, now, .. } = *about;
+        let mut team_mut = self
+            .parts
+            .state
+            .team_mut(site.team)
+            .ok_or_else(|| OwnerError::LostTeam {
+                team: site.team.clone(),
+            })?;
+        let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+            team: site.team.clone(),
+            item: id,
+        })?;
+        item.end_merge_conflict();
+        let completion = match method {
+            CompleteMethod::MergedByHuman(_) => item.complete_merged_by_human(pr, now),
+            CompleteMethod::Approved(_) => {
+                if matches!(item.phase(), ItemPhase::Fixing { .. }) {
+                    let head = item
+                        .findings()
+                        .and_then(|ledger| ledger.verification())
+                        .and_then(|context| context.reviewed_head.as_ref())
+                        .cloned()
+                        .ok_or_else(|| OwnerError::LostItem {
+                            team: site.team.clone(),
+                            item: id,
+                        })?;
+                    item.complete_unconfirmed(&head, now)
+                } else {
+                    item.advance(ItemPhase::Done {
+                        completion: Completion::Merged {
+                            pr: pr.clone(),
+                            at: now,
+                            merged_head: None,
+                            merge_commit: None,
+                        },
+                    })
+                }
+            }
+        };
+        completion.map_err(|source| OwnerError::Item {
+            team: site.team.clone(),
+            item: id,
+            source,
+        })?;
+        let receipt = match method {
+            CompleteMethod::Approved(receipt) => receipt,
+            CompleteMethod::MergedByHuman(receipt) => Some(receipt),
+        };
+        if let Some(receipt) = receipt {
+            item.record_merge(&receipt.head, receipt.commit.as_ref())
+                .map_err(|source| OwnerError::Item {
+                    team: site.team.clone(),
+                    item: id,
+                    source,
+                })?;
+        }
+        Ok(receipt)
+    }
+
     /// Completes the items of `pr` using the specified method (approved or merged elsewhere).
     async fn complete_with(
         &mut self,
@@ -928,61 +993,7 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let About { site, pr, url, now } = *about;
         for id in items {
-            let mut team_mut = self
-                .parts
-                .state
-                .team_mut(site.team)
-                .ok_or_else(|| OwnerError::LostTeam {
-                    team: site.team.clone(),
-                })?;
-            let mut item = team_mut.item_mut(*id).ok_or_else(|| OwnerError::LostItem {
-                team: site.team.clone(),
-                item: *id,
-            })?;
-            item.end_merge_conflict();
-            let completion = match method {
-                CompleteMethod::MergedByHuman(_) => item.complete_merged_by_human(pr, now),
-                CompleteMethod::Approved(_) => {
-                    if matches!(item.phase(), ItemPhase::Fixing { .. }) {
-                        let head = item
-                            .findings()
-                            .and_then(|ledger| ledger.verification())
-                            .and_then(|context| context.reviewed_head.as_ref())
-                            .cloned()
-                            .ok_or_else(|| OwnerError::LostItem {
-                                team: site.team.clone(),
-                                item: *id,
-                            })?;
-                        item.complete_unconfirmed(&head, now)
-                    } else {
-                        item.advance(ItemPhase::Done {
-                            completion: Completion::Merged {
-                                pr: pr.clone(),
-                                at: now,
-                                merged_head: None,
-                                merge_commit: None,
-                            },
-                        })
-                    }
-                }
-            };
-            completion.map_err(|source| OwnerError::Item {
-                team: site.team.clone(),
-                item: *id,
-                source,
-            })?;
-            let receipt = match method {
-                CompleteMethod::Approved(receipt) => receipt,
-                CompleteMethod::MergedByHuman(receipt) => Some(receipt),
-            };
-            if let Some(receipt) = receipt {
-                item.record_merge(&receipt.head, receipt.commit.as_ref())
-                    .map_err(|source| OwnerError::Item {
-                        team: site.team.clone(),
-                        item: *id,
-                        source,
-                    })?;
-            }
+            let receipt = self.complete_item_phase(about, *id, method)?;
             let round = self.round_of_item(site.team, *id)?;
             if receipt.is_some() {
                 self.parts
