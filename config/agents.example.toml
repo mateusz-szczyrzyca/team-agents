@@ -469,6 +469,7 @@ gate_timeout_minutes = 30
 # publication = "integration"   the default: member work goes through the coordinator's integration branch. "per-item"
 #                               publishes every item from its holder's own branch, as a pull request of its own; it is
 #                               read when a team is created. A running team keeps its mode.
+# merge_method = "merge"       "squash" combines each PR as "<PR title> (#N)"; chosen when a team is created.
 # size_exclude = ["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]   the default: path patterns left out
 #                               of the PR size, in addition to checks.test_paths; may also be set in rules/<repo>.toml
 
