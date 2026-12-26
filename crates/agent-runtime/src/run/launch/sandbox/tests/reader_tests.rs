@@ -327,8 +327,18 @@ async fn reader_launch_grants_the_hosted_bus_relay_and_socket() {
 async fn reader_launch_refuses_state_aliases_overlapping_worktree_and_git() {
     for relative in ["work", "work/subdir", "work/.git", "work/.git/objects", "."] {
         let dir = tempfile::tempdir().unwrap();
-        let (parts, job, ctx, mut spec) = fixture(dir.path()).await;
-        let protected = dir.path().join(relative);
+        let (parts, mut job, ctx, mut spec) = fixture(dir.path()).await;
+        let protected = if relative == "." {
+            let parent = dir.path().join("repositories");
+            std::fs::create_dir(&parent).unwrap();
+            let worktree = parent.join("work");
+            std::fs::rename(job.working_dir.as_path(), &worktree).unwrap();
+            job.working_dir = abs(&worktree);
+            spec.working_dir = abs(&worktree);
+            parent
+        } else {
+            dir.path().join(relative)
+        };
         std::fs::create_dir_all(&protected).unwrap();
         let protected = std::fs::canonicalize(protected).unwrap();
         std::os::unix::fs::symlink(&protected, dir.path().join("user/codex")).unwrap();
