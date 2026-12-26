@@ -169,7 +169,7 @@ fn read_stat(pid: u32) -> Result<Option<Stat>, TreeError> {
     let text = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(text) => text,
         // The process ended after it was listed: it is gone, which is what the caller wants to know.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if has_ended(&error) => return Ok(None),
         Err(source) => return Err(TreeError::Read { pid, source }),
     };
     // The name of the program is in brackets and may hold spaces: the fields come after the last bracket.
@@ -188,3 +188,12 @@ fn read_stat(pid: u32) -> Result<Option<Stat>, TreeError> {
         parent,
     }))
 }
+
+/// Whether a read of a status file says that the process has ended. A process that ends while its file is opened or
+/// read gives `ESRCH` (the file is then not `NotFound`), and that means the same as a missing file.
+fn has_ended(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
+#[cfg(test)]
+mod tests;
