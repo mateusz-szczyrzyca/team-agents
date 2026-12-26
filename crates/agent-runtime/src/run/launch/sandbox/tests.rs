@@ -181,6 +181,7 @@ async fn a_temporary_dir_without_room_for_a_socket_is_refused() {
         mcp_servers: BTreeMap::new(),
         context: None,
         output: None,
+        sandbox_profile: crate::run::SandboxProfile::Standard,
     };
     let task = job.task.as_str();
     let root_at_limit_len = 107 - 64 - 1 - task.len();
