@@ -107,7 +107,7 @@ pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
 pub use plan::{LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
 pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
-pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
+pub use round::{ClosedBeforeOpened, MergeReceipt, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stages::{
     AcceptanceQuestion, AcceptanceQuestionState, AfterMergeQuestion, AfterMergeQuestionState, StageCheckOutcome,

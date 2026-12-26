@@ -180,6 +180,12 @@ pub enum Completion {
         pr: PullRequest,
         /// When it was merged.
         at: Timestamp,
+        /// The final pull-request head observed when it was merged; absent in legacy records.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        merged_head: Option<CommitId>,
+        /// GitHub's merge commit, when reported; absent evidence remains unknown.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        merge_commit: Option<CommitId>,
     },
 }
 
@@ -260,6 +266,12 @@ enum CompletionWire {
         pr: PullRequest,
         /// See [`Completion::Merged`].
         at: Timestamp,
+        /// Absent in states written before merge receipts.
+        #[serde(default)]
+        merged_head: Option<CommitId>,
+        /// Absent when GitHub did not report a merge commit or the record is legacy.
+        #[serde(default)]
+        merge_commit: Option<CommitId>,
     },
 }
 
@@ -921,8 +933,27 @@ impl CheckedMut<'_, ItemProgress> {
     ///
     /// # Errors
     /// [`AdvanceError::Transition`] when the item is not done as merged.
-    pub fn record_merge(&mut self, _head: &CommitId, _commit: Option<&CommitId>) -> Result<(), AdvanceError> {
-        Ok(())
+    pub fn record_merge(&mut self, head: &CommitId, commit: Option<&CommitId>) -> Result<(), AdvanceError> {
+        let from = self.value.phase.kind();
+        if let ItemPhase::Done {
+            completion:
+                Completion::Merged {
+                    merged_head,
+                    merge_commit,
+                    ..
+                },
+        } = &mut self.value.phase
+        {
+            *merged_head = Some(head.clone());
+            *merge_commit = commit.cloned();
+            return Ok(());
+        }
+        Err(InvalidAdvance {
+            item: self.value.id,
+            from,
+            to: PhaseKind::Done,
+        }
+        .into())
     }
 
     /// See [`ItemProgress::advance`]. An item in review is approved only with the pull request and the reviews it has:
@@ -1056,7 +1087,12 @@ impl CheckedMut<'_, ItemProgress> {
             && after_opinions(ledger, pass, &ledger.fixed_answers(pass), Tip::Unchanged) == Next::DecideUnchanged
         {
             self.value.phase = ItemPhase::Done {
-                completion: Completion::Merged { pr: pr.clone(), at },
+                completion: Completion::Merged {
+                    pr: pr.clone(),
+                    at,
+                    merged_head: None,
+                    merge_commit: None,
+                },
             };
             return Ok(());
         }
@@ -1085,7 +1121,12 @@ impl CheckedMut<'_, ItemProgress> {
             .into());
         }
         self.value.phase = ItemPhase::Done {
-            completion: Completion::Merged { pr: pr.clone(), at },
+            completion: Completion::Merged {
+                pr: pr.clone(),
+                at,
+                merged_head: None,
+                merge_commit: None,
+            },
         };
         Ok(())
     }
@@ -1102,7 +1143,12 @@ impl CheckedMut<'_, ItemProgress> {
                 return Err(AdvanceError::ReviewPassNotKept { item: self.value.id });
             }
             self.value.phase = ItemPhase::Done {
-                completion: Completion::Merged { pr: pr.clone(), at },
+                completion: Completion::Merged {
+                    pr: pr.clone(),
+                    at,
+                    merged_head: None,
+                    merge_commit: None,
+                },
             };
             Ok(())
         } else {
@@ -1547,7 +1593,12 @@ impl ItemProgress {
             return Err(super::CompleteDeliveryError::NotWorking { round: round.clone() });
         }
         self.phase = ItemPhase::Done {
-            completion: Completion::Merged { pr, at },
+            completion: Completion::Merged {
+                pr,
+                at,
+                merged_head: None,
+                merge_commit: None,
+            },
         };
         Ok(())
     }

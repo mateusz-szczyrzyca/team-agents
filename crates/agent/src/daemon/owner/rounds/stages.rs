@@ -47,7 +47,7 @@ fn merged_items_within_window(team: &Team, now: Timestamp) -> Vec<PullRequest> {
     let mut merged: Vec<PullRequest> = Vec::new();
     for item in team.items() {
         if let ItemPhase::Done {
-            completion: Completion::Merged { pr, at },
+            completion: Completion::Merged { pr, at, .. },
         } = item.phase()
             && now.as_utc() - at.as_utc() <= AFTER_MERGE_RECOVERY_WINDOW
             && !merged.iter().any(|known| known.number == pr.number)

@@ -19,7 +19,7 @@ use crate::ids::{ItemId, RoundId, RunId, TaskId};
 use crate::kinds::Role;
 use crate::state::item::{AdvanceError, Completion, ItemPhase, ItemProgress, PhaseKind};
 use crate::state::member::Member;
-use crate::state::round::{ClosedBeforeOpened, Round, RoundEnd};
+use crate::state::round::{ClosedBeforeOpened, MergeReceipt, Round, RoundEnd};
 use crate::state::run::{Run, RunError};
 use crate::state::values::{SessionId, Timestamp};
 
@@ -390,6 +390,25 @@ impl Team {
                 item: phase.map(ItemPhase::kind),
             });
         }
+        let receipt = if how == RoundEnd::Merged
+            && let Some(ItemPhase::Done {
+                completion:
+                    Completion::Merged {
+                        pr,
+                        merged_head: Some(head),
+                        merge_commit,
+                        ..
+                    },
+            }) = phase
+        {
+            Some(MergeReceipt {
+                pr: pr.clone(),
+                head: head.clone(),
+                commit: merge_commit.clone(),
+            })
+        } else {
+            None
+        };
         let merged_part = if how == RoundEnd::Merged && round.part().is_some() {
             match phase {
                 Some(ItemPhase::Done {
@@ -414,6 +433,9 @@ impl Team {
         let target = self.rounds.iter_mut().find(|round| round.id() == id);
         let target = target.ok_or_else(|| CloseRoundError::NoSuchRound { round: id.clone() })?;
         target.close(at, how)?;
+        if let Some(receipt) = receipt {
+            target.record_merge(receipt);
+        }
         if let Some(pr) = merged_part {
             target.merge_part(pr);
         }

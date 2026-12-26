@@ -120,7 +120,7 @@ impl Team {
             .iter()
             .filter_map(|item| {
                 if let ItemPhase::Done {
-                    completion: Completion::Merged { pr, at },
+                    completion: Completion::Merged { pr, at, .. },
                 } = item.phase()
                 {
                     Some((*at, pr.number))

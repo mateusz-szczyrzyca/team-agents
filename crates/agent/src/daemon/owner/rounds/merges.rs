@@ -936,6 +936,8 @@ impl Owner {
                             completion: Completion::Merged {
                                 pr: pr.clone(),
                                 at: now,
+                                merged_head: None,
+                                merge_commit: None,
                             },
                         })
                     }
