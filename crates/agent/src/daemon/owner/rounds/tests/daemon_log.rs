@@ -1034,6 +1034,8 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::TeamRemoved,
         LogEvent::SerenaReminderRefused,
         LogEvent::SandboxApplied,
+        LogEvent::StrictReaderSkipped,
+        LogEvent::ReaderProgramMissing,
         LogEvent::SandboxUnavailable,
         LogEvent::BusHostFailed,
         LogEvent::PackedRefsNotRelocated,
@@ -1896,6 +1898,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::self_answer_tests::record_questions_self_answered(&mut observed).await;
     super::daemon_outages::record_daemon_outage(&mut observed).await;
     record_sandbox_events(&mut observed).await;
+    reader_events::record_reader_events(&mut observed).await;
     bus_host_events::record_bus_host_failed(&mut observed).await;
     packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
     cli_settings_events::record_cli_settings_changed(&mut observed).await;
@@ -2399,6 +2402,7 @@ mod bus_host_events;
 mod cli_settings_events;
 mod git_boundary_events;
 mod packed_refs_events;
+mod reader_events;
 
 /// Provokes `SandboxApplied` and `SandboxUnavailable` through `RunEngine` with injected kernel probes.
 async fn record_sandbox_events(observed: &mut BTreeSet<LogEvent>) {
