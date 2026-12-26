@@ -459,6 +459,10 @@ async fn a_member_whose_gate_runs_is_not_woken_nor_reported() {
     let gate_marker = rig.home.root().join("gate-release");
     gate_waits_for(&rig, &gate_marker);
     let (_, tasks) = started(&mut rig).await;
+    rig.state_where("the member slept with its item", |state| {
+        ended_with(state, &tasks[1], 1, RunOutcome::Sleeping)
+    })
+    .await;
     let worktree = rig.worktree(&tasks[1]);
     rig.wait_for("the member asked for its gate", || {
         worktree.join(".fake-gate-asked-1").exists()
@@ -477,8 +481,7 @@ async fn a_member_whose_gate_runs_is_not_woken_nor_reported() {
         rig.home.gate_log(&tasks[1], std::num::NonZeroU32::MIN).is_file()
     })
     .await;
-    // Twice the time a member may sleep, while its gate runs.
-    let_a_sleep_pass(&rig);
+    // The time a member may sleep, while its gate runs.
     let_a_sleep_pass(&rig);
     looked_again(&rig).await;
     let stuck = rig.state().escalations().stuck_wakes(&tasks[1]);
