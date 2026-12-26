@@ -1038,21 +1038,30 @@ impl Owner {
             .state
             .team(team_id)
             .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-        let pr = team.newest_merged_pr().and_then(|number| {
-            team.items().iter().find_map(|item| match item.phase() {
-                ItemPhase::Done {
-                    completion: Completion::Merged { pr, .. },
-                } if pr.number == number => Some(pr.clone()),
-                ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Fixing { .. }
-                | ItemPhase::Approved { .. }
-                | ItemPhase::Done {
-                    completion: Completion::Listed | Completion::Merged { .. },
-                } => None,
+        let pr = team
+            .newest_merged_pr()
+            .and_then(|number| {
+                team.items().iter().find_map(|item| match item.phase() {
+                    ItemPhase::Done {
+                        completion: Completion::Merged { pr, .. },
+                    } if pr.number == number => Some(pr.clone()),
+                    ItemPhase::Pending
+                    | ItemPhase::InProgress { .. }
+                    | ItemPhase::InReview { .. }
+                    | ItemPhase::Fixing { .. }
+                    | ItemPhase::Approved { .. }
+                    | ItemPhase::Done {
+                        completion: Completion::Listed | Completion::Merged { .. },
+                    } => None,
+                })
             })
-        });
+            .or_else(|| {
+                // An intermediate split part returns its item to pending but keeps the merged PR on its round.
+                team.rounds()
+                    .iter()
+                    .rev()
+                    .find_map(|round| round.merge_receipt().map(|receipt| receipt.pr.clone()))
+            });
         // The classifier puts an item in the base only when the team has a merged PR, so this is not expected.
         let Some(pr) = pr else {
             tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base_refused",
@@ -1060,11 +1069,22 @@ impl Owner {
                 "member work already carried by the base was not delivered");
             return Ok(());
         };
-        let receipt = team.items().iter().find_map(|item| {
-            item.phase()
-                .merge_receipt()
-                .filter(|receipt| receipt.pr.number == pr.number)
-        });
+        let receipt = team
+            .items()
+            .iter()
+            .find_map(|item| {
+                item.phase()
+                    .merge_receipt()
+                    .filter(|receipt| receipt.pr.number == pr.number)
+            })
+            .or_else(|| {
+                team.rounds()
+                    .iter()
+                    .rev()
+                    .filter_map(agent_core::state::Round::merge_receipt)
+                    .find(|receipt| receipt.pr.number == pr.number)
+                    .cloned()
+            });
         for item in items {
             let mut team = self
                 .parts
@@ -1193,7 +1213,8 @@ impl Owner {
         comparison: (&Git, &Revision),
     ) -> Result<NoCommitSplit, PublishError> {
         let mut split = NoCommitSplit::default();
-        let has_merged_pr = team.newest_merged_pr().is_some();
+        let has_merged_pr =
+            team.newest_merged_pr().is_some() || team.rounds().iter().any(|round| round.merge_receipt().is_some());
         for joining in items {
             let progress = team.item(joining.item);
             let holder = progress
