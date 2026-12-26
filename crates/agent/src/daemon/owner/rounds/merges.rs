@@ -656,20 +656,37 @@ impl Owner {
                 // A pull request whose checks passed is merged at the head they passed on, whatever head GitHub has now:
                 // a head pushed since is refused by GitHub or waits for the next look, and is checked then.
                 let head = gated.unwrap_or(&remote.head);
-                self.merge_open(&github, &about, head, gated.is_some()).await
+                let method = self.parts.state.team(site.team).map_or(
+                    agent_core::config::MergeMethod::Merge,
+                    agent_core::state::Team::merge_method,
+                );
+                let (method, commit_title) = match method {
+                    agent_core::config::MergeMethod::Merge => (MergeMethod::Merge, None),
+                    agent_core::config::MergeMethod::Squash => {
+                        (MergeMethod::Squash, Some(format!("{} (#{})", remote.title, pr.number)))
+                    }
+                };
+                let request = MergeRequest {
+                    method,
+                    expected_head: head.clone(),
+                    commit_title,
+                    commit_message: None,
+                };
+                self.merge_open(&github, &about, &request, gated.is_some()).await
             }
         }
     }
 
-    /// Merges the open pull request `about.pr`, at `head`, in autopilot; with `--no-merge` the human is told that it is
-    /// approved, and a merge GitHub refused before is not tried again.
+    /// Merges `about.pr` at the requested head in autopilot; with `--no-merge` the human is told it is approved,
+    /// and a merge GitHub refused before is not tried again.
     async fn merge_open(
         &mut self,
         github: &GitHub,
         about: &About<'_>,
-        head: &CommitId,
+        request: &MergeRequest,
         gated: bool,
     ) -> Result<Merge, PublishError> {
+        let head = &request.expected_head;
         let (team, pr) = (about.site.team, about.pr);
         let autopilot = self
             .parts
@@ -688,15 +705,9 @@ impl Owner {
         if self.has_unanswered_investigation(team, pr.number, head) {
             return Ok(Merge::Waits);
         }
-        let request = MergeRequest {
-            method: MergeMethod::Merge,
-            expected_head: head.clone(),
-            commit_title: None,
-            commit_message: None,
-        };
         // The checkpoint of the approval is in the history before the pull request is merged.
         self.flush_checkpoints().await;
-        match github.merge_pull_request(pr.number, &request).await {
+        match github.merge_pull_request(pr.number, request).await {
             Ok(merged) => {
                 self.parts.state.escalations_mut().clear_head_moved(team, pr.number);
                 Ok(Merge::Merged {
