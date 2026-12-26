@@ -2062,8 +2062,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             return;
         }
         let mut world = SandboxWorld::new(Some("full"));
-        std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), OTHER_TMP_PROBE_CLI)
-            .expect("write other-tmp probe cli");
+        let fake_cli = world.home.parent().expect("test root").join("bin/cli/fake-claude.sh");
+        std::fs::write(fake_cli, OTHER_TMP_PROBE_CLI).expect("write other-tmp probe cli");
         let root = agent_core::sandbox::cli_socket_root();
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -2195,7 +2195,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
         let mut world = SandboxWorld::new(Some("writes"));
         let script = NESTED_DAEMON_CLI.replace("__AGENTBUS__", agentbus_binary().to_str().expect("utf8 agentbus path"));
-        std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), script).expect("write nested-daemon cli");
+        let fake_cli = world.home.parent().expect("test root").join("bin/cli/fake-claude.sh");
+        std::fs::write(fake_cli, script).expect("write nested-daemon cli");
         let (task_dir, report) = run_probes(&mut world);
         let task = task_dir.file_name().expect("task name").to_str().expect("utf8");
         let tmpdir = agent_core::sandbox::cli_socket_root().join(task);
