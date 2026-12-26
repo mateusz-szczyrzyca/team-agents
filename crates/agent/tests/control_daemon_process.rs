@@ -1172,6 +1172,30 @@ mod control_daemon_process {
         bus
     }
 
+    /// An executable `agentbus` like [`Self::bus_that_says`] that sleeps `wait` before its `helper-dump` output
+    /// and appends one line per call to the log at `log`, so a test counts how many dumps ran.
+    fn slow_bus_with_log(home: &Home, output: &str, wait: &str, log: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bus = home.root().join("fixture-bus");
+        std::fs::write(
+            &bus,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = helper-dump ]; then echo dumped >> {}; sleep {}; fi; cat <<'BUS'\n{}\nBUS\n",
+                log.display(),
+                wait,
+                output
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bus
+    }
+
+    /// How many times the `helper-dump` fixture has run.
+    fn dump_count(log: &Path) -> usize {
+        std::fs::read_to_string(log).unwrap_or_default().lines().count()
+    }
+
     /// A daemon whose solo task holds a live run, configured with `bus`; returns it with the run's token.
     fn a_running_task_with_bus(home: &Home, bus: &Path) -> (Daemon, String) {
         agentbus_config(home, bus);
@@ -1257,6 +1281,83 @@ mod control_daemon_process {
         assert!(
             error.message.contains("a run may ask the daemon only"),
             "the refusal tells the policy: {error:?}"
+        );
+    }
+
+    /// Reads the facts of the run-run reply the fixture daemon answers with.
+    fn worker_requests_of(response: &Response) -> Vec<agent_core::decide::worker_steps::TaskRequest> {
+        match &response.result {
+            Outcome::Ok { reply } => match reply {
+                agent_core::protocol::Reply::WorkerRequests { requests } => requests.clone(),
+                other => panic!("the daemon answered with {other:?}"),
+            },
+            Outcome::Error { error } => panic!("the daemon refused: {error:?}"),
+        }
+    }
+
+    #[test]
+    fn an_owner_serves_a_status_while_a_worker_requests_lookup_goes_and_coalesces_them() {
+        let wait_seconds = "3";
+        let (_dir, home) = home();
+        let log = home.root().join("fixture-dumps.log");
+        let bus = slow_bus_with_log(
+            &home,
+            r#"[{"id":42,"step":"1.1","status":"running"}]"#,
+            wait_seconds,
+            &log,
+        );
+        let (daemon, token) = a_running_task_with_bus(&home, &bus);
+        let socket = home.socket_file();
+
+        // The lookup with the slow bus goes out and stays unanswered while it runs; the second asks for the same
+        // task while the first is out.
+        let first = std::thread::spawn({
+            let socket = socket.clone();
+            let token = token.clone();
+            move || send_request(&socket, &worker_requests_request(1, TASK, Some(&token)))
+        });
+        eventually("the first lookup reaches the bus", || dump_count(&log) == 1);
+        let second = std::thread::spawn({
+            let socket = socket.clone();
+            let token = token.clone();
+            move || send_request(&socket, &worker_requests_request(2, TASK, Some(&token)))
+        });
+
+        // A status while the first lookup is at the bus must not wait for the bus: the owner loop stands ready.
+        let status = std::thread::spawn({
+            let socket = socket.clone();
+            let owner = owner_token(&home);
+            move || {
+                let started = std::time::Instant::now();
+                let response = send_request(&socket, &status_request(3, Client::Cli, Some(&owner)));
+                (response, started.elapsed())
+            }
+        });
+        let (response, served) = status.join().expect("the status sender ends");
+        assert!(
+            served < std::time::Duration::from_secs(2),
+            "the status was served in {served:?}: it waited behind the worker requests"
+        );
+        assert!(
+            matches!(response.result, Outcome::Ok { .. }),
+            "the status was served: {response:?}"
+        );
+
+        let first = first.join().expect("the first worker request ends");
+        let second = second.join().expect("the second worker request ends");
+        let expect = vec![agent_core::decide::worker_steps::TaskRequest {
+            id: agent_core::decide::worker_steps::RequestId(std::num::NonZeroU64::new(42).expect("42 is not zero")),
+            step: Some("1.1".parse().expect("a valid item id")),
+            status: agent_core::decide::worker_steps::RequestStatus::Running,
+        }];
+        assert_eq!(worker_requests_of(&first), expect);
+        assert_eq!(worker_requests_of(&second), expect, "both askers are served");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert_eq!(
+            dump_count(&log),
+            1,
+            "the two lookups of the task ran the bus once: they are coalesced"
         );
     }
 }
