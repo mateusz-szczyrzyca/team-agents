@@ -413,7 +413,9 @@ a clean shutdown. A new token is written at every restart, so a token copied bef
 Every run of an agent receives its own token in `AGENT_RUN_TOKEN`, with its task in `AGENT_RUN_TASK`. The token is
 valid only while that run goes: after the run ends, or after a restart of the daemon, it is refused. A run is served
 the `gate` and the `worker_requests` of its own task; the second is what the commit guard of the run asks for the
-files of a step given to a worker. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`,
+files of a step given to a worker. Its lookup runs outside the owner loop as a job: a slow or contended bus cannot
+keep stop, status or gate traffic waiting, and queries that arrive while one is out for the same task are answered
+from that one. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`,
 `run`, `status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs
 it as `control_refused` with the command, the task and the run. A refused request changes nothing.
 
