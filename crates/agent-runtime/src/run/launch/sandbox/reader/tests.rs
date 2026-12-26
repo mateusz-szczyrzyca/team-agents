@@ -245,3 +245,19 @@ async fn reader_rule_assembly_logs_each_missing_name_once() {
     assert_eq!(output.matches("program=missing").count(), 1);
     assert_eq!(output.matches("program=żółw").count(), 1);
 }
+
+#[tokio::test]
+async fn reader_library_symlinks_cannot_reopen_ancestors_or_outside_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lib");
+    let closed = root.join("programs");
+    fs::create_dir_all(&closed).unwrap();
+    let library = root.join("library.so");
+    fs::write(&library, b"library").unwrap();
+    let secret = dir.path().join("private");
+    fs::create_dir(&secret).unwrap();
+    fs::write(secret.join("secret"), b"private").unwrap();
+    symlink(dir.path(), root.join("up")).unwrap();
+    symlink(&secret, root.join("outside")).unwrap();
+    assert_eq!(readable_roots(&[root], &[closed]).await.unwrap(), vec![abs(&library)]);
+}
