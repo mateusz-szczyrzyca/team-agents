@@ -18,6 +18,11 @@ Every merge to `main` is a squash merge (owner, 26.12). Team fbkp, started 26.12
 per repository and finds merged work from the recorded merge instead of the git ancestry; an investigation of every
 "merged" check comes first.
 
+- the `merge_method` key (`merge` by default, `squash`) is in main (PR #1200);
+- part 1.2a, which records the final head and merge commit of every merged item and round, is in main (PR #1202);
+- next: parts 1.2b and 1.2c (the "merged" checks read that record), then item 1.3; after them `merge_method = "squash"`
+  is set on the live installation.
+
 ## Agent isolation, layers A–E
 
 | Layer | What it does | State |
@@ -61,13 +66,15 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-room.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, and task 2, `agent restart-check` and the host helper `agent hostctl`, are in `WhatsNew.md`); the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, and task 2, `agent restart-check` and the host helper `agent hostctl`, are in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | next: task 3, once its baselines are checked against today's `main` |
+| 3 | the supervisor runner `agent supervise` | next, once its baselines are checked against today's `main` |
+| 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
+| 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
 # Planned
 
