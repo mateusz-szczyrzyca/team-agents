@@ -2,6 +2,7 @@
 use super::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use tracing::instrument::WithSubscriber as _;
 fn abs(path: &std::path::Path) -> AbsolutePath {
     path.to_str().unwrap().parse().unwrap()
 }
@@ -240,7 +241,6 @@ async fn reader_rule_assembly_logs_each_missing_name_once() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    use tracing::instrument::WithSubscriber as _;
     rules(
         &task,
         &agent,
