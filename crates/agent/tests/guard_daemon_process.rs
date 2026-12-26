@@ -101,6 +101,10 @@ mod guard_daemon_process {
                 .arg("--prompts-dir")
                 .arg(prompts())
                 .env("AGENTS_HOME", home.root())
+                // The daemon has no run's variables; the process running these tests may have them.
+                .env_remove("AGENT_RUN_HOME")
+                .env_remove("AGENT_RUN_TASK")
+                .env_remove("AGENT_RUN_TOKEN")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -196,8 +200,7 @@ mod guard_daemon_process {
         let tokens = home.root().join("run-tokens");
         eventually("the run token file", || {
             std::fs::read_dir(&tokens).is_ok_and(|mut search| {
-                search
-                    .any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "token"))
+                search.any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "token"))
             })
         });
         let mut found = Vec::new();
@@ -242,7 +245,15 @@ mod guard_daemon_process {
         Command::new("git")
             .arg("-c")
             .arg(format!("core.hooksPath={}", hooks.display()))
-            .args(["-c", "user.name=Holder", "-c", "user.email=holder@example.com", "commit", "-m", "Change file\n\nStep: 1.1"])
+            .args([
+                "-c",
+                "user.name=Holder",
+                "-c",
+                "user.email=holder@example.com",
+                "commit",
+                "-m",
+                "Change file\n\nStep: 1.1",
+            ])
             .current_dir(worktree)
             .env("AGENT_RUN_HOME", home.root())
             .env("AGENT_RUN_TASK", TASK)

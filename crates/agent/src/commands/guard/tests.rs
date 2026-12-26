@@ -204,7 +204,16 @@ impl GuardDaemonHome {
         std::fs::write(worktree.join("first.txt"), "base\n").unwrap();
         git(&["add", "first.txt"], &worktree);
         git(
-            &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "Start"],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "Start",
+            ],
             &worktree,
         );
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"], &worktree);
@@ -239,7 +248,12 @@ impl GuardDaemonHome {
         std::fs::write(root.join("secrets.toml"), "").unwrap();
         let message = temp.path().join("COMMIT_EDITMSG");
         std::fs::write(&message, "Change file\n\nStep: 1.1\n").unwrap();
-        Self { _temp: temp, root, worktree, message }
+        Self {
+            _temp: temp,
+            root,
+            worktree,
+            message,
+        }
     }
 
     /// Judges `the message` as the hook would, `run_dir` left out: the verdict needs no note.
@@ -294,7 +308,11 @@ fn unknown_command_line(request: &ProtocolRequest) -> Option<String> {
         kind: FailureKind::Invalid,
         message: "the line is not a valid request: send one JSON request per line".to_owned(),
     };
-    Some(Frame::Response(Response::error(RequestId(0), failure)).to_line().unwrap())
+    Some(
+        Frame::Response(Response::error(RequestId(0), failure))
+            .to_line()
+            .unwrap(),
+    )
 }
 
 /// The line of an answer that carries the requests for workers as the guard reads them.
@@ -339,9 +357,8 @@ async fn a_daemon_answer_refuses_the_commit_when_the_bus_cannot_be_read() {
     let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
     let serving = serve_one(listener, worker_requests_line);
 
-    let judged = home.judged().await;
+    let (judged, ()) = tokio::join!(home.judged(), serving);
 
-    serving.await;
     let text = the_worker_refusal(&judged);
     assert!(text.contains("Step 1.1 is with a worker"), "{text}");
     assert!(text.contains("first.txt"), "{text}");
@@ -353,9 +370,8 @@ async fn an_older_daemon_leaves_the_bus_to_answer() {
     let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
     let serving = serve_one(listener, unknown_command_line);
 
-    let judged = home.judged().await;
+    let (judged, ()) = tokio::join!(home.judged(), serving);
 
-    serving.await;
     let text = the_worker_refusal(&judged);
     assert!(text.contains("Step 1.1 is with a worker"), "{text}");
     assert!(text.contains("request H42"), "{text}");
@@ -404,4 +420,3 @@ async fn serve_one(listener: UnixListener, reply: fn(&ProtocolRequest) -> Option
         };
     }
 }
-
