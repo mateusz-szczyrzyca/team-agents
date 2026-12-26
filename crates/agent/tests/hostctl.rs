@@ -2730,6 +2730,59 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
 }
 
 #[tokio::test]
+async fn rebuild_refuses_attempts_beyond_the_hourly_limit_when_builds_fail() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = bin.join("build");
+    write_script(
+        &build,
+        &format!("echo \"$IMAGE\" >> '{}'\nexit 1\n", builds.display()),
+    )?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    // The limit is restarts_per_hour = 4 in the test configuration: the fifth attempt of the hour is refused.
+    let mut outcomes = Vec::new();
+    for _ in 0..5 {
+        match ask_long(&socket, REBUILD).await {
+            Ok(reply) => outcomes.push(reply.outcome),
+            Err(error) => {
+                stop(daemon).await?;
+                return Err(error);
+            }
+        }
+    }
+    stop(daemon).await?;
+    assert_eq!(
+        outcomes,
+        vec![
+            HostOutcome::Failed,
+            HostOutcome::Failed,
+            HostOutcome::Failed,
+            HostOutcome::Failed,
+            HostOutcome::Refused,
+        ],
+        "a failed build still uses one of the attempts of the hour"
+    );
+    assert_eq!(
+        lines_of(&builds)?.len(),
+        4,
+        "the fifth attempt is refused before anything is fetched or built"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn rebuild_removes_the_export_when_the_build_fails() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
