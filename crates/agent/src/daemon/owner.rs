@@ -109,6 +109,8 @@ mod verify_cleanup;
 mod wakes;
 mod worker_quality;
 mod worker_requests;
+#[cfg(test)]
+mod worker_requests_tests;
 mod worker_result;
 mod worker_seconds;
 #[cfg(test)]
@@ -1458,7 +1460,7 @@ impl Owner {
                         tracing::error!(%error, "resource run task panicked");
                     }
                 }
-                Some(joined) = self.worker_requests_lookups.join_next() => {
+                Some(joined) = self.worker_requests_lookups.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.worker_request_lookup_done(joined);
                     let ended = Timestamp::now(&self.parts.clock)?;

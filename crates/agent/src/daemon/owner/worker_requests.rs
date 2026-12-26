@@ -60,6 +60,17 @@ impl Owner {
         let _tracked = self.worker_requests_lookups.spawn(Scoped::new(lookup, dispatch));
     }
 
+    /// Runs `lookup` as a job of the owner's lookups, tracked so the owner can tell which task's answer a job ends
+    /// without, even when it panics.
+    pub(super) fn track_lookup(
+        &mut self,
+        _task: TaskId,
+        lookup: impl std::future::Future<Output = (TaskId, Result<Reply, Failure>)> + Send + 'static,
+    ) {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let _tracked = self.worker_requests_lookups.spawn(Scoped::new(lookup, dispatch));
+    }
+
     /// Serves the waiters of a lookup that is over.
     ///
     /// A lookup without an answer (the daemon was ending, or its task ended wrong) leaves its askers to the
@@ -67,10 +78,10 @@ impl Owner {
     /// lookup's answer once, including the askers that coalesced onto it.
     pub(super) fn worker_request_lookup_done(
         &mut self,
-        joined: Result<(TaskId, Result<Reply, Failure>), tokio::task::JoinError>,
+        joined: Result<(tokio::task::Id, (TaskId, Result<Reply, Failure>)), tokio::task::JoinError>,
     ) {
         let (task, result) = match joined {
-            Ok(pair) => pair,
+            Ok((_, pair)) => pair,
             Err(joined) => {
                 // Silence is carried by the askers' own request timeout: the client falls back to the bus, exactly
                 // as it does for a daemon that went away mid-request. A lookup that panicked is a bug; it is logged.
