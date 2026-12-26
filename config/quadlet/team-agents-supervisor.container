@@ -1,0 +1,66 @@
+# team-agents-supervisor.container — the supervisor `alpha` as a rootless Podman container (Quadlet).
+#
+# Copy this file once per supervisor, rename it (team-agents-supervisor-NAME.container) and replace `alpha`
+# everywhere in it with the NAME of the [supervisors.NAME] table. Install as the daemon's container
+# (README.long.md, "Installation with Podman"). The container runs `agent supervise --name alpha`: it has no
+# model in it; it wakes a model run only on events (docs/supervisor.md).
+#
+# It has its own network namespace, like the daemon's, and mounts only what the supervisor needs. It does not
+# mount agent.sock, control.token, secrets.toml, history.db or another supervisor's directory.
+
+[Unit]
+Description=team-agents supervisor alpha: wakes a model on events and acts through the supervisor socket
+After=team-agents-daemon.service
+PartOf=team-agents.target
+
+[Container]
+Image=localhost/team-agents:latest
+ContainerName=team-agents-supervisor-alpha
+# The same time zone as the host, so the supervisor's decisions carry the times the human reads.
+Timezone=local
+# `agent supervise` is the process of the container; Podman's init reaps the model runs it starts.
+RunInit=true
+# The container's own network: the model APIs and GitHub (issues only) are reached from here, the daemon is not.
+Network=slirp4netns
+# Same UID mapping as the daemon, so the mounted files keep their owner.
+UserNS=keep-id
+# Change AGENTS_HOME to the home that holds agents.toml and the state, here and in every Volume= line below.
+Environment=AGENTS_HOME=%h/agents-rs
+Environment=HOME=%h
+# Read by `agent supervise` and by the model runs it starts: the directory of this supervisor's token.
+Environment=AGENT_SUPERVISOR_DIR=%h/agents-rs/supervisors/alpha
+# The state volume (team-agents-supervisor.volume, one per supervisor): notes.md, decisions.md, the skill links, the documents' hashes and the CLI's login state.
+Volume=team-agents-supervisor.volume:/var/lib/team-agents-supervisor:rw
+# The only way to the daemon: the supervisors' socket, to connect to, not to change.
+Volume=%h/agents-rs/supervisor-socket:%h/agents-rs/supervisor-socket:rw
+# This supervisor's token (a directory: a renamed file would go stale). Read-only.
+Volume=%h/agents-rs/supervisors/alpha:%h/agents-rs/supervisors/alpha:ro
+# Read-only views of the state: questions, notices, rules and the worktrees (to verify a diff before a changed test is allowed).
+# `records/` is read-only so a saved file can never pass as the human's answer.
+Volume=%h/agents-rs/tasks:%h/agents-rs/tasks:ro
+Volume=%h/agents-rs/records:%h/agents-rs/records:ro
+Volume=%h/agents-rs/notifications:%h/agents-rs/notifications:ro
+Volume=%h/agents-rs/rules:%h/agents-rs/rules:ro
+Volume=%h/agents-rs/worktrees:%h/agents-rs/worktrees:ro
+# The human's documents: goals, roadmaps and rules of thumb. Edited on the host, read by every supervisor.
+Volume=%h/agents-rs/supervision/documents:%h/agents-rs/supervision/documents:ro
+# The repository clone, read-only: the skills, the docs and git log. Add one Volume= per repository of agents.toml.
+Volume=%h/projects/team-agents:%h/projects/team-agents:ro
+# The hostctl socket directory, to connect to (task 2's verbs). Change the path to your hostctl.toml's directory.
+Volume=%h/agents-rs/hostctl:%h/agents-rs/hostctl:rw
+# The CLI login directory of this supervisor's account, read-write because the CLI rotates its refresh tokens.
+# Replace .claude with the directory of the account's CLI (.codex, .gemini, ...).
+Volume=%h/.claude:%h/.claude:rw
+# The GitHub token that writes issues only (fine-grained, created by the human). Never the daemon's token.
+# Create the secret once: podman secret create team-agents-supervisor-alpha-gh <file>
+Secret=team-agents-supervisor-alpha-gh,type=env,target=GH_TOKEN
+
+# `agent supervise` runs until stopped; after a crash the unit starts it again, so a dead loop is not silent.
+Exec=agent supervise --name alpha
+
+[Service]
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=team-agents.target
