@@ -535,7 +535,8 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # [security]
 # Confinement level: "normal" keeps current policies; "strict" requires every agent to use sandbox mode "full".
 # level = "normal"
-# Programs for coordinators and investigators under strict; enforcement follows in the reader-profile item.
+# Programs allowed through execve/execveat for strict Codex split investigations, alongside required helpers and loaders.
+# Allowed programs can load readable code, including files the run writes. Other runs keep their usual rules.
 # reader_programs = ["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]
 # Optional security check of approved pull requests, off by default. "always" checks every approved pull request before its merge.
 # "off" disables checks; "always" checks every approved pull request; "paths" checks only an approved pull request whose diff touches a path of "paths" below.

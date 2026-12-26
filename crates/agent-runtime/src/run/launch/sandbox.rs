@@ -176,15 +176,7 @@ async fn prepare_sandbox(
     let mut grant_env = process.env.clone();
     grant_env.extend(account_variables(parts, &context));
     let git_common_dir = common_dir_of(job, git).await?;
-    let branch_owner = prepare_sandbox_refs(
-        job,
-        git,
-        context.agent.as_ref(),
-        context.base_branch.as_ref(),
-        git_common_dir.as_ref(),
-    )
-    .await?;
-    let owner_places = branch_owner_places(git_common_dir.as_ref(), branch_owner.as_ref())?;
+    let owner_places = owner_places_for_run(job, git, &context, git_common_dir.as_ref()).await?;
     let task_places = build_task_places(parts, job, git, &context, git_common_dir).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
@@ -194,8 +186,23 @@ async fn prepare_sandbox(
         account_env: grant_env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
     };
-    let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
-        return Ok(None);
+    let core_rules = match job.sandbox_profile {
+        crate::run::SandboxProfile::Standard => {
+            let Some(rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
+                return Ok(None);
+            };
+            rules
+        }
+        crate::run::SandboxProfile::Reader => {
+            let mut programs = parts.config.security().reader_programs().to_vec();
+            programs.push(process.program.clone());
+            programs.extend(
+                job.mcp_servers
+                    .get(&agent_core::cli::McpServerKind::Agentbus)
+                    .map(|command| command.program().clone()),
+            );
+            reader::rules(&task_places, &agent_config, &run_env, &programs, &job.task).await?
+        }
     };
     let core_rules = owner_places
         .into_iter()
@@ -247,6 +254,23 @@ async fn prepare_sandbox(
         run_env.home.as_path(),
         &process.env,
     )))
+}
+
+/// Prepares writable branch namespaces only for runs that may change git storage.
+async fn owner_places_for_run(
+    job: &RunJob,
+    git: &crate::git::Git,
+    context: &ResolvedContext,
+    common: Option<&AbsolutePath>,
+) -> Result<Vec<AbsolutePath>, RunError> {
+    match job.sandbox_profile {
+        crate::run::SandboxProfile::Standard => {
+            let owner =
+                prepare_sandbox_refs(job, git, context.agent.as_ref(), context.base_branch.as_ref(), common).await?;
+            branch_owner_places(common, owner.as_ref())
+        }
+        crate::run::SandboxProfile::Reader => Ok(Vec::new()),
+    }
 }
 
 /// Points git's global configuration at `/dev/null` unless `env` names one already (from `[agent_env]`).
@@ -530,10 +554,12 @@ fn hosted_rules(
     if let Some(socket) = socket {
         rules = rules.with_connectable(socket);
     }
-    hosted::check_writable(rules.writable(), parts.store.home().root()).map_err(|source| RunError::LayDown {
-        path: parts.store.home().root().to_owned(),
-        source,
-    })?;
+    for places in [rules.writable(), rules.writable_no_remove()] {
+        hosted::check_writable(places, parts.store.home().root()).map_err(|source| RunError::LayDown {
+            path: parts.store.home().root().to_owned(),
+            source,
+        })?;
+    }
     hosted::check_writable(rules.readable().unwrap_or_default(), parts.store.home().root()).map_err(|source| {
         RunError::LayDown {
             path: parts.store.home().root().to_owned(),
@@ -555,10 +581,12 @@ fn hosted_rules(
     if bus.is_absolute() {
         protected.push(bus.parent().unwrap_or(bus));
     }
-    hosted::check_programs(rules.writable(), &protected).map_err(|source| RunError::LayDown {
-        path: parts.store.home().root().to_owned(),
-        source,
-    })?;
+    for places in [rules.writable(), rules.writable_no_remove()] {
+        hosted::check_programs(places, &protected).map_err(|source| RunError::LayDown {
+            path: parts.store.home().root().to_owned(),
+            source,
+        })?;
+    }
     Ok(rules)
 }
 
@@ -1294,5 +1322,6 @@ fn wrap_process_spec(
 }
 
 mod hosted;
+mod reader;
 #[cfg(test)]
 mod tests;

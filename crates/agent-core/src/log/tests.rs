@@ -333,6 +333,8 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         ),
         (LogEvent::ExcludedNotOnBus, "excluded_not_on_bus", LogLevel::Warn),
         (LogEvent::SandboxApplied, "sandbox_applied", LogLevel::Info),
+        (LogEvent::StrictReaderSkipped, "strict_reader_skipped", LogLevel::Warn),
+        (LogEvent::ReaderProgramMissing, "reader_program_missing", LogLevel::Warn),
         (LogEvent::SandboxUnavailable, "sandbox_unavailable", LogLevel::Error),
         (
             LogEvent::PackedRefsNotRelocated,

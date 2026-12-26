@@ -302,6 +302,7 @@ mod task_git_adapters {
         .with_task_git(factory.clone());
 
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: fixture.task.clone(),
             run: RunId::from_str("run-20261211-140113-0001").expect("run id"),
             cli: CliKind::Claude,

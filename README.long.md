@@ -367,6 +367,29 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   ordinary writable grants and their descendants when removal must be denied. Contents can still be overwritten
   or truncated. Old version-1 and version-2 documents keep loading, and ordinary `writable` rights are unchanged.
   The builder selects version 2 for a nonempty list and omits an empty list from JSON.
+- **Strict Codex split investigations.** With `[security] level = "strict"`, only a Codex split investigation
+  receives the independent reader profile. Coordinators, reviewers, conflict and question investigations keep their
+  usual rules, as do all runs under `normal`. A split investigation on another CLI keeps its usual rules and logs
+  `strict_reader_skipped` once for that run.
+  The reader can read its worktree and git storage but cannot write them. Its task folder permits creating, writing
+  and truncating files without removing them; Codex's own state keeps its usual rights. Ordinary extra read/write
+  grants do not widen this profile. The bus stays reachable through `sockets/bus-<task>.sock`; no bus write grant is added.
+  The execve/execveat allowlist contains `[security] reader_programs`, Codex's own program, `codex-code-mode-host`,
+  `codex-exec-server`, `agentbus`, the snapshot helpers `env`, `awk`, `sed`, `wc`, `tr`, and required ELF loaders.
+  Names resolve on the run's PATH to canonical regular executable files. A missing name is logged once as
+  `reader_program_missing` and omitted; a canonical executable inside a writable place refuses the run's rules.
+  History schema 100 admits both warnings while preserving existing rows, round links, search and cursors.
+  Older daemons refuse this schema; restore a pre-upgrade history backup before downgrading.
+  Program folders, every PATH folder, and the Rust and Go toolchains receive no broad read grant: only listed
+  program files are readable there. Shared libraries are readable without execution rights, except required loaders.
+  Library discovery uses standard Linux roots and absolute directory lines in `/etc/ld.so.conf` and
+  `/etc/ld.so.conf.d/*.conf`; it does not follow arbitrary include layouts or discover private RUNPATH directories.
+  **This is a filesystem restriction and an execve/execveat allowlist.** What is unreadable cannot be loaded;
+  anything readable, including a file the run writes, can be loaded or interpreted by an allowed program.
+  `rust-coreutils` is one multicall file: allowing `ls` allows its other applets through the same inode, each still
+  subject to file and execution rights. Codex's code-mode host embeds V8. Truncate denial alone cannot prevent
+  overwriting through an open file. These rules restrict filesystem access, not operations the daemon or bus
+  performs when asked through its sockets.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
