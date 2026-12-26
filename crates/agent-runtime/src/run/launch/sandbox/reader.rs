@@ -58,10 +58,14 @@ pub(super) async fn rules(
                 source,
             })?
         {
-            let path = tokio::fs::canonicalize(loader)
+            let loader = absolute(std::path::Path::new(loader)).map_err(|source| RunError::LayDown {
+                path: PathBuf::from(loader),
+                source: io::Error::new(io::ErrorKind::InvalidInput, source),
+            })?;
+            let path = tokio::fs::canonicalize(loader.as_path())
                 .await
                 .map_err(|source| RunError::LayDown {
-                    path: PathBuf::from(loader),
+                    path: loader.as_path().to_owned(),
                     source,
                 })?;
             let metadata = tokio::fs::metadata(&path).await.map_err(|source| RunError::LayDown {
@@ -80,7 +84,8 @@ pub(super) async fn rules(
             }
         }
     }
-    let closed = closed_folders(agent, env);
+    let mut closed = closed_folders(agent, env)?;
+    closed.extend(go_toolchain_folders(std::path::Path::new("/usr/lib")).await?);
     let mut roots = library_roots().await?;
     roots.extend(
         [
@@ -140,7 +145,7 @@ pub(super) async fn rules(
 fn closed_folders(
     agent: &agent_core::sandbox::AgentSandboxConfig,
     env: &agent_core::sandbox::RunEnvironment,
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>, RunError> {
     let mut closed = [
         "/usr/bin",
         "/bin",
@@ -153,6 +158,7 @@ fn closed_folders(
         "/usr/lib/apt",
         "/usr/lib/openssh",
         "/usr/local/go",
+        "/usr/lib/go",
     ]
     .map(PathBuf::from)
     .to_vec();
@@ -164,14 +170,37 @@ fn closed_folders(
             .iter()
             .find_map(|(key, value)| (key.as_str() == name).then_some(value))
         {
-            closed.push(PathBuf::from(value));
+            closed.push(absolute(std::path::Path::new(value))?.as_path().to_owned());
         }
     }
-    closed
+    Ok(closed)
 }
 /// Discovers the system Go toolchain entries under a library folder.
-async fn go_toolchain_folders(_root: &std::path::Path) -> Result<Vec<PathBuf>, RunError> {
-    Ok(Vec::new())
+async fn go_toolchain_folders(root: &std::path::Path) -> Result<Vec<PathBuf>, RunError> {
+    let mut entries = match tokio::fs::read_dir(root).await {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(RunError::LayDown {
+                path: root.to_owned(),
+                source,
+            });
+        }
+    };
+    let mut folders = Vec::new();
+    while let Some(entry) = entries.next_entry().await.map_err(|source| RunError::LayDown {
+        path: root.to_owned(),
+        source,
+    })? {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name == "go" || name.starts_with("go-"))
+        {
+            folders.push(entry.path());
+        }
+    }
+    Ok(folders)
 }
 /// Reads only the bounded prefix needed for interpreter and loader configuration discovery.
 async fn prefix(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, RunError> {
