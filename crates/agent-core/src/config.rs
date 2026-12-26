@@ -750,6 +750,13 @@ pub enum MergeMethod {
     Squash,
 }
 
+impl MergeMethod {
+    /// Whether this is the default method, omitted from persisted teams for compatibility.
+    pub(crate) const fn is_merge(&self) -> bool {
+        matches!(self, Self::Merge)
+    }
+}
+
 /// How the items of a team are published: through the lead's integration branch, or each item on its own branch and pull
 /// request. In the file it is the string `"integration"` or `"per-item"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
