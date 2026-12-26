@@ -190,6 +190,11 @@ async fn prepare_sandbox(
         crate::run::SandboxProfile::Reader => {
             let mut programs = parts.config.security().reader_programs().to_vec();
             programs.push(process.program.clone());
+            programs.extend(
+                job.mcp_servers
+                    .get(&agent_core::cli::McpServerKind::Agentbus)
+                    .map(|command| command.program().clone()),
+            );
             reader::rules(&task_places, &agent_config, &run_env, &programs, &job.task).await?
         }
     };
