@@ -67,6 +67,12 @@ impl Git {
             let Some(commit) = receipt.commit else {
                 continue;
             };
+            // Remote merges and pruned squash heads may leave receipts whose objects are not available here.
+            if self.resolve_commit(commit.as_str()).await?.is_none()
+                || self.resolve_commit(receipt.head.as_str()).await?.is_none()
+            {
+                continue;
+            }
             if self.is_ancestor(&Revision::Commit(commit), base).await?
                 && self.is_ancestor(tip, &Revision::Commit(receipt.head)).await?
             {
