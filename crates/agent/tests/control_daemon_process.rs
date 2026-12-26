@@ -10,9 +10,9 @@ mod control_daemon_process {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::process::{Child, Command, Output, Stdio};
     use std::str::FromStr;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use agent_core::config::AbsolutePath;
@@ -1302,12 +1302,8 @@ mod control_daemon_process {
         let (_dir, home) = home();
         let release = home.root().join("release-the-dump");
         let log = home.root().join("fixture-dumps.log");
-        let bus = bus_that_stays_held_until_released(
-            &home,
-            r#"[{"id":42,"step":"1.1","status":"running"}]"#,
-            &release,
-            &log,
-        );
+        let bus =
+            bus_that_stays_held_until_released(&home, r#"[{"id":42,"step":"1.1","status":"running"}]"#, &release, &log);
         let (daemon, token) = a_running_task_with_bus(&home, &bus);
         let socket = home.socket_file();
 
