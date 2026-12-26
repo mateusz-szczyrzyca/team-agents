@@ -311,10 +311,10 @@ async fn run_unit(
         source,
     })?;
     // Armed until the unit has ended: a step that is cancelled before then stops the unit when it is dropped.
-    let mut stop = UnitStop::armed(unit_stop.into_std());
+    let mut guard = UnitStop::armed(unit_stop.into_std());
     match tokio::time::timeout(within, collect(&mut child)).await {
         Ok(Ok((status, stdout, stderr))) => {
-            stop.disarm();
+            guard.disarm();
             Ok(Output { status, stdout, stderr })
         }
         Ok(Err(source)) => Err(RebuildError::Wait {
@@ -323,7 +323,7 @@ async fn run_unit(
         }),
         Err(_elapsed) => {
             // Only the timeout takes the stop out of the guard: it runs here, where its failure can be returned.
-            if let Some(stop_command) = stop.take() {
+            if let Some(stop_command) = guard.take() {
                 run(
                     "systemctl --user stop",
                     ProcessCommand::from(stop_command),
