@@ -1187,8 +1187,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let mate_task = tasks[1].clone();
         let mate_q = tasks_dir.join(&mate_task).join("questions-1.md");
         std::fs::write(&mate_q, "# Teammate questions\n").expect("write mate questions");
-        // The run's TMPDIR is its task's own `tmp` directory, where the fake CLI looks for the teammate path.
-        let run_tmpdir = tasks_dir.join(&task).join("tmp");
+        // The run's TMPDIR is its private directory under the socket root, where the fake CLI looks for the teammate
+        // path.
+        let run_tmpdir = agent_core::sandbox::cli_socket_root().join(&task);
         std::fs::create_dir_all(&run_tmpdir).expect("create the run's TMPDIR");
         std::fs::write(run_tmpdir.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
 
@@ -1941,10 +1942,10 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
         );
     }
 
-    // K1, K2: a sandboxed run writes its temporary files into its own task and cannot write the shared temporary
-    // directory or the Serena home of `~`; its Serena home is the task's own.
+    // K1, K2: a sandboxed run writes its temporary files into its own private directory and cannot write the shared
+    // temporary directory or the Serena home of `~`; its Serena home is the task's own.
     #[test]
-    fn sandboxed_run_keeps_temporary_files_and_serena_data_in_its_task() {
+    fn sandboxed_run_keeps_temporary_files_and_serena_data_in_its_private_places() {
         let (fs_write, _, _, _, _) = host_caps();
         if !fs_write {
             return;
@@ -1952,16 +1953,14 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
         let mut world = SandboxWorld::new(Some("writes"));
         std::fs::create_dir_all(world.fake_home.join(".serena")).expect("serena home of the human");
         let (task_dir, report) = run_probes(&mut world);
+        let private = agent_core::sandbox::cli_socket_root().join(task_dir.file_name().expect("task name"));
 
         report_is(&report, "tmpdir_write", "ok");
         assert_eq!(
-            std::fs::read_to_string(task_dir.join("tmp/x")).expect("the temporary file lands in the task"),
+            std::fs::read_to_string(private.join("x")).expect("the temporary file lands in the private directory"),
             "tmp\n"
         );
-        assert_eq!(
-            report.get("tmpdir_value").map(String::as_str),
-            task_dir.join("tmp").to_str()
-        );
+        assert_eq!(report.get("tmpdir_value").map(String::as_str), private.to_str());
         report_is(&report, "shared_tmp_write", "refused");
         assert_eq!(
             report.get("serena_home").map(String::as_str),
@@ -2063,11 +2062,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             return;
         }
         let mut world = SandboxWorld::new(Some("full"));
-        std::fs::write(
-            world._dir.path().join("bin/cli/fake-claude.sh"),
-            OTHER_TMP_PROBE_CLI,
-        )
-        .expect("write other-tmp probe cli");
+        std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), OTHER_TMP_PROBE_CLI)
+            .expect("write other-tmp probe cli");
         let root = agent_core::sandbox::cli_socket_root();
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -2198,12 +2194,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             return;
         }
         let mut world = SandboxWorld::new(Some("writes"));
-        let script = NESTED_DAEMON_CLI.replace(
-            "__AGENTBUS__",
-            agentbus_binary().to_str().expect("utf8 agentbus path"),
-        );
-        std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), script)
-            .expect("write nested-daemon cli");
+        let script = NESTED_DAEMON_CLI.replace("__AGENTBUS__", agentbus_binary().to_str().expect("utf8 agentbus path"));
+        std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), script).expect("write nested-daemon cli");
         let (task_dir, report) = run_probes(&mut world);
         let task = task_dir.file_name().expect("task name").to_str().expect("utf8");
         let tmpdir = agent_core::sandbox::cli_socket_root().join(task);
