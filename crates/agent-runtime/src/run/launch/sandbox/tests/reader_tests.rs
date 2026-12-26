@@ -171,7 +171,15 @@ async fn reader_no_remove_places_cannot_overlap_hosted_bus_or_program_folders() 
             path_dirs: Vec::new(),
             resolved_binaries: Vec::new(),
         };
-        let rules = agent_core::sandbox::reader_rules(&task, &agent, &env, Vec::new(), Vec::new());
+        let rules = agent_core::sandbox::reader_rules_for_places(
+            &task,
+            &agent,
+            &env,
+            agent_core::sandbox::ReaderPlaces {
+                programs: Vec::new(),
+                readable: Vec::new(),
+            },
+        );
         let error = hosted_rules(&parts, &job, &task, rules).unwrap_err();
         assert!(
             matches!(error, RunError::LayDown { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied)
