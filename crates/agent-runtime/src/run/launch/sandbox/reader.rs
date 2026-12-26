@@ -14,6 +14,12 @@ pub(super) struct Programs {
     /// Names to report once before omitting them.
     pub missing: Vec<String>,
 }
+impl Programs {
+    /// Reports each distinct unresolved name for this run.
+    pub(super) fn log_missing(&self, task: &agent_core::ids::TaskId) {
+        let _task = task;
+    }
+}
 /// Resolves each configured name only on the run's PATH.
 pub(super) async fn resolve(names: &[Program], path: &[AbsolutePath]) -> Result<Programs, RunError> {
     let mut result = Programs::default();

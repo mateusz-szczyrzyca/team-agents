@@ -89,3 +89,40 @@ async fn reader_resolution_skips_directories_and_nonexecutable_candidates() {
     assert_eq!(result.paths, Vec::<AbsolutePath>::new());
     assert_eq!(result.missing, ["directory", "not-executable"]);
 }
+
+#[derive(Clone)]
+struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+#[tokio::test]
+async fn reader_missing_program_emits_one_warning_per_distinct_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = ["missing", "missing", "żółw"].map(|s| s.parse().unwrap());
+    let programs = resolve(&names, &[abs(dir.path())]).await.unwrap();
+    let captured = Captured(Default::default());
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        programs.log_missing(&"task-20261226-010000-abcd".parse().unwrap())
+    });
+    let bytes = captured.0.lock().unwrap();
+    let output = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(output.matches("reader_program_missing").count(), 2);
+    assert_eq!(output.matches("program=missing").count(), 1);
+    assert_eq!(output.matches("program=żółw").count(), 1);
+    assert_eq!(output.matches("task=task-20261226-010000-abcd").count(), 2);
+}
