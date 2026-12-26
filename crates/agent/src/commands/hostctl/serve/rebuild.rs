@@ -4,6 +4,7 @@
 //! program runs with fixed arguments; the configuration is the only source of values, and the requester is text for the
 //! log and the notice only.
 
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,12 @@ const PODMAN: &str = "podman";
 
 /// The archiver that unpacks the export of a commit.
 const TAR: &str = "tar";
+
+/// The program that runs a build step as a transient systemd user unit.
+const SYSTEMD_RUN: &str = "systemd-run";
+
+/// The program that stops a transient systemd user unit.
+const SYSTEMCTL: &str = "systemctl";
 
 /// The bound of each git, tar and podman call: a call that does not end is stopped, and the rebuild fails naming it.
 const COMMAND_WITHIN: Duration = Duration::from_secs(120);
@@ -183,7 +190,12 @@ impl From<RebuildError> for Halt {
 /// Runs a prepared program for `step` within `within`, and gives its standard output without the final newline. A
 /// program that ends unsuccessfully is an error with its standard error.
 async fn run(step: &str, command: ProcessCommand, within: Duration) -> Result<String, RebuildError> {
-    let output = run_output(step, command, within).await?;
+    checked_output(step, &run_output(step, command, within).await?)
+}
+
+/// Gives the standard output of a finished step without the final newline, or the error of a step that ended
+/// unsuccessfully with its standard error.
+fn checked_output(step: &str, output: &Output) -> Result<String, RebuildError> {
     if !output.status.success() {
         return Err(RebuildError::Ended {
             step: step.to_owned(),
@@ -221,25 +233,48 @@ async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -
 }
 
 /// The name of the systemd user unit that runs the build of the commit `short` in the daemon with process id `pid`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the next commit: the build runs as a unit"))]
-fn build_unit_name(_pid: u32, _short: &str) -> String {
-    String::new()
+/// Builds are serial, so the unit of one build is gone before the next starts; the process id keeps two daemons apart.
+fn build_unit_name(pid: u32, short: &str) -> String {
+    format!("team-agents-rebuild-{pid}-{short}")
 }
 
-/// Runs the program of a build step as the transient systemd user unit of its `command`, within `within`. When the
-/// bound ends, `stop` stops the unit, and with it every process the unit holds, before the step is reported hung.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the next commit: the build runs as a unit"))]
+/// Runs the program of a build step as the transient systemd user unit of `command`, within `within`. When the bound
+/// ends, `unit_stop` stops the unit, and with it every process the unit holds, before the step is reported as hung: the
+/// unit is what bounds the processes of a build, not the child that starts it. A failed stop is returned, so the
+/// caller does not go on while the build may still run.
+///
+/// # Errors
+/// [`RebuildError::Spawn`], [`RebuildError::Wait`] and [`RebuildError::Hung`] as for a plain run, and the error of
+/// `unit_stop` when the unit cannot be stopped.
 async fn run_unit(
-    _step: &str,
-    _command: ProcessCommand,
-    _stop: ProcessCommand,
-    _within: Duration,
+    step: &str,
+    mut command: ProcessCommand,
+    unit_stop: ProcessCommand,
+    within: Duration,
 ) -> Result<Output, RebuildError> {
-    Ok(Output {
-        status: std::os::unix::process::ExitStatusExt::from_raw(0),
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-    })
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|source| RebuildError::Spawn {
+        step: step.to_owned(),
+        source,
+    })?;
+    match tokio::time::timeout(within, collect(&mut child)).await {
+        Ok(Ok((status, stdout, stderr))) => Ok(Output { status, stdout, stderr }),
+        Ok(Err(source)) => Err(RebuildError::Wait {
+            step: step.to_owned(),
+            source,
+        }),
+        Err(_elapsed) => {
+            run("systemctl --user stop", unit_stop, COMMAND_WITHIN).await?;
+            Err(RebuildError::Hung {
+                step: step.to_owned(),
+                seconds: within.as_secs(),
+            })
+        }
+    }
 }
 
 /// Waits for `child` and reads its standard output and error to their end, in whatever order they finish.
@@ -428,20 +463,34 @@ async fn remove_export(dir: &Path) {
     }
 }
 
-/// Runs the build command in `export` with `IMAGE` set to the image of `short`.
+/// Runs the build command in `export` with `IMAGE` set to the image of `short`, as a transient systemd user unit: the
+/// unit is stopped with every process it holds when the build runs past [`BUILD_WITHIN`], and systemd ends it at the
+/// same bound.
 ///
 /// # Errors
-/// [`Halt::Failed`] when the build command cannot run, does not end in time, or ends unsuccessfully.
+/// [`Halt::Failed`] when the build command cannot run, does not end in time, ends unsuccessfully, or its unit cannot be
+/// stopped.
 async fn build(settings: &Settings, export: &Path, short: &str) -> Result<(), Halt> {
     let Some((program, arguments)) = settings.build.split_first() else {
         return Err(Halt::Failed(RebuildError::NoBuildCommand));
     };
-    let mut command = ProcessCommand::new(program);
+    let unit = build_unit_name(std::process::id(), short);
+    let mut directory = OsString::from("--working-directory=");
+    directory.push(export);
+    let mut command = ProcessCommand::new(SYSTEMD_RUN);
     command
-        .args(arguments)
-        .current_dir(export)
-        .env("IMAGE", main_reference(&settings.image, short));
-    run("the build command", command, BUILD_WITHIN).await?;
+        .args(["--user", "--wait", "--pipe", "--collect", "--quiet", "-p"])
+        .arg(format!("RuntimeMaxSec={}", BUILD_WITHIN.as_secs()))
+        .arg(directory)
+        .arg(format!("--unit={unit}"))
+        .arg(format!("--setenv=IMAGE={}", main_reference(&settings.image, short)))
+        .arg("--")
+        .arg(program)
+        .args(arguments);
+    let mut unit_stop = ProcessCommand::new(SYSTEMCTL);
+    unit_stop.args(["--user", "stop", &unit]);
+    let output = run_unit("the build command", command, unit_stop, BUILD_WITHIN).await?;
+    checked_output("the build command", &output)?;
     Ok(())
 }
 
