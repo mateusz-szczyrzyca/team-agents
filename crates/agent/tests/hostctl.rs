@@ -2730,6 +2730,41 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
 }
 
 #[tokio::test]
+async fn rebuild_removes_the_export_when_the_build_fails() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let build = bin.join("build");
+    write_script(&build, "exit 1\n")?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    let podman_log = bin.join("podman.log");
+    fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(
+        !root.join("state").join("team-agents-hostctl").join("build").exists(),
+        "the export of a build that failed is removed"
+    );
+    if podman_log.exists() {
+        assert!(
+            !lines_of(&podman_log)?.iter().any(|line| line.starts_with("tag")),
+            "no image is tagged after a failed build"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn rebuild_ignores_a_dirty_clone() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
