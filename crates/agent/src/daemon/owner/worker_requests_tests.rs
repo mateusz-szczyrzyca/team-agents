@@ -115,15 +115,29 @@ async fn waiters_of_one_task_stay_within_their_limit_and_then_the_excess_is_refu
     // Askers that went away leave nothing behind: their slots are freed for the next askers, and the kept state
     // of the task stays proportional to the callers still asking.
     held.clear();
+    let mut refill = Vec::new();
     for _ in 0..super::WORKER_REQUEST_WAITERS_LIMIT {
-        let (send, _recv) = oneshot::channel::<Result<Reply, Failure>>();
+        let (send, recv) = oneshot::channel::<Result<Reply, Failure>>();
         owner.worker_requests_request(&task, send);
+        refill.push(recv);
     }
     assert_eq!(
         owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
         Some(super::WORKER_REQUEST_WAITERS_LIMIT),
         "the disconnects freed their slots instead of keeping them: the live askers are queued"
     );
+
+    // When those askers go away too, the kept state of the task goes down with them: the next live ask finds the
+    // task with the slots of none of the callers that are gone.
+    refill.clear();
+    let (last, last_answer) = oneshot::channel::<Result<Reply, Failure>>();
+    owner.worker_requests_request(&task, last);
+    assert_eq!(
+        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        Some(1),
+        "the kept state of the task follows its live callers: one asker, one kept ask"
+    );
+    let _still_live = last_answer;
 }
 
 #[tokio::test]
