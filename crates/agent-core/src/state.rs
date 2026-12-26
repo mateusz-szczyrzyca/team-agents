@@ -2227,3 +2227,6 @@ mod split_migration_tests;
 
 #[cfg(test)]
 mod merge_receipt_tests;
+
+#[cfg(test)]
+mod delivery_receipt_tests;

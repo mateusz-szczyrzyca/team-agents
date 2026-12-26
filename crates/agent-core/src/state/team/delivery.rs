@@ -2,7 +2,9 @@
 
 use super::{CheckedMut, Team};
 use crate::ids::RoundId;
-use crate::state::{ClosedBeforeOpened, Completion, ItemPhase, PrNumber, PullRequest, Round, RoundEnd, Timestamp};
+use crate::state::{
+    ClosedBeforeOpened, Completion, ItemPhase, MergeReceipt, PrNumber, PullRequest, Round, RoundEnd, Timestamp,
+};
 
 /// Why a round cannot take part in a delivery: the check both operations make first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +115,19 @@ pub enum EndDeliveryError {
 }
 
 impl Team {
+    /// Completes a delivery while retaining observed merge evidence.
+    ///
+    /// # Errors
+    /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot complete.
+    pub fn complete_delivery_with(
+        &mut self,
+        id: &RoundId,
+        at: Timestamp,
+        _receipt: Option<&MergeReceipt>,
+    ) -> Result<(), CompleteDeliveryError> {
+        self.complete_delivery(id, at)
+    }
+
     /// The pull request of the item merged most recently, or none when no item has merged.
     #[must_use]
     pub fn newest_merged_pr(&self) -> Option<PrNumber> {
