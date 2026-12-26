@@ -3081,3 +3081,40 @@ async fn rebuild_client_exits_75_when_the_clone_is_dirty() -> Result<(), TestErr
     assert!(lines_of(&bin.join("builds.log"))?.is_empty(), "nothing is built");
     Ok(())
 }
+
+#[tokio::test]
+async fn rebuild_does_not_run_the_hooks_or_the_fsmonitor_of_the_clone() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    // The clone is writable by the container, so its hooks and its fsmonitor are not trusted: git must not run them.
+    let hook_marker = root.join("hook-ran");
+    let fsmonitor_marker = root.join("fsmonitor-ran");
+    write_script(
+        &clone.join(".git").join("hooks").join("post-merge"),
+        &format!("touch '{}'\n", hook_marker.to_string_lossy()),
+    )?;
+    let fsmonitor = root.join("fsmonitor.sh");
+    write_script(&fsmonitor, &format!("touch '{}'\n", fsmonitor_marker.to_string_lossy()))?;
+    git(&clone, &["config", "core.fsmonitor", &fsmonitor.to_string_lossy()])?;
+    let state = Arc::new(FakeDaemon::default());
+    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, target, "the clone is fast-forwarded");
+    assert!(!hook_marker.exists(), "the post-merge hook of the clone is not run");
+    assert!(!fsmonitor_marker.exists(), "the core.fsmonitor command of the clone is not run");
+    Ok(())
+}
