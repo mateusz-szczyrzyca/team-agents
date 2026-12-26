@@ -128,3 +128,146 @@ async fn delivery_proof_preserves_errors_for_every_required_reference_and_tree()
         })
     ));
 }
+
+/// A real squash graph and legacy team allow receipt and ancestry evidence to vary independently.
+fn squash_graph() -> (tempfile::TempDir, Git, agent_core::state::Team) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    raw(root, &["init", "-q", "-b", "main"]).unwrap();
+    raw(root, &["commit", "--allow-empty", "-qm", "Base"]).unwrap();
+    raw(root, &["branch", "old-base"]).unwrap();
+    raw(root, &["switch", "-qc", "item"]).unwrap();
+    std::fs::write(root.join("内容.txt"), "first").unwrap();
+    raw(root, &["add", "."]).unwrap();
+    raw(root, &["commit", "-qm", "First"]).unwrap();
+    raw(root, &["branch", "prior"]).unwrap();
+    std::fs::write(root.join("内容.txt"), "final").unwrap();
+    raw(root, &["commit", "-qam", "Final"]).unwrap();
+    raw(root, &["switch", "-q", "main"]).unwrap();
+    raw(root, &["merge", "--squash", "item"]).unwrap();
+    raw(root, &["commit", "-qm", "Squash"]).unwrap();
+    let git = Git::new(
+        root.to_str().unwrap().parse().unwrap(),
+        CommitIdentity::new("Fixture".into(), "fixture@example.com".into(), None),
+    )
+    .with_env("GIT_CONFIG_GLOBAL".parse().unwrap(), "/dev/null")
+    .with_env("GIT_CONFIG_NOSYSTEM".parse().unwrap(), "1");
+    let team = serde_json::from_str(include_str!(
+        "../../../../agent-core/tests/fixtures/team-before-merge-receipts.json"
+    ))
+    .unwrap();
+    (dir, git, team)
+}
+
+/// Retains evidence on either an item or its completed split round, without changing its team.
+async fn with_squash_receipt(git: &Git, team: &agent_core::state::Team, on_round: bool) -> agent_core::state::Team {
+    let head = git.rev_parse(&Revision::Branch("item".parse().unwrap())).await.unwrap();
+    let commit = git.rev_parse(&Revision::Branch("main".parse().unwrap())).await.unwrap();
+    let mut value = serde_json::to_value(team).unwrap();
+    if on_round {
+        value["rounds"][0]["merge_receipt"] = serde_json::json!({
+            "pr": value["items"][1]["phase"]["completion"]["pr"], "head": head, "commit": commit
+        });
+    } else {
+        value["items"][1]["phase"]["completion"]["merged_head"] = serde_json::json!(head);
+        value["items"][1]["phase"]["completion"]["merge_commit"] = serde_json::json!(commit);
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn a_squash_merged_branch_counts_as_merged() {
+    let (_dir, git, team) = squash_graph();
+    for on_round in [false, true] {
+        let team = with_squash_receipt(&git, &team, on_round).await;
+        for branch in ["item", "prior"] {
+            assert_eq!(
+                git.is_merged(
+                    &Revision::Branch(branch.parse().unwrap()),
+                    &Revision::Branch("main".parse().unwrap()),
+                    &team
+                )
+                .await
+                .unwrap(),
+                true,
+                "{branch}, round={on_round}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_branch_with_commits_after_the_merged_head_is_not_merged() {
+    let (dir, git, team) = squash_graph();
+    let team = with_squash_receipt(&git, &team, false).await;
+    raw(dir.path(), &["switch", "-q", "item"]).unwrap();
+    raw(dir.path(), &["commit", "--allow-empty", "-qm", "More work"]).unwrap();
+    assert_eq!(
+        git.is_merged(&Revision::Head, &Revision::Branch("main".parse().unwrap()), &team)
+            .await
+            .unwrap(),
+        false
+    );
+}
+
+#[tokio::test]
+async fn an_old_merged_record_is_judged_by_ancestry() {
+    let (_dir, git, team) = squash_graph();
+    for (branch, expected) in [("main", true), ("old-base", true), ("item", false)] {
+        assert_eq!(
+            git.is_merged(
+                &Revision::Branch(branch.parse().unwrap()),
+                &Revision::Branch("main".parse().unwrap()),
+                &team
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn absent_foreign_and_stale_receipts_do_not_prove_a_merge() {
+    let (dir, git, team) = squash_graph();
+    let known = with_squash_receipt(&git, &team, true).await;
+    let tip = Revision::Branch("item".parse().unwrap());
+    let base = Revision::Branch("main".parse().unwrap());
+    // Evidence from another team is deliberately not supplied to this team's check.
+    assert_ne!(known.rounds()[0].merge_receipt(), None);
+    let mut foreign = serde_json::to_value(&team).unwrap();
+    foreign["id"] = serde_json::json!("team-20261111-193000-z9y8");
+    let foreign = serde_json::from_value(foreign).unwrap();
+    assert_eq!(git.is_merged(&tip, &base, &foreign).await.unwrap(), false);
+    let mut missing = serde_json::to_value(&known).unwrap();
+    missing["rounds"][0]["merge_receipt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("commit");
+    let missing = serde_json::from_value(missing).unwrap();
+    assert_eq!(git.is_merged(&tip, &base, &missing).await.unwrap(), false);
+    assert_eq!(
+        git.is_merged(&tip, &Revision::Branch("old-base".parse().unwrap()), &known)
+            .await
+            .unwrap(),
+        false
+    );
+    raw(dir.path(), &["switch", "-qc", "unrelated", "old-base"]).unwrap();
+    raw(dir.path(), &["commit", "--allow-empty", "-qm", "Unrelated"]).unwrap();
+    assert_eq!(git.is_merged(&Revision::Head, &base, &known).await.unwrap(), false);
+}
+
+#[tokio::test]
+async fn unreadable_merge_evidence_returns_its_git_error() {
+    let (_dir, git, team) = squash_graph();
+    let team = with_squash_receipt(&git, &team, false).await;
+    assert!(matches!(
+        git.is_merged(
+            &Revision::Branch("missing".parse().unwrap()),
+            &Revision::Branch("main".parse().unwrap()),
+            &team
+        )
+        .await,
+        Err(GitError::Failed { .. })
+    ));
+}

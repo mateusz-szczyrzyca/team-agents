@@ -42,6 +42,21 @@ pub enum DeliveryGitError {
 }
 
 impl Git {
+    /// Whether `tip` reached `base` by ancestry or a recorded merge of this team's work.
+    ///
+    /// Receipt evidence is scoped to `team`; its merge commit must still be in `base`.
+    ///
+    /// # Errors
+    /// Returns [`GitError`] if a required revision or ancestry cannot be read.
+    pub async fn is_merged(
+        &self,
+        _tip: &Revision,
+        _base: &Revision,
+        _team: &agent_core::state::Team,
+    ) -> Result<bool, GitError> {
+        Ok(false)
+    }
+
     /// Verifies a clean checkout at `item` whose entire tip is contained in `base` or `pr`.
     ///
     /// The caller refreshes the base and supplies the actual PR branch from the team's persisted state.
