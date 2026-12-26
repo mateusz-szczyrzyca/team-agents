@@ -3,6 +3,9 @@
 //! Nothing here touches the filesystem or kernel: the caller passes the task's paths, the agent's configuration, and
 //! the run's environment, and receives the portable rules specification consumed by `agent sandbox-exec`.
 
+mod reader;
+pub use reader::reader_rules;
+
 mod toolchain;
 pub use toolchain::{ToolchainParseError, requested_rust_toolchain};
 
