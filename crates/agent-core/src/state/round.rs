@@ -287,7 +287,7 @@ impl Round {
     /// The observed merge evidence retained after this round completed.
     #[must_use]
     pub const fn merge_receipt(&self) -> Option<&MergeReceipt> {
-        None
+        self.merge_receipt.as_ref()
     }
 
     /// Whether the round goes on.

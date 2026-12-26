@@ -50,10 +50,29 @@ impl Git {
     /// Returns [`GitError`] if a required revision or ancestry cannot be read.
     pub async fn is_merged(
         &self,
-        _tip: &Revision,
-        _base: &Revision,
-        _team: &agent_core::state::Team,
+        tip: &Revision,
+        base: &Revision,
+        team: &agent_core::state::Team,
     ) -> Result<bool, GitError> {
+        if self.is_ancestor(tip, base).await? {
+            return Ok(true);
+        }
+        let receipts = team
+            .rounds()
+            .iter()
+            .filter_map(agent_core::state::Round::merge_receipt)
+            .cloned()
+            .chain(team.items().iter().filter_map(|item| item.phase().merge_receipt()));
+        for receipt in receipts {
+            let Some(commit) = receipt.commit else {
+                continue;
+            };
+            if self.is_ancestor(&Revision::Commit(commit), base).await?
+                && self.is_ancestor(tip, &Revision::Commit(receipt.head)).await?
+            {
+                return Ok(true);
+            }
+        }
         Ok(false)
     }
 
