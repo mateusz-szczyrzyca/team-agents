@@ -16,6 +16,10 @@ use tokio::sync::oneshot;
 
 use super::Owner;
 
+/// The most callers that may wait in line behind one task's lookup at a time: beyond it, an asker is refused at once
+/// instead of a kept list growing past every asker that already went away.
+const WORKER_REQUEST_WAITERS_LIMIT: usize = 8;
+
 /// The taking in of one lookup job: its answer with the job's id, or the join that says the job ended without one —
 /// by its id, the only thing a panicked job still answers with.
 type LookupEnded = Result<(tokio::task::Id, (TaskId, Result<Reply, Failure>)), tokio::task::JoinError>;

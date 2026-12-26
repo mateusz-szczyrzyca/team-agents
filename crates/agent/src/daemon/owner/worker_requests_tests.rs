@@ -52,6 +52,81 @@ fn process_is_running(pid: &str) -> bool {
 }
 
 #[tokio::test]
+async fn waiters_of_one_task_stay_within_their_limit_and_then_the_excess_is_refused() {
+    let daemon = Daemon::new(&fixture::pair_state(), None);
+    bus_that_parks(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let task = crate::fixtures::task(1);
+    let (first, first_answer) = oneshot::channel::<Result<Reply, Failure>>();
+
+    owner.worker_requests_request(&task, first);
+
+    // The lookup went out to the bus and the bus parked it: the askers that coalesce onto it fill the waiters, one
+    // for each ask.
+    let parked = daemon.home.root().join("parked-bus/pids");
+    let deadline = std::time::Instant::now() + fixture::PATIENCE;
+    loop {
+        if let Ok(recorded) = std::fs::read_to_string(&parked)
+            && !recorded.trim().is_empty()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the lookup's bus to park"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // The coalesced waiters of the pending lookup fill up to their limit.
+    let mut held = vec![first_answer];
+    while owner
+        .worker_request_waiters
+        .get(&task)
+        .is_some_and(|waiters| waiters.len() < super::WORKER_REQUEST_WAITERS_LIMIT)
+    {
+        let (send, recv) = oneshot::channel::<Result<Reply, Failure>>();
+        owner.worker_requests_request(&task, send);
+        held.push(recv);
+    }
+    assert_eq!(
+        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        Some(super::WORKER_REQUEST_WAITERS_LIMIT),
+        "the asks below the limit are all queued"
+    );
+
+    // The first ask above the limit is refused at once, and takes no slot: the queue stays at its limit.
+    let (excess, excess_answer) = oneshot::channel::<Result<Reply, Failure>>();
+    owner.worker_requests_request(&task, excess);
+    let refused = tokio::time::timeout(fixture::PATIENCE, excess_answer)
+        .await
+        .expect("the asker above the limit is answered at once, not left with the lookup")
+        .expect("the asking channel of the excess asker is open");
+    assert!(
+        matches!(&refused, Err(failure) if failure.kind == FailureKind::Conflict),
+        "the asker above the limit is refused the way a full queue refuses: {refused:?}"
+    );
+    assert_eq!(
+        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        Some(super::WORKER_REQUEST_WAITERS_LIMIT),
+        "the refused ask took no slot"
+    );
+
+    // Askers that went away leave nothing behind: their slots are freed for the next askers, and the kept state
+    // of the task stays proportional to the callers still asking.
+    held.clear();
+    for _ in 0..super::WORKER_REQUEST_WAITERS_LIMIT {
+        let (send, _recv) = oneshot::channel::<Result<Reply, Failure>>();
+        owner.worker_requests_request(&task, send);
+    }
+    assert_eq!(
+        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        Some(super::WORKER_REQUEST_WAITERS_LIMIT),
+        "the disconnects freed their slots instead of keeping them: the live askers are queued"
+    );
+}
+
+#[tokio::test]
 async fn a_lookup_still_running_is_cancelled_and_joined_by_the_daemons_end() {
     let daemon = Daemon::new(&fixture::pair_state(), None);
     bus_that_parks(&daemon);
