@@ -9,6 +9,8 @@
 #   opencode-verdict:V  as an OpenCode reviewer (its JSON records): ends with the line VERDICT: V, SUMMARY and STATUS: DONE
 #   done:TEXT       ends with TEXT, a line break and STATUS: DONE
 #   sleep           ends with STATUS: SLEEPING
+#   gate-sleep      records `.fake-gate-asked-N` for the gate the test asks the daemon to run for this task, then ends
+#                   with STATUS: SLEEPING before the gate is answered
 #   plan-sleep:NAME  copies `$home/fake-plans/NAME.md` to `.agent/plan.md`, then ends with STATUS: SLEEPING
 #   plan-done:NAME  copies `$home/fake-plans/NAME.md` to `.agent/plan.md`, then ends with STATUS: DONE
 #   env-sleep:N1+N2  writes each variable N1, N2 and its value (`<unset>` for one the run does not have), one `NAME=value` line each,
@@ -863,6 +865,10 @@ case $action in
     result "${action#target-done:}"'\nSTATUS: DONE'
     ;;
   sleep) result 'Nothing to do now.\nSTATUS: SLEEPING' ;;
+  gate-sleep)
+    printf 'asked\n' > ".fake-gate-asked-$n"
+    result 'Waiting for the gate of my work.\nSTATUS: SLEEPING'
+    ;;
   plan-sleep:*)
     mkdir -p .agent
     cp "$home/fake-plans/${action#plan-sleep:}.md" .agent/plan.md

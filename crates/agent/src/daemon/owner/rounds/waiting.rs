@@ -760,7 +760,7 @@ impl Owner {
     }
 
     /// Whether `task` has an open gate span (a gate asked for and not yet answered).
-    fn has_open_gate_span(&self, task: &TaskId) -> bool {
+    pub(super) fn has_open_gate_span(&self, task: &TaskId) -> bool {
         self.shift_tracking
             .gate_spans
             .get(task)

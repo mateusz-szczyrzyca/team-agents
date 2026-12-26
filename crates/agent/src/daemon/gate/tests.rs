@@ -3835,6 +3835,34 @@ async fn the_end_of_a_gate_is_logged_with_its_outcome_and_head() {
     );
 }
 
+#[tokio::test]
+async fn a_recorded_gate_logs_gate_started() {
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::Reader;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let dir = rig.worktree(1);
+    let writer = start_rig_with_history(&mut rig);
+    let answer = rig.ask(1, "echo ok", LONG);
+    let record = recorded(answer).await;
+    rig.shutdown.cancel();
+    if let Some(handle) = rig.service.take() {
+        handle.await.unwrap();
+    }
+    writer.close().unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let started: Vec<_> = logs.iter().filter(|row| row.event() == LogEvent::GateStarted).collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let row = started[0];
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.task(), Some(&task(1)));
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    assert_eq!(text_field(row, "head"), Some(head.as_str()), "{row:?}");
+    assert_eq!(record.result.head.as_str(), head);
+}
+
 /// Starts `rig`'s gate service wired to a history database and `HistoryLayer` so daemon logs and gate records can be inspected.
 fn start_rig_with_history(rig: &mut Rig) -> agent_runtime::history::Writer {
     use agent_core::config::Secrets;

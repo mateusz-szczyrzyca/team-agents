@@ -1,4 +1,4 @@
-PRAGMA user_version = 98;
+PRAGMA user_version = 99;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -398,7 +398,7 @@ CREATE TABLE daemon_logs (
     module TEXT NOT NULL CHECK (module <> ''),
     event TEXT NOT NULL CHECK (event IN (
         'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',
-        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_log_copy_failed', 'gate_finished', 'gate_dropped', 'gate_timed_out', 'gate_lock_wait_expired', 'gate_dirty_tree',
+        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_log_copy_failed', 'gate_started', 'gate_finished', 'gate_dropped', 'gate_timed_out', 'gate_lock_wait_expired', 'gate_dirty_tree',
         'state_save_failed', 'questions_file_invalid', 'configuration_name_missing', 'restart_corrected',
         'request_refused', 'daemon_panicked', 'daemon_task_failed', 'team_not_started', 'notification_failed',
         'history_record_incomplete', 'team_changed', 'team_removed', 'round_changed', 'round_nothing_woken', 'plan_check_not_judged', 'item_phase_changed', 'task_status_changed',
@@ -442,7 +442,7 @@ CREATE TABLE daemon_logs (
             'run_limits_not_applied', 'run_cgroup_failed', 'rules_entry_ignored', 'stage_check_finished', 'resource_device_missing', 'resource_wait_refused'
         ))
         OR (level = 'info' AND event IN (
-            'gate_finished', 'gate_triage_asked', 'review_checklist_asked', 'review_checklist_ended', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
+            'gate_started', 'gate_finished', 'gate_triage_asked', 'review_checklist_asked', 'review_checklist_ended', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
             'daemon_started', 'daemon_outage_recorded', 'records_moved', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
             'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'verify_checkout_removed', 'github_step_resumed', 'task_handed_over',
