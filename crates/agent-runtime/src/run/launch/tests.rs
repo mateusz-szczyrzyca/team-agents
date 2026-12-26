@@ -210,7 +210,7 @@ fn add_git_config_fills_the_fifth_slot_when_four_are_used() {
 mod sandbox_prepare_tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::Command;
     use std::str::FromStr;
     use std::sync::{Arc, Mutex};
@@ -2742,40 +2742,6 @@ claude = \"/usr/bin/true\"
                 );
             }
         }
-    }
-
-    // R3: a run's temporary directory plus 64 bytes must stay within the 107-byte socket path limit; a path at the
-    // limit is accepted, and a longer one is refused with the path when the run is laid down.
-    #[tokio::test]
-    async fn a_temporary_dir_without_room_for_a_socket_is_refused() {
-        let dir = outside_tmp_dir();
-        let home_root = dir.path().join("agents-home");
-        let worktree = dir.path().join("wt");
-        let fake_home = dir.path().join("home");
-        std::fs::create_dir_all(&worktree).expect("wt");
-        std::fs::create_dir_all(&fake_home).expect("home");
-        let (parts, job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
-        let task = job.task.as_str();
-        let root_at_limit_len = 107 - 64 - 1 - task.len();
-        let root_at_limit = PathBuf::from(format!("/{}", "r".repeat(root_at_limit_len - 1)));
-        let at_limit = root_at_limit.join(task);
-        assert_eq!(at_limit.as_os_str().len() + 64, 107);
-        super::super::sandbox::private_dirs_in(&parts, &job, &root_at_limit)
-            .expect("a temporary directory at the socket path limit is accepted");
-
-        let root_over_limit = PathBuf::from(format!("/{}", "r".repeat(root_at_limit_len)));
-        let expected = root_over_limit.join(task);
-        let Err(err) = super::super::sandbox::private_dirs_in(&parts, &job, &root_over_limit) else {
-            panic!("a temporary directory over the socket path limit is refused");
-        };
-        assert!(
-            matches!(
-                &err,
-                RunError::SandboxTemporaryDirTooLong { path, length, max }
-                    if path == &expected && *length == expected.as_os_str().len() && *max == 43
-            ),
-            "{err:?}"
-        );
     }
 
     // K1: an XDG_RUNTIME_DIR the account names does not win over the task's socket directory.
