@@ -899,6 +899,7 @@ of a task (`answer`, `question_asked`, `question_answered`) to `number`.
 | `say` | `target`, `text` (not blank, at most 64 KiB, no NUL) | `applied` |
 | `remove` | `team`, `force?` (absent means false) | `removed` (`team`, `stopped`, `tasks`, `bundle?`, `bundled`, `branches`, `closed_pull_requests`, `dirty_worktrees`, `freed_bytes`, `left_behind`) |
 | `accept` | `team` | `accepted` (`team`) |
+| `unhold` | `name` (an agent or investigator, or an account of `[accounts.NAME]`) | `unheld` (`agents`: the agents whose provider refusal was forgotten, in name order; `account_pause_ended`: `true` when the account's pause ended too, absent otherwise); `not_found` for a name the configuration does not have; no supervisor may send it |
 | `gate` | `task` | `gate_recorded` |
 | `worker_requests` | `task` (a run may ask for its own task only) | `worker_requests` (`requests`, empty when none) |
 | `restart_check` | — | `restart_check` (`blockers`: a list of `{"kind": "run" \| "pool_worker" \| "harness" \| "stage_job", …}`; empty when a restart would cut nothing) |

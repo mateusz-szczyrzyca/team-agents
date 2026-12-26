@@ -265,7 +265,7 @@ impl Owner {
     }
 
     /// Forgets the pause of `account`.
-    fn resume_account(&mut self, account: &AccountName) {
+    pub(super) fn resume_account(&mut self, account: &AccountName) {
         let tasks = self
             .parts
             .state

@@ -170,6 +170,14 @@ pub enum Reply {
         /// The team that was accepted and closed.
         team: TeamId,
     },
+    /// `unhold`: the holds the human lifted.
+    Unheld {
+        /// The agents and investigators whose provider refusal was forgotten, in name order; empty when none was held.
+        agents: Vec<AgentName>,
+        /// Whether the pause of the named account was ended too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account_pause_ended: bool,
+    },
     /// `status`: the teams in short.
     Teams {
         /// One summary for each team asked for.

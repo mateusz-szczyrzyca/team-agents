@@ -1363,7 +1363,11 @@ the reset the paused tasks are queued again. Another account — also another ac
 account are not touched. `agent status` shows a line per paused account: `account comp-claude paused until 15:30 (quota)` (the
 date too when the reset is more than a day away). The pause is in `state.json` (`accounts`, `account_held_tasks`): a restart of
 the daemon keeps it and its reset. The pause and its end are `decision_taken` records with `decision` `account`
-([`docs/log.md`](docs/log.md)).
+([`docs/log.md`](docs/log.md)). The refused agents themselves are kept out of new tasks, reviews and takeovers until the same
+reset (`agent status`: `refused by their provider, kept out of new tasks, reviews and takeovers: …`, in `state.json`
+`refused_agents`). When you fix the cause before it — you raise a monthly spending limit the provider named as reached —
+run `agent unhold <account>` (or `agent unhold <agent>` for one agent): the agents take new runs at once. It is a
+`control_used` record with `action` `unhold`.
 
 **The readings of the limits.** Claude Code 2.1 writes `rate_limit_event` records that tell how much of the five-hour and of the
 seven-day window of the login is used and when each resets. At the end of each run the daemon keeps the newest reading of each
@@ -1483,6 +1487,7 @@ agent stop | pause | unpause | resume <task|team>
 agent add <round> <agent>             adds a free agent to the team that owns an open round
 agent remove <team> [--force]         takes a team out: unmerged branches bundled, pull requests closed, files deleted
 agent accept <team>                   closes an accepting team as done, as if its checks had passed
+agent unhold <agent|account>          lifts a provider's hold of an agent, or of every agent of an account, at once
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
@@ -2640,6 +2645,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent checkpoints <round\|task>` | lists the checkpoints of a round or a task, oldest first; `--show [N]` prints one, `--json` prints JSON lines; see [Checkpoints](#snapshots-restarts-and-disk) |
 | `agent remove <team> [--force]` | removes a team after bundling its unmerged work; `--force` first ends its active runs and checks. See the removal details below. |
 | `agent accept <team>` | closes a team that is accepting (`checking` or `failed` before its closing checks pass) as done, cancelling a running check and recording in the history that you accepted it; refused, saying why, for an unknown, pending with work going on, non-accepting or already closed team |
+| `agent unhold <agent\|account>` | lifts the hold a provider put on an agent, or on every agent and investigator of an account, after you fixed what it refused (a raised spending limit, a paid invoice): the hold is forgotten, the account's pause ends, and the tasks it held start at once, instead of at the reset the provider named, which may be days away. It prints a line for each agent lifted, or that none was held; refused for a name that is neither an agent, an investigator nor an account. No supervisor may send it. A hold from a reading of the limits (`hold_at`) is not lifted: the next reading decides it |
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans, the parts of a split and the shares of each item, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators`. Under the parts, one line per share of the team, in the order the shares were opened: `    share 1.1#2  given to claude-haiku 14:10 (reminded)`. The states are `waiting since 14:00`, `given to <member> 14:10`, with `(reminded)` once the member has had its reminder, `answered by <member> 14:40`, `returned 15:10 (not answered)` (or `(no free member)`, `(member gone)`) when the share went back to the holder, and `dropped 15:00` when its item left the phases in which a share is given out. The share IDs are described under [Shares of an item](#shares-of-an-item). The shares come in protocol 11 status replies: a client that negotiated protocol 10 or less gets the status without them, and a daemon older than this version gives none, so the lines are then absent |
