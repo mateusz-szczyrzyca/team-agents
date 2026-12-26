@@ -251,6 +251,14 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A program has a malformed or unsupported ELF interpreter header.
+    #[error("cannot discover reader interpreter for {path:?}")]
+    ReaderInterpreter {
+        /// Canonical executable being inspected.
+        path: PathBuf,
+        /// Bounded ELF parsing failure.
+        source: agent_core::sandbox::ElfInterpreterError,
+    },
     /// A canonical executable lies in a place the reader can modify.
     #[error("reader program {program:?} is inside writable place {place:?}")]
     ReaderWritableProgram {

@@ -30,15 +30,198 @@ pub(super) async fn rules(
     names: &[Program],
     id: &agent_core::ids::TaskId,
 ) -> Result<agent_core::sandbox::SandboxRules, RunError> {
-    let (_names, _id) = (names, id);
-    Ok(agent_core::sandbox::reader_rules(
-        task,
-        agent,
-        env,
-        Vec::new(),
-        Vec::new(),
-    ))
+    let mut names = names.to_vec();
+    for name in [
+        "codex",
+        "codex-code-mode-host",
+        "codex-exec-server",
+        "agentbus",
+        "env",
+        "awk",
+        "sed",
+        "wc",
+        "tr",
+    ] {
+        names.push(name.parse().map_err(|source| RunError::SandboxProgram {
+            path: PathBuf::from(name),
+            source,
+        })?);
+    }
+    let mut programs = resolve(&names, &env.path_dirs).await?;
+    programs.log_missing(id);
+    let original = programs.paths.clone();
+    for program in original {
+        let bytes = prefix(program.as_path(), 65536).await?;
+        if let Some(loader) =
+            agent_core::sandbox::elf_interpreter(&bytes).map_err(|source| RunError::ReaderInterpreter {
+                path: program.as_path().to_owned(),
+                source,
+            })?
+        {
+            let path = tokio::fs::canonicalize(loader)
+                .await
+                .map_err(|source| RunError::LayDown {
+                    path: PathBuf::from(loader),
+                    source,
+                })?;
+            let path = absolute(&path)?;
+            if !programs.paths.contains(&path) {
+                programs.paths.push(path);
+            }
+        }
+    }
+    let mut closed = [
+        "/usr/bin",
+        "/bin",
+        "/sbin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        "/usr/libexec",
+        "/usr/lib/git-core",
+        "/usr/lib/cargo",
+        "/usr/lib/apt",
+        "/usr/lib/openssh",
+        "/usr/local/go",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    closed.extend(env.path_dirs.iter().map(|path| path.as_path().to_owned()));
+    closed.push(env.home.as_path().join(".rustup/toolchains"));
+    for name in ["RUSTUP_HOME", "GOROOT"] {
+        if let Some(value) = agent
+            .account_env
+            .iter()
+            .find_map(|(key, value)| (key.as_str() == name).then_some(value))
+        {
+            closed.push(PathBuf::from(value));
+        }
+    }
+    let mut roots = library_roots().await?;
+    roots.extend(
+        [
+            "/etc/ld.so.cache",
+            "/etc/ssl",
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/nsswitch.conf",
+            "/etc/localtime",
+            "/proc",
+            "/sys/devices/system/cpu",
+            "/dev/urandom",
+            "/dev/random",
+        ]
+        .map(PathBuf::from),
+    );
+    let readable = readable_roots(&roots, &closed).await?;
+    let rules = agent_core::sandbox::reader_rules(task, agent, env, programs.paths.clone(), readable);
+    for grants in [rules.writable(), rules.writable_no_remove()] {
+        refuse_writable(&programs.paths, grants).await?;
+    }
+    for place in rules
+        .readable()
+        .unwrap_or_default()
+        .iter()
+        .chain(rules.writable())
+        .chain(rules.writable_no_remove())
+    {
+        let path = resolve_through_links(place.as_path()).await?;
+        if programs.paths.iter().any(|program| program.as_path() == path) {
+            continue;
+        }
+        for closed in &closed {
+            let closed = resolve_through_links(closed).await?;
+            if path.starts_with(&closed) || closed.starts_with(&path) {
+                return Err(RunError::ReaderClosedPlace { path, closed });
+            }
+        }
+    }
+    Ok(rules)
 }
+/// Reads only the bounded prefix needed for interpreter and loader configuration discovery.
+async fn prefix(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, RunError> {
+    use tokio::io::AsyncReadExt as _;
+    let file = tokio::fs::File::open(path).await.map_err(|source| RunError::LayDown {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|source| RunError::LayDown {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(bytes)
+}
+/// Includes standard shared-library roots and the system loader's conventional configuration directory.
+async fn library_roots() -> Result<Vec<PathBuf>, RunError> {
+    let mut roots = [
+        "/lib",
+        "/lib64",
+        "/lib32",
+        "/libx32",
+        "/usr/lib",
+        "/usr/lib64",
+        "/usr/lib32",
+        "/usr/libx32",
+        "/usr/local/lib",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    let directory = PathBuf::from("/etc/ld.so.conf.d");
+    let mut files = vec![PathBuf::from("/etc/ld.so.conf")];
+    match tokio::fs::read_dir(&directory).await {
+        Ok(mut entries) => {
+            while let Some(entry) = entries.next_entry().await.map_err(|source| RunError::LayDown {
+                path: directory.clone(),
+                source,
+            })? {
+                if files.len() >= 128 {
+                    return Err(RunError::LayDown {
+                        path: directory,
+                        source: io::Error::other("too many loader configuration files"),
+                    });
+                }
+                if entry.path().extension().is_some_and(|ext| ext == "conf") {
+                    files.push(entry.path());
+                }
+            }
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(RunError::LayDown {
+                path: directory,
+                source,
+            });
+        }
+    }
+    for file in files {
+        let bytes = match prefix(&file, 65537).await {
+            Ok(bytes) => bytes,
+            Err(RunError::LayDown { source, .. }) if source.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if bytes.len() > 65536 {
+            return Err(RunError::LayDown {
+                path: file,
+                source: io::Error::other("loader configuration exceeds 64 KiB"),
+            });
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|source| RunError::LayDown {
+            path: file,
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        })?;
+        for line in text.lines() {
+            let value = line.split('#').next().unwrap_or_default().trim();
+            if value.starts_with('/') {
+                roots.push(PathBuf::from(value));
+            }
+        }
+    }
+    Ok(roots)
+}
+
 /// Resolves each configured name only on the run's PATH.
 pub(super) async fn resolve(names: &[Program], path: &[AbsolutePath]) -> Result<Programs, RunError> {
     let mut result = Programs::default();
