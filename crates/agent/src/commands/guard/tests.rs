@@ -387,6 +387,46 @@ async fn the_guard_warns_when_the_daemon_cannot_be_asked_and_the_bus_cannot_be_r
     );
 }
 
+#[tokio::test]
+async fn a_silent_daemon_leaves_the_bus_to_answer_after_its_wait() {
+    use crate::client::REQUEST_TIMEOUT;
+
+    let home = GuardDaemonHome::new(r#"[{"id":42,"step":"1.1","status":"running"}]"#);
+    let _busy = broken_bus(&home.root);
+    let listener = UnixListener::bind(home.root.join("agent.sock")).unwrap();
+    let serving = serve_one_and_hold(listener);
+
+    // The guard asking for the requests must not wait for the answer for ever: it falls back to the bus when the
+    // daemon takes longer than its request timeout. The wait of the test is that timeout plus a margin.
+    let judged = tokio::time::timeout(REQUEST_TIMEOUT + std::time::Duration::from_secs(5), home.judged())
+        .await
+        .expect("the guard ends: it fell back when the daemon did not answer within its request timeout");
+
+    let text = the_worker_refusal(&judged);
+    assert!(text.contains("request H42"), "{text}");
+}
+
+/// Serves one request on `listener` and then holds the connection open without answering: like a busy daemon that
+/// accepted the run's control connection before going away.
+async fn serve_one_and_hold(listener: UnixListener) {
+    let wait = std::time::Duration::from_secs(5);
+    let Ok(Ok((stream, _))) = tokio::time::timeout(wait, listener.accept()).await else {
+        return;
+    };
+    let (mut reader, _writer) = stream.into_split();
+    let mut reader = tokio::io::BufReader::new(reader);
+    let mut line = String::new();
+    let Ok(Ok(read)) = tokio::time::timeout(wait, reader.read_line(&mut line)).await else {
+        return;
+    };
+    if read == 0 {
+        return;
+    }
+    // The request is read; the answer never comes. Holding `writer` (unread `reader` with it) keeps the connection
+    // open, so the guard sees a silent daemon, not a closed one.
+    std::future::pending::<()>().await;
+}
+
 /// Serves one request on `listener` with the line `reply` gives for it, within a short wait: a guard that asks
 /// nothing keeps the fixture from waiting for ever, and the judged commit carries the fail.
 async fn serve_one(listener: UnixListener, reply: fn(&ProtocolRequest) -> Option<String>) {
