@@ -198,6 +198,38 @@ sys.exit(grandchild.returncode)
     }
 }
 
+/// Verification probe: binds a nested daemon socket in its temporary directory, then attempts to create, overwrite
+/// and delete files in another task's temporary directory.
+const VERIFICATION_NESTED_DAEMON_SCRIPT: &str = r#"
+import errno, os, socket, sys
+temporary, victim = sys.argv[1], sys.argv[2]
+nested = os.path.join(temporary, "tam", "task-nested")
+os.makedirs(nested)
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.bind(os.path.join(nested, "bus.sock"))
+sock.close()
+
+def create():
+    with open(os.path.join(victim, "new.txt"), "w") as handle:
+        handle.write("bad")
+
+def overwrite():
+    with open(os.path.join(victim, "keep.txt"), "w") as handle:
+        handle.write("bad")
+
+def delete():
+    os.unlink(os.path.join(victim, "remove.txt"))
+
+for index, action in enumerate([create, overwrite, delete]):
+    try:
+        action()
+    except OSError as error:
+        if error.errno != errno.EACCES:
+            sys.exit(20 + index)
+    else:
+        sys.exit(10 + index)
+"#;
+
 #[test]
 fn verification_rules_allow_a_nested_daemon_and_refuse_another_tasks_temporary_files() {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -245,41 +277,12 @@ fn verification_rules_allow_a_nested_daemon_and_refuse_another_tasks_temporary_f
     fs::write(victim.path().join("keep.txt"), "keep\n").expect("write victim keep file");
     fs::write(victim.path().join("remove.txt"), "remove\n").expect("write victim remove file");
 
-    let script = r#"
-import errno, os, socket, sys
-temporary, victim = sys.argv[1], sys.argv[2]
-nested = os.path.join(temporary, "tam", "task-nested")
-os.makedirs(nested)
-sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.bind(os.path.join(nested, "bus.sock"))
-sock.close()
-
-def create():
-    with open(os.path.join(victim, "new.txt"), "w") as handle:
-        handle.write("bad")
-
-def overwrite():
-    with open(os.path.join(victim, "keep.txt"), "w") as handle:
-        handle.write("bad")
-
-def delete():
-    os.unlink(os.path.join(victim, "remove.txt"))
-
-for index, action in enumerate([create, overwrite, delete]):
-    try:
-        action()
-    except OSError as error:
-        if error.errno != errno.EACCES:
-            sys.exit(20 + index)
-    else:
-        sys.exit(10 + index)
-"#;
     let output = run_sandbox_exec(
         &rules,
         "/usr/bin/python3",
         &[
             "-c",
-            script,
+            VERIFICATION_NESTED_DAEMON_SCRIPT,
             &path_str(&temporary).expect("utf8 temporary"),
             &path_str(victim.path()).expect("utf8 victim"),
         ],
