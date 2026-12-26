@@ -107,6 +107,15 @@ pub(super) enum RebuildError {
     /// The build command is missing; the configuration refuses that, so this is a guard for a broken caller.
     #[error("the build command names no program")]
     NoBuildCommand,
+    /// A directory of the clone cannot be read, so the hooks that git would run are not known.
+    #[error("cannot read {path:?}")]
+    Read {
+        /// The directory that could not be read.
+        path: std::path::PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
     /// An image's creation time is not a number of seconds, so the images cannot be ordered.
     #[error("the creation time of {reference} is not a number of seconds: {value:?}")]
     CreatedTime {
@@ -175,7 +184,16 @@ async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -
 fn git(clone: &Path, arguments: &[&str]) -> ProcessCommand {
     let mut command = ProcessCommand::new(GIT);
     command
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "diff.external=",
+            "-c",
+            "protocol.ext.allow=never",
+        ])
         .arg("-C")
         .arg(clone)
         .args(arguments)
@@ -208,13 +226,7 @@ fn main_reference(image: &str, short: &str) -> String {
 /// # Errors
 /// [`Halt::Refused`] when the clone has changes or cannot be fast-forwarded, [`Halt::Failed`] when a git call fails.
 async fn update_clone(clone: &Path) -> Result<String, Halt> {
-    let changes = run("git status", git(clone, &["status", "--porcelain"]), COMMAND_WITHIN).await?;
-    if !changes.is_empty() {
-        return Err(Halt::Refused(format!(
-            "refused: the clone {} has changes that are not committed; commit or remove them, then ask again",
-            clone.display()
-        )));
-    }
+    check_clone_is_trusted(clone).await?;
     run(
         "git fetch origin",
         git(clone, &["fetch", "--quiet", "origin"]),
@@ -232,6 +244,123 @@ async fn update_clone(clone: &Path) -> Result<String, Halt> {
         return Err(merge_halt(clone, error));
     }
     Ok(run("git rev-parse HEAD", git(clone, &["rev-parse", "HEAD"]), COMMAND_WITHIN).await?)
+}
+
+/// Settings a clone may keep: its remote, its branches and the format keys git writes itself. Any other setting can run a
+/// command or redirect git (`core.fsmonitor`, `core.sshCommand`, `url.*.insteadOf`, `include.path`, ...) as the human, so
+/// such a clone is refused rather than trusted.
+fn trusted_config_key(key: &str) -> bool {
+    const FIXED: [&str; 9] = [
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "core.symlinks",
+        "remote.origin.url",
+        "remote.origin.fetch",
+    ];
+    FIXED.contains(&key)
+        || key
+            .strip_prefix("branch.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .is_some_and(|(_, last)| matches!(last, "remote" | "merge" | "rebase" | "pushremote"))
+}
+
+/// The active hooks of a git hooks directory: every entry that is not a `*.sample` file, which git never runs.
+///
+/// # Errors
+/// [`Halt::Failed`] when the directory cannot be read; a directory that does not exist has no hooks.
+fn active_hooks(dir: &Path) -> Result<Vec<String>, Halt> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(Halt::Failed(RebuildError::Read {
+                path: dir.to_owned(),
+                source,
+            }));
+        }
+    };
+    let mut active = Vec::new();
+    for entry in entries {
+        let name = entry
+            .map_err(|source| {
+                Halt::Failed(RebuildError::Read {
+                    path: dir.to_owned(),
+                    source,
+                })
+            })?
+            .file_name();
+        let name = name.to_string_lossy().into_owned();
+        if !name.ends_with(".sample") {
+            active.push(name);
+        }
+    }
+    Ok(active)
+}
+
+/// Refuses a clone that the human's git would act on in a way rebuild does not trust: a setting outside
+/// [`trusted_config_key`], an active hook, a file that is untracked or ignored (a build reads `GNUmakefile` before
+/// `Makefile`, and an excluded file is not in `git status`), or an entry marked skip-worktree or assume-unchanged.
+///
+/// # Errors
+/// [`Halt::Refused`] with the reason when the clone is not trusted, [`Halt::Failed`] when a check cannot run.
+async fn check_clone_is_trusted(clone: &Path) -> Result<(), Halt> {
+    let settings = run(
+        "git config --list",
+        git(clone, &["config", "--local", "--name-only", "--list"]),
+        COMMAND_WITHIN,
+    )
+    .await?;
+    if let Some(key) = settings.lines().find(|key| !trusted_config_key(key)) {
+        return Err(refused_clone(
+            clone,
+            &format!("has the setting `{key}`, which rebuild does not trust"),
+        ));
+    }
+    // `--git-path hooks` would answer with core.hooksPath, which this call fixes to /dev/null: the git directory is asked.
+    let git_dir = run(
+        "git rev-parse --absolute-git-dir",
+        git(clone, &["rev-parse", "--absolute-git-dir"]),
+        COMMAND_WITHIN,
+    )
+    .await?;
+    if let Some(hook) = active_hooks(&Path::new(&git_dir).join("hooks"))?.first() {
+        return Err(refused_clone(
+            clone,
+            &format!("has the hook `{hook}`, which rebuild does not run"),
+        ));
+    }
+    let changes = run(
+        "git status",
+        git(clone, &["status", "--porcelain", "--ignored"]),
+        COMMAND_WITHIN,
+    )
+    .await?;
+    if !changes.is_empty() {
+        return Err(refused_clone(
+            clone,
+            "has changes that are not committed, or untracked or ignored files",
+        ));
+    }
+    let index = run("git ls-files", git(clone, &["ls-files", "-v"]), COMMAND_WITHIN).await?;
+    if index.lines().any(|line| !line.starts_with('H')) {
+        return Err(refused_clone(
+            clone,
+            "has entries marked skip-worktree or assume-unchanged",
+        ));
+    }
+    Ok(())
+}
+
+/// The refusal of a clone, with the reason and what to do: the clone is named so the human can find it.
+fn refused_clone(clone: &Path, reason: &str) -> Halt {
+    Halt::Refused(format!(
+        "refused: the clone {} {reason}; commit or remove them, or use a clone the container cannot write, then ask again",
+        clone.display()
+    ))
 }
 
 /// What a failed fast-forward means: the clone is refused, with the reason, when git ends unsuccessfully; a git that cannot
