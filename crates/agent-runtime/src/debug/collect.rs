@@ -485,24 +485,39 @@ impl Collection {
         Ok(())
     }
 
-    /// Measures `tasks/<id>/tmp`, the run's private temporary directory, and records its size as a line of the task's
-    /// sandbox lines. A task without the directory has zero bytes; a directory that cannot be read is reported as
-    /// unreadable without aborting collection.
+    /// Measures `tasks/<id>/tmp`, which holds the run's test lock, and the run's private temporary directory under
+    /// the socket root, and records their sizes as lines of the task's sandbox lines. A directory that does not exist
+    /// has zero bytes; a directory that cannot be read is reported as unreadable without aborting collection.
     async fn collect_task_tmp(&mut self, home: &Home, id: &TaskId) {
-        let tmp = home.task_dir(id).join("tmp");
-        match super::machine::directory_size(&tmp).await {
+        let task_tmp = home.task_dir(id).join("tmp");
+        self.collect_directory_size(
+            id,
+            "Task temporary directory size",
+            "task temporary directory",
+            &task_tmp,
+        )
+        .await;
+        let run_tmp = self.socket_root.join(id.as_str());
+        self.collect_directory_size(id, "Run temporary directory size", "run temporary directory", &run_tmp)
+            .await;
+    }
+
+    /// Measures `path` and appends `{label}: {bytes} bytes` to the task's sandbox lines; an unreadable directory is
+    /// recorded under `part` without aborting collection.
+    async fn collect_directory_size(&mut self, id: &TaskId, label: &str, part: &str, path: &Path) {
+        match super::machine::directory_size(path).await {
             Ok(bytes) => {
                 let status = self.sandbox.entry(id.clone()).or_default();
                 if !status.is_empty() {
                     status.push('\n');
                 }
-                let line = format!("Task temporary directory size: {bytes} bytes");
+                let line = format!("{label}: {bytes} bytes");
                 status.push_str(&line);
             }
             Err(error) => {
                 self.assessment.unreadable.push(ReadFailure {
                     section: agent_core::debug_summary::SummarySection::TaskDetails,
-                    part: format!("temporary directory of {id}"),
+                    part: format!("{part} of {id}"),
                     reason: error_chain(&error),
                 });
             }
