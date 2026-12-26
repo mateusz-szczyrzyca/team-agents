@@ -4941,6 +4941,11 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a resource run is answered by its own job, not from the state".to_owned(),
             }),
+            // A stub for the RED step of the daemon answers: the owner does not answer this yet.
+            Command::WorkerRequests(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "worker requests are answered by the owner, not yet from the state".to_owned(),
+            }),
             Command::Subscribe(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a subscription is made by the connection, not asked of the owner".to_owned(),

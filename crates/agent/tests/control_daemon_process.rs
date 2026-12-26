@@ -17,7 +17,7 @@ mod control_daemon_process {
     use agent_core::config::AbsolutePath;
     use agent_core::protocol::{
         Client, Command as ProtocolCommand, ControlToken, FailureKind, Frame, Outcome, Request, RequestId, Response,
-        StatusRequest,
+        StatusRequest, WorkerRequestsRequest,
     };
     use agent_runtime::store::Home;
     use rustix::process::{Pid, Signal};
@@ -1141,6 +1141,123 @@ mod control_daemon_process {
                 .iter()
                 .all(|bytes| !bytes.windows(needle.len()).any(|window| window == needle)),
             "a refused control is recorded nowhere"
+        );
+    }
+
+    /// Writes the home's configuration with `bus` as the agentbus of the binaries.
+    fn agentbus_config(home: &Home, bus: &Path) {
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::write(
+            home.config_file(),
+            format!(
+                "[agents.claude-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\"]\n\
+                 [binaries]\nclaude = \"{fake}\"\nagentbus = \"{}\"\n\
+                 [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                bus.display()
+            ),
+        )
+        .unwrap();
+    }
+
+    /// An executable `agentbus` that prints `output` for every subcommand.
+    fn bus_that_says(home: &Home, output: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bus = home.root().join("fixture-bus");
+        std::fs::write(&bus, format!("#!/bin/sh\ncat <<'BUS'\n{output}\nBUS\n")).unwrap();
+        std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bus
+    }
+
+    /// A daemon whose solo task holds a live run, configured with `bus`; returns it with the run's token.
+    fn a_running_task_with_bus(home: &Home, bus: &Path) -> (Daemon, String) {
+        agentbus_config(home, bus);
+        let results_file = seed_run(home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(home);
+        eventually("the run token file", || !token_files(home).is_empty());
+        let (_, token) = token_files(home).remove(0);
+        (daemon, token)
+    }
+
+    /// A `worker_requests` line on the control socket: a run of the task has the run token at hand.
+    fn worker_requests_request(id: u64, task_name: &str, token: Option<&str>) -> Request {
+        let mut request = Request::new(
+            RequestId(id),
+            Client::Run {
+                task: task_name.parse().unwrap(),
+            },
+            ProtocolCommand::WorkerRequests(WorkerRequestsRequest {
+                task: task_name.parse().unwrap(),
+            }),
+        );
+        request.token = token.map(|token| ControlToken::new(token.to_owned()));
+        request
+    }
+
+    #[test]
+    fn the_daemon_answers_the_worker_requests_of_the_runs_own_task() {
+        let (_dir, home) = home();
+        let bus = bus_that_says(&home, r#"[{"id":42,"step":"1.1","status":"running"}]"#);
+        let (daemon, token) = a_running_task_with_bus(&home, &bus);
+        let task: agent_core::ids::TaskId = TASK.parse().unwrap();
+
+        let response = send_request(&home.socket_file(), &worker_requests_request(1, TASK, Some(&token)));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let requests = match response.result {
+            Outcome::Ok { reply } => match reply {
+                agent_core::protocol::Reply::WorkerRequests { requests } => requests,
+                other => panic!("the daemon answered with {other:?}"),
+            },
+            Outcome::Error { error } => panic!("the daemon refused: {error:?}"),
+        };
+        let expected = agent_core::decide::worker_steps::TaskRequest {
+            id: agent_core::decide::worker_steps::RequestId(std::num::NonZeroU64::new(42).expect("42 is not zero")),
+            step: Some("1.1".parse().expect("a valid item id")),
+            status: agent_core::decide::worker_steps::RequestStatus::Running,
+        };
+        assert_eq!(
+            requests,
+            vec![expected],
+            "the run reads its own task's requests through the daemon"
+        );
+    }
+
+    #[test]
+    fn a_run_token_cannot_ask_for_another_tasks_worker_requests() {
+        let (_dir, home) = home();
+        let bus = bus_that_says(&home, r#"[{"id":42,"step":"1.1","status":"running"}]"#);
+        let (daemon, token) = a_running_task_with_bus(&home, &bus);
+
+        let response = send_request(
+            &home.socket_file(),
+            &worker_requests_request(1, OTHER_TASK, Some(&token)),
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let error = match response.result {
+            Outcome::Error { error } => error,
+            Outcome::Ok { reply } => panic!("the daemon answered the other task's request: {reply:?}"),
+        };
+        assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
+        assert!(
+            error.message.contains(TASK),
+            "the refusal names the credential's task: {error:?}"
+        );
+        assert!(
+            error.message.contains(OTHER_TASK),
+            "the refusal names the asked task: {error:?}"
+        );
+        assert!(
+            error.message.contains("a run may ask the daemon only"),
+            "the refusal tells the policy: {error:?}"
         );
     }
 }
