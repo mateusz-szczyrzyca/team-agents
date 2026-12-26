@@ -68,7 +68,7 @@ impl Owner {
     ///
     /// The job always brings its task's answer: [`Recovering`] polls the lookup in place, so a lookup that panics
     /// answers as the owner's failure about the lost answer, and no job keeps its task's askers waiting behind a
-    /// lookup that will never end (findings 12 and 13 of fix pass 3 of PR #1190).
+    /// lookup that will never end.
     fn track_lookup(
         &mut self,
         task: TaskId,
