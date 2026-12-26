@@ -11,7 +11,8 @@ use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
-use tokio::process::Command as ProcessCommand;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, Command as ProcessCommand};
 
 use super::restart::{self, Asked, CLIENT_MARGIN, Stop};
 use super::{self as serve, Carried, RestartNotice, Service};
@@ -108,6 +109,15 @@ pub(super) enum RebuildError {
         #[source]
         source: io::Error,
     },
+    /// The program of a step could not be waited for, or its output could not be read.
+    #[error("cannot wait for {step} or read its output")]
+    Wait {
+        /// The step whose program failed while it ran.
+        step: String,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
     /// The program of a step did not end within its bound; it is stopped.
     #[error("{step} did not end within {seconds} seconds")]
     Hung {
@@ -185,19 +195,72 @@ async fn run(step: &str, command: ProcessCommand, within: Duration) -> Result<St
 }
 
 /// Runs a prepared program for `step` within `within` and gives its output whatever its status: the caller reads the
-/// status. The program is stopped when the bound ends.
+/// status. When the bound ends, the program and every process it started are stopped before the step is reported.
 async fn run_output(step: &str, mut command: ProcessCommand, within: Duration) -> Result<Output, RebuildError> {
-    command.stdin(Stdio::null()).kill_on_drop(true);
-    // Dropping the timed-out future kills the program, so a stuck call does not outlive the bound.
-    match tokio::time::timeout(within, command.output()).await {
-        Ok(result) => result.map_err(|source| RebuildError::Spawn {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|source| RebuildError::Spawn {
+        step: step.to_owned(),
+        source,
+    })?;
+    // The id is read before the wait: the processes the step started are found through it when the bound ends.
+    let pid = child.id();
+    match tokio::time::timeout(within, collect(&mut child)).await {
+        Ok(Ok((status, stdout, stderr))) => Ok(Output { status, stdout, stderr }),
+        Ok(Err(source)) => Err(RebuildError::Wait {
             step: step.to_owned(),
             source,
         }),
-        Err(_elapsed) => Err(RebuildError::Hung {
-            step: step.to_owned(),
-            seconds: within.as_secs(),
-        }),
+        Err(_elapsed) => {
+            if let Some(pid) = pid {
+                stop_tree(pid, &mut child).await;
+            }
+            Err(RebuildError::Hung {
+                step: step.to_owned(),
+                seconds: within.as_secs(),
+            })
+        }
+    }
+}
+
+/// Waits for `child` and reads its standard output and error to their end, in whatever order they finish.
+async fn collect(child: &mut Child) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (status, stdout, stderr) = tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr));
+    Ok((status?, stdout?, stderr?))
+}
+
+/// Reads a pipe of a child to its end; a child that was not given a pipe has nothing to read.
+async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
+/// Stops the processes of a step that timed out, starting with the step's own, and reaps the step. A failure is logged,
+/// not returned: the step is reported as hung either way, and the log names what could not be stopped.
+async fn stop_tree(pid: u32, child: &mut Child) {
+    match tokio::task::spawn_blocking(move || process_tree::kill_tree(pid)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error_chain(&error), pid, "cannot stop every process of a step that timed out");
+        }
+        Err(join_error) => {
+            tracing::warn!(error = %join_error, pid, "stopping the processes of a step that timed out failed");
+        }
+    }
+    // The step itself is killed here if the walk above did not reach it, so the wait below cannot block for ever.
+    if let Err(error) = child.start_kill() {
+        tracing::warn!(error = %error_chain(&error), pid, "cannot kill the step that timed out");
+    }
+    if let Err(error) = child.wait().await {
+        tracing::warn!(error = %error_chain(&error), pid, "cannot reap the step that timed out");
     }
 }
 
@@ -662,6 +725,8 @@ pub(in crate::commands::hostctl) async fn send(
     let answer_within = BUILD_WITHIN + Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
     notify::send_request(socket, &request, out, answer_within).await
 }
+
+mod process_tree;
 
 #[cfg(test)]
 mod tests;
