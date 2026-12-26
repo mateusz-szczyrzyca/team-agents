@@ -61,14 +61,13 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-room.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, is in `WhatsNew.md`); the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-room.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, and task 2, `agent restart-check` and the host helper `agent hostctl`, are in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| 2 | `agent restart-check`, the host helper `agent hostctl` | team 2a51, started 24.12; item 1.1 (`agent restart-check`) merged in PR #1110, part 2.1a (`hostctl.toml`) in PR #1127, part 2.1b (`agent hostctl status`) in PR #1131, part 2.1c (`agent hostctl serve`) in PR #1134, part 2.1d (`hostctl serve` runs `notify`) in PR #1141, item 2.2 (`restart`: waits for the blockers, restarts the units, revives a dead daemon) in PR #1148; item 2.3 (`rebuild`) in PR #1177, fixing a security finding |
-| 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | after 2 |
+| 3–5 | the supervisor runner, agreement of several supervisors with blind votes, the supervisors' room and the `/supervisor` page | next: task 3, once its baselines are checked against today's `main` |
 
 # Planned
 
