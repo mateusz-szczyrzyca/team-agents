@@ -1,2 +1,0 @@
-### New features
-- [agent] [agent-core] `agent hostctl rebuild` builds the image from `origin/main` of the pinned origin, tags it `latest` (the old one `previous`), restarts the daemon safely and removes old images.
