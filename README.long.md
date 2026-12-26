@@ -398,9 +398,10 @@ a clean shutdown. A new token is written at every restart, so a token copied bef
 
 Every run of an agent receives its own token in `AGENT_RUN_TOKEN`, with its task in `AGENT_RUN_TASK`. The token is
 valid only while that run goes: after the run ends, or after a restart of the daemon, it is refused. A run is served
-only the `gate` of its own task. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`, `run`,
-`status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs it as
-`control_refused` with the command, the task and the run. A refused request changes nothing.
+the `gate` and the `worker_requests` of its own task; the second is what the commit guard of the run asks for the
+files of a step given to a worker. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`,
+`run`, `status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs
+it as `control_refused` with the command, the task and the run. A refused request changes nothing.
 
 The key `[control] require_token` (default `false`) decides what happens to a request of the command line or the
 dashboard without a valid owner's token. With `false` such a request is served as before, so older scripts keep
