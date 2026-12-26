@@ -1708,6 +1708,12 @@ impl Service {
             return self.reuse(job, reused).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
+        tracing::info!(
+            event = LogEvent::GateStarted.as_str(),
+            task = %job.task,
+            head = before.head.as_str(),
+            "a gate started"
+        );
         let (mode, mut outcome, check, finished_at, after) = self
             .run_verification_checkout(job, &before.head, &log, started_at.as_ref().ok().copied())
             .await?;
