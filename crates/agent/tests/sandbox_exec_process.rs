@@ -199,6 +199,122 @@ sys.exit(grandchild.returncode)
 }
 
 #[test]
+fn verification_rules_allow_a_nested_daemon_and_refuse_another_tasks_temporary_files() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    use std::str::FromStr as _;
+
+    use agent_core::sandbox::{VerificationPlaces, verification_rules};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let verify_dir = dir.path().join("verify");
+    let temporary = dir.path().join("tmp");
+    fs::create_dir_all(&verify_dir).expect("create verification directory");
+    fs::create_dir_all(&temporary).expect("create verification temporary directory");
+    let lock = dir.path().join("machine.lock");
+    let lock_queue = dir.path().join("machine.lock.queue");
+    let lock_progress = dir.path().join("machine.lock.progress");
+    let abs = |path: &Path| {
+        agent_core::config::AbsolutePath::from_str(path.to_str().expect("utf8 fixture path"))
+            .expect("absolute fixture path")
+    };
+    let places = VerificationPlaces {
+        directory: abs(&verify_dir),
+        temporary: abs(&temporary),
+        test_lock: [abs(&lock), abs(&lock_queue), abs(&lock_progress)],
+        null_device: abs(Path::new("/dev/null")),
+    };
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &serde_json::to_value(verification_rules(&places)).expect("encode verification rules"),
+    )
+    .expect("write verification rules");
+
+    let root = agent_core::sandbox::cli_socket_root();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)
+        .expect("create private socket root");
+    let victim = tempfile::Builder::new()
+        .prefix("task-20261226-")
+        .tempdir_in(&root)
+        .expect("create another task's private directory");
+    fs::set_permissions(victim.path(), fs::Permissions::from_mode(0o700))
+        .expect("make another task's directory private");
+    fs::write(victim.path().join("keep.txt"), "keep\n").expect("write victim keep file");
+    fs::write(victim.path().join("remove.txt"), "remove\n").expect("write victim remove file");
+
+    let script = r#"
+import errno, os, socket, sys
+temporary, victim = sys.argv[1], sys.argv[2]
+nested = os.path.join(temporary, "tam", "task-nested")
+os.makedirs(nested)
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.bind(os.path.join(nested, "bus.sock"))
+sock.close()
+
+def create():
+    with open(os.path.join(victim, "new.txt"), "w") as handle:
+        handle.write("bad")
+
+def overwrite():
+    with open(os.path.join(victim, "keep.txt"), "w") as handle:
+        handle.write("bad")
+
+def delete():
+    os.unlink(os.path.join(victim, "remove.txt"))
+
+for index, action in enumerate([create, overwrite, delete]):
+    try:
+        action()
+    except OSError as error:
+        if error.errno != errno.EACCES:
+            sys.exit(20 + index)
+    else:
+        sys.exit(10 + index)
+"#;
+    let output = run_sandbox_exec(
+        &rules,
+        "/usr/bin/python3",
+        &[
+            "-c",
+            script,
+            &path_str(&temporary).expect("utf8 temporary"),
+            &path_str(victim.path()).expect("utf8 victim"),
+        ],
+        None,
+    )
+    .expect("run sandbox-exec");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (fs_write, _, _, _) = host_flags();
+    if fs_write {
+        assert!(output.status.success(), "expected success, stderr: {stderr}");
+        assert!(
+            temporary.join("tam/task-nested/bus.sock").exists(),
+            "nested daemon socket is created"
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+        assert!(!temporary.join("tam").exists(), "program must not run");
+    }
+    assert_eq!(
+        fs::read_to_string(victim.path().join("keep.txt")).expect("read victim keep file"),
+        "keep\n"
+    );
+    assert_eq!(
+        fs::read_to_string(victim.path().join("remove.txt")).expect("read victim remove file"),
+        "remove\n"
+    );
+    assert!(
+        !victim.path().join("new.txt").exists(),
+        "victim file must not be created"
+    );
+}
+
+#[test]
 fn full_mode_allows_readable_and_refuses_outside_read() {
     let dir = tempfile::tempdir().expect("tempdir");
     let writable = dir.path().join("writable");

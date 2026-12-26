@@ -40,3 +40,33 @@ fn verification_rules_allow_only_verification_places_and_request_all_scopes() {
         );
     }
 }
+
+#[test]
+fn verification_rules_grant_no_other_tasks_temporary_directory() {
+    let places = VerificationPlaces {
+        directory: "/agents/verify/task/1".parse().expect("directory"),
+        temporary: "/tmp/v123".parse().expect("temporary"),
+        test_lock: ["/tmp/test.lock", "/tmp/test.lock.queue", "/tmp/test.lock.progress"]
+            .map(|path| path.parse().expect("lock path")),
+        null_device: "/dev/null".parse().expect("null device"),
+    };
+    let rules = verification_rules(&places);
+    let nested_daemon_dir = places.temporary.as_path().join("tam").join("task-nested");
+    assert!(
+        rules
+            .writable()
+            .iter()
+            .any(|path| nested_daemon_dir.starts_with(path.as_path())),
+        "the nested daemon's directory under the verification temporary directory must be writable"
+    );
+    let other_task_dir =
+        AbsolutePath::from_absolute(cli_socket_root().join("task-other")).expect("another task's temporary directory");
+    assert!(
+        !rules
+            .writable()
+            .iter()
+            .any(|path| other_task_dir.as_path().starts_with(path.as_path())),
+        "verification rules must not grant another task's temporary directory: {:?}",
+        rules.writable()
+    );
+}
