@@ -30,8 +30,12 @@ pub(super) enum EntryKind {
     Connectable,
     /// Entry from `writable`.
     Writable,
+    /// Entry from `writable_no_remove`.
+    WritableNoRemove,
     /// Entry from `readable`.
     Readable,
+    /// An exact file from `executable`.
+    Executable,
 }
 
 /// Whether the opened inode for a `PathBeneath` rule is a directory or a non-directory file (regular file, socket,
@@ -57,6 +61,7 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
     let unix_paths = plan.has_scope(SandboxScope::UnixPaths);
 
     let mut access = match (plan.mode(), kind) {
+        (_, EntryKind::Executable) => AccessFs::Execute.into(),
         (_, EntryKind::Connectable) => {
             if unix_paths {
                 AccessFs::ResolveUnix.into()
@@ -64,9 +69,9 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
                 BitFlags::empty()
             }
         }
-        (SandboxMode::Writes, EntryKind::Writable) => write_rights,
+        (SandboxMode::Writes, EntryKind::Writable | EntryKind::WritableNoRemove) => write_rights,
         (SandboxMode::Writes, EntryKind::Readable) => BitFlags::empty(),
-        (SandboxMode::Full, EntryKind::Writable) => {
+        (SandboxMode::Full, EntryKind::Writable | EntryKind::WritableNoRemove) => {
             let mut rights = write_rights | read_rights;
             if unix_paths {
                 rights |= AccessFs::ResolveUnix;
@@ -82,10 +87,33 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
         }
     };
 
+    if kind == EntryKind::WritableNoRemove {
+        access.remove(AccessFs::Execute | AccessFs::RemoveFile | AccessFs::RemoveDir);
+    }
     if target == InodeKind::File {
         access &= AccessFs::from_file(ABI::V10);
     }
     access
+}
+
+/// Rules and kernel plan shared by every path grant, including teammate entries.
+#[derive(Debug)]
+struct GrantPolicy<'a> {
+    /// Selected filesystem mode and supported scopes.
+    plan: &'a SandboxPlan,
+    /// Validated execution policy and run-owned CLI places.
+    rules: &'a SandboxRules,
+}
+
+impl GrantPolicy<'_> {
+    /// Narrows legacy grants so an execution list cannot be bypassed through another entry.
+    fn access(&self, kind: EntryKind, target: InodeKind) -> BitFlags<AccessFs> {
+        let mut access = entry_access(self.plan, kind, target);
+        if self.rules.executable().is_some() && kind != EntryKind::Executable {
+            access.remove(AccessFs::Execute);
+        }
+        access
+    }
 }
 
 /// Probes whether the running kernel supports every filesystem access right in `access`.
@@ -267,7 +295,7 @@ pub(super) fn open_teammate_entry(path: &Path) -> Result<Option<OwnedFd>, Sandbo
 fn add_teammate_rule(
     created: RulesetCreated,
     path: &Path,
-    plan: &SandboxPlan,
+    policy: &GrantPolicy<'_>,
 ) -> Result<RulesetCreated, SandboxApplyError> {
     let fd = match open_teammate_entry(path) {
         Ok(Some(fd)) => fd,
@@ -278,23 +306,23 @@ fn add_teammate_rule(
         path: path.to_owned(),
         source: io::Error::from(errno),
     })?;
-    add_beneath(created, fd, &stat, plan, EntryKind::Readable)
+    add_beneath(created, fd, &stat, policy, EntryKind::Readable)
 }
 
-/// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights
-/// for non-directory files so `HardRequirement` never fails on files such as `/dev/null` or `~/.claude.json`. `own` is
-/// the run's own CLI state ([`SandboxRules::cli_state`]), which a writable grant may reach.
+/// Adds a `PathBeneath` rule, skipping missing non-executable paths and narrowing directory-only rights
+/// for non-directory files. Executable entries must resolve to regular files; missing entries refuse the rules.
 fn add_path_rule(
     created: RulesetCreated,
     path: &Path,
-    plan: &SandboxPlan,
+    policy: &GrantPolicy<'_>,
     kind: EntryKind,
-    own: &[AbsolutePath],
 ) -> Result<RulesetCreated, SandboxApplyError> {
     let fd = match PathFd::new(path) {
         Ok(fd) => fd,
-        // A path that does not exist has no inode to grant Landlock access to; skipping it grants nothing.
-        Err(PathFdError::OpenCall { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+        // Missing legacy grants grant nothing; listed executable files must exist.
+        Err(PathFdError::OpenCall { source, .. })
+            if source.kind() == io::ErrorKind::NotFound && kind != EntryKind::Executable =>
+        {
             return Ok(created);
         }
         Err(PathFdError::OpenCall { source, .. }) => {
@@ -315,10 +343,13 @@ fn add_path_rule(
         path: path.to_owned(),
         source: io::Error::from(errno),
     })?;
-    if kind == EntryKind::Writable {
-        check_writable_grant(path, &fd, &stat, own)?;
+    if matches!(kind, EntryKind::Writable | EntryKind::WritableNoRemove) {
+        check_writable_grant(path, &fd, &stat, policy.rules.cli_state())?;
     }
-    add_beneath(created, fd, &stat, plan, kind)
+    if kind == EntryKind::Executable && FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(SandboxApplyError::ExecutableNotFile { path: path.to_owned() });
+    }
+    add_beneath(created, fd, &stat, policy, kind)
 }
 
 /// Adds the `PathBeneath` rule of an opened grant with the access its kind and type allow, if any.
@@ -326,7 +357,7 @@ fn add_beneath<F: AsFd>(
     created: RulesetCreated,
     fd: F,
     stat: &Stat,
-    plan: &SandboxPlan,
+    policy: &GrantPolicy<'_>,
     kind: EntryKind,
 ) -> Result<RulesetCreated, SandboxApplyError> {
     let target = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
@@ -334,7 +365,7 @@ fn add_beneath<F: AsFd>(
     } else {
         InodeKind::File
     };
-    let access = entry_access(plan, kind, target);
+    let access = policy.access(kind, target);
     if access.is_empty() {
         return Ok(created);
     }
@@ -348,6 +379,7 @@ fn add_beneath<F: AsFd>(
 
 /// Applies the Landlock ruleset described by `rules` and `plan` to the calling thread.
 pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), SandboxApplyError> {
+    let policy = GrantPolicy { plan, rules };
     let mut write_rights = AccessFs::from_write(ABI::V3);
     if plan.ioctl_dev() {
         write_rights |= AccessFs::IoctlDev;
@@ -357,6 +389,9 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
     let mut handled_fs = write_rights;
     if plan.mode() == SandboxMode::Full {
         handled_fs |= read_rights;
+    }
+    if rules.executable().is_some() {
+        handled_fs |= AccessFs::Execute;
     }
     if plan.has_scope(SandboxScope::UnixPaths) {
         handled_fs |= AccessFs::ResolveUnix;
@@ -387,23 +422,33 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
         source: LandlockError(source),
     })?;
 
+    if let Some(executable) = rules.executable() {
+        for path in executable {
+            created = add_path_rule(created, path.as_path(), &policy, EntryKind::Executable)?;
+        }
+    }
+
     for path in rules.writable() {
-        created = add_path_rule(created, path.as_path(), plan, EntryKind::Writable, rules.cli_state())?;
+        created = add_path_rule(created, path.as_path(), &policy, EntryKind::Writable)?;
+    }
+
+    for path in rules.writable_no_remove() {
+        created = add_path_rule(created, path.as_path(), &policy, EntryKind::WritableNoRemove)?;
     }
 
     if let Some(readable) = rules.readable() {
         for path in readable {
             created = if rules.teammate_readable().contains(path) {
-                add_teammate_rule(created, path.as_path(), plan)?
+                add_teammate_rule(created, path.as_path(), &policy)?
             } else {
-                add_path_rule(created, path.as_path(), plan, EntryKind::Readable, rules.cli_state())?
+                add_path_rule(created, path.as_path(), &policy, EntryKind::Readable)?
             };
         }
     }
 
     if plan.has_scope(SandboxScope::UnixPaths) {
         for path in rules.connectable() {
-            created = add_path_rule(created, path.as_path(), plan, EntryKind::Connectable, rules.cli_state())?;
+            created = add_path_rule(created, path.as_path(), &policy, EntryKind::Connectable)?;
         }
     }
 

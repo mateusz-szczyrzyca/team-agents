@@ -757,7 +757,7 @@ async fn run_with_rng_and_log_layer(
         lock_wait_limit: gate::LOCK_WAIT_LIMIT,
     };
     let (census, census_jobs) = gate::CensusQueue::new();
-    let gate_service = gate::run_lanes_with_resources(
+    let gate_service = gate::run_lanes_with_environment(
         gate::GateLanes {
             jobs: gate_jobs,
             merge: own_gate_jobs,
@@ -771,7 +771,10 @@ async fn run_with_rng_and_log_layer(
             stage_jobs,
         },
         gate::GateConfiguration::from(&settings.config),
-        Arc::clone(&board),
+        gate::GateEnvironment {
+            resources: Arc::clone(&board),
+            settings: Some(Arc::clone(&settings)),
+        },
         shutdown.clone(),
     );
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));

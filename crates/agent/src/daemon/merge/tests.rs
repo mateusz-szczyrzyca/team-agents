@@ -671,6 +671,21 @@ fn the_human_is_told_directly_when_the_lead_ran_since_the_request_and_put_no_que
     );
 }
 
+/// Times are whole seconds: a lead run that started in the second of the request may have started before it, so it is
+/// not taken for a run that was told about it (#1169).
+#[test]
+fn the_lead_is_woken_when_its_run_started_in_the_second_of_the_request() {
+    let team = exhausted_with_lead_run_at(400);
+
+    assert_eq!(
+        asking(&team),
+        [Asking::Wake {
+            lead: task(1),
+            exhausted: found(&team)
+        }]
+    );
+}
+
 #[test]
 fn nothing_is_done_while_the_question_is_open_or_answered_or_the_lead_is_at_work() {
     let mut open = exhausted_with_lead_run_at(50);

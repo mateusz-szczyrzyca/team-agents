@@ -53,6 +53,19 @@ struct Candidate {
     /// The number of the item in progress or being fixed that the member is the assignee of and has not reported done
     /// since it was last sent back.
     item: Option<String>,
+    /// The member's latest gate, as far as the stuck check needs it.
+    gate: GateWait,
+}
+
+/// The member's latest gate, as the stuck check sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateWait {
+    /// The member has no open gate and none was answered in the current wait.
+    None,
+    /// The member asked for a gate that has not been answered: it waits for its own gate.
+    Open,
+    /// The member's latest gate was answered at this time: quiet time starts from it when later than the run's end.
+    Answered(Timestamp),
 }
 
 impl Candidate {
@@ -68,6 +81,15 @@ impl Candidate {
                     }
                 )
             })
+    }
+
+    /// When the member's quiet time for the stuck check starts: its run's end, or its gate's answer when that is later.
+    fn quiet_since(&self) -> Option<Timestamp> {
+        let (at, _) = self.last.as_ref()?;
+        match self.gate {
+            GateWait::Answered(answered) if answered.as_utc() > at.as_utc() => Some(answered),
+            GateWait::Answered(_) | GateWait::None | GateWait::Open => Some(*at),
+        }
     }
 }
 
@@ -313,12 +335,22 @@ impl Owner {
                     Some(RunState::Ended { at, end }) => Some((*at, end.clone())),
                     Some(RunState::Running) | None => None,
                 };
+                let gate = if self.has_open_gate_span(member.task()) {
+                    GateWait::Open
+                } else {
+                    self.shift_tracking
+                        .gate_spans
+                        .get(member.task())
+                        .and_then(|spans| spans.iter().filter_map(|span| span.answered_at).max())
+                        .map_or(GateWait::None, GateWait::Answered)
+                };
                 Candidate {
                     task: member.task().clone(),
                     agent: name.to_owned(),
                     status: member.status(),
                     last,
                     item,
+                    gate,
                 }
             })
             .collect()
@@ -407,6 +439,9 @@ impl Owner {
 
     /// What the harness does about `candidate` now.
     fn step_of(&self, candidate: &Candidate, context: &Context<'_>, asking: &Asking) -> StuckStep {
+        if candidate.gate == GateWait::Open {
+            return StuckStep::Nothing;
+        }
         let Context {
             team_id,
             lead,
@@ -424,10 +459,7 @@ impl Owner {
             has_item: candidate.item.is_some(),
             open_investigation: asking.investigating.contains(&candidate.task),
             open_delegation: asking.delegating.contains(&candidate.task),
-            quiet_for: candidate
-                .last
-                .as_ref()
-                .map_or(Duration::ZERO, |(at, _)| since(now, *at)),
+            quiet_for: candidate.quiet_since().map_or(Duration::ZERO, |at| since(now, at)),
             steps_taken: escalations.stuck_wakes(&candidate.task),
             team: found.team(lead.done, team_quiet, may_sleep, escalations.asleep_wakes(team_id)),
         })
@@ -450,10 +482,10 @@ impl Owner {
         let Some(item) = candidate.item.as_deref() else {
             return Ok(());
         };
-        let Some((at, _)) = candidate.last.as_ref() else {
+        let Some(at) = candidate.quiet_since() else {
             return Ok(());
         };
-        let minutes = (since(now, *at).as_secs() / 60).to_string();
+        let minutes = (since(now, at).as_secs() / 60).to_string();
         let steps = self.parts.state.escalations().stuck_wakes(&candidate.task);
         match step {
             StuckStep::Nothing => return Ok(()),

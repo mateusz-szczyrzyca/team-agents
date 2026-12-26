@@ -1565,3 +1565,72 @@ fn only_gemini_has_a_fixed_cli_state() {
         );
     }
 }
+
+#[test]
+fn executable_lists_select_version_2_without_changing_normal_rules() {
+    let normal = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Full),
+        &base_env(),
+    )
+    .unwrap();
+    let before = serde_json::to_value(&normal).unwrap();
+    assert_eq!(before["version"], 1);
+    assert_eq!(before.get("executable"), None);
+    for programs in [vec![], vec![abs("/bin/sh"), abs("/usr/bin/zażółć")]] {
+        let rules = normal.clone().with_executable(programs.clone());
+        let mut actual = serde_json::to_value(&rules).unwrap();
+        assert_eq!(actual["version"], 2);
+        assert_eq!(actual["executable"], serde_json::to_value(programs).unwrap());
+        actual.as_object_mut().unwrap().remove("executable");
+        actual["version"] = serde_json::json!(1);
+        assert_eq!(actual, before);
+    }
+}
+
+#[test]
+fn writable_no_remove_serializes_separately_and_selects_version_2() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Codex, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("sandbox enabled");
+    let ordinary = rules.writable().to_vec();
+    let places = vec![abs("/task/zażółć")];
+    let rules = rules.with_writable_no_remove(places.clone());
+    assert_eq!(rules.writable_no_remove(), places);
+    assert_eq!(rules.writable(), ordinary);
+    let value = serde_json::to_value(&rules).expect("serialize rules");
+    assert_eq!(value["version"], 2);
+    assert_eq!(value["writable_no_remove"], serde_json::json!(["/task/zażółć"]));
+}
+
+#[test]
+fn empty_writable_no_remove_preserves_legacy_bytes() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let rules =
+            sandbox_rules(&base_task(), &base_agent(CliKind::Codex, mode), &base_env()).expect("sandbox enabled");
+        let before = serde_json::to_vec(&rules).expect("serialize legacy");
+        let value = serde_json::to_value(&rules).expect("legacy fields");
+        assert_eq!(value.get("writable_no_remove"), None);
+        assert_eq!(rules.writable_no_remove(), []);
+        assert_eq!(
+            serde_json::to_vec(&rules.with_writable_no_remove(vec![])).expect("serialize empty"),
+            before
+        );
+    }
+}
+
+#[test]
+fn without_place_removes_a_writable_no_remove_entry() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Codex, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("sandbox enabled")
+    .with_writable_no_remove(vec![abs("/task/one"), abs("/task/two")])
+    .without_place(Path::new("/task/one"));
+    assert_eq!(rules.writable_no_remove(), [abs("/task/two")]);
+}

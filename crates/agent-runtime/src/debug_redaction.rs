@@ -29,6 +29,7 @@ impl SecretsCut {
             .chain(secrets.agent_env().values())
             .chain(secrets.account_secrets())
             .chain(secrets.notification_env().values())
+            .chain(secrets.stage_tokens().values())
             .map(|value| value.expose().as_bytes().to_vec())
             .collect();
         for (name, value) in environment {

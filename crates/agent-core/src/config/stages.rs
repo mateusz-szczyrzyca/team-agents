@@ -185,6 +185,12 @@ enum InvalidStages {
         /// The key of the stage that sets `on_fail`.
         stage: &'static str,
     },
+    /// `token` is set outside `before_task_closes` and `after_pr_merged`.
+    #[error("key `token` in [repo.stages] `{stage}` is allowed only in `before_task_closes` and `after_pr_merged`")]
+    TokenNotAllowed {
+        /// The key of the stage that sets `token`.
+        stage: &'static str,
+    },
     /// `follow_up` is set without `on_fail = "follow_up_task"`.
     #[error("key `follow_up` in [repo.stages] `{stage}` requires `on_fail = \"follow_up_task\"`")]
     FollowUpWithoutOnFail {
@@ -324,6 +330,8 @@ pub struct StageCheck {
     on_fail: OnFail,
     /// The file under `rules/<repo>/` whose text is the follow-up task.
     follow_up: Option<RulesFileName>,
+    /// The name of the token in `[stage_tokens]` of `secrets.toml` the check receives as `AGENT_STAGE_TOKEN`.
+    token: Option<CheckName>,
     /// Shared device resources this command check must hold while it runs, in name order.
     needs: Vec<CheckName>,
     /// How long an observed command check may keep failing before it times out; `None` for a check that runs once.
@@ -365,6 +373,7 @@ impl StageCheck {
             wait: false,
             on_fail: OnFail::AskHuman,
             follow_up: None,
+            token: None,
             needs: Vec::new(),
             observe_minutes: None,
             every_minutes: Minutes::literal(DEFAULT_STAGE_CHECK_EVERY_MINUTES),
@@ -429,6 +438,12 @@ impl StageCheck {
     #[must_use]
     pub fn follow_up(&self) -> Option<&RulesFileName> {
         self.follow_up.as_ref()
+    }
+
+    /// The name of the stage token in `[stage_tokens]` of `secrets.toml`, when the check names one.
+    #[must_use]
+    pub fn token(&self) -> Option<&CheckName> {
+        self.token.as_ref()
     }
 
     /// The shared device resources this command check must hold while it runs, in name order.
@@ -504,6 +519,9 @@ struct RawStageCheck {
     /// The `follow_up` key; required with `on_fail = "follow_up_task"`.
     #[serde(default)]
     follow_up: Option<RulesFileName>,
+    /// The `token` key; names a token of `[stage_tokens]` in `secrets.toml`.
+    #[serde(default)]
+    token: Option<CheckName>,
     /// The `needs` key: 1 to 4 shared device resource names; allowed on command checks outside `before_pr_published`.
     #[serde(default)]
     needs: Option<Vec<CheckName>>,
@@ -599,6 +617,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         wait,
         on_fail,
         follow_up,
+        token,
         needs,
         observe_minutes,
         every_minutes,
@@ -615,26 +634,19 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
             CheckKind::Command { run }
         }
         RawCheckKind::Agent => {
-            if run.is_some() {
-                return Err(InvalidStages::AgentKindWithCommandKey {
-                    stage: stage_key,
-                    name,
-                    key: "run",
-                });
-            }
-            if wait.is_some() {
-                return Err(InvalidStages::AgentKindWithCommandKey {
-                    stage: stage_key,
-                    name,
-                    key: "wait",
-                });
-            }
-            if needs.is_some() {
-                return Err(InvalidStages::AgentKindWithCommandKey {
-                    stage: stage_key,
-                    name,
-                    key: "needs",
-                });
+            for (key, present) in [
+                ("run", run.is_some()),
+                ("wait", wait.is_some()),
+                ("token", token.is_some()),
+                ("needs", needs.is_some()),
+            ] {
+                if present {
+                    return Err(InvalidStages::AgentKindWithCommandKey {
+                        stage: stage_key,
+                        name,
+                        key,
+                    });
+                }
             }
             if matches!(stage, StageName::BeforeTaskStarts | StageName::BeforePrPublished) {
                 return Err(InvalidStages::AgentKindNotAllowed { stage: stage_key, name });
@@ -664,6 +676,9 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
     if on_fail.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
         return Err(InvalidStages::OnFailNotAllowed { stage: stage_key });
     }
+    if token.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
+        return Err(InvalidStages::TokenNotAllowed { stage: stage_key });
+    }
     let on_fail = on_fail.unwrap_or(stage.default_on_fail());
     if follow_up.is_some() && on_fail != OnFail::FollowUpTask {
         return Err(InvalidStages::FollowUpWithoutOnFail { stage: stage_key });
@@ -671,6 +686,23 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
     if on_fail == OnFail::FollowUpTask && follow_up.is_none() {
         return Err(InvalidStages::MissingFollowUp { stage: stage_key });
     }
+    let timeout = stage_check_timeout(timeout_minutes)?;
+    Ok(StageCheck {
+        name,
+        kind,
+        timeout,
+        wait: wait.unwrap_or(false),
+        on_fail,
+        follow_up,
+        token,
+        needs,
+        observe_minutes,
+        every_minutes,
+    })
+}
+
+/// The validated timeout of a stage check, refusing a value outside 1 to 240 minutes.
+fn stage_check_timeout(timeout_minutes: i64) -> Result<Minutes, InvalidStages> {
     if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&timeout_minutes) {
         return Err(InvalidStages::Timeout { value: timeout_minutes });
     }
@@ -678,17 +710,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         return Err(InvalidStages::Timeout { value: timeout_minutes });
     };
     let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout { value: timeout_minutes })?;
-    Ok(StageCheck {
-        name,
-        kind,
-        timeout: Minutes::literal(timeout),
-        wait: wait.unwrap_or(false),
-        on_fail,
-        follow_up,
-        needs,
-        observe_minutes,
-        every_minutes,
-    })
+    Ok(Minutes::literal(timeout))
 }
 
 /// Validates the `needs` resource list of a command check and sorts it in name order.

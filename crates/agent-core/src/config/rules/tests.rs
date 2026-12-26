@@ -1655,6 +1655,73 @@ fn assert_refused_check(error: &ConfigError, check: &str, stage: &str, parts: &[
 }
 
 #[test]
+fn a_token_on_a_branch_side_stage_is_refused() {
+    for stage in [
+        StageName::BeforeTaskStarts,
+        StageName::BeforePrPublished,
+        StageName::AfterPrPublished,
+        StageName::BeforePrMerged,
+    ] {
+        let text = format!(
+            "[repo.stages]\n{} = [{{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }}]\n",
+            stage.as_str()
+        );
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{}: expected RulesParse, got {error:?}", stage.as_str());
+        };
+        assert_eq!(*repo, repo_name("a"), "{}", stage.as_str());
+        let message = source.to_string();
+        assert!(message.contains("token"), "{}: {message}", stage.as_str());
+        assert!(message.contains(stage.as_str()), "{}: {message}", stage.as_str());
+        assert!(
+            error.to_string().contains("rules/a.toml"),
+            "{}: {error}",
+            stage.as_str()
+        );
+    }
+}
+
+#[test]
+fn a_token_on_an_agent_check_is_refused() {
+    let text = r#"
+[repo.stages]
+after_pr_merged = [{ name = "judge", kind = "agent", checklist = "judge.md", token = "deploy" }]
+"#;
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+    let ConfigError::RulesParse { repo, source } = &error else {
+        panic!("expected RulesParse, got {error:?}");
+    };
+    assert_eq!(*repo, repo_name("a"));
+    let message = source.to_string();
+    assert!(message.contains("token"), "{message}");
+    assert!(message.contains("after_pr_merged"), "{message}");
+    assert!(message.contains("judge"), "{message}");
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn a_token_is_read_on_after_merge_and_closing_command_checks() {
+    let text = r#"
+[repo.stages]
+after_pr_merged = [{ name = "deploy", run = ["true"], token = "deploy" }]
+before_task_closes = [{ name = "site", run = ["true"], token = "site-token" }]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+    let after = stages.checks(StageName::AfterPrMerged);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].token(), Some(&"deploy".parse().unwrap()));
+    let closes = stages.checks(StageName::BeforeTaskCloses);
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0].token(), Some(&"site-token".parse().unwrap()));
+}
+
+#[test]
 fn needs_with_an_undeclared_name_is_refused() {
     let only_a = "[repo.stages]\n\
         before_task_closes = [{ name = \"flash\", run = [\"sh\", \"tools/flash.sh\"], needs = [\"rp2350\"] }]\n";
@@ -1770,4 +1837,18 @@ devices = [\"/dev/ttyACM4\"]
     );
     let error = Config::for_repos(BASE, &rules(&[("a", &duplicate)])).unwrap_err();
     assert_refused_check(&error, "flash", "before_task_closes", &["a1"]);
+}
+
+#[test]
+fn security_confinement_keys_are_refused_as_machine_wide_in_project_rules() {
+    for (key, value) in [("level", "\"strict\""), ("reader_programs", "[\"git\"]")] {
+        let text = format!("[security]\n{key} = {value}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesMachineWide { repo, key: refused }
+                if *repo == repo_name("a") && *refused == format!("[security] {key}")),
+            "{error:?}"
+        );
+    }
 }

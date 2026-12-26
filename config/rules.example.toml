@@ -177,6 +177,10 @@ session = "new"
 # acts on before_task_closes and retry_minutes for the acceptance of a finished team: the checks run on origin's base
 # tip, a failure is told and the tip is polled again after retry_minutes, and the team closes only when they pass. It
 # reads on_fail, follow_up and task_checks but does not act on them yet. Observed checks (observe_minutes 1 to 1440, every_minutes 1 to 60, default 5) run again until they pass or their time is up, resumed from records/<task>/observations.json.
+# A command check of after_pr_merged or before_task_closes may set token = "NAME" to receive the value of
+# [stage_tokens] NAME of secrets.toml as AGENT_STAGE_TOKEN; only that check gets it, and every occurrence of the value
+# in its output is replaced with *** in its stage log before it is written. token is refused in the other stages and
+# on agent checks; a name missing from [stage_tokens] stops the daemon start.
 # [repo.stages]
 # retry_minutes = 10
 # task_checks = true
@@ -186,6 +190,7 @@ session = "new"
 # before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
 # after_pr_merged = [
 #   { name = "publish-check", run = ["sh", "tools/after-merge.sh"], on_fail = "notify" },
+#   { name = "deploy-ok", run = ["sh", "tools/deploy-check.sh"], token = "deploy" },
 #   { name = "changelog-reads", kind = "agent", checklist = "changelog-checklist.md" },
 # ]
 # before_task_closes = [

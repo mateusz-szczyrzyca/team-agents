@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_core::config::{
-    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, StageName,
-    Verify,
+    AbsolutePath, Build, CheckKind, CheckName, CommandLine, EnvName, InvalidValue, Program, Secret, StageCheck,
+    StageName, Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{RoundId, TaskId, TeamId};
@@ -42,6 +42,7 @@ use agent_runtime::history::{CaptureKind, History, log_outside_call};
 use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, error_chain};
 use agent_runtime::run::HoldGuard;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+use agent_runtime::settings::Settings;
 use agent_runtime::store::{Home, StateStore, StoreError};
 use agent_runtime::test_lock::{
     Expired, TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE, TimeoutTracker, WaitMark,
@@ -164,7 +165,8 @@ pub(super) struct GateJob {
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
-/// One check of a stage job: its name, command, own timeout, and required shared resources.
+/// One check of a stage job: its name, command, own timeout, the token name it asks for and its required shared
+/// resources.
 #[derive(Debug, Clone)]
 pub(super) struct StageCheckJob {
     /// The check's name in its stage.
@@ -173,6 +175,8 @@ pub(super) struct StageCheckJob {
     pub(super) run: CommandLine,
     /// How long the check may run before it is stopped and counts as timed out.
     pub(super) timeout: Duration,
+    /// The name of the token in `[stage_tokens]` of `secrets.toml`, when the check names one.
+    pub(super) token: Option<CheckName>,
     /// Declared `[resources.NAME]` locks the stage lane acquires in name order before running this check.
     pub(super) needs: Vec<CheckName>,
 }
@@ -188,6 +192,7 @@ impl StageCheckJob {
             name: check.name().clone(),
             run: run.clone(),
             timeout: check.timeout().as_duration(),
+            token: check.token().cloned(),
             needs: check.needs().to_vec(),
         })
     }
@@ -522,6 +527,9 @@ const LOOKUP_EMAIL: &str = "agent@localhost.invalid";
 /// The environment variable the gate command's programs are looked up through.
 const PATH_VARIABLE: &str = "PATH";
 
+/// The environment variable that gives a stage check its named token, and no other process gets it.
+const STAGE_TOKEN_VARIABLE: &str = "AGENT_STAGE_TOKEN";
+
 /// The name of the wait mark inside a checkout's temporary directory.
 const TEST_LOCK_MARK_FILE: &str = "test-lock.mark";
 
@@ -747,6 +755,18 @@ pub(super) enum GateError {
         /// What the store said.
         source: StoreError,
     },
+    /// A stage check names a token that `[stage_tokens]` of `secrets.toml` does not set.
+    #[error(
+        "stage check `{check}` of `{stage}` names token `{token}` that secrets.toml does not set in [stage_tokens]"
+    )]
+    StageTokenMissing {
+        /// The key of the stage of the check.
+        stage: &'static str,
+        /// The check that names the token.
+        check: CheckName,
+        /// The token name absent from `secrets.toml`.
+        token: CheckName,
+    },
     /// A stage check ended with a test census mismatch, which stage checks do not run.
     #[error("a stage check ended with a test census mismatch, which stage checks do not run")]
     StageCensusMismatch,
@@ -788,6 +808,7 @@ impl GateError {
             | Self::Clock(_)
             | Self::Record { .. }
             | Self::StageRecords { .. }
+            | Self::StageTokenMissing { .. }
             | Self::StageCensusMismatch
             | Self::AgentCheckBeforePublishing { .. } => FailureKind::Internal,
         };
@@ -827,6 +848,7 @@ impl GateError {
                 | Self::Clock(_)
                 | Self::Record { .. }
                 | Self::StageRecords { .. }
+                | Self::StageTokenMissing { .. }
                 | Self::StageCensusMismatch
                 | Self::AgentCheckBeforePublishing { .. } => error_chain(self),
             },
@@ -1140,6 +1162,8 @@ struct Service {
     texts: Option<Arc<HarnessPrompts>>,
     /// The priority of the job this clone runs; `None` for the service itself, which runs no job.
     priority: Option<GatePriority>,
+    /// The settings of the home: the stage checks' token names and their values in `secrets.toml`.
+    settings: Option<Arc<Settings>>,
     /// Shared `[resources.NAME]` lock board used by stage checks declaring `needs`.
     resources: Arc<super::resources::Board>,
 }
@@ -1165,8 +1189,15 @@ impl Service {
             task_git,
             texts: None,
             priority: None,
+            settings: None,
             resources: Arc::new(super::resources::Board::default()),
         }
+    }
+
+    /// The same service with the home's settings, for the tokens of stage checks.
+    fn with_settings(mut self, settings: Arc<Settings>) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     /// The same service, ending the log of a failed sandboxed gate whose step logs show refused file access with the
@@ -1524,6 +1555,43 @@ impl Service {
         }
     }
 
+    /// The process spec of a stage check, with `AGENT_STAGE_TOKEN` when the check names a token, and the token.
+    fn stage_command_spec(
+        &self,
+        job: &StageJob,
+        check: &StageCheckJob,
+        log: &Path,
+    ) -> Result<(ProcessSpec, Option<Secret>), GateError> {
+        let token = self.stage_token(job.stage, check)?;
+        let mut spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
+        if let Some(token) = &token {
+            let name = EnvName::from_str(STAGE_TOKEN_VARIABLE).map_err(|source| GateError::EnvName {
+                name: STAGE_TOKEN_VARIABLE,
+                source,
+            })?;
+            spec.env.insert(name, token.expose().to_owned());
+        }
+        Ok((spec, token))
+    }
+
+    /// The token value `check` of `stage` names, or `None` when the check names none.
+    ///
+    /// A check that names a token never runs without it: a missing token or unloaded settings fail the stage with
+    /// [`GateError::StageTokenMissing`].
+    fn stage_token(&self, stage: StageName, check: &StageCheckJob) -> Result<Option<Secret>, GateError> {
+        let Some(token_name) = &check.token else {
+            return Ok(None);
+        };
+        let missing = || GateError::StageTokenMissing {
+            stage: stage.as_str(),
+            check: check.name.clone(),
+            token: token_name.clone(),
+        };
+        let settings = self.settings.as_ref().ok_or_else(missing)?;
+        let secret = settings.secrets.stage_tokens().get(token_name).ok_or_else(missing)?;
+        Ok(Some(secret.clone()))
+    }
+
     /// Acquires any declared resources, runs one stage check in `checkout`, releases the locks, and returns its result.
     async fn run_stage_check(
         &self,
@@ -1532,6 +1600,7 @@ impl Service {
         check: &StageCheckJob,
         log: &Path,
     ) -> Result<StageCheckResult, GateError> {
+        let (spec, token) = self.stage_command_spec(job, check, log)?;
         let (guards, min_hold) = match stage_resources::acquire_in_order(
             &self.resources,
             &self.parts.clock,
@@ -1556,14 +1625,20 @@ impl Service {
             }
         };
         let devices: Vec<PathBuf> = check.needs.iter().flat_map(|r| self.resources.devices(r)).collect();
-        let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, log)?;
         let run = RunControl {
             timeout: min_hold.map_or(check.timeout, |hold| check.timeout.min(hold)),
             cancel: &job.cancel,
             lock_watch: None,
         };
         let outcome = self
-            .checkout_command(run, log, checkout, spec, Some((check.name.as_str(), &devices)))
+            .checkout_command(
+                run,
+                log,
+                checkout,
+                spec,
+                token.as_ref(),
+                Some((check.name.as_str(), &devices)),
+            )
             .await?
             .outcome;
         drop(guards);
@@ -1633,6 +1708,7 @@ impl Service {
             return self.reuse(job, reused).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
+        announce_gate_started(job, &before.head);
         let (mode, mut outcome, check, finished_at, after) = self
             .run_verification_checkout(job, &before.head, &log, started_at.as_ref().ok().copied())
             .await?;
@@ -1835,7 +1911,7 @@ impl Service {
         .map(str::to_owned)
         .collect();
         let spec = self.command_spec(&program, &args, checkout.checkout(), log)?;
-        let captured = self.checkout_command(run, log, checkout, spec, None).await?;
+        let captured = self.checkout_command(run, log, checkout, spec, None, None).await?;
         if captured.outcome != GateOutcome::Passed {
             return Err(GateError::CensusCommand {
                 outcome: captured.outcome,
@@ -1883,6 +1959,7 @@ impl Service {
                 log,
                 checkout,
                 self.spec(job, log)?,
+                None,
                 None,
             )
             .await?;
@@ -1979,7 +2056,7 @@ impl Service {
             // `check-` prefix keeps it apart from the gate's own `gate-N.list.sandbox` census diagnostics.
             let diagnostics_base = log.with_extension(format!("check-{}.log", stage_check.name()));
             let captured = self
-                .checkout_command(run, &diagnostics_base, checkout, spec, None)
+                .checkout_command(run, &diagnostics_base, checkout, spec, None, None)
                 .await?;
             if captured.outcome != GateOutcome::Passed {
                 return Ok(Some((captured.outcome, stage_check.name().clone())));
@@ -2031,6 +2108,7 @@ impl Service {
         diagnostics_base: &Path,
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
+        mask: Option<&Secret>,
         devices: Option<(&str, &[PathBuf])>,
     ) -> Result<output::CommandOutput, GateError> {
         if checkout.sandbox_plan().is_some() {
@@ -2078,8 +2156,8 @@ impl Service {
             let path = absolute(&diagnostics)?;
             spec.env.insert(name, path.as_path().display().to_string());
         }
-        let result = if self.verify.census() == agent_core::config::Census::Nextest {
-            self.capture_command(run, spec).await?
+        let result = if mask.is_some() || self.verify.census() == agent_core::config::Census::Nextest {
+            self.capture_command_masked(run, spec, mask).await?
         } else {
             output::CommandOutput {
                 outcome: self.run_command(run, spec, None, CancellationToken::new()).await?,
@@ -2522,6 +2600,16 @@ impl Service {
     }
 }
 
+/// Logs that the recorded gate of `job` started at `head`.
+fn announce_gate_started(job: &GateJob, head: &CommitId) {
+    tracing::info!(
+        event = LogEvent::GateStarted.as_str(),
+        task = %job.task,
+        head = head.as_str(),
+        "a gate started"
+    );
+}
+
 /// Answers `job`'s client that its plan does not parse: drops the job's hold, logs the refusal at warn and sends the
 /// failure. Both the queue, when a requested gate arrives with a broken plan, and `serve`, when a plan changes while
 /// the gate waits, refuse through here.
@@ -2720,7 +2808,16 @@ pub(super) async fn run_lanes(
     run_lanes_with_resources(lanes, census, parts, support, configuration, resources, shutdown).await;
 }
 
+/// The daemon state a gate service shares with the rest of the daemon.
+pub(super) struct GateEnvironment {
+    /// Shared `[resources.NAME]` lock board used by stage checks declaring `needs`.
+    pub(super) resources: Arc<super::resources::Board>,
+    /// The home's settings for stage-check tokens; `None` runs the service without stage tokens.
+    pub(super) settings: Option<Arc<Settings>>,
+}
+
 /// Runs the service with the daemon's shared resource board.
+#[cfg(test)]
 pub(super) async fn run_lanes_with_resources(
     lanes: GateLanes,
     census: mpsc::Receiver<census::CensusJob>,
@@ -2730,6 +2827,33 @@ pub(super) async fn run_lanes_with_resources(
     resources: Arc<super::resources::Board>,
     shutdown: CancellationToken,
 ) {
+    run_lanes_with_environment(
+        lanes,
+        census,
+        parts,
+        support,
+        configuration,
+        GateEnvironment {
+            resources,
+            settings: None,
+        },
+        shutdown,
+    )
+    .await;
+}
+
+/// Runs the service with the daemon's shared resource board and the home's `settings`, for stage-check tokens; `None`
+/// runs it without stage tokens.
+pub(super) async fn run_lanes_with_environment(
+    lanes: GateLanes,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    support: ServiceSupport,
+    configuration: impl Into<GateConfiguration>,
+    environment: GateEnvironment,
+    shutdown: CancellationToken,
+) {
+    let GateEnvironment { resources, settings } = environment;
     let ServiceSupport {
         history,
         task_git,
@@ -2750,6 +2874,9 @@ pub(super) async fn run_lanes_with_resources(
     service.resources = resources;
     if let Some(texts) = texts {
         service = service.with_texts(texts);
+    }
+    if let Some(settings) = settings {
+        service = service.with_settings(settings);
     }
     let mut running = Running::new(service.verify.gates_at_once());
     let mut jobs_open = true;

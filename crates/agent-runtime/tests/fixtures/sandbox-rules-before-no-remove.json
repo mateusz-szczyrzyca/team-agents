@@ -1,0 +1,1 @@
+{"version":2,"writable":["/tmp/work"],"readable":["/usr"],"executable":["/usr/bin/true"],"connectable":["/tmp/bus.sock"],"scopes":["signals"],"teammate_readable":["/tmp/friend"],"cli_state":[]}

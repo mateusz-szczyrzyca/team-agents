@@ -23,7 +23,7 @@ pub use findings::{Findings, FindingsKey, InvalidFindings};
 mod commit_reminder;
 pub use commit_reminder::{CommitReminder, DEFAULT_CONTEXT_PERCENT, DEFAULT_CUT_AFTER, DEFAULT_LINES, DEFAULT_MINUTES};
 mod security;
-pub use security::{Security, SecurityCheck};
+pub use security::{Security, SecurityCheck, SecurityLevel};
 mod replacement;
 #[cfg(test)]
 mod replacement_limit_tests;
@@ -161,6 +161,22 @@ const DEFAULT_REPLACE_AFTER_MINUTES: NonZeroU32 = NonZeroU32::new(15).unwrap();
 
 /// Minutes a repository's gate may run, by default.
 const DEFAULT_GATE_TIMEOUT_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
+
+/// Why a rules file's stage check token is missing from `secrets.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "rules/{repo}.toml check `{check}` of `{stage}` names token `{token}` that secrets.toml does not set in [stage_tokens]"
+)]
+pub struct MissingStageToken {
+    /// The repository whose rules file names the token.
+    pub repo: RepoName,
+    /// The stage of the check.
+    pub stage: &'static str,
+    /// The check that names the token.
+    pub check: CheckName,
+    /// The token name absent from `secrets.toml`.
+    pub token: CheckName,
+}
 
 /// Why an `agents.toml` text is not a valid [`Config`].
 #[derive(Debug, thiserror::Error)]
@@ -334,6 +350,16 @@ pub enum ConfigError {
         /// The shared name.
         name: SupervisorName,
     },
+    /// Strict confinement needs a full sandbox for every configured run identity.
+    #[error(
+        "[security] level = \"strict\" requires sandbox = \"full\" for agent {name}, but its effective mode is \"{mode}\""
+    )]
+    StrictRequiresFullSandbox {
+        /// The agent or investigator whose effective mode is too weak.
+        name: AgentName,
+        /// The effective sandbox mode of that agent.
+        mode: SandboxMode,
+    },
     /// The threat document path is empty.
     #[error("[security] document must not be empty")]
     SecurityDocumentEmpty,
@@ -377,6 +403,9 @@ pub enum ConfigError {
         /// The second rules file that declares the resource with other devices.
         second: RepoName,
     },
+    /// A rules file's stage check names a token that `[stage_tokens]` of `secrets.toml` does not set.
+    #[error(transparent)]
+    StageTokenMissing(Box<MissingStageToken>),
     /// A rules file exists for a repository that `agents.toml` does not configure.
     #[error("rules/{repo}.toml names a repository with no [repos.{repo}] table in agents.toml")]
     RulesUnknownRepo {
@@ -413,6 +442,7 @@ impl ConfigError {
             | Self::RulesUnknownRepo { repo }
             | Self::RulesParse { repo, .. }
             | Self::RulesInvalid { repo, .. } => Some(repo),
+            Self::StageTokenMissing(error) => Some(&error.repo),
             Self::Account(_)
             | Self::Findings(_)
             | Self::ReviewersUnavailable { .. }
@@ -440,6 +470,7 @@ impl ConfigError {
             | Self::SupervisorsRequireFullSandbox { .. }
             | Self::SupervisorNameIsAgent { .. }
             | Self::SupervisorNameIsInvestigator { .. }
+            | Self::StrictRequiresFullSandbox { .. }
             | Self::SecurityDocumentEmpty
             | Self::ReplacementAgentUnknown { .. }
             | Self::ReplacementAgentTwice { .. } => None,
@@ -1962,6 +1993,7 @@ impl RawConfig {
         let worker_settings = check_workers(worker_settings)?;
         replacement::check(replacement.agents(), &agents, &investigators)?;
         security.check_agents(&agents, &investigators)?;
+        security.check_level(&agents, &investigators, &sandbox)?;
         check_list(Tier::Normal, &normal, &agents)?;
         check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
@@ -2284,6 +2316,35 @@ impl Config {
     #[must_use]
     pub const fn has_resources(&self) -> bool {
         self.repository_configs.1
+    }
+
+    /// Checks that every stage token named by a rules file's checks is set in `[stage_tokens]` of `secrets`.
+    ///
+    /// # Errors
+    /// [`ConfigError::StageTokenMissing`] naming the rules file's repository, the stage, the check and the token
+    /// absent from `secrets.toml`.
+    pub fn check_stage_tokens(&self, secrets: &Secrets) -> Result<(), ConfigError> {
+        for (repo, config) in &self.repository_configs.0 {
+            let Some(configured) = config.repo(repo) else {
+                continue;
+            };
+            for (stage, checks) in configured.stages().iter() {
+                for check in checks {
+                    let Some(token) = check.token() else {
+                        continue;
+                    };
+                    if !secrets.stage_tokens().contains_key(token) {
+                        return Err(ConfigError::StageTokenMissing(Box::new(MissingStageToken {
+                            repo: repo.clone(),
+                            stage: stage.as_str(),
+                            check: check.name().clone(),
+                            token: token.clone(),
+                        })));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Attaches `effective` and `has_resources` to this global configuration.

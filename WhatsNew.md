@@ -9,6 +9,40 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.386.0 · agent-runtime 0.302.0 — 26.12.2026 — PR #1189
+
+### Enhancements
+- [agent-core] [agent-runtime] Internal version-2 sandbox rules can grant creation and writing without granting execution or removal rights; file contents can still be overwritten or truncated.
+
+## agent 0.456.0 · agent-core 0.385.0 · agent-runtime 0.301.0 — 26.12.2026 — PR #1188
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A member that sleeps while its own gate runs is no longer reported stuck: nobody is woken and the human is not told the team sleeps.
+
+## agent-core 0.384.0 · agent-runtime 0.300.0 — 26.12.2026 — PR #1186
+
+### Enhancements
+- [agent-core] [agent-runtime] Version 2 sandbox rules can limit a process and its children to an explicit list of program files; older rules retain their existing permissions.
+
+## agent 0.455.0 — 26.12.2026 — PR #1185
+
+### Bug fixes
+- [agent] When a review used up the fix passes, the lead is now woken to ask you even when its last run started in the same second as the review; before, the harness took that run for one that had seen the review, told you directly and never woke the lead.
+
+## agent 0.454.0 · agent-core 0.383.0 — 25.12.2026 — PR #1176
+
+### Enhancements
+- [agent] `agent status` and `agent status --running` show `security: strict` when strict security is configured.
+
+### Configuration
+- [agent-core] new: `[security] level` (default `"normal"`; `"strict"` turns on the security level's policies, needs `[sandbox] mode = "full"`) and `[security] reader_programs` (the programs coordinators and investigators may run under `strict`).
+
+## agent 0.453.0 · agent-core 0.382.0 · agent-runtime 0.299.0 — 25.12.2026 — PR #1162
+
+### Configuration
+- [agent] [agent-core] new: `[repo.stages]` check key `token` — an after-merge or closing check gets the named secret as `AGENT_STAGE_TOKEN`.
+- [agent-core] [agent-runtime] new: `[stage_tokens]` table of `secrets.toml` — named tokens for stage checks.
+
 ## agent 0.452.0 · agent-core 0.381.0 — 25.12.2026 — PR #1159
 
 ### New features

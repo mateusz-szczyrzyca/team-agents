@@ -227,3 +227,172 @@ fn the_template_has_the_security_section_at_its_defaults() {
         &Security::default()
     );
 }
+
+#[test]
+fn the_security_level_is_normal_by_default() {
+    let configured = Config::from_toml_str(CONFIG).unwrap();
+    assert_eq!(configured.security().level(), SecurityLevel::Normal);
+    assert_eq!(config("").unwrap().security().level(), SecurityLevel::Normal);
+    assert_eq!(
+        config("level = \"normal\"").unwrap().security().level(),
+        SecurityLevel::Normal
+    );
+}
+
+#[test]
+fn reader_programs_have_their_default() {
+    let expected = [
+        "sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find",
+        "sed", "od", "date", "git",
+    ];
+    for configured in [Config::from_toml_str(CONFIG).unwrap(), config("").unwrap()] {
+        let programs = configured.security().reader_programs();
+        assert_eq!(
+            programs.iter().map(Program::as_path).collect::<Vec<_>>(),
+            expected.map(Path::new)
+        );
+        for program in programs {
+            assert_eq!(
+                program.as_path().to_str().unwrap().parse::<Program>().unwrap(),
+                *program
+            );
+        }
+    }
+}
+
+#[test]
+fn reader_programs_accept_names_absolute_paths_unicode_and_an_empty_list() {
+    let configured = config(r#"reader_programs = ["git", "/opt/tools/żółw"]"#).unwrap();
+    assert_eq!(
+        configured
+            .security()
+            .reader_programs()
+            .iter()
+            .map(Program::as_path)
+            .collect::<Vec<_>>(),
+        [Path::new("git"), Path::new("/opt/tools/żółw")]
+    );
+    assert_eq!(
+        config("reader_programs = []").unwrap().security().reader_programs(),
+        &[]
+    );
+}
+
+#[test]
+fn security_level_and_reader_programs_refuse_invalid_values() {
+    for table in [
+        r#"level = "STRICT""#,
+        r#"level = "other""#,
+        r#"reader_programs = [""]"#,
+        r#"reader_programs = ["./git"]"#,
+        r#"reader_programs = ["bin/git"]"#,
+    ] {
+        assert!(matches!(config(table), Err(ConfigError::Parse(_))), "{table}");
+    }
+}
+
+#[test]
+fn configuration_before_security_levels_still_loads() {
+    let configured = Config::from_toml_str(include_str!(
+        "../../../tests/fixtures/config-before-security-level.toml"
+    ))
+    .unwrap();
+    assert_eq!(configured.security().level(), SecurityLevel::Normal);
+    assert_eq!(configured.security().check(), SecurityCheck::Paths);
+    assert_eq!(configured.security().agents(), &["audit".parse::<AgentName>().unwrap()]);
+    assert_eq!(configured.security().document(), Path::new("security/threats.md"));
+}
+
+#[test]
+fn strict_with_an_agent_not_in_full_is_refused() {
+    for (table, name) in [("agents.normal", "normal"), ("investigators.audit", "audit")] {
+        for (word, mode) in [
+            ("off", super::super::SandboxMode::Off),
+            ("writes", super::super::SandboxMode::Writes),
+        ] {
+            let base = CONFIG.replace(&format!("[{table}]"), &format!("[{table}]\nsandbox = \"{word}\""));
+            let text = format!("{base}\n[sandbox]\nmode = \"full\"\n[security]\nlevel = \"strict\"");
+            let error = Config::from_toml_str(&text).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::StrictRequiresFullSandbox { name: actual, mode: actual_mode }
+                if actual.as_str() == name && actual_mode == mode)
+            );
+        }
+    }
+    for (table, name) in [("agents.normal", "normal"), ("investigators.audit", "audit")] {
+        let other = if name == "normal" {
+            "investigators.audit"
+        } else {
+            "agents.normal"
+        };
+        let base = CONFIG.replace(&format!("[{other}]"), &format!("[{other}]\nsandbox = \"full\""));
+        for (word, mode) in [
+            ("off", super::super::SandboxMode::Off),
+            ("writes", super::super::SandboxMode::Writes),
+        ] {
+            let text = format!("{base}\n[sandbox]\nmode = \"{word}\"\n[security]\nlevel = \"strict\"");
+            let error = Config::from_toml_str(&text).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::StrictRequiresFullSandbox { name: actual, mode: actual_mode }
+                if actual.as_str() == name && actual_mode == mode),
+                "{table}"
+            );
+        }
+    }
+    let worker = CONFIG
+        .replace("normal = [\"normal\"]", "normal = []")
+        .replace("workers = []", "workers = [\"normal\"]");
+    let error = Config::from_toml_str(&format!("{worker}\n[security]\nlevel = \"strict\"")).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::StrictRequiresFullSandbox { name, mode: super::super::SandboxMode::Off }
+        if name.as_str() == "normal")
+    );
+}
+
+#[test]
+fn strict_accepts_full_sandboxes_and_normal_accepts_every_sandbox_mode() {
+    for level in ["normal", "strict"] {
+        let configured = config(&format!("level = \"{level}\"\n[sandbox]\nmode = \"full\"")).unwrap();
+        assert_eq!(
+            configured.security().level(),
+            if level == "normal" {
+                SecurityLevel::Normal
+            } else {
+                SecurityLevel::Strict
+            }
+        );
+    }
+    for word in ["off", "writes", "full"] {
+        let configured = config(&format!("level = \"normal\"\n[sandbox]\nmode = \"{word}\"")).unwrap();
+        assert_eq!(configured.security().level(), SecurityLevel::Normal);
+    }
+    let overrides = CONFIG.replace("cli = ", "sandbox = \"full\"\ncli = ");
+    let configured = Config::from_toml_str(&format!("{overrides}\n[security]\nlevel = \"strict\"")).unwrap();
+    assert_eq!(configured.security().level(), SecurityLevel::Strict);
+}
+
+#[test]
+fn the_commented_template_pins_security_level_and_reader_program_defaults() {
+    let template = include_str!("../../../../../config/agents.example.toml");
+    let example = template
+        .lines()
+        .skip_while(|line| *line != "# [security]")
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(|line| line.starts_with('[') || line.contains(" = ") || line.starts_with("    ") || *line == "]")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value: toml::Value = toml::from_str(&example).unwrap();
+    assert_eq!(value["security"]["level"].as_str(), Some("normal"));
+    let reader_programs = value["security"]["reader_programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|program| program.as_str().unwrap().parse::<Program>())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let defaults = Security::default();
+    let configured: Security = value["security"].clone().try_into().unwrap();
+    assert_eq!(configured.level(), defaults.level());
+    assert_eq!(reader_programs, defaults.reader_programs());
+}

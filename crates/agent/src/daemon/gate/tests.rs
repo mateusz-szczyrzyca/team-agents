@@ -3835,6 +3835,34 @@ async fn the_end_of_a_gate_is_logged_with_its_outcome_and_head() {
     );
 }
 
+#[tokio::test]
+async fn a_recorded_gate_logs_gate_started() {
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::Reader;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let dir = rig.worktree(1);
+    let writer = start_rig_with_history(&mut rig);
+    let answer = rig.ask(1, "echo ok", LONG);
+    let record = recorded(answer).await;
+    rig.shutdown.cancel();
+    if let Some(handle) = rig.service.take() {
+        handle.await.unwrap();
+    }
+    writer.close().unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let started: Vec<_> = logs.iter().filter(|row| row.event() == LogEvent::GateStarted).collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let row = started[0];
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.task(), Some(&task(1)));
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    assert_eq!(text_field(row, "head"), Some(head.as_str()), "{row:?}");
+    assert_eq!(record.result.head.as_str(), head);
+}
+
 /// Starts `rig`'s gate service wired to a history database and `HistoryLayer` so daemon logs and gate records can be inspected.
 fn start_rig_with_history(rig: &mut Rig) -> agent_runtime::history::Writer {
     use agent_core::config::Secrets;
@@ -5315,12 +5343,14 @@ async fn a_stage_check_past_its_timeout_is_recorded_as_timed_out() {
             name: "slow".parse().unwrap(),
             run: sh("sleep 5"),
             timeout: Duration::from_secs(1),
+            token: None,
             needs: Vec::new(),
         },
         StageCheckJob {
             name: "next".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
     ];
@@ -5404,12 +5434,14 @@ async fn stage_check_rows_record_their_outcome_level_and_timed_out_has_no_exit_c
             name: "pass".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
         StageCheckJob {
             name: "slow".parse().unwrap(),
             run: sh("sleep 5"),
             timeout: Duration::from_secs(1),
+            token: None,
             needs: Vec::new(),
         },
     ];
@@ -5463,6 +5495,7 @@ async fn a_stage_job_with_a_task_worktree_source_whose_identity_record_is_missin
         name: "head".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -5487,6 +5520,7 @@ async fn a_recorded_check_is_not_run_again_at_the_same_commit() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5525,6 +5559,7 @@ async fn a_failed_check_is_not_run_again_when_never_asked() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5570,6 +5605,7 @@ async fn a_failed_check_runs_again_when_asked_and_its_record_is_replaced() {
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5620,6 +5656,7 @@ async fn a_timed_out_check_runs_again_when_asked_and_its_record_is_replaced() {
         name: "slow".parse().unwrap(),
         run: sh(&script),
         timeout: Duration::from_secs(1),
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5671,12 +5708,14 @@ async fn a_passed_check_is_not_run_again_even_when_failed_ones_are() {
             name: "ok".parse().unwrap(),
             run: sh(&ok_script),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
         StageCheckJob {
             name: "bad".parse().unwrap(),
             run: sh(&bad_script),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
     ];
@@ -5732,12 +5771,14 @@ async fn the_reply_lists_skipped_checks_too() {
             name: "first".parse().unwrap(),
             run: sh(&script),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
         StageCheckJob {
             name: "second".parse().unwrap(),
             run: sh(&script),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
     ];
@@ -5783,6 +5824,7 @@ async fn the_reply_lists_only_checks_of_the_job() {
         name: "wanted".parse().unwrap(),
         run: sh(&format!("echo run >> {counter:?}")),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
@@ -5852,6 +5894,7 @@ async fn a_cancelled_stage_job_writes_nothing() {
         name: "count".parse().unwrap(),
         run: sh(&format!("echo run >> {counter:?}")),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5884,6 +5927,7 @@ async fn a_stage_job_writes_no_gate_record_and_does_not_count_as_a_gate_for_reus
         name: "count".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -5937,6 +5981,7 @@ async fn a_stage_job_adds_no_gate_history_event() {
         name: "head".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (job, answer) = stage_job(&rig, 1, checks);
@@ -5981,6 +6026,7 @@ async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
         name: "head".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6103,6 +6149,7 @@ async fn a_stage_job_of_a_round_is_counted_until_the_service_answers_it() {
         name: "pass".parse().unwrap(),
         run: sh("true"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6146,6 +6193,306 @@ fn a_stage_job_takes_command_checks_and_leaves_agent_checks_out() {
     let jobs: Vec<StageCheckJob> = [command, agent].iter().filter_map(StageCheckJob::from_check).collect();
     assert_eq!(jobs.len(), 1, "only the command check is queued");
     assert_eq!(jobs[0].name.as_str(), "site");
+}
+
+const STAGE_TOKEN_CONFIG: &str = r#"
+[agents.codex]
+cli = "codex"
+
+[tiers]
+normal = ["codex"]
+
+[repos.team-agents]
+base_branch = "main"
+gate = ["true"]
+"#;
+
+/// Loads settings for a stage-token test from a rules file and a secrets file in the rig's home.
+async fn stage_token_settings(rig: &Rig, rules: &str, secrets: &str) -> Arc<agent_runtime::settings::Settings> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = &rig.home;
+    std::fs::write(home.config_file(), STAGE_TOKEN_CONFIG).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    std::fs::write(home.rules_dir().join("team-agents.toml"), rules).unwrap();
+    let path = home.secrets_file();
+    std::fs::write(&path, secrets).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    Arc::new(agent_runtime::settings::Settings::load(home).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_token_name_missing_from_secrets_stops_the_start() {
+    let rig = Rig::new().await;
+    let home = &rig.home;
+    std::fs::write(home.config_file(), STAGE_TOKEN_CONFIG).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    let rule = home.rules_dir().join("team-agents.toml");
+    std::fs::write(
+        &rule,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }]\n",
+    )
+    .unwrap();
+    let secrets = home.secrets_file();
+    std::fs::write(&secrets, "[stage_tokens]\nother = \"other-token\"\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let error = agent_runtime::settings::Settings::load(home)
+        .await
+        .expect_err("a stage check token absent from secrets must stop the start");
+
+    let agent_runtime::settings::SettingsError::Config { path, source } = &error else {
+        panic!("expected a configuration error, got {error:?}");
+    };
+    assert_eq!(path, &rule);
+    let message = source.to_string();
+    assert!(message.contains("after_pr_merged"), "{message}");
+    assert!(message.contains("deploy"), "{message}");
+    assert!(message.contains("token"), "{message}");
+}
+
+#[tokio::test]
+async fn the_check_gets_its_token_and_others_do_not() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [\n  { name = \"deploy\", run = [\"true\"], token = \"deploy\" },\n  { name = \"plain\", run = [\"true\"] },\n]\n",
+        "[stage_tokens]\ndeploy = \"stage-token-value-123\"\n",
+    )
+    .await;
+    let with_file = rig.home.root().join("with-token");
+    let without_file = rig.home.root().join("without-token");
+    let with_script = format!(
+        "printf '%s' \"${{AGENT_STAGE_TOKEN-unset}}\" > '{}'",
+        with_file.display()
+    );
+    let without_script = format!(
+        "printf '%s' \"${{AGENT_STAGE_TOKEN-unset}}\" > '{}'",
+        without_file.display()
+    );
+    let with_token: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", with_script],
+        "timeout_minutes": 1,
+        "token": "deploy",
+    }))
+    .unwrap();
+    let without_token: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "plain",
+        "run": ["sh", "-c", without_script],
+        "timeout_minutes": 1,
+    }))
+    .unwrap();
+    let checks = vec![
+        StageCheckJob::from_check(&with_token).expect("a command check has a job"),
+        StageCheckJob::from_check(&without_token).expect("a command check has a job"),
+    ];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 2);
+    assert_eq!(std::fs::read_to_string(with_file).unwrap(), "stage-token-value-123");
+    assert_eq!(std::fs::read_to_string(without_file).unwrap(), "unset");
+}
+
+#[tokio::test]
+async fn the_token_value_is_masked_in_the_stage_log() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }]\n",
+        "[stage_tokens]\ndeploy = \"mask-me-9f3a\"\n",
+    )
+    .await;
+    let script = "printf 'first=%s\\n' \"$AGENT_STAGE_TOKEN\"; printf 'twice %s %s\\n' \"$AGENT_STAGE_TOKEN\" \"$AGENT_STAGE_TOKEN\"; printf '%09000d' 0 | tr '0' 'x'; printf ' %s\\n' \"$AGENT_STAGE_TOKEN\"";
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(log.contains("first=***\n"), "{log}");
+    assert!(log.contains("twice *** ***\n"), "{log}");
+    assert!(!log.contains("mask-me-9f3a"), "{log}");
+    assert!(log.lines().any(|line| line.ends_with(" ***")), "{log}");
+    assert!(!format!("{:?}", records[0]).contains("mask-me-9f3a"));
+}
+
+#[tokio::test]
+async fn the_token_value_is_masked_on_stderr_and_without_a_final_newline() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy\" }]\n",
+        "[stage_tokens]\ndeploy = \"mask-me-stderr-4b2c\"\n",
+    )
+    .await;
+    let script = "printf 'err=%s\\n' \"$AGENT_STAGE_TOKEN\" >&2; printf 'tail=%s' \"$AGENT_STAGE_TOKEN\"";
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    let log = std::fs::read_to_string(records[0].log.as_path()).unwrap();
+    assert!(log.contains("err=***\n"), "{log}");
+    assert!(log.contains("tail=***"), "{log}");
+    assert!(!log.contains("mask-me-stderr-4b2c"), "{log}");
+    assert!(!format!("{:?}", records[0]).contains("mask-me-stderr-4b2c"));
+}
+
+#[tokio::test]
+async fn a_missing_stage_token_error_names_repo_stage_check_and_token() {
+    let rig = Rig::new().await;
+    let home = &rig.home;
+    std::fs::write(home.config_file(), STAGE_TOKEN_CONFIG).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    let rule = home.rules_dir().join("team-agents.toml");
+    std::fs::write(
+        &rule,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy-check\", run = [\"true\"], token = \"deploy-token\" }]\n",
+    )
+    .unwrap();
+    let secrets = home.secrets_file();
+    std::fs::write(&secrets, "[stage_tokens]\nother = \"other-token\"\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let error = agent_runtime::settings::Settings::load(home)
+        .await
+        .expect_err("a stage check token absent from secrets must stop the start");
+
+    let agent_runtime::settings::SettingsError::Config { path, source } = &error else {
+        panic!("expected a configuration error, got {error:?}");
+    };
+    assert_eq!(path, &rule);
+    let agent_core::config::ConfigError::StageTokenMissing(missing) = source else {
+        panic!("expected StageTokenMissing, got {source:?}");
+    };
+    assert_eq!(missing.repo.as_str(), "team-agents");
+    assert_eq!(missing.stage, "after_pr_merged");
+    assert_eq!(missing.check.as_str(), "deploy-check");
+    assert_eq!(missing.token.as_str(), "deploy-token");
+}
+
+#[tokio::test]
+async fn a_named_token_is_resolved_without_the_team_state() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&agent_core::state::State::new()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"deploy\", run = [\"true\"], token = \"deploy-token\" }]\n",
+        "[stage_tokens]\ndeploy-token = \"stage-token-value-123\"\n",
+    )
+    .await;
+    let marker = rig.home.root().join("token-seen");
+    let script = format!("printf '%s' \"${{AGENT_STAGE_TOKEN-unset}}\" > '{}'", marker.display());
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy-token",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let records = service.execute_stage(&job).await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "stage-token-value-123");
+}
+
+#[tokio::test]
+async fn a_named_token_missing_at_run_time_fails_the_stage() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.store.save(&crate::fixtures::team_state()).await.unwrap();
+    let settings = stage_token_settings(
+        &rig,
+        "[repo.stages]\nafter_pr_merged = [{ name = \"other\", run = [\"true\"] }]\n",
+        "[stage_tokens]\nother-token = \"other-value\"\n",
+    )
+    .await;
+    let marker = rig.home.root().join("token-stage-ran");
+    let script = format!("printf ran > '{}'", marker.display());
+    let check: agent_core::config::StageCheck = serde_json::from_value(serde_json::json!({
+        "name": "deploy",
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+        "token": "deploy-token",
+    }))
+    .unwrap();
+    let checks = vec![StageCheckJob::from_check(&check).expect("a command check has a job")];
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_settings(settings);
+    let (mut job, _answer) = stage_job(&rig, 1, checks);
+    job.team = team_id(0);
+
+    let error = service
+        .execute_stage(&job)
+        .await
+        .expect_err("a named token must never silently disappear");
+
+    assert!(
+        matches!(
+            error,
+            GateError::StageTokenMissing { stage, ref check, ref token }
+                if stage == "after_pr_merged" && check.as_str() == "deploy" && token.as_str() == "deploy-token"
+        ),
+        "{error:?}"
+    );
+    assert!(!marker.exists(), "the check must not run without its token");
 }
 
 /// Starts a stage lane service wired to `resources`.
@@ -6228,6 +6575,7 @@ async fn a_check_that_needs_a_resource_waits_for_its_holder() {
         run: sh(&format!("touch {marker:?}")),
         // Shorter than the hold below so passing proves the check's own timeout starts only when it runs.
         timeout: Duration::from_secs(2),
+        token: None,
         needs: vec![rp2350.clone()],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6283,6 +6631,7 @@ async fn a_check_waiting_past_wait_minutes_is_timed_out() {
         name: "flash-test".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: vec![rp2350.clone()],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6328,6 +6677,7 @@ async fn a_check_without_needs_runs_as_before() {
         name: "plain".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6372,6 +6722,7 @@ async fn a_check_with_multiple_needs_acquires_locks_in_name_order() {
         name: "both".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         // Listed in reverse order: stage lane must still acquire `alpha` before `beta`.
         needs: vec![beta.clone(), alpha.clone()],
     }];
@@ -6443,12 +6794,14 @@ async fn a_check_with_needs_gets_its_device_paths_in_its_verification_sandbox() 
             name: "with-dev".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
             needs: vec![rp2350],
         },
         StageCheckJob {
             name: "no-dev".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
     ];
@@ -6496,6 +6849,7 @@ async fn a_check_that_needs_an_unusable_resource_fails_with_its_missing_path() {
         name: "flash-test".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: vec![rp2350],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6562,12 +6916,14 @@ async fn a_check_with_needs_ignores_a_symlink_planted_in_the_verification_root()
             name: "plant".parse().unwrap(),
             run: sh(&format!("ln -s {victim:?} \"$PWD/../sandbox-rules-with-dev.json\"")),
             timeout: LONG,
+            token: None,
             needs: Vec::new(),
         },
         StageCheckJob {
             name: "with-dev".parse().unwrap(),
             run: sh("exit 0"),
             timeout: LONG,
+            token: None,
             needs: vec![rp2350],
         },
     ];
@@ -6611,6 +6967,7 @@ async fn a_check_holding_a_resource_past_hold_minutes_is_timed_out() {
         name: "flash-test".parse().unwrap(),
         run: sh("sleep 5"),
         timeout: LONG,
+        token: None,
         needs: vec![rp2350],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6654,6 +7011,7 @@ async fn a_symlinked_stage_log_is_refused_on_resource_wait_timeout() {
         name: "flash-test".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: vec![rp2350.clone()],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6707,6 +7065,7 @@ async fn a_symlinked_stage_log_is_refused_on_resource_refusal() {
         name: "flash-test".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: vec![alpha.clone(), beta],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6766,6 +7125,7 @@ async fn a_symlinked_stage_log_is_refused_when_running_after_resource_wait() {
         name: "flash-test".parse().unwrap(),
         run: sh("printf 'pwned\\n'"),
         timeout: LONG,
+        token: None,
         needs: vec![rp2350.clone()],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6828,6 +7188,7 @@ async fn a_symlinked_stage_log_is_refused_in_census_mode_after_resource_wait() {
         name: "flash-test".parse().unwrap(),
         run: sh("printf 'pwned\\n'"),
         timeout: LONG,
+        token: None,
         needs: vec![rp2350.clone()],
     }];
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6889,6 +7250,7 @@ async fn an_observed_check_retries_under_the_sandbox_with_a_fresh_diagnostics_fi
         name: "site".parse().unwrap(),
         run: sh(&script),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     };
     let (queue, lanes, stage_jobs) = stage_lanes();
@@ -6955,6 +7317,7 @@ async fn a_single_check_retry_keeps_another_checks_active_observation() {
         name: "first".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
@@ -7016,6 +7379,7 @@ async fn a_single_check_retry_keeps_another_checks_timed_out_observation_when_ne
         name: "first".parse().unwrap(),
         run: sh("exit 0"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     }];
     let (mut job, answer) = stage_job(&rig, 1, checks);
@@ -7061,6 +7425,7 @@ async fn an_observed_check_refuses_a_symlinked_log_and_leaves_the_target_unchang
         name: "site".parse().unwrap(),
         run: sh("echo try; exit 3"),
         timeout: LONG,
+        token: None,
         needs: Vec::new(),
     };
     let (queue, lanes, stage_jobs) = stage_lanes();
