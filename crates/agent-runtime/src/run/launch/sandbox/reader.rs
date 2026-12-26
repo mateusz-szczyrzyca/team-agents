@@ -328,6 +328,7 @@ pub(super) async fn readable_roots(roots: &[PathBuf], closed: &[PathBuf]) -> Res
             }
         }
     }
+    let allowed_roots = pending.clone();
     let mut seen = BTreeSet::new();
     let mut grants = BTreeSet::new();
     while let Some(path) = pending.pop() {
@@ -347,7 +348,11 @@ pub(super) async fn readable_roots(roots: &[PathBuf], closed: &[PathBuf]) -> Res
             source,
         })? {
             match tokio::fs::canonicalize(entry.path()).await {
-                Ok(child) => pending.push(child),
+                Ok(child) => {
+                    if !path.starts_with(&child) && allowed_roots.iter().any(|root| child.starts_with(root)) {
+                        pending.push(child);
+                    }
+                }
                 Err(source) if source.kind() == io::ErrorKind::NotFound => {}
                 Err(source) => {
                     return Err(RunError::LayDown {
