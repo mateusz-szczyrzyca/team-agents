@@ -2,7 +2,9 @@
 
 use super::{CheckedMut, Team};
 use crate::ids::RoundId;
-use crate::state::{ClosedBeforeOpened, Completion, ItemPhase, PrNumber, PullRequest, Round, RoundEnd, Timestamp};
+use crate::state::{
+    ClosedBeforeOpened, Completion, ItemPhase, MergeReceipt, PrNumber, PullRequest, Round, RoundEnd, Timestamp,
+};
 
 /// Why a round cannot take part in a delivery: the check both operations make first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +74,16 @@ pub enum CompleteDeliveryError {
         /// The requested round.
         round: RoundId,
     },
+    /// The observed merge belongs to a different pull request.
+    #[error("round {round} claims PR {claimed}, but the merge receipt is for PR {merged}")]
+    ReceiptOfAnotherPr {
+        /// The delivery round.
+        round: RoundId,
+        /// The claimed pull request.
+        claimed: PrNumber,
+        /// The observed merged pull request.
+        merged: PrNumber,
+    },
     /// Completion cannot predate the round.
     #[error(transparent)]
     BeforeOpening(#[from] ClosedBeforeOpened),
@@ -120,7 +132,7 @@ impl Team {
             .iter()
             .filter_map(|item| {
                 if let ItemPhase::Done {
-                    completion: Completion::Merged { pr, at },
+                    completion: Completion::Merged { pr, at, .. },
                 } = item.phase()
                 {
                     Some((*at, pr.number))
@@ -246,15 +258,43 @@ impl Team {
     /// # Errors
     /// Returns [`CompleteDeliveryError`] for an unknown, non-working or unclaimed round, or an invalid completion time.
     pub fn complete_delivery(&mut self, id: &RoundId, at: Timestamp) -> Result<(), CompleteDeliveryError> {
+        self.complete_delivery_with(id, at, None)
+    }
+
+    /// Completes a delivery while retaining observed merge evidence.
+    ///
+    /// # Errors
+    /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot complete.
+    pub fn complete_delivery_with(
+        &mut self,
+        id: &RoundId,
+        at: Timestamp,
+        receipt: Option<&MergeReceipt>,
+    ) -> Result<(), CompleteDeliveryError> {
         let round = self.waiting_delivery_round(id)?;
         let pr = round
             .delivered_by()
             .filter(|_| round.delivery_closed_at().is_none())
             .cloned()
             .ok_or_else(|| CompleteDeliveryError::NotWaiting { round: id.clone() })?;
+        if let Some(receipt) = receipt
+            && receipt.pr.number != pr.number
+        {
+            return Err(CompleteDeliveryError::ReceiptOfAnotherPr {
+                round: id.clone(),
+                claimed: pr.number,
+                merged: receipt.pr.number,
+            });
+        }
         // Stage the fallible close before changing either the item or the durable round. A round that a stop
         // abandoned is closed already and stays as it was: its end is recorded once.
         let mut completed = round.clone();
+        if let Some(receipt) = receipt {
+            completed.record_merge(MergeReceipt {
+                pr: pr.clone(),
+                ..receipt.clone()
+            });
+        }
         if completed.is_open() {
             completed.close(at, RoundEnd::Merged)?;
         } else {
@@ -276,7 +316,7 @@ impl Team {
             .iter_mut()
             .find(|progress| progress.id() == item)
             .ok_or_else(|| CompleteDeliveryError::NotWorking { round: id.clone() })?;
-        progress.complete_delivery(id, pr, at)?;
+        progress.complete_delivery(id, pr, at, receipt)?;
         *target = completed;
         if self.next_part(item).is_some()
             && let Some(progress) = self.items.iter_mut().find(|progress| progress.id() == item)
@@ -348,6 +388,18 @@ impl CheckedMut<'_, Team> {
     /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot be completed.
     pub fn complete_delivery(&mut self, round: &RoundId, at: Timestamp) -> Result<(), CompleteDeliveryError> {
         self.value.complete_delivery(round, at)
+    }
+    /// See [`Team::complete_delivery_with`].
+    ///
+    /// # Errors
+    /// Returns [`CompleteDeliveryError`] when the accepted delivery cannot complete.
+    pub fn complete_delivery_with(
+        &mut self,
+        round: &RoundId,
+        at: Timestamp,
+        receipt: Option<&MergeReceipt>,
+    ) -> Result<(), CompleteDeliveryError> {
+        self.value.complete_delivery_with(round, at, receipt)
     }
 }
 

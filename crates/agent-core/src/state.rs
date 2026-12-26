@@ -98,16 +98,16 @@ pub use holding::{Choice, HandOverError, Holding};
 pub use idle_cause::IdleCause;
 pub use item::{
     AdvanceError, AskReviewsError, BaseGateFixPass, Completion, ConflictInvestigation, FixPass, FixingWithoutFixPass,
-    InvalidAdvance, InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn, PhaseKind,
-    PullRequest, Rejection, RejectionError, ReplaceReviewError, Review, ReviewOutcome, StartBaseGateFixError,
-    SubmitReviewError,
+    InvalidAdvance, InvalidMergeEvidence, InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn,
+    PhaseKind, PullRequest, Rejection, RejectionError, ReplaceReviewError, Review, ReviewOutcome,
+    StartBaseGateFixError, SubmitReviewError,
 };
 pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading};
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
 pub use plan::{LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
 pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
-pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
+pub use round::{ClosedBeforeOpened, MergeReceipt, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stages::{
     AcceptanceQuestion, AcceptanceQuestionState, AfterMergeQuestion, AfterMergeQuestionState, StageCheckOutcome,
@@ -2224,3 +2224,9 @@ fn lower_tier_refused(choice: Choice, role: Role, holder: Tier, held: Tier) -> b
 #[cfg(test)]
 #[path = "state/split_migration_tests.rs"]
 mod split_migration_tests;
+
+#[cfg(test)]
+mod merge_receipt_tests;
+
+#[cfg(test)]
+mod delivery_receipt_tests;

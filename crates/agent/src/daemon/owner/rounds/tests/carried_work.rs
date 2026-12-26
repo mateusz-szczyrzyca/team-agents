@@ -813,3 +813,66 @@ async fn description_named_item_whose_branch_has_no_commit_outside_the_base_clos
     assert_eq!(found.rounds().len(), 3);
     assert_eq!(rig.github.pulls().len(), 1);
 }
+
+#[tokio::test]
+async fn carried_and_named_pending_items_retain_the_publishers_merge_receipt() {
+    let (rig, team) = description_merge(false, "description.md").await;
+    let state = rig.state();
+    let found = state.team(&team).unwrap();
+    let receipt = found
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+        .merge_receipt()
+        .unwrap();
+    for id in ["2.1", "3.1"] {
+        let item = found.item(id.parse().unwrap()).unwrap();
+        assert_eq!(item.phase().merge_receipt(), Some(receipt.clone()), "{id}");
+        assert_eq!(
+            serde_json::to_value(found.round_of(item.id()).unwrap()).unwrap()["merge_receipt"],
+            serde_json::to_value(&receipt).unwrap(),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_exact_carried_branch_retains_the_publishers_merge_receipt() {
+    let (rig, team, _) = same_commits_in_merged_pr(true).await;
+    let state = rig.state();
+    let found = state.team(&team).unwrap();
+    let receipt = found
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+        .merge_receipt()
+        .unwrap();
+    let item = found.item("2.1".parse().unwrap()).unwrap();
+    assert_eq!(item.phase().merge_receipt(), Some(receipt.clone()));
+    let round = found.round_of(item.id()).unwrap();
+    assert_eq!(
+        serde_json::to_value(round).unwrap()["merge_receipt"],
+        serde_json::to_value(receipt).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_item_delivered_from_the_base_retains_the_known_merge_receipt() {
+    let (mut rig, team, _) = in_base(true, false).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    let found = state.team(&team).unwrap();
+    let receipt = found
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+        .merge_receipt()
+        .unwrap();
+    let item = found.item("2.1".parse().unwrap()).unwrap();
+    assert_eq!(item.phase().merge_receipt(), Some(receipt.clone()));
+    let round = found.round_of(item.id()).unwrap();
+    assert_eq!(
+        serde_json::to_value(round).unwrap()["merge_receipt"],
+        serde_json::to_value(receipt).unwrap()
+    );
+}

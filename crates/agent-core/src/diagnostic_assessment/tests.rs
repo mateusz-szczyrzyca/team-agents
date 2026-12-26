@@ -529,6 +529,8 @@ fn an_old_merged_item_does_not_hide_a_current_waiting_round_without_a_pr() {
                     opened_at: facts.now,
                 },
                 at: facts.now,
+                merged_head: None,
+                merge_commit: None,
             },
         },
     ];

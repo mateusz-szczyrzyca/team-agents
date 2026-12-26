@@ -390,6 +390,9 @@ impl Team {
                 item: phase.map(ItemPhase::kind),
             });
         }
+        let receipt = phase
+            .filter(|_| how == RoundEnd::Merged)
+            .and_then(ItemPhase::merge_receipt);
         let merged_part = if how == RoundEnd::Merged && round.part().is_some() {
             match phase {
                 Some(ItemPhase::Done {
@@ -414,6 +417,9 @@ impl Team {
         let target = self.rounds.iter_mut().find(|round| round.id() == id);
         let target = target.ok_or_else(|| CloseRoundError::NoSuchRound { round: id.clone() })?;
         target.close(at, how)?;
+        if let Some(receipt) = receipt {
+            target.record_merge(receipt);
+        }
         if let Some(pr) = merged_part {
             target.merge_part(pr);
         }
@@ -424,6 +430,36 @@ impl Team {
         {
             *progress = ItemProgress::new(parent, crate::task_list::ItemMark::Open);
         }
+        Ok(())
+    }
+
+    /// Attaches an item's known merge evidence to its latest round without changing its lifetime.
+    ///
+    /// # Errors
+    /// [`CloseRoundError::NoSuchRound`] when the round is absent; [`CloseRoundError::EndDoesNotFit`]
+    /// when it is not the item's latest round or the item has no known merged head.
+    pub fn record_round_merge(&mut self, id: &RoundId) -> Result<(), CloseRoundError> {
+        let round = self
+            .round(id)
+            .ok_or_else(|| CloseRoundError::NoSuchRound { round: id.clone() })?;
+        let phase = round.item().and_then(|item| self.item(item)).map(ItemProgress::phase);
+        let latest = round
+            .item()
+            .and_then(|item| self.round_of(item))
+            .is_some_and(|latest| latest.id() == id);
+        let Some(receipt) = phase.filter(|_| latest).and_then(ItemPhase::merge_receipt) else {
+            return Err(CloseRoundError::EndDoesNotFit {
+                round: id.clone(),
+                how: RoundEnd::Merged,
+                item: phase.map(ItemPhase::kind),
+            });
+        };
+        let target = self
+            .rounds
+            .iter_mut()
+            .find(|round| round.id() == id)
+            .ok_or_else(|| CloseRoundError::NoSuchRound { round: id.clone() })?;
+        target.record_merge(receipt);
         Ok(())
     }
 

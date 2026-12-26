@@ -397,6 +397,8 @@ fn a_change_of_phase_the_item_does_not_allow_is_refused_with_its_reason() {
                 completion: Completion::Merged {
                     pr: crate::state::fixtures::pr(7),
                     at: at(5),
+                    merged_head: None,
+                    merge_commit: None,
                 },
             },
         )

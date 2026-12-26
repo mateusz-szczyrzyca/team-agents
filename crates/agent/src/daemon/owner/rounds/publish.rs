@@ -1060,6 +1060,11 @@ impl Owner {
                 "member work already carried by the base was not delivered");
             return Ok(());
         };
+        let receipt = team.items().iter().find_map(|item| {
+            item.phase()
+                .merge_receipt()
+                .filter(|receipt| receipt.pr.number == pr.number)
+        });
         for item in items {
             let mut team = self
                 .parts
@@ -1082,7 +1087,7 @@ impl Owner {
                     "member work already carried by the base was not delivered");
                 continue;
             }
-            self.finish_delivery(team_id, &round, now, look)?;
+            self.finish_delivery(team_id, &round, now, look, receipt.as_ref())?;
             self.save().await?;
             tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
                 team = %team_id, %round, %item, pr = pr.number.get().get(),

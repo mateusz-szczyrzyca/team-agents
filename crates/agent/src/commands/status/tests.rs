@@ -553,7 +553,12 @@ fn a_team_lists_its_rounds_under_its_line_with_their_items_and_how_they_ended() 
         })
         .unwrap();
         item.advance(ItemPhase::Done {
-            completion: agent_core::state::Completion::Merged { pr, at: at(40) },
+            completion: agent_core::state::Completion::Merged {
+                pr,
+                at: at(40),
+                merged_head: None,
+                merge_commit: None,
+            },
         })
         .unwrap();
         team.close_round(&round_id(1), at(41), RoundEnd::Merged).unwrap();
@@ -1632,6 +1637,8 @@ fn a_ready_later_split_part_shows_its_tier_wait_before_a_round_opens() {
             completion: agent_core::state::Completion::Merged {
                 pr: crate::fixtures::pr(7),
                 at: at(2),
+                merged_head: None,
+                merge_commit: None,
             },
         },
     )
@@ -1702,6 +1709,8 @@ fn a_split_part_with_stopped_member_shows_in_status_summary() {
             completion: agent_core::state::Completion::Merged {
                 pr: crate::fixtures::pr(7),
                 at: at(2),
+                merged_head: None,
+                merge_commit: None,
             },
         },
     )

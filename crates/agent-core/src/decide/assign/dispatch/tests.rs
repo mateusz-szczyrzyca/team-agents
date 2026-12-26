@@ -243,6 +243,8 @@ fn next_split_part_obeys_previous_member_replacement_and_lead_fallbacks() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(50),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -336,6 +338,8 @@ fn next_split_part_falls_back_to_qualified_lead_when_members_stopped() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(2),
                 at: at(50),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -422,6 +426,8 @@ fn split_part_assigns_to_replacement_agent_after_task_handover() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(3),
                 at: at(50),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -505,6 +511,8 @@ fn split_part_prefers_member_over_coordinator_when_both_participated_in_previous
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -575,6 +583,8 @@ fn stopped_member_under_off_mode_waits_absent_and_enters_tier_waits() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -665,6 +675,8 @@ fn configured_replacement_ordering_and_exclusion_is_respected() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -764,6 +776,8 @@ fn empty_replacement_list_goes_directly_to_lead() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -842,6 +856,8 @@ fn outside_team_replacement_selected_when_configured() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -926,6 +942,8 @@ fn outside_replacement_uses_supplied_tier_and_availability() {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -1024,6 +1042,8 @@ fn split_without_available_crew() -> Team {
             completion: crate::state::Completion::Merged {
                 pr: crate::state::fixtures::pr(1),
                 at: at(10),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();
@@ -1303,7 +1323,12 @@ fn per_item_approved_predecessor_waits_for_merge_even_with_no_merge() {
         team.advance_item(
             "1.1".parse().unwrap(),
             ItemPhase::Done {
-                completion: crate::state::Completion::Merged { pr, at: at(50) },
+                completion: crate::state::Completion::Merged {
+                    pr,
+                    at: at(50),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             },
         )
         .unwrap();

@@ -37,6 +37,9 @@ pub struct Round {
     /// Observed unmerged close; ends the claim and allows a fresh round, including after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_closed_at: Option<Timestamp>,
+    /// Final merged PR evidence, retained even when a split parent moves to its next part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge_receipt: Option<MergeReceipt>,
 }
 
 /// How a [`Round`] is read; see [`checked!`].
@@ -60,12 +63,28 @@ struct RoundWire {
     /// Absent in states written by 0.34.0; an absent marker keeps the claim active.
     #[serde(default)]
     delivery_closed_at: Option<Timestamp>,
+    /// Absent in states written before merge receipts.
+    #[serde(default)]
+    merge_receipt: Option<MergeReceipt>,
 }
 
 checked!(Round, RoundWire, |round: &Round| match &round.state {
     RoundLife::Closed { at, .. } => check_close(&round.id, round.opened_at, *at),
     RoundLife::Open => Ok(()),
 });
+
+/// Observed evidence of a pull request's merge, retained independently of its current item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeReceipt {
+    /// The pull request whose final head was observed.
+    pub pr: super::PullRequest,
+    /// The final PR head, including a release commit when the harness prepared one.
+    pub head: super::CommitId,
+    /// GitHub's merge commit, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<super::CommitId>,
+}
 
 /// Whether a round is open, or when and how it was closed.
 ///
@@ -245,7 +264,13 @@ impl Round {
             part: None,
             delivery: None,
             delivery_closed_at: None,
+            merge_receipt: None,
         }
+    }
+
+    /// Retains evidence copied from the merged item before a split parent advances.
+    pub(super) fn record_merge(&mut self, receipt: MergeReceipt) {
+        self.merge_receipt = Some(receipt);
     }
 
     getter!("The round's ID.", pub const fn id(&self) -> &RoundId = &self.id);

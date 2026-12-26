@@ -543,3 +543,171 @@ fn push_integrated_owning_pr(rig: &Rig, team: &agent_core::ids::TeamId, lead: &a
     };
     super::rig::git(&rig.worktree(lead), &["push", "origin", pr.branch.as_str()]);
 }
+
+#[tokio::test]
+async fn a_merged_delivery_claim_retains_the_observed_merge_receipt() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,integrate,done:DELIVERED: #1"),
+            normal("claude-1", "commit-clean,done:Already delivered"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], CHAIN, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+    rig.state_where("the coordinator's third run to settle", |state| {
+        let lead = state.team(&team).unwrap().find(&tasks[0]).unwrap().1;
+        lead.runs().len() >= 3
+            && lead
+                .runs()
+                .last()
+                .is_some_and(|run| matches!(run.state(), RunState::Ended { .. }))
+    })
+    .await;
+    for _ in 0..3 {
+        let reply = crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(
+                agent_core::protocol::Client::Cli,
+                agent_core::protocol::Command::Status(agent_core::protocol::StatusRequest { target: None }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, agent_core::protocol::Reply::Teams { .. }));
+    }
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    let found = state.team(&team).unwrap();
+    for id in ["1.1", "1.2"] {
+        let item = found.item(id.parse().unwrap()).unwrap();
+        assert!(
+            matches!(item.phase(), ItemPhase::Done { completion: Completion::Merged { pr, .. } } if pr.number.get().get() == 1),
+            "{id}: {:?}",
+            item.phase()
+        );
+    }
+    assert_eq!(rig.github.pulls().len(), 1);
+    assert_eq!(found.find(&tasks[1]).unwrap().1.runs().len(), 2);
+    assert_eq!(found.find(&tasks[0]).unwrap().1.status(), TaskStatus::Done);
+    assert!(found.rounds().iter().all(|round| !round.is_open()));
+    assert!(!rig.worktree(&tasks[1]).exists());
+    let receipt = found
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+        .merge_receipt()
+        .unwrap();
+    let delivered = found.item("1.2".parse().unwrap()).unwrap();
+    assert_eq!(delivered.phase().merge_receipt(), Some(receipt.clone()));
+    assert_eq!(
+        serde_json::to_value(found.round_of(delivered.id()).unwrap()).unwrap()["merge_receipt"],
+        serde_json::to_value(&receipt).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_polled_delivery_retains_the_observed_merge_receipt() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,integrate,done:DELIVERED: #1,sleep"),
+            normal("claude-1", "commit-clean"),
+            normal("codex-1", "delivery-held"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1", "codex-1"],
+            super::rig::PARALLEL,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    rig.item_where("1.1", "the owning PR to be approved", |phase| {
+        matches!(phase, ItemPhase::Approved { .. })
+    })
+    .await;
+    std::fs::write(rig.home.root().join("delivery-release"), "release").unwrap();
+    let waiting = rig
+        .state_where("the open claim to be checked", |state| {
+            let found = state.team(&team).unwrap();
+            found.round_of("2.1".parse().unwrap()).unwrap().delivered_by().is_some()
+                || found.find(&tasks[0]).unwrap().1.runs().len() >= 4
+        })
+        .await;
+    let found = waiting.team(&team).unwrap();
+    let round = found.round_of("2.1".parse().unwrap()).unwrap();
+    assert_eq!(round.delivered_by().map(|pr| pr.number.get().get()), Some(1));
+    assert!(round.is_open());
+    assert_eq!(found.find(&tasks[2]).unwrap().1.runs().len(), 1);
+    rig.stop().await.unwrap();
+    rig.start().await;
+    let before = rig
+        .state_where("restarted waiting member", |state| {
+            state.team(&team).unwrap().find(&tasks[2]).unwrap().1.status() == TaskStatus::Waiting
+        })
+        .await;
+    assert!(
+        before
+            .team(&team)
+            .unwrap()
+            .round_of("2.1".parse().unwrap())
+            .unwrap()
+            .is_open()
+    );
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "the owning PR to merge", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    for _ in 0..3 {
+        let reply = crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(
+                agent_core::protocol::Client::Cli,
+                agent_core::protocol::Command::Status(agent_core::protocol::StatusRequest { target: None }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, agent_core::protocol::Reply::Teams { .. }));
+    }
+    let done = rig.state();
+    rig.stop().await.unwrap();
+    let found = done.team(&team).unwrap();
+    assert!(
+        found
+            .items()
+            .iter()
+            .all(|item| matches!(item.phase(), ItemPhase::Done { .. }))
+    );
+    assert!(found.rounds().iter().all(|round| !round.is_open()));
+    assert_eq!(found.find(&tasks[0]).unwrap().1.status(), TaskStatus::Done);
+    assert_eq!(found.find(&tasks[2]).unwrap().1.runs().len(), 1);
+    assert_eq!(rig.github.pulls().len(), 1);
+    assert!(!rig.worktree(&tasks[2]).exists());
+    let receipt = found
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+        .merge_receipt()
+        .unwrap();
+    let delivered = found.item("2.1".parse().unwrap()).unwrap();
+    assert_eq!(delivered.phase().merge_receipt(), Some(receipt.clone()));
+    assert_eq!(
+        serde_json::to_value(found.round_of(delivered.id()).unwrap()).unwrap()["merge_receipt"],
+        serde_json::to_value(&receipt).unwrap()
+    );
+}

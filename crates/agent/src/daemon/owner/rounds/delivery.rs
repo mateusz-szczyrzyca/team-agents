@@ -10,7 +10,7 @@ use agent_core::ids::{BranchName, RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables};
 use agent_core::protocol::EventKind;
-use agent_core::state::{ItemPhase, PrNumber, RoundEnd, Timestamp};
+use agent_core::state::{ItemPhase, MergeReceipt, PrNumber, RoundEnd, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{Outgoing, Recipient};
 use agent_runtime::git::{DeliveryGitError, DeliveryRead, Revision};
@@ -119,7 +119,7 @@ impl Owner {
         };
         let mut look = Look::default();
         match claim {
-            Ok((round, pr, state)) => {
+            Ok((round, pr, receipt)) => {
                 let number = pr.number;
                 self.parts
                     .state
@@ -128,9 +128,9 @@ impl Owner {
                     .deliver_round_with_pr(&round, pr)
                     .map_err(DeliveryDaemonError::from)?;
                 look.changed = true;
-                if state == PullState::Merged {
+                if let Some(receipt) = receipt {
                     let now = Timestamp::now(&self.parts.clock)?;
-                    self.finish_delivery(team, &round, now, &mut look)?;
+                    self.finish_delivery(team, &round, now, &mut look, Some(&receipt))?;
                 }
                 tracing::info!(event = LogEvent::RoundChanged.as_str(), %team, %round, pr = %number,
                     change = "delivery_accepted", "the harness verified a delivery claim");
@@ -173,7 +173,7 @@ impl Owner {
         task: &TaskId,
         team_id: &TeamId,
         number: PrNumber,
-    ) -> Result<(RoundId, agent_core::state::PullRequest, PullState), ClaimError> {
+    ) -> Result<(RoundId, agent_core::state::PullRequest, Option<MergeReceipt>), ClaimError> {
         let team = self.parts.state.team(team_id).ok_or(ClaimError::Member)?;
         if team.publication() == PublicationMode::PerItem {
             return Err(ClaimError::PerItemTeam);
@@ -266,7 +266,12 @@ impl Owner {
                 opened_at: now,
             }
         };
-        Ok((round, pr, remote.state))
+        let receipt = (remote.state == PullState::Merged).then(|| MergeReceipt {
+            pr: pr.clone(),
+            head: remote.head,
+            commit: remote.merge_commit_sha,
+        });
+        Ok((round, pr, receipt))
     }
 
     /// Polls accepted claims independently of the delivering item's current review or fix pass.
@@ -283,7 +288,7 @@ impl Owner {
             .team(team)
             .into_iter()
             .flat_map(agent_core::state::Team::delivery_waits)
-            .filter_map(|round| round.delivered_by().map(|pr| (round.id().clone(), pr.number)))
+            .filter_map(|round| round.delivered_by().map(|pr| (round.id().clone(), pr.clone())))
             .filter(|(round, _)| {
                 self.watch
                     .delivery_polled
@@ -291,18 +296,19 @@ impl Owner {
                     .is_none_or(|last| last.as_utc().saturating_add(super::merges::POLL_EVERY) <= now.as_utc())
             })
             .collect();
-        for (round, number) in waiting {
+        for (round, pr) in waiting {
+            let number = pr.number;
             self.watch.delivery_polled.insert(round.clone(), now);
             let lead = self.lead_of(team)?;
             let observed = async {
                 let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
                 let github = self.github_for(pulls, &lead.repo, &git).await?;
-                Ok::<_, ClaimError>(github.get_pull_request(number).await?.state)
+                Ok::<_, ClaimError>(github.get_pull_request(number).await?)
             }
             .await;
             match observed {
-                Ok(state) => {
-                    let observation = match state {
+                Ok(remote) => {
+                    let observation = match remote.state {
                         PullState::Merged => DeliveryObservation::Merged,
                         PullState::Open => DeliveryObservation::Open,
                         PullState::Closed => DeliveryObservation::Closed,
@@ -314,7 +320,12 @@ impl Owner {
                         .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
                     match delivery_action(found, &round, observation) {
                         DeliveryAction::Complete => {
-                            self.finish_delivery(team, &round, now, look)?;
+                            let receipt = MergeReceipt {
+                                pr,
+                                head: remote.head,
+                                commit: remote.merge_commit_sha,
+                            };
+                            self.finish_delivery(team, &round, now, look, Some(&receipt))?;
                             tracing::info!(event = LogEvent::RoundChanged.as_str(), %team, %round, pr = %number,
                                 change = "delivery_merged", "a delivered item completed at its PR merge");
                         }
@@ -438,6 +449,7 @@ impl Owner {
         round: &RoundId,
         now: Timestamp,
         look: &mut Look,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), OwnerError> {
         let found = self
             .parts
@@ -454,7 +466,7 @@ impl Owner {
             .state
             .team_mut(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
-            .complete_delivery(round, now)
+            .complete_delivery_with(round, now, receipt)
             .map_err(DeliveryDaemonError::from)?;
         let status = self
             .parts

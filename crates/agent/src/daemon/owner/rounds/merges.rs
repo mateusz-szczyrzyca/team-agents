@@ -15,7 +15,8 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, ReviewOutcome, RoundEnd, RunEnd, Timestamp,
+    CommitId, Completion, ItemMut, ItemPhase, MergeConflict, MergeReceipt, PrNumber, PullRequest, ReviewOutcome,
+    RoundEnd, RunEnd, Timestamp,
 };
 use agent_core::status::RunOutcome;
 use agent_runtime::git::{GitError, Revision};
@@ -55,11 +56,11 @@ enum Telling<'a> {
 
 /// How an item's pull request was merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CompleteMethod {
+enum CompleteMethod<'a> {
     /// Merged through regular approval.
-    Approved,
+    Approved(Option<&'a MergeReceipt>),
     /// Merged on GitHub outside regular flow.
-    MergedByHuman,
+    MergedByHuman(&'a MergeReceipt),
 }
 
 /// The pull request the human is told about, where it is, and when.
@@ -79,6 +80,8 @@ struct About<'a> {
 pub(super) enum Merge {
     /// It is merged, by the harness or by someone else; the merge commit when GitHub reports it.
     Merged {
+        /// The final head of the pull request that was merged.
+        head: CommitId,
         /// The merge commit sha, if reported by GitHub.
         commit: Option<CommitId>,
         /// The address of the pull request on GitHub.
@@ -357,7 +360,12 @@ impl Owner {
                 lead: &publisher,
             };
             match self.try_merge(site, &pr, now, gated.as_ref()).await {
-                Ok(Merge::Merged { commit, url }) => {
+                Ok(Merge::Merged { head, commit, url }) => {
+                    let receipt = MergeReceipt {
+                        pr: pr.clone(),
+                        head,
+                        commit: commit.clone(),
+                    };
                     self.parts.state.escalations_mut().clear_asleep_wakes(team_id);
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
@@ -381,6 +389,7 @@ impl Owner {
                         },
                         &items,
                         look,
+                        Some(&receipt),
                     )
                     .await?;
                     self.start_after_pr_merged_stage(team_id, &publisher, pr.number, commit.as_ref())
@@ -480,6 +489,11 @@ impl Owner {
             self.watch.merged_polled.remove(&(team_id.clone(), pr.number));
             self.forget_conflict_base(team_id, pr.number);
             self.forget_base_tip(&lead.repo);
+            let receipt = MergeReceipt {
+                pr: pr.clone(),
+                head: remote.head.clone(),
+                commit: remote.merge_commit_sha.clone(),
+            };
             self.record_event_at(
                 now,
                 team_id,
@@ -489,21 +503,20 @@ impl Owner {
                     commit: remote.merge_commit_sha,
                 },
             );
-            let site = Site {
-                pulls,
-                team: team_id,
-                lead: &lead,
-            };
             self.complete_with(
                 &About {
-                    site,
+                    site: Site {
+                        pulls,
+                        team: team_id,
+                        lead: &lead,
+                    },
                     pr: &pr,
                     url: &remote.url,
                     now,
                 },
                 &to_complete,
                 look,
-                CompleteMethod::MergedByHuman,
+                CompleteMethod::MergedByHuman(&receipt),
             )
             .await?;
         }
@@ -633,6 +646,7 @@ impl Owner {
         };
         match remote.state {
             PullState::Merged => Ok(Merge::Merged {
+                head: remote.head,
                 commit: remote.merge_commit_sha,
                 url: remote.url,
             }),
@@ -711,6 +725,7 @@ impl Owner {
             Ok(merged) => {
                 self.parts.state.escalations_mut().clear_head_moved(team, pr.number);
                 Ok(Merge::Merged {
+                    head: request.expected_head.clone(),
                     commit: Some(merged.commit),
                     url: about.url.to_string(),
                 })
@@ -891,8 +906,66 @@ impl Owner {
 
     /// Completes the items of the merged pull request `pr`; the checkout learns what the merge made of the base branch, so
     /// that the next item builds on it.
-    async fn complete(&mut self, about: &About<'_>, items: &[ItemId], look: &mut Look) -> Result<(), OwnerError> {
-        self.complete_with(about, items, look, CompleteMethod::Approved).await
+    async fn complete(
+        &mut self,
+        about: &About<'_>,
+        items: &[ItemId],
+        look: &mut Look,
+        receipt: Option<&MergeReceipt>,
+    ) -> Result<(), OwnerError> {
+        self.complete_with(about, items, look, CompleteMethod::Approved(receipt))
+            .await
+    }
+
+    /// Completes one item and retains evidence before its round can reset a split parent.
+    fn complete_item_phase<'a>(
+        item: &mut ItemMut<'_>,
+        about: &About<'_>,
+        id: ItemId,
+        method: CompleteMethod<'a>,
+    ) -> Result<Option<&'a MergeReceipt>, OwnerError> {
+        let About { site, pr, now, .. } = *about;
+        let completion = match method {
+            CompleteMethod::MergedByHuman(_) => item.complete_merged_by_human(pr, now),
+            CompleteMethod::Approved(_) => {
+                if matches!(item.phase(), ItemPhase::Fixing { .. }) {
+                    let head = item
+                        .findings()
+                        .and_then(|ledger| ledger.verification())
+                        .and_then(|context| context.reviewed_head.as_ref())
+                        .cloned()
+                        .ok_or_else(|| OwnerError::LostItem {
+                            team: site.team.clone(),
+                            item: id,
+                        })?;
+                    item.complete_unconfirmed(&head, now)
+                } else {
+                    item.advance(ItemPhase::Done {
+                        completion: Completion::Merged {
+                            pr: pr.clone(),
+                            at: now,
+                            merged_head: None,
+                            merge_commit: None,
+                        },
+                    })
+                }
+            }
+        };
+        let receipt = match method {
+            CompleteMethod::Approved(receipt) => receipt,
+            CompleteMethod::MergedByHuman(receipt) => Some(receipt),
+        };
+        completion
+            .and_then(|()| match receipt {
+                Some(receipt) => item.record_merge(&receipt.head, receipt.commit.as_ref()),
+                None => Ok(()),
+            })
+            .map_err(|source| OwnerError::Item {
+                team: site.team.clone(),
+                item: id,
+                source,
+            })?;
+        Ok(receipt)
     }
 
     /// Completes the items of `pr` using the specified method (approved or merged elsewhere).
@@ -901,10 +974,11 @@ impl Owner {
         about: &About<'_>,
         items: &[ItemId],
         look: &mut Look,
-        method: CompleteMethod,
+        method: CompleteMethod<'_>,
     ) -> Result<(), OwnerError> {
         let About { site, pr, url, now } = *about;
         for id in items {
+            let round = self.round_of_item(site.team, *id)?;
             let mut team_mut = self
                 .parts
                 .state
@@ -917,36 +991,15 @@ impl Owner {
                 item: *id,
             })?;
             item.end_merge_conflict();
-            let completion = match method {
-                CompleteMethod::MergedByHuman => item.complete_merged_by_human(pr, now),
-                CompleteMethod::Approved => {
-                    if matches!(item.phase(), ItemPhase::Fixing { .. }) {
-                        let head = item
-                            .findings()
-                            .and_then(|ledger| ledger.verification())
-                            .and_then(|context| context.reviewed_head.as_ref())
-                            .cloned()
-                            .ok_or_else(|| OwnerError::LostItem {
-                                team: site.team.clone(),
-                                item: *id,
-                            })?;
-                        item.complete_unconfirmed(&head, now)
-                    } else {
-                        item.advance(ItemPhase::Done {
-                            completion: Completion::Merged {
-                                pr: pr.clone(),
-                                at: now,
-                            },
-                        })
-                    }
-                }
-            };
-            completion.map_err(|source| OwnerError::Item {
-                team: site.team.clone(),
-                item: *id,
-                source,
-            })?;
-            let round = self.round_of_item(site.team, *id)?;
+            let receipt = Self::complete_item_phase(&mut item, about, *id, method)?;
+            if receipt.is_some() {
+                team_mut
+                    .record_round_merge(&round)
+                    .map_err(|source| OwnerError::CloseRound {
+                        round: round.clone(),
+                        source,
+                    })?;
+            }
             self.close_item_round(site.team, *id, RoundEnd::Merged, now, look)?;
             let status = self
                 .parts
@@ -998,7 +1051,12 @@ impl Owner {
             values,
             now,
         );
-        self.complete_carried_items(about, items.first().copied(), look).await?;
+        let receipt = match method {
+            CompleteMethod::Approved(receipt) => receipt,
+            CompleteMethod::MergedByHuman(receipt) => Some(receipt),
+        };
+        self.complete_carried_items(about, items.first().copied(), look, receipt)
+            .await?;
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.
@@ -1061,6 +1119,7 @@ impl Owner {
         about: &About<'_>,
         publishing: Option<ItemId>,
         look: &mut Look,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), OwnerError> {
         let About { site, pr, now, .. } = *about;
         let Some(publisher) = self.pr_publisher(site.team, pr)? else {
@@ -1095,14 +1154,13 @@ impl Owner {
                     "member work already carried by the base was not delivered");
                 continue;
             }
-            self.finish_delivery(site.team, &round, now, look)?;
+            self.finish_delivery(site.team, &round, now, look, receipt)?;
             self.save().await?;
             tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
                 team = %site.team, %round, %item, pr = pr.number.get().get(),
                 "member work already carried by the base was delivered");
         }
-        self.complete_named_pending_items(site.team, pr, &named, now, look)
-            .await
+        self.complete_named_pending_items(about, &named, look, receipt).await
     }
 
     /// The items of `team_id` that the description of the merged pull request names as done. The description is the
@@ -1147,12 +1205,13 @@ impl Owner {
     /// [`OwnerError::OpenRound`] if its round cannot be opened.
     async fn complete_named_pending_items(
         &mut self,
-        team_id: &TeamId,
-        pr: &PullRequest,
+        about: &About<'_>,
         named: &[ItemId],
-        now: Timestamp,
         look: &mut Look,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), OwnerError> {
+        let About { site, pr, now, .. } = *about;
+        let team_id = site.team;
         for &id in named {
             let pending = self
                 .parts
@@ -1178,6 +1237,10 @@ impl Owner {
                     });
                 };
                 item.complete_unstarted_with_pr(pr, now)
+                    .and_then(|()| match receipt {
+                        Some(receipt) => item.record_merge(&receipt.head, receipt.commit.as_ref()),
+                        None => Ok(()),
+                    })
                     .map_err(|source| OwnerError::Item {
                         team: team_id.clone(),
                         item: id,

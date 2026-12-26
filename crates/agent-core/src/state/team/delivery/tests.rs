@@ -28,7 +28,12 @@ fn accepted_delivery_waits_then_completes_with_owning_pr_without_review() {
     assert_eq!(
         team.item(item).unwrap().phase(),
         &ItemPhase::Done {
-            completion: Completion::Merged { pr: pr(7), at: at(40) }
+            completion: Completion::Merged {
+                pr: pr(7),
+                at: at(40),
+                merged_head: None,
+                merge_commit: None
+            }
         }
     );
     assert_eq!(team.round(&round_id(2)).unwrap().ended(), Some(RoundEnd::Merged));
@@ -224,7 +229,12 @@ fn an_abandoned_delivery_completes_with_its_pr_and_keeps_its_round_closed_as_aba
     assert_eq!(
         team.item(item).unwrap().phase(),
         &ItemPhase::Done {
-            completion: Completion::Merged { pr: pr(7), at: at(40) }
+            completion: Completion::Merged {
+                pr: pr(7),
+                at: at(40),
+                merged_head: None,
+                merge_commit: None
+            }
         }
     );
     let round = team.round(&round_id(2)).unwrap();

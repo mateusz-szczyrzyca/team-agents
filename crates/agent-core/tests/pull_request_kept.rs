@@ -116,7 +116,12 @@ mod pull_request_kept {
             let other = replaced(&recorded(handle));
 
             let refused = handle.advance(ItemPhase::Done {
-                completion: Completion::Merged { pr: other, at: later() },
+                completion: Completion::Merged {
+                    pr: other,
+                    at: later(),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             });
 
             assert_eq!(refused, Err(AdvanceError::ReviewPassNotKept { item: item() }));
@@ -134,6 +139,8 @@ mod pull_request_kept {
                 completion: Completion::Merged {
                     pr: approved,
                     at: later(),
+                    merged_head: None,
+                    merge_commit: None,
                 },
             };
 

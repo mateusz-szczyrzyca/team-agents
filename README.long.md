@@ -3080,6 +3080,12 @@ Older team states without `merge_method` load as `"merge"`, and default teams om
 field from `state.json`. No migration is needed. An older binary rejects the new field
 of a squash team; keep a state backup if you need to downgrade.
 
+Completed items retain the final merged pull-request head, including the harness's Release commit,
+and the merge commit when GitHub reports it, including merges made outside the harness. Completed
+rounds retain this evidence when an intermediate approved split part resets its parent to pending.
+Old states without this evidence still load with unknown evidence. Keep a state backup for a downgrade:
+older binaries may reject the additional fields.
+
 A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
 lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
 closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification

@@ -85,7 +85,12 @@ fn reviews_are_retained_across_fix_passes_and_merge_with_request_times_and_round
     })
     .unwrap();
     item.advance(ItemPhase::Done {
-        completion: crate::state::Completion::Merged { pr, at: at(60) },
+        completion: crate::state::Completion::Merged {
+            pr,
+            at: at(60),
+            merged_head: None,
+            merge_commit: None,
+        },
     })
     .unwrap();
     team.record_activities(at(61));

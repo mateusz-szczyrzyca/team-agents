@@ -10,7 +10,7 @@ use super::checked::CheckedMut;
 use super::gate::GateResult;
 use super::strict::strict_enum;
 use super::values::{PrNumber, Timestamp};
-use super::{CommitId, Findings};
+use super::{CommitId, Findings, MergeReceipt};
 use crate::ids::{AgentName, BranchName, InvestigatorName, ItemId, TaskId};
 use crate::kinds::{Keyword, UnknownKeyword};
 use crate::status::{ItemStatus, ReviewVerdict};
@@ -180,6 +180,12 @@ pub enum Completion {
         pr: PullRequest,
         /// When it was merged.
         at: Timestamp,
+        /// The final pull-request head observed when it was merged; absent in legacy records.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        merged_head: Option<CommitId>,
+        /// GitHub's merge commit, when reported; absent evidence remains unknown.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        merge_commit: Option<CommitId>,
     },
 }
 
@@ -260,6 +266,12 @@ enum CompletionWire {
         pr: PullRequest,
         /// See [`Completion::Merged`].
         at: Timestamp,
+        /// Absent in states written before merge receipts.
+        #[serde(default)]
+        merged_head: Option<CommitId>,
+        /// Absent when GitHub did not report a merge commit or the record is legacy.
+        #[serde(default)]
+        merge_commit: Option<CommitId>,
     },
 }
 
@@ -307,8 +319,40 @@ enum ItemPhaseWire {
 }
 
 strict_enum!(ReviewOutcome, ReviewOutcomeWire);
-strict_enum!(Completion, CompletionWire);
+strict_enum!(
+    Completion,
+    CompletionWire,
+    |completion| match completion {
+        Completion::Merged { .. } => &["merged_head", "merge_commit"][..],
+        Completion::Listed => &[],
+    },
+    Completion::check_evidence
+);
 strict_enum!(ItemPhase, ItemPhaseWire, |_| &[], ItemPhase::check_reviews);
+
+impl Completion {
+    /// Constructs a merged completion from optional observed evidence.
+    fn merged(pr: PullRequest, at: Timestamp, receipt: Option<&MergeReceipt>) -> Self {
+        Self::Merged {
+            pr,
+            at,
+            merged_head: receipt.map(|receipt| receipt.head.clone()),
+            merge_commit: receipt.and_then(|receipt| receipt.commit.clone()),
+        }
+    }
+
+    /// Rejects a merge commit whose head is unknown.
+    fn check_evidence(&self) -> Result<(), InvalidMergeEvidence> {
+        match self {
+            Self::Merged {
+                merged_head: None,
+                merge_commit: Some(_),
+                ..
+            } => Err(InvalidMergeEvidence),
+            Self::Merged { .. } | Self::Listed => Ok(()),
+        }
+    }
+}
 
 impl ItemPhase {
     /// Which phase this is.
@@ -322,6 +366,28 @@ impl ItemPhase {
             Self::Approved { .. } => PhaseKind::Approved,
             Self::Done { .. } => PhaseKind::Done,
         }
+    }
+
+    /// The observed final PR head and optional merge commit, when this item has retained them.
+    #[must_use]
+    pub fn merge_receipt(&self) -> Option<MergeReceipt> {
+        let Self::Done { completion } = self else {
+            return None;
+        };
+        let Completion::Merged {
+            pr,
+            merged_head: Some(head),
+            merge_commit,
+            ..
+        } = completion
+        else {
+            return None;
+        };
+        Some(MergeReceipt {
+            pr: pr.clone(),
+            head: head.clone(),
+            commit: merge_commit.clone(),
+        })
     }
 
     /// Checks the reviews this phase carries: a review pass names no reviewer and no task twice, and an approved item
@@ -917,6 +983,33 @@ impl CheckedMut<'_, ItemProgress> {
         self.value.reopen_review_after_conflict()
     }
 
+    /// Retains the observed final pull-request head and reported merge commit on a merged item.
+    ///
+    /// # Errors
+    /// [`AdvanceError::Transition`] when the item is not done as merged.
+    pub fn record_merge(&mut self, head: &CommitId, commit: Option<&CommitId>) -> Result<(), AdvanceError> {
+        let from = self.value.phase.kind();
+        if let ItemPhase::Done {
+            completion:
+                Completion::Merged {
+                    merged_head,
+                    merge_commit,
+                    ..
+                },
+        } = &mut self.value.phase
+        {
+            *merged_head = Some(head.clone());
+            *merge_commit = commit.cloned();
+            return Ok(());
+        }
+        Err(InvalidAdvance {
+            item: self.value.id,
+            from,
+            to: PhaseKind::Done,
+        }
+        .into())
+    }
+
     /// See [`ItemProgress::advance`]. An item in review is approved only with the pull request and the reviews it has:
     /// the outcomes reach it through [`CheckedMut::submit_review`], not through the phase handed in. The pull request
     /// that was reviewed is also the one the item is fixed on and merged with.
@@ -1048,7 +1141,7 @@ impl CheckedMut<'_, ItemProgress> {
             && after_opinions(ledger, pass, &ledger.fixed_answers(pass), Tip::Unchanged) == Next::DecideUnchanged
         {
             self.value.phase = ItemPhase::Done {
-                completion: Completion::Merged { pr: pr.clone(), at },
+                completion: Completion::merged(pr.clone(), at, None),
             };
             return Ok(());
         }
@@ -1077,7 +1170,7 @@ impl CheckedMut<'_, ItemProgress> {
             .into());
         }
         self.value.phase = ItemPhase::Done {
-            completion: Completion::Merged { pr: pr.clone(), at },
+            completion: Completion::merged(pr.clone(), at, None),
         };
         Ok(())
     }
@@ -1094,7 +1187,7 @@ impl CheckedMut<'_, ItemProgress> {
                 return Err(AdvanceError::ReviewPassNotKept { item: self.value.id });
             }
             self.value.phase = ItemPhase::Done {
-                completion: Completion::Merged { pr: pr.clone(), at },
+                completion: Completion::merged(pr.clone(), at, None),
             };
             Ok(())
         } else {
@@ -1220,6 +1313,15 @@ pub enum AdvanceError {
         #[source]
         source: InvalidReviews,
     },
+    /// The merged completion carries incomplete evidence.
+    #[error("item {item} has invalid merge evidence")]
+    MergeEvidence {
+        /// The item being completed.
+        item: ItemId,
+        /// The invalid evidence.
+        #[source]
+        source: InvalidMergeEvidence,
+    },
     /// The change does not carry the review pass the item is in: an approval is not made of the pull request and the reviews
     /// as recorded, or a fix pass or a merge is not on the reviewed pull request.
     #[error(
@@ -1236,6 +1338,11 @@ pub enum AdvanceError {
         item: ItemId,
     },
 }
+
+/// A merge commit cannot be retained without its merged head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a merge commit requires a merged head")]
+pub struct InvalidMergeEvidence;
 
 /// Why a review could not be given to another reviewer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1534,12 +1641,13 @@ impl ItemProgress {
         round: &crate::ids::RoundId,
         pr: PullRequest,
         at: Timestamp,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), super::CompleteDeliveryError> {
         if !matches!(self.phase, ItemPhase::InProgress { .. }) {
             return Err(super::CompleteDeliveryError::NotWorking { round: round.clone() });
         }
         self.phase = ItemPhase::Done {
-            completion: Completion::Merged { pr, at },
+            completion: Completion::merged(pr, at, receipt),
         };
         Ok(())
     }
@@ -1825,6 +1933,11 @@ impl ItemProgress {
             }
         ) {
             return Err(AdvanceError::ListedCompletion { item: self.id });
+        }
+        if let ItemPhase::Done { completion } = &next {
+            completion
+                .check_evidence()
+                .map_err(|source| AdvanceError::MergeEvidence { item: self.id, source })?;
         }
         next.check_reviews()
             .map_err(|source| AdvanceError::Reviews { item: self.id, source })?;
@@ -2144,7 +2257,12 @@ mod tests {
                 }),
             },
             PhaseKind::Done => ItemPhase::Done {
-                completion: Completion::Merged { pr: pr(7), at: at(50) },
+                completion: Completion::Merged {
+                    pr: pr(7),
+                    at: at(50),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             },
         }
     }
