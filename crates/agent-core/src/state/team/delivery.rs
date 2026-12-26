@@ -277,6 +277,15 @@ impl Team {
             .filter(|_| round.delivery_closed_at().is_none())
             .cloned()
             .ok_or_else(|| CompleteDeliveryError::NotWaiting { round: id.clone() })?;
+        if let Some(receipt) = receipt
+            && receipt.pr.number != pr.number
+        {
+            return Err(CompleteDeliveryError::ReceiptOfAnotherPr {
+                round: id.clone(),
+                claimed: pr.number,
+                merged: receipt.pr.number,
+            });
+        }
         // Stage the fallible close before changing either the item or the durable round. A round that a stop
         // abandoned is closed already and stays as it was: its end is recorded once.
         let mut completed = round.clone();

@@ -322,6 +322,23 @@ strict_enum!(ReviewOutcome, ReviewOutcomeWire);
 strict_enum!(Completion, CompletionWire);
 strict_enum!(ItemPhase, ItemPhaseWire, |_| &[], ItemPhase::check_reviews);
 
+impl Completion {
+    /// Rejects a merge commit whose head is unknown.
+    fn check_evidence(&self) -> Result<(), InvalidMergeEvidence> {
+        if matches!(
+            self,
+            Self::Merged {
+                merged_head: None,
+                merge_commit: Some(_),
+                ..
+            }
+        ) {
+            return Err(InvalidMergeEvidence);
+        }
+        Ok(())
+    }
+}
+
 impl ItemPhase {
     /// Which phase this is.
     #[must_use]
@@ -1925,6 +1942,11 @@ impl ItemProgress {
             }
         ) {
             return Err(AdvanceError::ListedCompletion { item: self.id });
+        }
+        if let ItemPhase::Done { completion } = &next {
+            completion
+                .check_evidence()
+                .map_err(|source| AdvanceError::MergeEvidence { item: self.id, source })?;
         }
         next.check_reviews()
             .map_err(|source| AdvanceError::Reviews { item: self.id, source })?;
