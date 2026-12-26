@@ -1665,4 +1665,40 @@ mod control_daemon_process {
             "the request without a token is in the history without a name: {requested:?}"
         );
     }
+
+    #[test]
+    fn a_supervisor_notice_outside_the_bounds_is_refused() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+
+        let mut request = Request::new(
+            RequestId(5),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "t".repeat(121),
+                text: "The round waits for nothing now.".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let answer = send_request(&socket, &request);
+        assert!(
+            matches!(answer.result, Outcome::Error { .. }),
+            "the notice that is too long is refused: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
 }
