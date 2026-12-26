@@ -10,6 +10,7 @@ mod control_daemon_process {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::process::{Child, Command, Output, Stdio};
     use std::str::FromStr;
     use std::time::{Duration, Instant};
@@ -1172,17 +1173,18 @@ mod control_daemon_process {
         bus
     }
 
-    /// An executable `agentbus` like [`Self::bus_that_says`] that sleeps `wait` before its `helper-dump` output
-    /// and appends one line per call to the log at `log`, so a test counts how many dumps ran.
-    fn slow_bus_with_log(home: &Home, output: &str, wait: &str, log: &Path) -> PathBuf {
+    /// An executable `agentbus` like [`Self::bus_that_says`] whose `helper-dump` waits until the release file at
+    /// `release` exists (checked every 50 ms) and appends one line per call to the log at `log`, so a test counts how
+    /// many dumps ran and holds a dump in place by not making the file.
+    fn bus_that_stays_held_until_released(home: &Home, output: &str, release: &Path, log: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let bus = home.root().join("fixture-bus");
         std::fs::write(
             &bus,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = helper-dump ]; then echo dumped >> {}; sleep {}; fi; cat <<'BUS'\n{}\nBUS\n",
+                "#!/bin/sh\nif [ \"$1\" = helper-dump ]; then echo dumped >> {}; until [ -f {} ]; do sleep 0.05; done; fi; cat <<'BUS'\n{}\nBUS\n",
                 log.display(),
-                wait,
+                release.display(),
                 output
             ),
         )
@@ -1297,20 +1299,20 @@ mod control_daemon_process {
 
     #[test]
     fn an_owner_serves_a_status_while_a_worker_requests_lookup_goes_and_coalesces_them() {
-        let wait_seconds = "3";
         let (_dir, home) = home();
+        let release = home.root().join("release-the-dump");
         let log = home.root().join("fixture-dumps.log");
-        let bus = slow_bus_with_log(
+        let bus = bus_that_stays_held_until_released(
             &home,
             r#"[{"id":42,"step":"1.1","status":"running"}]"#,
-            wait_seconds,
+            &release,
             &log,
         );
         let (daemon, token) = a_running_task_with_bus(&home, &bus);
         let socket = home.socket_file();
 
-        // The lookup with the slow bus goes out and stays unanswered while it runs; the second asks for the same
-        // task while the first is out.
+        // The lookup goes out to the bus and the bus holds it until the test releases it; the second asks for the
+        // same task while the first is out.
         let first = std::thread::spawn({
             let socket = socket.clone();
             let token = token.clone();
@@ -1322,27 +1324,44 @@ mod control_daemon_process {
             let token = token.clone();
             move || send_request(&socket, &worker_requests_request(2, TASK, Some(&token)))
         });
+        // The lookup is still held: no second dump may have started for the coalesced ask.
+        eventually("the second ask is queued, answered by no dump of its own", || {
+            !second.is_finished() && dump_count(&log) == 1
+        });
 
-        // A status while the first lookup is at the bus must not wait for the bus: the owner loop stands ready.
+        // A status while the lookup is held at the bus must be answered by the owner loop, which stands ready for
+        // the other tasks' traffic; the answer itself is the state the test waits for, not the clock.
+        let status_of: Arc<std::sync::Mutex<Option<Response>>> = Arc::default();
         let status = std::thread::spawn({
             let socket = socket.clone();
             let owner = owner_token(&home);
+            let status_of = Arc::clone(&status_of);
             move || {
-                let started = std::time::Instant::now();
                 let response = send_request(&socket, &status_request(3, Client::Cli, Some(&owner)));
-                (response, started.elapsed())
+                status_of.lock().expect("the served status").replace(response);
             }
         });
-        let (response, served) = status.join().expect("the status sender ends");
-        assert!(
-            served < std::time::Duration::from_secs(2),
-            "the status was served in {served:?}: it waited behind the worker requests"
+        eventually("the status was served while the lookup was still held", || {
+            status_of.lock().expect("the served status").is_some()
+        });
+        assert_eq!(
+            dump_count(&log),
+            1,
+            "the lookup is still held: the status was not served through a second dump"
         );
+        status.join().expect("the status sender ends");
+        let response = status_of
+            .lock()
+            .expect("the served status")
+            .take()
+            .expect("the answered status");
         assert!(
             matches!(response.result, Outcome::Ok { .. }),
             "the status was served: {response:?}"
         );
 
+        // The asked facts are now released: both coalesced askers are served by the one lookup.
+        std::fs::write(&release, "go on\n").unwrap();
         let first = first.join().expect("the first worker request ends");
         let second = second.join().expect("the second worker request ends");
         let expect = vec![agent_core::decide::worker_steps::TaskRequest {
