@@ -2224,3 +2224,6 @@ fn lower_tier_refused(choice: Choice, role: Role, holder: Tier, held: Tier) -> b
 #[cfg(test)]
 #[path = "state/split_migration_tests.rs"]
 mod split_migration_tests;
+
+#[cfg(test)]
+mod merge_receipt_tests;

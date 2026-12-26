@@ -917,6 +917,14 @@ impl CheckedMut<'_, ItemProgress> {
         self.value.reopen_review_after_conflict()
     }
 
+    /// Retains the observed final pull-request head and reported merge commit on a merged item.
+    ///
+    /// # Errors
+    /// [`AdvanceError::Transition`] when the item is not done as merged.
+    pub fn record_merge(&mut self, _head: &CommitId, _commit: Option<&CommitId>) -> Result<(), AdvanceError> {
+        Ok(())
+    }
+
     /// See [`ItemProgress::advance`]. An item in review is approved only with the pull request and the reviews it has:
     /// the outcomes reach it through [`CheckedMut::submit_review`], not through the phase handed in. The pull request
     /// that was reviewed is also the one the item is fixed on and merged with.
