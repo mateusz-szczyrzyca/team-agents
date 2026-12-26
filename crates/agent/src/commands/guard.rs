@@ -509,8 +509,10 @@ enum GuardAskError {
 /// any of it: the daemon may be too old for the command, or none may be running.
 async fn daemon_worker_requests(home: &Home, task: &TaskId) -> Result<Vec<worker_steps::TaskRequest>, GuardAskError> {
     let mut connection = Connection::connect(&home.socket_file()).await?;
+    // Bounded by the client's request timeout: the owner answers the request at once, so a daemon that accepts and
+    // then never answers is treated like one that cannot be reached, and the guard falls back to the bus.
     let reply = connection
-        .request_until_answered(
+        .request(
             Client::Cli,
             Command::WorkerRequests(WorkerRequestsRequest { task: task.clone() }),
         )
