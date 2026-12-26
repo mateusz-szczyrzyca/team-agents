@@ -19,8 +19,14 @@ impl SandboxProfile {
         cli: CliKind,
         kind: Option<&InvestigationKind>,
     ) -> Self {
-        let _task = task;
-        Self::select(level, cli, kind)
+        let profile = Self::select(level, cli, kind);
+        if level == SecurityLevel::Strict
+            && matches!(kind, Some(InvestigationKind::Split { .. }))
+            && profile == Self::Standard
+        {
+            tracing::warn!(event = agent_core::log::LogEvent::StrictReaderSkipped.as_str(), %task, cli = cli.as_str(), reason = "unsupported_cli", "strict reader profile skipped");
+        }
+        profile
     }
     /// Selects a reader only for strict Codex split investigations.
     #[must_use]
