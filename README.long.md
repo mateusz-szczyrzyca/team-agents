@@ -241,9 +241,11 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   `OPENCODE_PTY_SOCKET_DIR` (opencode); `codex` and `agy` need no CLI-specific variable. The test lock in the task's
   `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside the sandbox and
   queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
-  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The directory under
-  `/tmp/tam` is not removed with the task yet and stays in `/tmp` as an empty directory. `make` targets that take the
-  test lock need its three paths granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck",
+  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The root `/tmp/tam` is the
+  daemon's temporary directory plus `tam`, so with a different `TMPDIR` the directory is `$TMPDIR/tam/<task>`. The
+  run's private directory `/tmp/tam/<task>` holds the run's temporary files and is not removed with the task yet; its
+  contents remain in `/tmp` until they are cleaned separately. `make` targets that take the test lock need its three
+  paths granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck",
   "/tmp/.make.command.lck.queue", "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue
   is a directory).
 - **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
