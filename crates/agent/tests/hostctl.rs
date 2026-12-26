@@ -3113,8 +3113,15 @@ async fn rebuild_does_not_run_the_hooks_or_the_fsmonitor_of_the_clone() -> Resul
     stop(daemon).await?;
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
-    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, target, "the clone is fast-forwarded");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        target,
+        "the clone is fast-forwarded"
+    );
     assert!(!hook_marker.exists(), "the post-merge hook of the clone is not run");
-    assert!(!fsmonitor_marker.exists(), "the core.fsmonitor command of the clone is not run");
+    assert!(
+        !fsmonitor_marker.exists(),
+        "the core.fsmonitor command of the clone is not run"
+    );
     Ok(())
 }
