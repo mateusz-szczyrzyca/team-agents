@@ -6,7 +6,7 @@
 mod elf;
 pub use elf::{ElfInterpreterError, elf_interpreter};
 mod reader;
-pub use reader::reader_rules;
+pub use reader::{ReaderPlaces, reader_rules, reader_rules_for_places};
 
 mod toolchain;
 pub use toolchain::{ToolchainParseError, requested_rust_toolchain};

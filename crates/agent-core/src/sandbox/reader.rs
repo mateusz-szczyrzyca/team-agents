@@ -7,6 +7,26 @@ use super::{
 use crate::config::AbsolutePath;
 use std::path::Path;
 
+/// Canonical files and system roots with distinct reader grant purposes.
+#[derive(Debug)]
+pub struct ReaderPlaces {
+    /// Program files that may be read and executed.
+    pub programs: Vec<AbsolutePath>,
+    /// Library and system paths that may only be read.
+    pub readable: Vec<AbsolutePath>,
+}
+
+/// Builds independent reader rules from named program and system grants.
+#[must_use]
+pub fn reader_rules_for_places(
+    task: &TaskPlaces,
+    agent: &AgentSandboxConfig,
+    env: &RunEnvironment,
+    places: ReaderPlaces,
+) -> SandboxRules {
+    reader_rules(task, agent, env, places.programs, places.readable)
+}
+
 /// Builds reader rules from canonical executable files and prefiltered readable library/system places.
 /// The caller must reject canonical writable overlaps and exclude program folders from `readable`.
 #[must_use]
