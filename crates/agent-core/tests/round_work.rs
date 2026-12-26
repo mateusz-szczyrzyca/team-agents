@@ -275,7 +275,12 @@ mod round_work {
             .item_mut(item("1.2"))
             .unwrap()
             .advance(ItemPhase::Done {
-                completion: Completion::Merged { pr: pr(7), at: at(40) },
+                completion: Completion::Merged {
+                    pr: pr(7),
+                    at: at(40),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             })
             .unwrap();
         let mut closed = in_progress();

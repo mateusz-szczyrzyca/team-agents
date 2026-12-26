@@ -716,6 +716,8 @@ fn leave_approval(owner: &mut Owner, pr: &PullRequest) {
                 completion: agent_core::state::Completion::Merged {
                     pr: pr.clone(),
                     at: at(6),
+                    merged_head: None,
+                    merge_commit: None,
                 },
             },
         )

@@ -160,7 +160,12 @@ mod round_detail {
                 .unwrap();
             handle
                 .advance(ItemPhase::Done {
-                    completion: Completion::Merged { pr: opened, at: at(50) },
+                    completion: Completion::Merged {
+                        pr: opened,
+                        at: at(50),
+                        merged_head: None,
+                        merge_commit: None,
+                    },
                 })
                 .unwrap();
         }

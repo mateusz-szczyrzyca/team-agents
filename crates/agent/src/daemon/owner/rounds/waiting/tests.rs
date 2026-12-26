@@ -1495,7 +1495,12 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
             })
             .unwrap();
             item.advance(ItemPhase::Done {
-                completion: Completion::Merged { pr, at: at(13) },
+                completion: Completion::Merged {
+                    pr,
+                    at: at(13),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             })
             .unwrap();
         }

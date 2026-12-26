@@ -74,7 +74,12 @@ fn approved_split_binds_first_round_and_retains_each_merged_part_until_last() {
             };
             item.advance(ItemPhase::Approved { pr: pr(7), reviews }).unwrap();
             item.advance(ItemPhase::Done {
-                completion: crate::state::Completion::Merged { pr: pr(7), at: at(50) },
+                completion: crate::state::Completion::Merged {
+                    pr: pr(7),
+                    at: at(50),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             })
             .unwrap();
         }

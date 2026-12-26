@@ -2203,7 +2203,12 @@ mod tests {
                 }),
             },
             PhaseKind::Done => ItemPhase::Done {
-                completion: Completion::Merged { pr: pr(7), at: at(50) },
+                completion: Completion::Merged {
+                    pr: pr(7),
+                    at: at(50),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             },
         }
     }

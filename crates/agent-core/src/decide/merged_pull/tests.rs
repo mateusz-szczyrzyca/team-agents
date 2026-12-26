@@ -74,6 +74,8 @@ fn merged_step_table() {
                 completion: Completion::Merged {
                     pr: sample_pr(),
                     at: "2026-11-28T01:00:00Z".parse::<Timestamp>().expect("valid timestamp"),
+                    merged_head: None,
+                    merge_commit: None,
                 },
             },
             seen: PullSeen::Merged,

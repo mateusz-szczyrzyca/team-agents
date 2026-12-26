@@ -3386,6 +3386,8 @@ fn member_with_next_part() -> State {
             completion: agent_core::state::Completion::Merged {
                 pr: crate::fixtures::pr(99),
                 at: at(3),
+                merged_head: None,
+                merge_commit: None,
             },
         },
     )

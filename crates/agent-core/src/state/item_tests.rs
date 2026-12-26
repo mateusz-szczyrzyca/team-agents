@@ -244,6 +244,8 @@ fn complete_merged_by_human_refuses_pending_in_progress_approved_done() {
         completion: Completion::Merged {
             pr: pr.clone(),
             at: when(5),
+            merged_head: None,
+            merge_commit: None,
         },
     })
     .unwrap();
@@ -337,7 +339,9 @@ fn complete_merged_by_human_keeps_the_recorded_pr_in_review_and_fixing() {
             &ItemPhase::Done {
                 completion: Completion::Merged {
                     pr: pr.clone(),
-                    at: when(10)
+                    at: when(10),
+                    merged_head: None,
+                    merge_commit: None
                 }
             }
         );
@@ -358,7 +362,12 @@ fn a_pending_item_can_complete_with_a_named_merged_pr_without_starting_work() {
     assert_eq!(
         progress.phase(),
         &ItemPhase::Done {
-            completion: Completion::Merged { pr, at: when(5) },
+            completion: Completion::Merged {
+                pr,
+                at: when(5),
+                merged_head: None,
+                merge_commit: None
+            },
         }
     );
     let text = serde_json::to_string(&progress).unwrap();

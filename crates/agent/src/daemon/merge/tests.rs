@@ -403,6 +403,8 @@ fn an_item_that_is_done_or_has_no_pull_request_is_not_an_item_of_the_pull_reques
             completion: agent_core::state::Completion::Merged {
                 pr: pr(7, &lead_branch()),
                 at: at(200),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .unwrap();

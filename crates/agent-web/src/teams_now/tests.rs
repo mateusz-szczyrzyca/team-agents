@@ -482,6 +482,8 @@ fn a_merged_item_counts_as_done() {
             completion: Completion::Merged {
                 pr: pull_request(7),
                 at: at("2026-11-30T12:05:00Z"),
+                merged_head: None,
+                merge_commit: None,
             },
         })
         .expect("item is done");

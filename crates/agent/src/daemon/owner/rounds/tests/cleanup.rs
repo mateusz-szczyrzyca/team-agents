@@ -422,7 +422,12 @@ async fn merged_worktrees_are_cleaned_once_when_the_running_lead_finishes() {
             .advance_item(
                 "1.1".parse().unwrap(),
                 ItemPhase::Done {
-                    completion: agent_core::state::Completion::Merged { pr, at: now },
+                    completion: agent_core::state::Completion::Merged {
+                        pr,
+                        at: now,
+                        merged_head: None,
+                        merge_commit: None,
+                    },
                 },
             )
             .unwrap();

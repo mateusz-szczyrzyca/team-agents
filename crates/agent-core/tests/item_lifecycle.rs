@@ -227,7 +227,12 @@ mod item_lifecycle {
             };
 
             item.advance(ItemPhase::Done {
-                completion: Completion::Merged { pr, at: later() },
+                completion: Completion::Merged {
+                    pr,
+                    at: later(),
+                    merged_head: None,
+                    merge_commit: None,
+                },
             })
             .unwrap();
 

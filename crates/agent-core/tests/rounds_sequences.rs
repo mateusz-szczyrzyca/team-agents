@@ -175,6 +175,8 @@ mod rounds_sequences {
                     completion: agent_core::state::Completion::Merged {
                         pr: opened,
                         at: at(step),
+                        merged_head: None,
+                        merge_commit: None,
                     },
                 })
                 .is_ok(),
