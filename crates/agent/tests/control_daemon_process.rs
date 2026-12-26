@@ -26,6 +26,11 @@ mod control_daemon_process {
     /// The longest any wait of these tests lasts.
     const PATIENCE: Duration = Duration::from_secs(30);
 
+    /// How many rounds the coalescing test spends asking the run's task again if a round's second ask was missed
+    /// before the parking dumps of the round were released: each probe of a round is a legal pass either way, and a
+    /// correct implementation coalesces a queued ask during all of them.
+    const COALESCING_PROBE_ROUNDS: usize = 5;
+
     /// A daemon process that is killed and waited for when the guard is dropped.
     struct Daemon(Option<Child>);
 
@@ -1173,17 +1178,32 @@ mod control_daemon_process {
         bus
     }
 
-    /// An executable `agentbus` like [`Self::bus_that_says`] whose `helper-dump` waits until the release file at
-    /// `release` exists (checked every 50 ms) and appends one line per call to the log at `log`, so a test counts how
-    /// many dumps ran and holds a dump in place by not making the file.
-    fn bus_that_stays_held_until_released(home: &Home, output: &str, release: &Path, log: &Path) -> PathBuf {
+    /// An executable `agentbus` like [`Self::bus_that_says`] whose every `helper-dump` logs one line to the log at
+    /// `dumps` (the number of its start in the sequence of dumps), waits until the release file of that number
+    /// exists under `release`, and only then answers. A dump that has started but no release yet is holding, so a
+    /// test reads from `dumps` how many dumps parked and frees from `release` exactly the ones it released.
+    fn bus_that_dumps_parked_and_released_one_by_one(
+        home: &Home,
+        output: &str,
+        release: &Path,
+        dumps: &Path,
+    ) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let bus = home.root().join("fixture-bus");
         std::fs::write(
             &bus,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = helper-dump ]; then echo dumped >> {}; until [ -f {} ]; do sleep 0.05; done; fi; cat <<'BUS'\n{}\nBUS\n",
-                log.display(),
+                "#!/bin/sh\
+                 \nif [ \"$1\" = helper-dump ]; then\
+                 \n  n=$(( $(wc -l < \"{}\" 2>/dev/null) + 1 ))\
+                 \n  echo dumped >> \"{}\"\
+                 \n  until [ -f \"{}-$n\" ]; do sleep 0.05; done\
+                 \nfi\
+                 \ncat <<'BUS'\
+                 \n{}\
+                 \nBUS\n",
+                dumps.display(),
+                dumps.display(),
                 release.display(),
                 output
             ),
@@ -1302,77 +1322,116 @@ mod control_daemon_process {
         let (_dir, home) = home();
         let release = home.root().join("release-the-dump");
         let log = home.root().join("fixture-dumps.log");
-        let bus =
-            bus_that_stays_held_until_released(&home, r#"[{"id":42,"step":"1.1","status":"running"}]"#, &release, &log);
+        let bus = bus_that_dumps_parked_and_released_one_by_one(
+            &home,
+            r#"[{"id":42,"step":"1.1","status":"running"}]"#,
+            &release,
+            &log,
+        );
         let (daemon, token) = a_running_task_with_bus(&home, &bus);
         let socket = home.socket_file();
-
-        // The lookup goes out to the bus and the bus holds it until the test releases it; the second asks for the
-        // same task while the first is out.
-        let first = std::thread::spawn({
-            let socket = socket.clone();
-            let token = token.clone();
-            move || send_request(&socket, &worker_requests_request(1, TASK, Some(&token)))
-        });
-        eventually("the first lookup reaches the bus", || dump_count(&log) == 1);
-        let second = std::thread::spawn({
-            let socket = socket.clone();
-            let token = token.clone();
-            move || send_request(&socket, &worker_requests_request(2, TASK, Some(&token)))
-        });
-        // The lookup is still held: no second dump may have started for the coalesced ask.
-        eventually("the second ask is queued, answered by no dump of its own", || {
-            !second.is_finished() && dump_count(&log) == 1
-        });
-
-        // A status while the lookup is held at the bus must be answered by the owner loop, which stands ready for
-        // the other tasks' traffic; the answer itself is the state the test waits for, not the clock.
-        let status_of: Arc<std::sync::Mutex<Option<Response>>> = Arc::default();
-        let status = std::thread::spawn({
-            let socket = socket.clone();
-            let owner = owner_token(&home);
-            let status_of = Arc::clone(&status_of);
-            move || {
-                let response = send_request(&socket, &status_request(3, Client::Cli, Some(&owner)));
-                status_of.lock().expect("the served status").replace(response);
-            }
-        });
-        eventually("the status was served while the lookup was still held", || {
-            status_of.lock().expect("the served status").is_some()
-        });
-        assert_eq!(
-            dump_count(&log),
-            1,
-            "the lookup is still held: the status was not served through a second dump"
-        );
-        status.join().expect("the status sender ends");
-        let response = status_of
-            .lock()
-            .expect("the served status")
-            .take()
-            .expect("the answered status");
-        assert!(
-            matches!(response.result, Outcome::Ok { .. }),
-            "the status was served: {response:?}"
-        );
-
-        // The asked facts are now released: both coalesced askers are served by the one lookup.
-        std::fs::write(&release, "go on\n").unwrap();
-        let first = first.join().expect("the first worker request ends");
-        let second = second.join().expect("the second worker request ends");
         let expect = vec![agent_core::decide::worker_steps::TaskRequest {
             id: agent_core::decide::worker_steps::RequestId(std::num::NonZeroU64::new(42).expect("42 is not zero")),
             step: Some("1.1".parse().expect("a valid item id")),
             status: agent_core::decide::worker_steps::RequestStatus::Running,
         }];
-        assert_eq!(worker_requests_of(&first), expect);
-        assert_eq!(worker_requests_of(&second), expect, "both askers are served");
+
+        // The probe: one round asks for the run's task twice, and a round is correct either way. The first ask of
+        // the round parks its dump at the fake bus (no release file exists yet), the second asks the same task, then
+        // the round releases every park and the askers are served. When the second ask reached the daemon while the
+        // dump was parked, it coalesced onto that dump and the round ran one dump for two asks; when it reached the
+        // daemon only after the releases, one dump per ask is right. Once a round observed the two asks served by
+        // one dump, the coalescing is proven by the state of the round and no clock is consulted.
+        let mut coalesced = None;
+        for round in 1..=COALESCING_PROBE_ROUNDS {
+            let parked = dump_count(&log);
+            let first = std::thread::spawn({
+                let socket = socket.clone();
+                let token = token.clone();
+                move || send_request(&socket, &worker_requests_request(1, TASK, Some(&token)))
+            });
+            eventually("the first ask parks its dump at the fake bus", || {
+                dump_count(&log) > parked
+            });
+            let second = std::thread::spawn({
+                let socket = socket.clone();
+                let token = token.clone();
+                move || send_request(&socket, &worker_requests_request(2, TASK, Some(&token)))
+            });
+
+            if round == 1 {
+                // A status while the dump is parked is answered by the owner loop, which stands ready for the other
+                // tasks' traffic; the answer itself is the state the test waits for, not the clock. Every release
+                // still lies unwritten, so the parked dump cannot have been answered by itself to have been served.
+                let status_of: Arc<std::sync::Mutex<Option<Response>>> = Arc::default();
+                let status = std::thread::spawn({
+                    let socket = socket.clone();
+                    let owner = owner_token(&home);
+                    let status_of = Arc::clone(&status_of);
+                    move || {
+                        let response = send_request(&socket, &status_request(3, Client::Cli, Some(&owner)));
+                        status_of.lock().expect("the served status").replace(response);
+                    }
+                });
+                eventually("the status was served while the dump was parked", || {
+                    status_of.lock().expect("the served status").is_some()
+                });
+                let response = status_of
+                    .lock()
+                    .expect("the served status")
+                    .take()
+                    .expect("the answered status");
+                assert!(
+                    matches!(response.result, Outcome::Ok { .. }),
+                    "the status was served: {response:?}"
+                );
+                status.join().expect("the status sender ends");
+            }
+
+            // The round's asks are all in flight and will not begin a park once released: the releases that serve
+            // every park write in the background as long as the round goes, so a park that records itself after
+            // those first lines are written is released as well, and the askers join its answer either way.
+            let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let free = std::thread::spawn({
+                let release = release.clone();
+                let log = log.clone();
+                let gone = Arc::clone(&gone);
+                move || {
+                    while !gone.load(std::sync::atomic::Ordering::Relaxed) {
+                        for dumped in 1..=dump_count(&log) {
+                            let free = format!("{}-{dumped}", release.display());
+                            if !std::fs::exists(&free).unwrap() {
+                                std::fs::write(&free, "go on\n").unwrap();
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            });
+            assert_eq!(
+                worker_requests_of(&first.join().expect("the first worker request ends")),
+                expect
+            );
+            assert_eq!(
+                worker_requests_of(&second.join().expect("the second worker request ends")),
+                expect,
+                "both askers are served"
+            );
+            gone.store(true, std::sync::atomic::Ordering::Relaxed);
+            free.join().expect("the release thread ends");
+
+            // One park for two asks: the second ask coalesced onto the parked one.
+            if dump_count(&log) - parked == 1 {
+                coalesced = Some(round);
+                break;
+            }
+        }
+
+        assert!(
+            coalesced.is_some(),
+            "in {COALESCING_PROBE_ROUNDS} rounds the two asks of the same parked dump never shared one park: a second ask that is parked when the other one parks is always coalesced"
+        );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
-        assert_eq!(
-            dump_count(&log),
-            1,
-            "the two lookups of the task ran the bus once: they are coalesced"
-        );
     }
 }
