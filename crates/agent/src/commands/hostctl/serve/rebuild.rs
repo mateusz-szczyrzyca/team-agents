@@ -324,7 +324,12 @@ async fn run_unit(
         Err(_elapsed) => {
             // Only the timeout takes the stop out of the guard: it runs here, where its failure can be returned.
             if let Some(stop_command) = stop.take() {
-                run("systemctl --user stop", ProcessCommand::from(stop_command), COMMAND_WITHIN).await?;
+                run(
+                    "systemctl --user stop",
+                    ProcessCommand::from(stop_command),
+                    COMMAND_WITHIN,
+                )
+                .await?;
             }
             Err(RebuildError::Hung {
                 step: step.to_owned(),
