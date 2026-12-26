@@ -349,7 +349,16 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
   `executable` list of absolute regular-file paths. When present (including empty), it grants Execute exactly to
   listed files and nowhere else, including writable paths; missing listed files or directories are refused. When
   absent, it preserves old Execute grants. Dynamic loaders must be listed when needed. The builder switches to
-  version 2 only when an executable list is attached.
+  version 2 when an executable list or a nonempty `writable_no_remove` list is attached.
+- **Writes without removal (version 2).** The internal sandbox rules format accepts an optional
+  `writable_no_remove` list of absolute paths, empty by default. These places grant reading, creation, writing and
+  truncation, without granting Execute, RemoveFile or RemoveDir. In `writes` mode without an `executable` list,
+  Execute is unhandled, so a file written there can still run. Execution denial requires `full` mode or an explicit
+  `executable` list that excludes the target. Unlink, directory removal and renames requiring removal
+  are denied unless another grant supplies the missing right. Grants are additive: keep these places outside
+  ordinary writable grants and their descendants when removal must be denied. Contents can still be overwritten
+  or truncated. Old version-1 and version-2 documents keep loading, and ordinary `writable` rights are unchanged.
+  The builder selects version 2 for a nonempty list and omits an empty list from JSON.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
