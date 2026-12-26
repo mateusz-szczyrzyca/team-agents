@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-core 0.388.0 · agent-runtime 0.305.0 — 26.12.2026 — PR #1195
-
-### Bug fixes
-- [agent-core] [agent-runtime] A sandboxed run can run tests that start a daemon: its temporary directory is short enough for the daemon's sockets.
-
 ## agent 0.457.0 · agent-core 0.387.0 · agent-runtime 0.304.0 — 26.12.2026 — PR #1193
 
 ### New features
