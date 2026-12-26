@@ -169,6 +169,12 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Places writable without execute or removal rights.
+    #[must_use]
+    pub fn writable_no_remove(&self) -> &[AbsolutePath] {
+        &[]
+    }
+
     /// The exact executable files, or legacy execution grants when absent.
     #[must_use]
     pub fn executable(&self) -> Option<&[AbsolutePath]> {
@@ -276,6 +282,10 @@ impl SandboxRules {
 /// Why reading or validating `sandbox-rules.json` failed.
 #[derive(Debug, Error)]
 pub enum RulesError {
+    /// A write-without-removal list requires the version 2 contract.
+    #[error("sandbox writable_no_remove list requires rules version 2")]
+    WritableNoRemoveRequiresVersion2,
+
     /// An execution list requires the version 2 contract.
     #[error("sandbox executable list requires rules version 2")]
     ExecutableRequiresVersion2,

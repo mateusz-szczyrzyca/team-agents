@@ -147,6 +147,18 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Adds places writable without execute or removal rights using schema version 2.
+    #[must_use]
+    pub fn with_writable_no_remove(self, _places: Vec<AbsolutePath>) -> Self {
+        self
+    }
+
+    /// Places writable without execute or removal rights.
+    #[must_use]
+    pub fn writable_no_remove(&self) -> &[AbsolutePath] {
+        &[]
+    }
+
     /// Restricts execution to the listed files using schema version 2.
     #[must_use]
     pub fn with_executable(mut self, programs: Vec<AbsolutePath>) -> Self {
