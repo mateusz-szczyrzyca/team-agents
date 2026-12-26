@@ -125,6 +125,34 @@ async fn a_reader_job_gets_independent_rules_at_launch() {
     );
 }
 #[tokio::test]
+async fn reader_launch_tmpdir_is_granted_by_its_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parts, job, ctx, mut spec) = fixture(dir.path()).await;
+    let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+    prepare_sandbox(&parts, &job, &git, Some(&ctx), Some(kernel()), None, &mut spec)
+        .await
+        .unwrap();
+    let text = tokio::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task))
+        .await
+        .unwrap();
+    let rules: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let expected = parts.store.home().task_dir(&job.task).join("tmp");
+    let env_key = |name: &str| agent_core::config::EnvName::from_str(name).unwrap();
+    for variable in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(
+            spec.env.get(&env_key(variable)).map(String::as_str),
+            expected.to_str(),
+            "{variable}"
+        );
+    }
+    let grants = rules["writable_no_remove"].as_array().unwrap();
+    assert!(
+        grants.iter().any(|place| expected.starts_with(place.as_str().unwrap())),
+        "the reader TMPDIR {expected:?} must be granted by writable_no_remove: {grants:?}"
+    );
+}
+
+#[tokio::test]
 async fn normal_rules_are_byte_for_byte_todays() {
     let dir = tempfile::tempdir().unwrap();
     let (mut parts, mut job, ctx, spec) = fixture(dir.path()).await;
