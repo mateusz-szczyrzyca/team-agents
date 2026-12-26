@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.462.0 · agent-core 0.393.0 — 26.12.2026 — PR #1177
-
-### New features
-- [agent] [agent-core] `agent hostctl rebuild` builds the image from `origin/main` of the pinned origin, tags it `latest` (the old one `previous`), restarts the daemon safely and removes old images.
-
 ## agent 0.461.0 · agent-core 0.392.0 — 26.12.2026 — PR #1204
 
 ### New features
