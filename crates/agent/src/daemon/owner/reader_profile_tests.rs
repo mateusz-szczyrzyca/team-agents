@@ -58,7 +58,7 @@ async fn the_daemon_selects_only_a_strict_codex_split_reader() {
                 "reader@example.com".to_owned(),
                 None,
             ),
-            mcp_servers: Default::default(),
+            mcp_servers: std::collections::BTreeMap::default(),
             context: None,
             output: None,
         };
