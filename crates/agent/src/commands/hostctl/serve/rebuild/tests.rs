@@ -224,7 +224,15 @@ fn succeeding_systemctl(calls: &Path) -> String {
 fn unit_command(systemd_run: &Path, unit: &str, script: &str) -> ProcessCommand {
     let mut command = ProcessCommand::new(systemd_run);
     command
-        .args(["--user", "--wait", "--pipe", "--collect", "--quiet", "-p", "RuntimeMaxSec=60"])
+        .args([
+            "--user",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--quiet",
+            "-p",
+            "RuntimeMaxSec=60",
+        ])
         .arg(format!("--unit={unit}"))
         .args(["--", "sh", "-c", script]);
     command
@@ -323,8 +331,13 @@ async fn a_stuck_unit_is_refused_until_its_stop_is_confirmed() {
         matches!(refused, Err(RebuildError::Ended { .. })),
         "a stop that fails again refuses the rebuild, got {refused:?}"
     );
-    assert!(stuck.recorded().is_some(), "a stop that failed again keeps the unit recorded");
+    assert!(
+        stuck.recorded().is_some(),
+        "a stop that failed again keeps the unit recorded"
+    );
     write_script(&bin, "systemctl", &succeeding_systemctl(&calls));
-    release_stuck(&stuck).await.expect("a confirmed stop releases the record");
+    release_stuck(&stuck)
+        .await
+        .expect("a confirmed stop releases the record");
     assert_eq!(stuck.recorded(), None, "a confirmed stop forgets the unit");
 }
