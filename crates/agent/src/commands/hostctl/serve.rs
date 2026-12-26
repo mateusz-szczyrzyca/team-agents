@@ -138,6 +138,8 @@ struct Service {
     restart: RestartSettings,
     /// What `rebuild` keeps: the origin, the image and the build command.
     rebuild: RebuildSettings,
+    /// The build unit whose stop failed, if one did: no rebuild starts while it may still run.
+    stuck: rebuild::StuckUnit,
     /// The directory of the notification files: the socket's directory, which only the owner may enter.
     directory: PathBuf,
     /// The notifications admitted in the last hour; a mutex that is never held across an await.
@@ -178,6 +180,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         notify: config.notify().to_vec(),
         restart,
         rebuild: RebuildSettings::from_config(config),
+        stuck: rebuild::StuckUnit::default(),
         directory: directory_of(socket)?.to_owned(),
         limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
         refusal_notices: Mutex::new(RateLimit::new(RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),

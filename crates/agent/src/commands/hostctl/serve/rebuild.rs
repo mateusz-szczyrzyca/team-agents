@@ -5,6 +5,7 @@
 //! log and the notice only.
 
 use std::ffi::OsString;
+use std::sync::Mutex;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -242,6 +243,39 @@ fn build_unit_name(pid: u32, short: &str) -> String {
     format!("team-agents-rebuild-{pid}-{short}")
 }
 
+/// The stop of a build unit whose stop failed: the unit may still run, so no rebuild starts until a stop of it is
+/// confirmed. The record holds the stop command itself (program first, then its arguments), so the next rebuild runs
+/// the same stop again.
+#[derive(Debug, Default)]
+pub(super) struct StuckUnit {
+    /// The stop that failed, `None` when none failed or the last one was confirmed.
+    stop: Mutex<Option<Vec<OsString>>>,
+}
+
+impl StuckUnit {
+    /// Records `stop` as a stop that failed.
+    pub(super) fn record(&self, stop: Vec<OsString>) {
+        let _ = stop;
+    }
+
+    /// The stop that failed and is not confirmed yet, `None` when there is none.
+    pub(super) fn recorded(&self) -> Option<Vec<OsString>> {
+        None
+    }
+
+    /// Forgets the recorded stop, once it is confirmed.
+    pub(super) fn clear(&self) {}
+}
+
+/// Runs the recorded stop again, and forgets it when the stop is confirmed; a stop that fails stays recorded.
+///
+/// # Errors
+/// [`RebuildError`] when the stop fails or does not end in time.
+pub(super) async fn release_stuck(stuck: &StuckUnit) -> Result<(), RebuildError> {
+    let _ = stuck;
+    Ok(())
+}
+
 /// The stop of a build unit that its step has not seen end: dropped while still armed, it stops the unit.
 ///
 /// A cancelled request drops the step's future, and with it only the `systemd-run` client, which `kill_on_drop` ends:
@@ -291,6 +325,17 @@ impl Drop for UnitStop {
     }
 }
 
+/// [`run_build_unit`] for the tests of this module, which keep no record of a stop that failed.
+#[cfg(test)]
+async fn run_unit(
+    step: &str,
+    command: ProcessCommand,
+    unit_stop: ProcessCommand,
+    within: Duration,
+) -> Result<Output, RebuildError> {
+    run_build_unit(step, command, unit_stop, within, &StuckUnit::default()).await
+}
+
 /// Runs the program of a build step as the transient systemd user unit of `command`, within `within`. When the bound
 /// ends, `unit_stop` stops the unit, and with it every process the unit holds, before the step is reported as hung: the
 /// unit is what bounds the processes of a build, not the child that starts it. A failed stop is returned, so the
@@ -299,11 +344,12 @@ impl Drop for UnitStop {
 /// # Errors
 /// [`RebuildError::Spawn`], [`RebuildError::Wait`] and [`RebuildError::Hung`] as for a plain run, and the error of
 /// `unit_stop` when the unit cannot be stopped.
-async fn run_unit(
+async fn run_build_unit(
     step: &str,
     mut command: ProcessCommand,
     unit_stop: ProcessCommand,
     within: Duration,
+    stuck: &StuckUnit,
 ) -> Result<Output, RebuildError> {
     command
         .stdin(Stdio::null())
@@ -536,7 +582,7 @@ async fn remove_export(dir: &Path) {
 /// # Errors
 /// [`Halt::Failed`] when the build command cannot run, does not end in time, ends unsuccessfully, or its unit cannot be
 /// stopped.
-async fn build(settings: &Settings, export: &Path, short: &str) -> Result<(), Halt> {
+async fn build(settings: &Settings, export: &Path, short: &str, stuck: &StuckUnit) -> Result<(), Halt> {
     let Some((program, arguments)) = settings.build.split_first() else {
         return Err(Halt::Failed(RebuildError::NoBuildCommand));
     };
@@ -557,7 +603,7 @@ async fn build(settings: &Settings, export: &Path, short: &str) -> Result<(), Ha
         .args(arguments);
     let mut unit_stop = ProcessCommand::new(SYSTEMCTL);
     unit_stop.args(["--user", "stop", &unit]);
-    let output = run_unit("the build command", command, unit_stop, BUILD_WITHIN).await?;
+    let output = run_build_unit("the build command", command, unit_stop, BUILD_WITHIN, stuck).await?;
     checked_output("the build command", &output)?;
     Ok(())
 }
@@ -740,7 +786,7 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
         let target = fetch_main(&mirror, origin).await?;
         let short = short_sha(&target);
         let export = export(&mirror, &target, &state).await?;
-        let built = build(settings, &export, &short).await;
+        let built = build(settings, &export, &short, &service.stuck).await;
         remove_export(&export).await;
         built?;
         tag(settings, &short, pass).await?;

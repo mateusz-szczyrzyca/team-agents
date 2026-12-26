@@ -2,6 +2,8 @@
 
 use super::{MAX_PASSES, may_start_over};
 use super::{RebuildError, build_unit_name, run_unit};
+use super::{StuckUnit, release_stuck, run_build_unit};
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -205,4 +207,124 @@ async fn a_cancelled_build_unit_is_stopped_with_every_process_in_it() {
         !is_alive(pid),
         "the descendant of the unit is stopped when its request is cancelled"
     );
+}
+
+/// A fake `systemctl` that appends its arguments to `calls` and fails every call.
+fn failing_systemctl(calls: &Path) -> String {
+    format!("echo \"$@\" >> '{}'\nexit 1\n", calls.display())
+}
+
+/// A fake `systemctl` that appends its arguments to `calls` and succeeds.
+fn succeeding_systemctl(calls: &Path) -> String {
+    format!("echo \"$@\" >> '{}'\nexit 0\n", calls.display())
+}
+
+/// The `systemd-run` command of a build unit named `unit` that runs `script` with `sh -c`, through the fake
+/// `systemd-run` of this module.
+fn unit_command(systemd_run: &Path, unit: &str, script: &str) -> ProcessCommand {
+    let mut command = ProcessCommand::new(systemd_run);
+    command
+        .args(["--user", "--wait", "--pipe", "--collect", "--quiet", "-p", "RuntimeMaxSec=60"])
+        .arg(format!("--unit={unit}"))
+        .args(["--", "sh", "-c", script]);
+    command
+}
+
+/// The stop command of the unit `unit` as the fake `systemctl` at `systemctl` is run, program first.
+fn stop_command(systemctl: &Path, unit: &str) -> ProcessCommand {
+    let mut stop = ProcessCommand::new(systemctl);
+    stop.args(["--user", "stop", unit]);
+    stop
+}
+
+/// The stop argv that `StuckUnit` records for the unit `unit` stopped by the fake `systemctl` at `systemctl`.
+fn stop_argv(systemctl: &Path, unit: &str) -> Vec<OsString> {
+    vec![
+        systemctl.as_os_str().to_owned(),
+        OsString::from("--user"),
+        OsString::from("stop"),
+        OsString::from(unit),
+    ]
+}
+
+#[tokio::test]
+async fn a_failed_stop_of_a_timed_out_unit_is_recorded_as_stuck() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin directory");
+    let calls = dir.path().join("systemctl.log");
+    let systemd_run = write_script(&bin, "systemd-run", FAKE_SYSTEMD_RUN);
+    let systemctl = write_script(&bin, "systemctl", &failing_systemctl(&calls));
+    let command = unit_command(&systemd_run, "team-agents-rebuild-stuck", "sleep 2");
+    let stop = stop_command(&systemctl, "team-agents-rebuild-stuck");
+    let stuck = StuckUnit::default();
+
+    let result = run_build_unit("the build command", command, stop, Duration::from_secs(1), &stuck).await;
+
+    assert!(
+        matches!(result, Err(RebuildError::Ended { .. })),
+        "a stop that fails is returned, got {result:?}"
+    );
+    assert_eq!(
+        stuck.recorded(),
+        Some(stop_argv(&systemctl, "team-agents-rebuild-stuck")),
+        "the unit whose stop failed is recorded with the stop that failed"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_unit_whose_stop_fails_is_recorded_as_stuck() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin directory");
+    let calls = dir.path().join("systemctl.log");
+    let systemd_run = write_script(&bin, "systemd-run", FAKE_SYSTEMD_RUN);
+    let systemctl = write_script(&bin, "systemctl", &failing_systemctl(&calls));
+    let command = unit_command(&systemd_run, "team-agents-rebuild-cancelled", "sleep 2");
+    let stop = stop_command(&systemctl, "team-agents-rebuild-cancelled");
+    let stuck = StuckUnit::default();
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_build_unit("the build command", command, stop, Duration::from_secs(60), &stuck),
+    )
+    .await;
+
+    let Err(_elapsed) = cancelled else {
+        panic!("the build was still running when its request was cancelled");
+    };
+    assert_eq!(
+        stuck.recorded(),
+        Some(stop_argv(&systemctl, "team-agents-rebuild-cancelled")),
+        "a cancelled request whose stop fails leaves its unit recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_stuck_unit_is_refused_until_its_stop_is_confirmed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin directory");
+    let calls = dir.path().join("systemctl.log");
+    let systemd_run = write_script(&bin, "systemd-run", FAKE_SYSTEMD_RUN);
+    let systemctl = write_script(&bin, "systemctl", &failing_systemctl(&calls));
+    let command = unit_command(&systemd_run, "team-agents-rebuild-stuck", "sleep 2");
+    let stop = stop_command(&systemctl, "team-agents-rebuild-stuck");
+    let stuck = StuckUnit::default();
+    let timed_out = run_build_unit("the build command", command, stop, Duration::from_secs(1), &stuck).await;
+    assert!(
+        matches!(timed_out, Err(RebuildError::Ended { .. })),
+        "the first stop fails, got {timed_out:?}"
+    );
+
+    let refused = release_stuck(&stuck).await;
+
+    assert!(
+        matches!(refused, Err(RebuildError::Ended { .. })),
+        "a stop that fails again refuses the rebuild, got {refused:?}"
+    );
+    assert!(stuck.recorded().is_some(), "a stop that failed again keeps the unit recorded");
+    write_script(&bin, "systemctl", &succeeding_systemctl(&calls));
+    release_stuck(&stuck).await.expect("a confirmed stop releases the record");
+    assert_eq!(stuck.recorded(), None, "a confirmed stop forgets the unit");
 }
