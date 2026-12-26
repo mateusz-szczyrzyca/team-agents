@@ -201,3 +201,45 @@ async fn a_strict_note_that_cannot_be_written_is_a_start_problem() {
         .expect_err("the note cannot be written");
     assert!(matches!(err, super::OwnerError::StrictProfile(_)), "{err:?}");
 }
+
+#[tokio::test]
+async fn a_strict_start_whose_note_cannot_be_written_fails_only_its_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = dir.path().join("agentbus");
+    std::fs::write(&bus, "#!/bin/sh\nset -eu\nroot=$(dirname \"$0\")\ncase \"$1\" in\ninv-list) printf '#1 running\\n';;\ninv-get) cat \"$root/request.json\";;\n*) exit 1;;\nesac\n").unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut state = pair_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            Member::new(task(3), investigator("inv-1")).with_role(Role::Investigator),
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(&bus));
+    daemon.append_config("\n[sandbox]\nmode = \"full\"\n[security]\nlevel = \"strict\"\n");
+    daemon.scenario(3, "done");
+    std::fs::write(
+        dir.path().join("request.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id":1,"from_agent":"claude-1","from_task":task(1),"branch":"main","question":"help",
+            "status":"running","inv_task":task(3),"kind":"split","item":"1.1","file":dir.path().join("answer.md")
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    // A file where the run's records directory must be makes the strict note impossible to write.
+    let runs = owner.parts.store.home().records_dir(&task(3)).join("runs");
+    std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
+    std::fs::write(&runs, "not a directory").unwrap();
+
+    let started = owner.start(task(3)).await;
+
+    assert!(
+        started.is_ok(),
+        "a note that cannot be written must not stop the owner: {started:?}"
+    );
+    let found = owner.parts.state.find_task(&task(3)).expect("task 3 is in the state");
+    assert_eq!(found.member.status(), agent_core::status::TaskStatus::Failed);
+    assert_eq!(found.member.runs().len(), 0);
+}
