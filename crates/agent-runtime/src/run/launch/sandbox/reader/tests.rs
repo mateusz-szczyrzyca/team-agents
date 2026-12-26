@@ -126,3 +126,63 @@ async fn reader_missing_program_emits_one_warning_per_distinct_name() {
     assert_eq!(output.matches("program=żółw").count(), 1);
     assert_eq!(output.matches("task=task-20261226-010000-abcd").count(), 2);
 }
+
+#[tokio::test]
+async fn reader_rules_resolve_files_and_keep_path_folders_closed() {
+    use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["custom", "codex"] {
+        let file = bin.join(name);
+        fs::write(&file, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let task = TaskPlaces {
+        worktree: Some(abs(&dir.path().join("work"))),
+        task_dir: abs(&dir.path().join("task")),
+        git_common_dir: None,
+        git_worktree_dir: None,
+        repo_checkout: None,
+        agent: None,
+        bus_dir: abs(&dir.path().join("bus")),
+        teammate_places: Vec::new(),
+        teammate_entries: Vec::new(),
+    };
+    let env = RunEnvironment {
+        home: abs(dir.path()),
+        agents_home: abs(&dir.path().join("agents")),
+        temp_dir: abs(&dir.path().join("task/tmp")),
+        path_dirs: vec![abs(&bin)],
+        resolved_binaries: Vec::new(),
+    };
+    let agent = AgentSandboxConfig {
+        cli: agent_core::kinds::CliKind::Codex,
+        mode: agent_core::config::SandboxMode::Full,
+        extra_writable: Vec::new(),
+        extra_readable: Vec::new(),
+        account_env: std::collections::BTreeMap::from([(
+            "CODEX_HOME".parse().unwrap(),
+            dir.path().join("state").to_str().unwrap().to_owned(),
+        )]),
+        signing_key: None,
+    };
+    let rules = rules(
+        &task,
+        &agent,
+        &env,
+        &["custom".parse().unwrap()],
+        &"task-20261226-010000-abcd".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&rules).unwrap()["executable"],
+        serde_json::json!([bin.join("custom"), bin.join("codex")])
+    );
+    for place in rules.readable().unwrap() {
+        assert!(!bin.starts_with(place.as_path()), "{place:?} reopens PATH");
+    }
+    assert_eq!(rules.writable(), &[abs(&dir.path().join("state"))]);
+    assert_eq!(rules.writable_no_remove().first(), Some(&task.task_dir));
+}

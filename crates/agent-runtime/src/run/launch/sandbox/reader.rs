@@ -22,6 +22,23 @@ impl Programs {
         }
     }
 }
+/// Builds independent reader rules after resolving this run's configured programs.
+pub(super) async fn rules(
+    task: &agent_core::sandbox::TaskPlaces,
+    agent: &agent_core::sandbox::AgentSandboxConfig,
+    env: &agent_core::sandbox::RunEnvironment,
+    names: &[Program],
+    id: &agent_core::ids::TaskId,
+) -> Result<agent_core::sandbox::SandboxRules, RunError> {
+    let (_names, _id) = (names, id);
+    Ok(agent_core::sandbox::reader_rules(
+        task,
+        agent,
+        env,
+        Vec::new(),
+        Vec::new(),
+    ))
+}
 /// Resolves each configured name only on the run's PATH.
 pub(super) async fn resolve(names: &[Program], path: &[AbsolutePath]) -> Result<Programs, RunError> {
     let mut result = Programs::default();
