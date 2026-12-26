@@ -345,6 +345,11 @@ The `[security] check`, `paths` and `document` settings may be overridden in `ru
 - **A CLI's own fixed state.** The internal sandbox rules format also accepts an optional `cli_state` list: the
   protected CLI directories that the run may write because its CLI cannot move them (only `~/.gemini` for `agy`).
   The daemon writes it only for an `agy` run; old rules files without it still load.
+- **Executable file restrictions (version 2).** The internal sandbox rules format version 2 accepts an optional
+  `executable` list of absolute regular-file paths. When present (including empty), it grants Execute exactly to
+  listed files and nowhere else, including writable paths; missing listed files or directories are refused. When
+  absent, it preserves old Execute grants. Dynamic loaders must be listed when needed. The builder switches to
+  version 2 only when an executable list is attached.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
