@@ -454,7 +454,42 @@ impl Team {
     /// # Errors
     /// [`CloseRoundError::NoSuchRound`] when the round is absent; [`CloseRoundError::EndDoesNotFit`]
     /// when it is not the item's latest round or the item has no known merged head.
-    pub fn record_round_merge(&mut self, _id: &RoundId) -> Result<(), CloseRoundError> {
+    pub fn record_round_merge(&mut self, id: &RoundId) -> Result<(), CloseRoundError> {
+        let round = self
+            .round(id)
+            .ok_or_else(|| CloseRoundError::NoSuchRound { round: id.clone() })?;
+        let phase = round.item().and_then(|item| self.item(item)).map(ItemProgress::phase);
+        let latest = round
+            .item()
+            .and_then(|item| self.round_of(item))
+            .is_some_and(|latest| latest.id() == id);
+        let Some(ItemPhase::Done {
+            completion:
+                Completion::Merged {
+                    pr,
+                    merged_head: Some(head),
+                    merge_commit,
+                    ..
+                },
+        }) = phase.filter(|_| latest)
+        else {
+            return Err(CloseRoundError::EndDoesNotFit {
+                round: id.clone(),
+                how: RoundEnd::Merged,
+                item: phase.map(ItemPhase::kind),
+            });
+        };
+        let receipt = MergeReceipt {
+            pr: pr.clone(),
+            head: head.clone(),
+            commit: merge_commit.clone(),
+        };
+        let target = self
+            .rounds
+            .iter_mut()
+            .find(|round| round.id() == id)
+            .ok_or_else(|| CloseRoundError::NoSuchRound { round: id.clone() })?;
+        target.record_merge(receipt);
         Ok(())
     }
 
