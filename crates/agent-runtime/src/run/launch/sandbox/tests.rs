@@ -368,3 +368,5 @@ async fn sandbox_without_declared_resources_creates_no_resources_dir() {
         "a home without declared [resources] must not create AGENTS_HOME/resources/"
     );
 }
+
+mod reader_tests;

@@ -1,0 +1,180 @@
+//! Reader launch wiring and pre-launch grant validation.
+use super::*;
+use crate::run::SandboxProfile;
+
+async fn fixture(root: &Path) -> (EngineParts, RunJob, SandboxRunContext, ProcessSpec) {
+    let work = root.join("work");
+    let home = root.join("user");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let status = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&work)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut parts = make_parts(&root.join("agents"), &root.join("wrappers")).await;
+    let config = format!(
+        r#"
+[agents.reader-1]
+cli = "codex"
+account = "fixture"
+[accounts.fixture]
+owner = "reader"
+[accounts.fixture.env]
+CODEX_HOME = "{}"
+[tiers]
+normal = ["reader-1"]
+[binaries]
+codex = "/usr/bin/true"
+agent_path = ["/usr/bin", "/bin"]
+[sandbox]
+mode = "full"
+[security]
+level = "strict"
+reader_programs = ["/usr/bin/true"]
+"#,
+        home.join("codex").display()
+    );
+    std::fs::write(root.join("config.toml"), &config).unwrap();
+    parts.config = Arc::new(Config::from_toml_str(&config).unwrap());
+    let job = RunJob {
+        sandbox_profile: SandboxProfile::Reader,
+        task: "task-20261226-010000-abcd".parse().unwrap(),
+        run: "run-20261226-010000-abcd".parse().unwrap(),
+        cli: agent_core::kinds::CliKind::Codex,
+        model: None,
+        extra_args: Default::default(),
+        mode: crate::run::RunMode::New {
+            session_id: "reader-session".parse().unwrap(),
+        },
+        prompt: String::new(),
+        working_dir: abs(&work),
+        identity: crate::run::CommitIdentity::new("reader".to_owned(), "reader@example.com".to_owned(), None),
+        mcp_servers: BTreeMap::new(),
+        context: None,
+        output: None,
+    };
+    let context = SandboxRunContext {
+        agent: "reader-1".parse().unwrap(),
+        teammate_places: Vec::new(),
+        repo_checkout: None,
+        base_branch: None,
+    };
+    let mut spec = sample_spec(&work);
+    spec.program = "/usr/bin/true".parse().unwrap();
+    spec.env
+        .insert("HOME".parse().unwrap(), home.to_str().unwrap().to_owned());
+    spec.env.insert(
+        "CODEX_HOME".parse().unwrap(),
+        home.join("codex").to_str().unwrap().to_owned(),
+    );
+    (parts, job, context, spec)
+}
+fn kernel() -> KernelSupport {
+    KernelSupport::Landlock(crate::sandbox::LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev: true,
+        scopes: crate::sandbox::SupportedScopes {
+            signals: true,
+            abstract_sockets: true,
+            unix_paths: true,
+        },
+    })
+}
+async fn prepare_rules(parts: &EngineParts, job: &RunJob, ctx: &SandboxRunContext, mut spec: ProcessSpec) -> String {
+    let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone());
+    prepare_sandbox(parts, job, &git, Some(ctx), Some(kernel()), None, &mut spec)
+        .await
+        .unwrap();
+    tokio::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task))
+        .await
+        .unwrap()
+}
+#[tokio::test]
+async fn a_reader_job_gets_independent_rules_at_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parts, job, ctx, spec) = fixture(dir.path()).await;
+    let text = prepare_rules(&parts, &job, &ctx, spec).await;
+    let rules: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(rules["writable"], serde_json::json!([dir.path().join("user/codex")]));
+    assert!(
+        rules["writable_no_remove"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(parts.store.home().task_dir(&job.task)))
+    );
+    assert!(
+        rules["executable"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(std::fs::canonicalize("/usr/bin/true").unwrap()))
+    );
+    assert!(
+        rules["readable"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(job.working_dir.as_path()))
+    );
+    assert!(
+        !rules["readable"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("/usr/bin"))
+    );
+}
+#[tokio::test]
+async fn normal_rules_are_byte_for_byte_todays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut parts, mut job, ctx, spec) = fixture(dir.path()).await;
+    job.sandbox_profile = SandboxProfile::Standard;
+    let strict = prepare_rules(&parts, &job, &ctx, spec.clone()).await;
+    let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    parts.config =
+        Arc::new(Config::from_toml_str(&config.replace("level = \"strict\"", "level = \"normal\"")).unwrap());
+    let normal = prepare_rules(&parts, &job, &ctx, spec).await;
+    assert_eq!(normal, strict);
+}
+
+#[tokio::test]
+async fn reader_no_remove_places_cannot_overlap_hosted_bus_or_program_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parts, job, _, _) = fixture(dir.path()).await;
+    for place in [
+        parts.store.home().root().join("bus-host"),
+        Path::new("/usr/bin").to_owned(),
+    ] {
+        let task = TaskPlaces {
+            worktree: Some(job.working_dir.clone()),
+            task_dir: abs(&place),
+            git_common_dir: None,
+            git_worktree_dir: None,
+            repo_checkout: None,
+            agent: None,
+            bus_dir: abs(&parts.store.home().root().join("bus")),
+            teammate_places: Vec::new(),
+            teammate_entries: Vec::new(),
+        };
+        let agent = AgentSandboxConfig {
+            cli: job.cli,
+            mode: SandboxMode::Full,
+            extra_writable: Vec::new(),
+            extra_readable: Vec::new(),
+            account_env: BTreeMap::new(),
+            signing_key: None,
+        };
+        let env = RunEnvironment {
+            home: abs(&dir.path().join("user")),
+            agents_home: parts.store.home().absolute_root().clone(),
+            temp_dir: abs(&dir.path().join("temp")),
+            path_dirs: Vec::new(),
+            resolved_binaries: Vec::new(),
+        };
+        let rules = agent_core::sandbox::reader_rules(&task, &agent, &env, Vec::new(), Vec::new());
+        let error = hosted_rules(&parts, &job, &task, rules).unwrap_err();
+        assert!(
+            matches!(error, RunError::LayDown { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied)
+        );
+    }
+}
