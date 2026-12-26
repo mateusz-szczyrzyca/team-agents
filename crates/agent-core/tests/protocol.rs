@@ -62,6 +62,7 @@ mod protocol_lines {
                 Command::Say(_) => "say",
                 Command::Renew(_) => "renew",
                 Command::Gate(_) => "gate",
+                Command::WorkerRequests(_) => "worker_requests",
                 Command::Subscribe(_) => "subscribe",
                 Command::Remove(_) => "remove",
                 Command::Swap(_) => "swap",

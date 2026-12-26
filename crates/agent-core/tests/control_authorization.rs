@@ -282,9 +282,7 @@ fn a_run_may_ask_for_the_worker_requests_of_its_own_task_and_of_no_other() {
 
     request.client = Client::Run { task: task.clone() };
     request.token = Some(token.clone());
-    request.command = Command::WorkerRequests(agent_core::protocol::WorkerRequestsRequest {
-        task: task.clone(),
-    });
+    request.command = Command::WorkerRequests(agent_core::protocol::WorkerRequestsRequest { task: task.clone() });
     assert_eq!(
         authorize(
             &request,
