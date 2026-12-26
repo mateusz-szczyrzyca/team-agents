@@ -299,6 +299,70 @@ async fn delivery_accepts_a_recorded_squash_but_keeps_checkout_safeguards() {
     ));
 }
 
+/// A Git handle over `dir` whose wrapper records every invocation in `log`.
+fn counting_git(dir: &Path, log: &Path) -> (tempfile::TempDir, Git) {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = tempfile::tempdir().unwrap();
+    let program = wrapper.path().join("git");
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real.status.success());
+    let real = String::from_utf8(real.stdout).unwrap();
+    let real = real.trim();
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GIT_CALL_LOG\"\nexec '{real}' \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let git = Git::new(
+        dir.to_str().unwrap().parse().unwrap(),
+        CommitIdentity::new("Fixture".into(), "fixture@example.com".into(), None),
+    )
+    .with_env("GIT_CONFIG_GLOBAL".parse().unwrap(), "/dev/null")
+    .with_env("GIT_CONFIG_NOSYSTEM".parse().unwrap(), "1")
+    .with_env(
+        "PATH".parse().unwrap(),
+        format!("{}:{path}", wrapper.path().to_str().unwrap()),
+    )
+    .with_env("GIT_CALL_LOG".parse().unwrap(), log.to_str().unwrap());
+    (wrapper, git)
+}
+
+#[tokio::test]
+async fn duplicate_item_and_round_receipts_run_each_git_check_once() {
+    let (dir, git, legacy) = squash_graph();
+    let with_item = with_squash_receipt(&git, &legacy, false).await;
+    let mut duplicated = serde_json::to_value(&with_item).unwrap();
+    let completion = duplicated["items"][1]["phase"]["completion"].clone();
+    duplicated["rounds"][0]["merge_receipt"] = serde_json::json!({
+        "pr": completion["pr"],
+        "head": completion["merged_head"],
+        "commit": completion["merge_commit"],
+    });
+    let duplicated: agent_core::state::Team = serde_json::from_value(duplicated).unwrap();
+    raw(dir.path(), &["switch", "-qc", "unmerged", "old-base"]).unwrap();
+    raw(dir.path(), &["commit", "--allow-empty", "-qm", "Unmerged work"]).unwrap();
+    let log = dir.path().join("git-calls.log");
+    let (_wrapper, counted) = counting_git(dir.path(), &log);
+    assert!(
+        !counted
+            .is_merged(
+                &Revision::Head,
+                &Revision::Branch("main".parse().unwrap()),
+                &duplicated
+            )
+            .await
+            .unwrap()
+    );
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let calls: Vec<_> = calls.lines().collect();
+    assert_eq!(calls.len(), 5, "{calls:?}");
+}
+
 #[tokio::test]
 async fn unavailable_receipt_objects_do_not_block_later_merge_evidence() {
     let (dir, git, legacy) = squash_graph();
