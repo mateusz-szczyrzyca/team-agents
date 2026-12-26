@@ -181,7 +181,9 @@ enum SupervisorRule {
 const fn supervisor_rule(command: &Command) -> SupervisorRule {
     match command {
         Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => SupervisorRule::Always,
-        Command::Gate(_) | Command::ResourceRun(_) | Command::RestartCheck => SupervisorRule::Never,
+        Command::Gate(_) | Command::ResourceRun(_) | Command::WorkerRequests(_) | Command::RestartCheck => {
+            SupervisorRule::Never
+        }
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
@@ -328,6 +330,7 @@ fn authorize_control(
 fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
     match command {
         Command::Gate(gate) => &gate.task == task,
+        Command::WorkerRequests(request) => &request.task == task,
         Command::ResourceRun(request) => &request.task == task,
         Command::Run(_)
         | Command::Status(_)

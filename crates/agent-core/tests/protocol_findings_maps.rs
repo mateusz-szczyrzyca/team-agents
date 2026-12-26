@@ -269,7 +269,8 @@ mod protocol_findings_maps {
                 | Reply::Added { .. }
                 | Reply::Accepted { .. }
                 | Reply::RestartCheck { .. }
-                | Reply::ResourceRun { .. } => {}
+                | Reply::ResourceRun { .. }
+                | Reply::WorkerRequests { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

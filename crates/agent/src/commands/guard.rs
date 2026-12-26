@@ -21,6 +21,7 @@ use agent_core::decide::worker_steps::{self, WorkerSteps};
 use agent_core::ids::{BranchName, InvalidId, RunId, TaskId};
 use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
 use agent_core::prompt::{GuardPrompt, HarnessPrompt, PromptError, Variables};
+use agent_core::protocol::{Client, Command, Reply, WorkerRequestsRequest};
 use agent_core::state::CommitId;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, DelegationStatus};
 use agent_runtime::commit_guard::text::{RefusalTextError, refusal_text, step_refusal_text};
@@ -34,6 +35,7 @@ use agent_runtime::text_file::{TextFileError, read_text_file};
 use tokio::io::AsyncWriteExt;
 
 use super::gate::worktree_in;
+use crate::client::{ClientError, Connection};
 use crate::environment::{Environment, EnvironmentError};
 
 /// The name of the identity git is run with here: no commit is made, but a handle has one.
@@ -486,6 +488,43 @@ async fn worker_record(home: &Home, task: &TaskId) -> Option<WorkerSteps> {
     }
 }
 
+/// Why the commit guard could not ask the daemon for the requests for workers of its task.
+#[derive(Debug, thiserror::Error)]
+enum GuardAskError {
+    /// The daemon could not be asked at all: no conversation with it.
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    /// The daemon answered with something else than the requests for workers.
+    #[error("the daemon answered with {kind}, not with the requests for workers")]
+    UnexpectedKind {
+        /// What it answered as.
+        kind: &'static str,
+    },
+}
+
+/// The requests for workers that the daemon answers; the daemon can read the bus where a sandboxed run cannot.
+///
+/// # Errors
+/// [`GuardAskError`] when the daemon cannot be asked or answers something else. The caller falls back to the bus on
+/// any of it: the daemon may be too old for the command, or none may be running.
+async fn daemon_worker_requests(home: &Home, task: &TaskId) -> Result<Vec<worker_steps::TaskRequest>, GuardAskError> {
+    let mut connection = Connection::connect(&home.socket_file()).await?;
+    // Bounded by the client's request timeout: the owner answers the request at once, so a daemon that accepts and
+    // then never answers is treated like one that cannot be reached, and the guard falls back to the bus.
+    let reply = connection
+        .request(
+            Client::Cli,
+            Command::WorkerRequests(WorkerRequestsRequest { task: task.clone() }),
+        )
+        .await?;
+    let Reply::WorkerRequests { requests } = reply else {
+        return Err(GuardAskError::UnexpectedKind {
+            kind: super::status::kind_of(&reply),
+        });
+    };
+    Ok(requests)
+}
+
 /// Reads the index and consults the bus only for a candidate Out-file conflict.
 async fn worker_refusal(
     guard: WorkerGuard<'_>,
@@ -534,9 +573,25 @@ async fn worker_refusal(
     if judge_worker_steps(&plan, Some(&record), &paths).is_none() {
         return Ok(None);
     }
-    let requests = bus.helper_dump(task).await.map_err(Unjudged::WorkerRequests)?;
-    let facts = requests.iter().map(worker_request_fact).collect::<Vec<_>>();
-    Ok(judge_live_worker_steps(&plan, Some(&record), &paths, &facts))
+    let requests: Vec<worker_steps::TaskRequest> = match daemon_worker_requests(home, task).await {
+        Ok(requests) => requests,
+        Err(not_asked) => {
+            // The daemon cannot be asked: none is running, it is too old for the command, or it answers nothing this
+            // token may read. The bus is read the way the guard always has; when it fails too, the warning says so.
+            tracing::debug!(
+                task = %task,
+                reason = %error_chain(&not_asked),
+                "the commit guard reads the worker requests from the bus: the daemon did not answer"
+            );
+            bus.helper_dump(task)
+                .await
+                .map_err(Unjudged::WorkerRequests)?
+                .iter()
+                .map(worker_request_fact)
+                .collect()
+        }
+    };
+    Ok(judge_live_worker_steps(&plan, Some(&record), &paths, &requests))
 }
 
 /// Converts bus request states without putting runtime types in the pure decision.
