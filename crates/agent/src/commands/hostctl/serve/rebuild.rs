@@ -4,12 +4,12 @@
 //! program runs with fixed arguments; the configuration is the only source of values, and the requester is text for the
 //! log and the notice only.
 
-use std::ffi::OsString;
-use std::sync::Mutex;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, ExitStatus, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
@@ -253,18 +253,20 @@ pub(super) struct StuckUnit {
 }
 
 impl StuckUnit {
-    /// Records `stop` as a stop that failed.
+    /// Records `stop` as a stop that failed: the unit it stops may still run.
     pub(super) fn record(&self, stop: Vec<OsString>) {
-        let _ = stop;
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = Some(stop);
     }
 
     /// The stop that failed and is not confirmed yet, `None` when there is none.
     pub(super) fn recorded(&self) -> Option<Vec<OsString>> {
-        None
+        self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Forgets the recorded stop, once it is confirmed.
-    pub(super) fn clear(&self) {}
+    pub(super) fn clear(&self) {
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// Runs the recorded stop again, and forgets it when the stop is confirmed; a stop that fails stays recorded.
@@ -272,8 +274,27 @@ impl StuckUnit {
 /// # Errors
 /// [`RebuildError`] when the stop fails or does not end in time.
 pub(super) async fn release_stuck(stuck: &StuckUnit) -> Result<(), RebuildError> {
-    let _ = stuck;
+    let Some(stop) = stuck.recorded() else {
+        return Ok(());
+    };
+    // A recorded stop always has a program: `argv_of` takes it from a command. An empty record has nothing to run.
+    let Some((program, arguments)) = stop.split_first() else {
+        stuck.clear();
+        return Ok(());
+    };
+    let mut command = ProcessCommand::new(program);
+    command.args(arguments);
+    run("systemctl --user stop", command, COMMAND_WITHIN).await?;
+    stuck.clear();
     Ok(())
+}
+
+/// The program and arguments of `command`, the program first: the form in which a stop that failed is recorded.
+fn argv_of(command: &StdCommand) -> Vec<OsString> {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(OsStr::to_owned)
+        .collect()
 }
 
 /// The stop of a build unit that its step has not seen end: dropped while still armed, it stops the unit.
@@ -281,15 +302,20 @@ pub(super) async fn release_stuck(stuck: &StuckUnit) -> Result<(), RebuildError>
 /// A cancelled request drops the step's future, and with it only the `systemd-run` client, which `kill_on_drop` ends:
 /// the unit would go on alone and keep the build lock. Drop cannot await, so the stop runs as a short synchronous
 /// command there; its failure is logged, because nothing can return it from `drop`.
-struct UnitStop {
+struct UnitStop<'stuck> {
     /// The stop command; `None` once the step has disarmed the guard or taken the command for a timed-out stop.
     command: Option<StdCommand>,
+    /// Where a stop that fails is recorded, so that no rebuild starts while the unit may still run.
+    stuck: &'stuck StuckUnit,
 }
 
-impl UnitStop {
-    /// Arms the guard with `command`, the `systemctl --user stop` of the unit.
-    fn armed(command: StdCommand) -> Self {
-        Self { command: Some(command) }
+impl<'stuck> UnitStop<'stuck> {
+    /// Arms the guard with `command`, the `systemctl --user stop` of the unit, recording a failed stop in `stuck`.
+    fn armed(command: StdCommand, stuck: &'stuck StuckUnit) -> Self {
+        Self {
+            command: Some(command),
+            stuck,
+        }
     }
 
     /// Disarms the guard: the unit has ended, so there is nothing to stop.
@@ -303,24 +329,31 @@ impl UnitStop {
     }
 }
 
-impl Drop for UnitStop {
-    /// Stops the unit if the guard is still armed, and logs a stop that fails or cannot start.
+impl Drop for UnitStop<'_> {
+    /// Stops the unit if the guard is still armed; a stop that fails or cannot start is logged and recorded as stuck.
     fn drop(&mut self) {
         let Some(mut command) = self.command.take() else {
             return;
         };
+        let stop = argv_of(&command);
         match command.output() {
             Ok(output) if output.status.success() => {}
             // The stderr is only written to the log, so a lossy conversion loses nothing that is acted on.
-            Ok(output) => tracing::warn!(
-                status = %output.status,
-                stderr = %String::from_utf8_lossy(&output.stderr),
-                "cannot stop the build unit of a cancelled request"
-            ),
-            Err(source) => tracing::warn!(
-                error = %error_chain(&source),
-                "cannot run the stop of the build unit of a cancelled request"
-            ),
+            Ok(output) => {
+                self.stuck.record(stop);
+                tracing::warn!(
+                    status = %output.status,
+                    stderr = %String::from_utf8_lossy(&output.stderr),
+                    "cannot stop the build unit of a cancelled request"
+                );
+            }
+            Err(source) => {
+                self.stuck.record(stop);
+                tracing::warn!(
+                    error = %error_chain(&source),
+                    "cannot run the stop of the build unit of a cancelled request"
+                );
+            }
         }
     }
 }
@@ -361,7 +394,7 @@ async fn run_build_unit(
         source,
     })?;
     // Armed until the unit has ended: a step that is cancelled before then stops the unit when it is dropped.
-    let mut guard = UnitStop::armed(unit_stop.into_std());
+    let mut guard = UnitStop::armed(unit_stop.into_std(), stuck);
     match tokio::time::timeout(within, collect(&mut child)).await {
         Ok(Ok((status, stdout, stderr))) => {
             guard.disarm();
@@ -374,12 +407,18 @@ async fn run_build_unit(
         Err(_elapsed) => {
             // Only the timeout takes the stop out of the guard: it runs here, where its failure can be returned.
             if let Some(stop_command) = guard.take() {
-                run(
+                let stop = argv_of(&stop_command);
+                if let Err(error) = run(
                     "systemctl --user stop",
                     ProcessCommand::from(stop_command),
                     COMMAND_WITHIN,
                 )
-                .await?;
+                .await
+                {
+                    // The unit may still run: the next rebuild stops it again before it starts anything.
+                    stuck.record(stop);
+                    return Err(error);
+                }
             }
             Err(RebuildError::Hung {
                 step: step.to_owned(),
@@ -771,6 +810,12 @@ impl MainWatch {
 /// # Errors
 /// [`Halt`] for a refusal, a failed step or a restart that stops.
 async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<String, Halt> {
+    release_stuck(&service.stuck).await.map_err(|error| {
+        Halt::Refused(format!(
+            "refused: a build unit may still run, because its stop failed: {}; stop the unit by hand and ask again",
+            error_chain(&error)
+        ))
+    })?;
     let Some(origin) = settings.origin.as_deref() else {
         return Err(Halt::Refused(
             "refused: hostctl.toml names no origin, which rebuild fetches main from; add `origin = \"<url>\"` and ask again"
@@ -787,7 +832,10 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
         let short = short_sha(&target);
         let export = export(&mirror, &target, &state).await?;
         let built = build(settings, &export, &short, &service.stuck).await;
-        remove_export(&export).await;
+        // A unit whose stop failed may still write into the export: the export stays until its stop is confirmed.
+        if service.stuck.recorded().is_none() {
+            remove_export(&export).await;
+        }
         built?;
         tag(settings, &short, pass).await?;
         let mut watch = MainWatch::new(mirror.clone(), origin.to_owned(), target);
