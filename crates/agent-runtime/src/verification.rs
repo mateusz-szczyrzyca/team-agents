@@ -21,7 +21,7 @@ pub const VERIFY_DIAGNOSTICS: &str = "AGENT_VERIFY_DIAGNOSTICS";
 const OWNER_ACCESS: u32 = 0o700;
 /// Prefix of the verification temporary directory: short enough that a nested run's private directory under `/tmp/tam`
 /// still leaves the 64-byte reserve of the 107-byte socket path limit.
-const VERIFICATION_TEMP_PREFIX: &str = "agent-verify-";
+const VERIFICATION_TEMP_PREFIX: &str = "v";
 
 /// Inputs resolved by the daemon before checking a commit.
 #[derive(Debug)]
