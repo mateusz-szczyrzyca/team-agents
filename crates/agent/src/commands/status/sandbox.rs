@@ -36,7 +36,7 @@ pub(crate) fn limit_hit_line(home: &Home, task: &TaskId) -> String {
 }
 
 /// Reads a single trimmed status line from `path` within [`MAX_SANDBOX_STATUS_BYTES`], prefixing `prefix` when given.
-fn read_bounded_line(path: &std::path::Path, label: &str, prefix: Option<&str>) -> String {
+pub(super) fn read_bounded_line(path: &std::path::Path, label: &str, prefix: Option<&str>) -> String {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return String::new(),

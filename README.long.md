@@ -44,6 +44,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 
 - [How it works](#how-it-works)
 - [Security](#security)
+- [Security level](#security-level)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -187,13 +188,8 @@ On Linux, the daemon can restrict each agent CLI and every child process it star
 required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mode`, `extra_writable`,
 `extra_readable`) and override it per agent or investigator with `sandbox = "off" | "writes" | "full"`.
 
-The machine-wide `[security] level` defaults to `"normal"`, preserving existing run policies. `"strict"` requires
-every configured agent and investigator's effective sandbox mode to be `"full"`, after per-agent overrides; an
-invalid configuration names the agent. `agent status` and `agent status --running` then show `security: strict` in
-their headers. `[security] reader_programs` accepts program names or absolute paths for future strict coordinator
-and investigator policies. Program resolution and enforcement are deferred. See the
-[security configuration reference](docs/configuration.md#security) for both keys and their defaults. Existing
-configurations need no changes.
+The machine-wide `[security] level` selects the run policy. See [Security level](#security-level) for the
+strict Codex split reader profile, its program list and its limits. Existing configurations default to `normal`.
 
 The `[security] check`, `paths` and `document` settings may be overridden in `rules/<repo>.toml`. The `agents`,
 `level` and `reader_programs` keys stay machine-wide.
@@ -620,6 +616,63 @@ hooks, and the hooks path of an outer run (a `cargo test` started by an agent) i
 - After an incident: stop everything, revoke the agents' keys and tokens (GitHub, providers, SSH), check the
   transcripts and the git history of the affected repositories, and rebuild the host if in doubt.
 
+
+## Security level
+
+`[security] level = "normal"` is the default and preserves the usual rules of every run. `"strict"` requires every
+configured agent and investigator's effective sandbox mode to be `"full"`, after per-agent overrides; invalid
+configuration names the agent. `agent status` and `agent status --running` show `security: strict` in their headers.
+The keys below are machine-wide; repository rules cannot override them. Existing configurations need no changes.
+
+Only a **Codex split investigation** receives the strict reader profile. Coordinators need to write code, commit
+and run the gate. Conflict and question investigations may merge, test and commit, and reviewers run mutation
+checks, so they keep their usual rules. The reader program tables for Claude, Antigravity and OpenCode have not
+been established. A strict split investigation on one of those CLIs keeps its usual rules and logs
+`strict_reader_skipped` once for that run, with `task`, `cli` and `reason`.
+
+`[security] reader_programs` accepts program names or absolute paths. Its default is
+`["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]`.
+An empty list is allowed; the CLI's required programs are still included. See the
+[configuration reference](docs/configuration.md#security) for both keys.
+
+The reader can read its worktree and git storage but cannot write them. Its task folder permits creating, writing
+and truncating files without removing them; Codex's own state keeps its usual rights. Ordinary extra read/write
+grants do not widen this profile. A writable state alias cannot reopen the worktree or git storage. The bus stays
+reachable through `sockets/bus-<task>.sock`; no bus write grant is added.
+
+The execve/execveat allowlist contains `reader_programs`, Codex's own program, `codex-code-mode-host`,
+`codex-exec-server`, `agentbus`, the hosted `agent _bus-relay` executable, the snapshot helpers `env`, `awk`, `sed`,
+`wc`, `tr`, and required ELF loaders. Names resolve on the run's PATH to canonical regular executable files.
+A missing name is logged once as `reader_program_missing`, with `task` and `program`, and omitted; a canonical
+executable inside a writable place refuses the run's rules. History schema 100 admits both warnings while
+preserving existing rows, round links, search and cursors. Older daemons refuse this schema; restore a pre-upgrade
+history backup before downgrading.
+
+Only a reader run's prompt includes a **Strict reader programs** section. It lists the canonical executable files
+from the final sandbox rules, including required helpers and loaders; unresolved names are absent. On the run's
+line, `agent status` shows `strict: reader`, or `strict: not reader (<cli>)` for a skipped strict split reader.
+The running task view shows the latest run's label too. These labels describe the selection made for that run,
+not the current configuration. The optional protected `records/<task>/runs/<run>/strict-profile` record retains
+that selection. Status reads only this daemon-owned record; task-directory notes are ignored. Older runs without
+a protected record keep their previous unlabeled status output. Normal runs receive no new prompt section or label.
+
+On resume, the session-prompt copy retains the program list from the session's first run. The current run's
+`runs/<run>/prompt.md` lists its current grants, and the kernel enforces that run's current sandbox rules.
+
+Program folders, every PATH folder, and the Rust and Go toolchains receive no broad read grant: only listed
+program files are readable there. Shared libraries are readable without execution rights, except required loaders.
+Library discovery uses standard Linux roots and absolute directory lines in `/etc/ld.so.conf` and
+`/etc/ld.so.conf.d/*.conf`; it does not follow arbitrary include layouts or discover private RUNPATH directories.
+
+**This is a filesystem restriction and an execve/execveat allowlist.** What is unreadable cannot be loaded;
+anything readable, including a file the run writes, can be loaded or interpreted by an allowed program.
+`rust-coreutils` is one multicall file: allowing `ls` allows its other applets through the same inode, each still
+subject to file and execution rights. Codex's code-mode host embeds V8. Truncate denial alone cannot prevent
+overwriting through an open file. These rules restrict filesystem access, not operations the daemon or bus
+performs when asked through its sockets.
+
+Further work is still needed for a git layer, a cargo layer, a tool table, and reader profiles for more roles
+and CLIs. The current reader profile does not provide those layers.
 
 ## Requirements
 

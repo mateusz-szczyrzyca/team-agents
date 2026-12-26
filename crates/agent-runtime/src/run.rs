@@ -456,6 +456,18 @@ pub enum RunError {
         /// What went wrong.
         source: RenderTextError,
     },
+    /// The strict reader program list could not be rendered.
+    #[error("cannot render strict reader programs")]
+    StrictPrograms {
+        /// The catalog rendering failure.
+        source: RenderTextError,
+    },
+    /// The strict reader program variable could not be constructed.
+    #[error("cannot construct strict reader program variables")]
+    StrictProgramsVariable {
+        /// The rejected variable name.
+        source: VariablesError,
+    },
     /// The process could not be started.
     #[error("cannot start the {cli} run of {task}")]
     Spawn {
