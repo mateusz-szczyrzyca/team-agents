@@ -92,6 +92,6 @@ fn a_claude_split_investigation_under_strict_is_skipped_and_logged() {
     let output = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(output.matches("strict_reader_skipped").count(), 1);
     assert!(output.contains("task=task-20261226-010000-abcd"), "{output}");
-    assert!(output.contains("cli=claude"), "{output}");
+    assert!(output.contains("cli=\"claude\""), "{output}");
     assert!(output.contains("reason="), "{output}");
 }
