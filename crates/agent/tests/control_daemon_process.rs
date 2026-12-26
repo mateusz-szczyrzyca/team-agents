@@ -1219,7 +1219,7 @@ mod control_daemon_process {
     }
 
     /// Ends a background release thread of the coalescing probe even when a step around it unwinds, so the thread
-    /// does not keep polling releases whose files have gone with the test's home (finding F-491).
+    /// does not keep polling releases whose files have gone with the test's home.
     struct StopReleaseThread {
         /// The flag the release thread polls to end.
         gone: Arc<std::sync::atomic::AtomicBool>,

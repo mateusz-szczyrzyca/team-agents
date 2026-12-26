@@ -90,7 +90,7 @@ async fn waiters_of_one_task_stay_within_their_limit_and_then_the_excess_is_refu
         held.push(recv);
     }
     assert_eq!(
-        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        owner.worker_request_waiters.get(&task).map(Vec::len),
         Some(super::WORKER_REQUEST_WAITERS_LIMIT),
         "the asks below the limit are all queued"
     );
@@ -107,7 +107,7 @@ async fn waiters_of_one_task_stay_within_their_limit_and_then_the_excess_is_refu
         "the asker above the limit is refused the way a full queue refuses: {refused:?}"
     );
     assert_eq!(
-        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        owner.worker_request_waiters.get(&task).map(Vec::len),
         Some(super::WORKER_REQUEST_WAITERS_LIMIT),
         "the refused ask took no slot"
     );
@@ -122,7 +122,7 @@ async fn waiters_of_one_task_stay_within_their_limit_and_then_the_excess_is_refu
         refill.push(recv);
     }
     assert_eq!(
-        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        owner.worker_request_waiters.get(&task).map(Vec::len),
         Some(super::WORKER_REQUEST_WAITERS_LIMIT),
         "the disconnects freed their slots instead of keeping them: the live askers are queued"
     );
@@ -133,7 +133,7 @@ async fn waiters_of_one_task_stay_within_their_limit_and_then_the_excess_is_refu
     let (last, last_answer) = oneshot::channel::<Result<Reply, Failure>>();
     owner.worker_requests_request(&task, last);
     assert_eq!(
-        owner.worker_request_waiters.get(&task).map(|waiters| waiters.len()),
+        owner.worker_request_waiters.get(&task).map(Vec::len),
         Some(1),
         "the kept state of the task follows its live callers: one asker, one kept ask"
     );
