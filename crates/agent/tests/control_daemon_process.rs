@@ -1411,12 +1411,6 @@ mod control_daemon_process {
             // every park write in the background as long as the round goes, so a park that records itself after
             // those first lines are written is released as well, and the askers join its answer either way.
             let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            // Deletes with the guard type above: the release thread ends even when an assertion below unwinds, and
-            // the guard is dropped (reverse order) before the home with the release files is taken away.
-            let stop_release = std::cell::RefCell::new(StopReleaseThread {
-                gone: Arc::clone(&gone),
-                thread: None,
-            });
             let free = std::thread::spawn({
                 let release = release.clone();
                 let log = log.clone();
@@ -1433,6 +1427,13 @@ mod control_daemon_process {
                     }
                 }
             });
+            // Ends the release thread even when a step between here and the end of the round fails: the guard holds
+            // the thread from the start, so its Drop sets the flag and joins the thread on unwind as well as on
+            // success, and it is dropped (reverse order) before the home with the release files is taken away.
+            let stop_release = StopReleaseThread {
+                gone: Arc::clone(&gone),
+                thread: Some(free),
+            };
             assert_eq!(
                 worker_requests_of(&first.join().expect("the first worker request ends")),
                 expect
@@ -1442,7 +1443,6 @@ mod control_daemon_process {
                 expect,
                 "both askers are served"
             );
-            stop_release.borrow_mut().thread = Some(free);
             drop(stop_release);
 
             // One park for two asks: the second ask coalesced onto the parked one.
