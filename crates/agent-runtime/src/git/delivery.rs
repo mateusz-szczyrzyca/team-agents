@@ -85,9 +85,9 @@ impl Git {
         item: &BranchName,
         pr: &BranchName,
         base: &Revision,
-        _team: &agent_core::state::Team,
+        team: &agent_core::state::Team,
     ) -> Result<(), DeliveryGitError> {
-        self.verify_delivery(item, pr, base).await
+        self.verify_delivery_with(item, pr, base, Some(team)).await
     }
 
     /// Verifies a clean checkout at `item` whose entire tip is contained in `base` or `pr`.
@@ -102,6 +102,17 @@ impl Git {
         item: &BranchName,
         pr: &BranchName,
         base: &Revision,
+    ) -> Result<(), DeliveryGitError> {
+        self.verify_delivery_with(item, pr, base, None).await
+    }
+
+    /// Shares checkout and PR containment checks between legacy and team-aware delivery.
+    async fn verify_delivery_with(
+        &self,
+        item: &BranchName,
+        pr: &BranchName,
+        base: &Revision,
+        team: Option<&agent_core::state::Team>,
     ) -> Result<(), DeliveryGitError> {
         let read = |read, source| DeliveryGitError::Read { read, source };
         if !matches!(
@@ -124,11 +135,12 @@ impl Git {
             return Err(DeliveryGitError::Checkout);
         }
         let tip = Revision::Commit(tip);
-        if self
-            .is_ancestor(&tip, base)
-            .await
-            .map_err(|source| read(DeliveryRead::Base, source))?
-        {
+        let merged = match team {
+            Some(team) => self.is_merged(&tip, base, team).await,
+            None => self.is_ancestor(&tip, base).await,
+        }
+        .map_err(|source| read(DeliveryRead::Base, source))?;
+        if merged {
             return Ok(());
         }
         if self
