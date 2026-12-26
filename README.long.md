@@ -899,7 +899,8 @@ starts `agent hostctl serve --config <file>` under `systemd --user`.
 
 The human writes `hostctl.toml`; the template is `config/hostctl.example.toml`. Every value is fixed by the file, and
 the client never sends one. The keys are `socket`, `agents_home`, `units` (restarted in this order), `clone` (the clone
-that `rebuild` updates; it must be clean), `image`, `build` (run in `clone` with `IMAGE` set), `notify` (given the path
+that `rebuild` updates; it must be clean and a dedicated clone that the container cannot write, because the
+build runs the `Makefile` in it), `image`, `build` (run in `clone` with `IMAGE` set), `notify` (given the path
 of a file with the title and the text), `wait_minutes`, `restarts_per_hour`, and `allow_force`. See
 [`agent hostctl restart`](#agent-hostctl-restart) and [`agent hostctl rebuild`](#agent-hostctl-rebuild) for what
 each one does.
@@ -923,6 +924,10 @@ each one does.
 - **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and a
   free-text `from` that is logged and shown in the notice. `from` of a restart or a rebuild must be plain text of at
   most 120 characters.
+- **The clone is trusted.** `rebuild` runs git in `clone` with the clone's own hooks and fsmonitor switched off, the
+  system and user git configuration not read, and `ssh` as the transport command. The build then runs the
+  `Makefile` of the clone on the host, so the clone must be one that the container cannot write. A credential
+  helper configured in `~/.gitconfig` is not used by these calls: fetch over ssh, or a helper set in the clone.
 - **Private socket.** The directory of the socket is `0700` and the socket is `0600`.
 - **Rate limits.** `restarts_per_hour` admits the restarts and rebuilds of an hour; more are refused (exit 75). Notices
   are limited too: 30 an hour for `notify`, and 30 an hour apiece for the notices of refused restarts and of restarts

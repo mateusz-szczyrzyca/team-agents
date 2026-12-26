@@ -11,7 +11,7 @@ agents_home = "/home/you/agents"
 # The systemd user units that `restart` restarts, in this order.
 units = ["team-agents-daemon.service", "team-agents-web.service"]
 
-# The clone that `rebuild` updates. It must be clean.
+# The clone that `rebuild` updates. It must be clean, and a clone the container cannot write (its Makefile is run).
 clone = "/home/you/team-agents"
 
 # The image name. `rebuild` tags the new image main-<sha>, latest and previous.
