@@ -3,6 +3,8 @@
 //! Nothing here touches the filesystem or kernel: the caller passes the task's paths, the agent's configuration, and
 //! the run's environment, and receives the portable rules specification consumed by `agent sandbox-exec`.
 
+mod elf;
+pub use elf::{ElfInterpreterError, elf_interpreter};
 mod reader;
 pub use reader::reader_rules;
 
