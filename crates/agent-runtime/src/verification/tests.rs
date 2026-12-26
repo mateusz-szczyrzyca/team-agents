@@ -8,7 +8,7 @@ use std::str::FromStr;
 use agent_core::config::{AbsolutePath, Config, EnvName, Program};
 use agent_core::state::CommitId;
 
-use super::{VerificationCheckout, VerificationRequest};
+use super::{VERIFICATION_TEMP_PREFIX, VerificationCheckout, VerificationRequest};
 use crate::process::ProcessSpec;
 use crate::sandbox::KernelSupport;
 
@@ -230,7 +230,7 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
         serde_json::json!({
             "version": 1,
             "writable": [verification.directory().as_path(), Path::new(tmp), Path::new("/dev/null"), lock.as_path(),
-                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display())), agent_core::sandbox::cli_socket_root()],
+                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display()))],
             "readable": null, "connectable": [], "scopes": ["signals", "abstract_sockets", "unix_paths"]
         })
     );
@@ -271,6 +271,31 @@ async fn verification_names_its_temporary_directory_for_sqlite_too() {
         .cloned();
     assert_eq!(sqlite, temporary);
     assert!(sqlite.is_some());
+    verification.close().await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn verification_temporary_directory_leaves_room_for_a_nested_runs_tmpdir() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("policy");
+    request.policy = *config.verify();
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+    let name = verification
+        .temporary()
+        .as_path()
+        .file_name()
+        .expect("temporary directory name");
+    let production_temp = Path::new("/tmp").join(name);
+    let nested_tmpdir = agent_core::sandbox::cli_socket_root_in(&production_temp).join("task-20261209-100000-a1b2");
+    let length = nested_tmpdir.as_os_str().len();
+    assert!(
+        length + 64 <= 107,
+        "nested run temporary directory {nested_tmpdir:?} is {length} bytes long and leaves no room for a daemon socket"
+    );
     verification.close().await.expect("cleanup");
 }
 
@@ -779,4 +804,14 @@ async fn remove_tree_accepts_an_absent_path() {
     super::remove_tree(&absent)
         .await
         .expect("a tree that is already gone counts as removed");
+}
+
+/// A run inside a gate's checkout under `/tmp` gets `/tmp/<checkout>/tam/<task>` as its TMPDIR. That path plus the
+/// 64 bytes a daemon socket needs must stay within the 107-byte socket path limit, or the run cannot start a test daemon.
+#[test]
+fn a_run_under_the_verification_checkout_has_room_for_a_socket() {
+    // `tempfile` adds six random characters to the prefix.
+    let checkout = format!("/tmp/{VERIFICATION_TEMP_PREFIX}XXXXXX");
+    let tmpdir = format!("{checkout}/tam/task-20261225-234451-ooqp");
+    assert!(tmpdir.len() + 64 <= 107, "{tmpdir} is {} bytes", tmpdir.len());
 }

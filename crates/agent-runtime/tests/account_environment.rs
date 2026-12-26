@@ -131,6 +131,7 @@ mod account_environment {
         fn job(&self, scenario: &str) -> RunJob {
             std::fs::write(self.tree.path().join(".fake-scenario"), scenario).unwrap();
             RunJob {
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: task(),
                 run: run_id(),
                 cli: CliKind::Claude,

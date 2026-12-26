@@ -1321,25 +1321,20 @@ fn temporary_files_and_serena_data_are_not_granted_outside_the_task() {
     assert!(sandbox_rules(&base_task(), &base_agent(CliKind::Claude, SandboxMode::Off), &env).is_none());
 }
 
-// Item 7.1, K1: claude and opencode bind their sockets under a fixed `/tmp` path, so a run of these CLIs gets the
-// socket directory of its own task, and no other CLI gets it.
+// Item 7.1, R1: every CLI's run gets its task's private socket directory, which is also its TMPDIR, granted writable
+// to that run only.
 #[test]
-fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
+fn cli_socket_directory_is_granted_to_every_cli() {
     let task = base_task();
     let socket_dir = cli_socket_root().join("task-a");
     for mode in [SandboxMode::Writes, SandboxMode::Full] {
-        for (cli, granted) in [
-            (CliKind::Claude, true),
-            (CliKind::Opencode, true),
-            (CliKind::Codex, false),
-            (CliKind::Gemini, false),
-        ] {
+        for cli in [CliKind::Claude, CliKind::Opencode, CliKind::Codex, CliKind::Gemini] {
             let rules = sandbox_rules(&task, &base_agent(cli, mode), &base_env()).expect("sandboxed");
             let has_grant = rules
                 .writable()
                 .iter()
                 .any(|grant| grant.as_path() == socket_dir.as_path());
-            assert_eq!(has_grant, granted, "socket directory of {cli:?} in {mode:?}");
+            assert!(has_grant, "socket directory of {cli:?} in {mode:?}");
         }
     }
 }

@@ -47,22 +47,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
         let home = Home::new(&AbsolutePath::from_str(home_root.to_str().expect("utf8")).expect("absolute"));
         let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
         let task: TaskId = "task-20261214-100000-c1c2".parse().expect("task");
-        let job = RunJob {
-            task: task.clone(),
-            run: "run-20261214-100000-c1c2".parse().expect("run"),
-            cli: CliKind::Claude,
-            model: None,
-            extra_args: CliArgs::default(),
-            mode: RunMode::New {
-                session_id: "cache-1".parse().expect("session"),
-            },
-            prompt: "Check cache writes".to_owned(),
-            working_dir: AbsolutePath::from_str(worktree.to_str().expect("utf8")).expect("absolute"),
-            identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
-            mcp_servers: BTreeMap::new(),
-            context: None,
-            output: None,
-        };
+        let job = cache_write_job(&task, &worktree);
         let account = "alt".parse().expect("account");
         let result = engine
             .run_held_as(
@@ -102,6 +87,27 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
             "private"
         );
         assert!(!fake_home.join(".cargo/config.toml").exists());
+    }
+}
+
+/// Reuses the unchanged run inputs for the cache-write isolation test.
+fn cache_write_job(task: &TaskId, worktree: &Path) -> RunJob {
+    RunJob {
+        sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
+        task: task.clone(),
+        run: "run-20261214-100000-c1c2".parse().expect("run"),
+        cli: CliKind::Claude,
+        model: None,
+        extra_args: CliArgs::default(),
+        mode: RunMode::New {
+            session_id: "cache-1".parse().expect("session"),
+        },
+        prompt: "Check cache writes".to_owned(),
+        working_dir: AbsolutePath::from_str(worktree.to_str().expect("utf8")).expect("absolute"),
+        identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+        mcp_servers: BTreeMap::new(),
+        context: None,
+        output: None,
     }
 }
 
@@ -186,6 +192,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
         std::os::unix::fs::symlink(&shared, cache.join("cargo")).expect("cache alias");
         let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task,
             run: "run-20261214-100000-c1c3".parse().expect("run"),
             cli: CliKind::Claude,
@@ -315,6 +322,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
                 engine_with_extra_alias(mode, &home, &cli, &fake_home, &run_tmp, &alias).await
             };
             let job = RunJob {
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: "task-20261214-100000-c1c2".parse().expect("task"),
                 run: "run-20261214-100000-c1c2".parse().expect("run"),
                 cli: CliKind::Claude,
@@ -455,6 +463,7 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"protected-
             let engine =
                 engine_with_protected_links(mode, &home, &cli, &fake_home, &run_tmp, &account_dir, extra).await;
             let job = RunJob {
+                sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
                 task: "task-20261214-100000-c3c3".parse().expect("task"),
                 run: "run-20261214-100000-c3c3".parse().expect("run"),
                 cli: CliKind::Claude,

@@ -20,6 +20,8 @@ mod second_look;
 pub mod serena;
 pub use launch::{AgentEnvironment, EnvironmentLocation, check_environment, check_environment_with_access};
 mod output;
+mod profile;
+pub use profile::SandboxProfile;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -181,6 +183,8 @@ pub struct SandboxRunContext {
 /// One run to carry out.
 #[derive(Debug, Clone)]
 pub struct RunJob {
+    /// Filesystem profile selected from the run's investigation metadata.
+    pub sandbox_profile: SandboxProfile,
     /// The task the run belongs to.
     pub task: TaskId,
     /// The run's ID: the name of its directory.
@@ -249,6 +253,38 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A program has a malformed or unsupported ELF interpreter header.
+    #[error("cannot discover reader interpreter for {path:?}")]
+    ReaderInterpreter {
+        /// Canonical executable being inspected.
+        path: PathBuf,
+        /// Bounded ELF parsing failure.
+        source: agent_core::sandbox::ElfInterpreterError,
+    },
+    /// A canonical executable lies in a place the reader can modify.
+    #[error("reader program {program:?} is inside writable place {place:?}")]
+    ReaderWritableProgram {
+        /// Executable after resolving symbolic links.
+        program: PathBuf,
+        /// Canonical writable grant containing it.
+        place: PathBuf,
+    },
+    /// A writable grant overlaps the reader's worktree or git storage.
+    #[error("reader writable place {place:?} overlaps read-only place {path:?}")]
+    ReaderWritableProtected {
+        /// Canonical worktree or git storage that must remain read-only.
+        path: PathBuf,
+        /// Canonical writable grant overlapping it.
+        place: PathBuf,
+    },
+    /// A requested readable root would reopen a closed program folder.
+    #[error("reader place {path:?} is inside closed program folder {closed:?}")]
+    ReaderClosedPlace {
+        /// Requested root after resolving symbolic links.
+        path: PathBuf,
+        /// Program folder that must stay closed.
+        closed: PathBuf,
+    },
     /// Read-only run access has no separate credential.
     #[error(transparent)]
     GithubAccess(#[from] agent_core::config::GithubAccessError),
@@ -367,6 +403,18 @@ pub enum RunError {
         path: PathBuf,
         /// What the operating system said.
         source: std::io::Error,
+    },
+    /// A sandboxed run's temporary directory leaves too little room for a daemon socket path.
+    #[error(
+        "the temporary directory {path:?} of the sandboxed run is {length} bytes long, at most {max} bytes allowed for a daemon socket"
+    )]
+    SandboxTemporaryDirTooLong {
+        /// The run's temporary directory.
+        path: PathBuf,
+        /// Length of the path in bytes.
+        length: usize,
+        /// Longest path allowed so a daemon socket path fits.
+        max: usize,
     },
     /// The worktree's `info/exclude` cannot be found or written.
     #[error("cannot keep files of the run out of git in {worktree:?}")]

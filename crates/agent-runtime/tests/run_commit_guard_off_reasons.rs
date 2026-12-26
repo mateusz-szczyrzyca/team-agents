@@ -251,6 +251,7 @@ mod run_commit_guard_off_reasons {
         std::fs::write(tree.join(".fake-scenario"), "done").unwrap();
         let session_id: SessionId = "0c4e9a52-7a11-4d0b-8f3e-5b2c6d1e9a07".parse().unwrap();
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: task.clone(),
             run: run.clone(),
             cli: setup.cli,
