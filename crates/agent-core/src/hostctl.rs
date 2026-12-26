@@ -99,6 +99,12 @@ impl HostConfig {
         self.origin.as_deref()
     }
 
+    /// The value of the removed `clone` key, when the file still has it; `rebuild` never reads it.
+    #[must_use]
+    pub fn ignored_clone(&self) -> Option<&str> {
+        None
+    }
+
     /// The image name; the built images are tagged `main-<sha>`, `latest` and `previous`.
     #[must_use]
     pub fn image(&self) -> &str {

@@ -333,3 +333,13 @@ fn an_origin_that_starts_with_a_dash_is_refused() {
         "git would read a dash as an option of its command"
     );
 }
+
+#[test]
+fn a_configuration_with_the_removed_clone_key_loads_without_an_origin() {
+    let text = include_str!("../../tests/fixtures/hostctl-clone-without-origin.toml");
+
+    let config = HostConfig::from_toml_str(text, Some(Path::new("/run/user/1000"))).expect("the old file is read");
+
+    assert_eq!(config.origin(), None, "without an origin rebuild refuses; the file itself still loads");
+    assert_eq!(config.ignored_clone(), Some("/home/you/team-agents"));
+}
