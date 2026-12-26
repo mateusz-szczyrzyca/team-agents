@@ -79,3 +79,54 @@ fn reader_rules_keep_worktree_and_git_read_only_and_task_without_removal() {
     );
     assert_eq!(rules.connectable(), &[]);
 }
+
+#[test]
+fn reader_system_grants_cannot_reopen_secrets_or_the_installation() {
+    let task = TaskPlaces {
+        worktree: None,
+        task_dir: abs("/tasks/reader"),
+        git_common_dir: None,
+        git_worktree_dir: None,
+        repo_checkout: None,
+        agent: None,
+        bus_dir: abs("/bus"),
+        teammate_places: Vec::new(),
+        teammate_entries: Vec::new(),
+    };
+    let env = RunEnvironment {
+        home: abs("/home/user"),
+        agents_home: abs("/agents"),
+        temp_dir: abs("/tasks/reader/tmp"),
+        path_dirs: Vec::new(),
+        resolved_binaries: Vec::new(),
+    };
+    let agent = AgentSandboxConfig {
+        cli: CliKind::Codex,
+        mode: SandboxMode::Full,
+        extra_writable: Vec::new(),
+        extra_readable: Vec::new(),
+        account_env: BTreeMap::new(),
+        signing_key: None,
+    };
+    let rules = reader_rules(
+        &task,
+        &agent,
+        &env,
+        Vec::new(),
+        ["/", "/home/user/.ssh", "/agents", "/agents/records", "/lib/allowed"]
+            .map(abs)
+            .to_vec(),
+    );
+    assert_eq!(
+        rules.readable(),
+        Some(
+            [
+                abs("/lib/allowed"),
+                abs("/agents/run-config"),
+                abs("/agents/agent.sock"),
+                abs("/agents/prompts")
+            ]
+            .as_slice()
+        )
+    );
+}
