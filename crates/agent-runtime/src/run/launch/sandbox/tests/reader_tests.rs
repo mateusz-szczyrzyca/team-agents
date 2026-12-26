@@ -413,3 +413,5 @@ async fn reader_launch_refuses_a_relative_elf_interpreter() {
         matches!(result, Err(RunError::LayDown { path, source }) if path == Path::new("relative-loader") && source.kind() == std::io::ErrorKind::InvalidInput)
     );
 }
+
+mod strict_program_tests;
