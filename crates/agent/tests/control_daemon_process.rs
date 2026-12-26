@@ -1218,6 +1218,25 @@ mod control_daemon_process {
         std::fs::read_to_string(log).unwrap_or_default().lines().count()
     }
 
+    /// Ends a background release thread of the coalescing probe even when a step around it unwinds, so the thread
+    /// does not keep polling releases whose files have gone with the test's home (finding F-491).
+    struct StopReleaseThread {
+        /// The flag the release thread polls to end.
+        gone: Arc<std::sync::atomic::AtomicBool>,
+        /// The handle of the release thread, set once it has started.
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for StopReleaseThread {
+        /// Ends the release thread: the flag first, so the loop leaves on its next check, then its join.
+        fn drop(&mut self) {
+            self.gone.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                thread.join().expect("the release thread ends");
+            }
+        }
+    }
+
     /// A daemon whose solo task holds a live run, configured with `bus`; returns it with the run's token.
     fn a_running_task_with_bus(home: &Home, bus: &Path) -> (Daemon, String) {
         agentbus_config(home, bus);
@@ -1392,6 +1411,12 @@ mod control_daemon_process {
             // every park write in the background as long as the round goes, so a park that records itself after
             // those first lines are written is released as well, and the askers join its answer either way.
             let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // Deletes with the guard type above: the release thread ends even when an assertion below unwinds, and
+            // the guard is dropped (reverse order) before the home with the release files is taken away.
+            let stop_release = std::cell::RefCell::new(StopReleaseThread {
+                gone: Arc::clone(&gone),
+                thread: None,
+            });
             let free = std::thread::spawn({
                 let release = release.clone();
                 let log = log.clone();
@@ -1417,8 +1442,8 @@ mod control_daemon_process {
                 expect,
                 "both askers are served"
             );
-            gone.store(true, std::sync::atomic::Ordering::Relaxed);
-            free.join().expect("the release thread ends");
+            stop_release.borrow_mut().thread = Some(free);
+            drop(stop_release);
 
             // One park for two asks: the second ask coalesced onto the parked one.
             if dump_count(&log) - parked == 1 {
