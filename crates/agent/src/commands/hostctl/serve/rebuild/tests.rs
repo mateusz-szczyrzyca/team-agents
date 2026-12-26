@@ -188,10 +188,9 @@ async fn a_cancelled_build_unit_is_stopped_with_every_process_in_it() {
     )
     .await;
 
-    assert!(
-        matches!(cancelled, Err(_)),
-        "the build was still running when its request was cancelled"
-    );
+    let Err(_elapsed) = cancelled else {
+        panic!("the build was still running when its request was cancelled");
+    };
     assert_eq!(
         std::fs::read_to_string(&calls).unwrap_or_default(),
         "--user stop team-agents-rebuild-cancelled\n",
