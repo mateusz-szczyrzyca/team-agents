@@ -194,6 +194,8 @@ pub enum Command {
     Accept(AcceptRequest),
     /// List what a restart of the daemon would cut now, and send nothing else.
     RestartCheck,
+    /// Lift the hold of an agent, or of every agent of an account, that its provider refused.
+    Unhold(UnholdRequest),
 }
 
 /// The task, the team or the round a command is about.
@@ -287,6 +289,15 @@ pub struct RemoveRequest {
 pub struct AcceptRequest {
     /// The accepting team to close.
     pub team: TeamId,
+}
+
+/// `unhold`: lift the hold an agent's provider put on it, after the human fixed what the provider refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnholdRequest {
+    /// An agent or investigator of the configuration, or an account of `[accounts.NAME]`: every agent and investigator
+    /// of that account is lifted then.
+    pub name: AgentName,
 }
 
 /// `swap`: change the agent holding a task.
@@ -567,6 +578,7 @@ impl Command {
             Command::Gate(_) => "gate",
             Command::WorkerRequests(_) => "worker_requests",
             Command::ResourceRun(_) => "resource_run",
+            Command::Unhold(_) => "unhold",
         }
     }
 }

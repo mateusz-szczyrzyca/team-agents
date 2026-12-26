@@ -107,6 +107,9 @@ mod teams;
 pub(in crate::daemon) mod test_lock;
 mod tier_questions;
 mod unasked;
+mod unhold;
+#[cfg(test)]
+mod unhold_tests;
 mod verify_cleanup;
 mod wakes;
 mod worker_quality;
@@ -4889,6 +4892,7 @@ impl Owner {
                         Command::Swap(request) => self.swap_request(&client, request, decided_by).await?,
                         Command::Add(request) => self.add_request(request, decided_by).await?,
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
+                        Command::Unhold(request) => self.unhold_request(request).await?,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -4982,7 +4986,8 @@ impl Owner {
             | Command::Unpause(_)
             | Command::Resume(_)
             | Command::Renew(_)
-            | Command::Say(_) => Err(Failure {
+            | Command::Say(_)
+            | Command::Unhold(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "the controls are carried out by the owner, not answered from the state".to_owned(),
             }),

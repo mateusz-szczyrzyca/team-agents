@@ -102,6 +102,15 @@ the bug fixes, report to the human — without becoming a hole:
 | 3 | the cargo layer: its own sandbox, the test lock, a warm shared target; reviewers' mutation checks go through it | every role | after 2 and `agent test` |
 | 4 | a tool table in a project's rules file, for other projects' tools | every role | after 3 |
 
+## Provider holds that check themselves
+
+- approved by the owner on 26.12, after OpenRouter agents stayed held for days past a raised spending limit (#1203);
+- today a hold lasts until the reset the provider named, and `agent unhold <agent|account>` (#1204) is the manual way
+  out;
+- the plan: a hold is capped at a few hours, with a new key `[limits] provider_hold_max_hours`. When the cap ends, the
+  harness tries one real run. If the provider accepts it, the hold is gone; if not, the agent is held again;
+- task file to be written.
+
 ## Remaining bugs
 
 | Group | Issues |

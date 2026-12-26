@@ -998,6 +998,80 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
   `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
   the box under Podman's default seccomp profile.
 
+## The host helper
+
+`agent hostctl` is a small service that runs on the host, outside the container, as the human's user. The daemon
+and a sandboxed supervisor cannot restart the daemon or rebuild its image; the host helper does it for them, through a
+fixed set of verbs on a private socket. It has no model in it and takes no program, path or shell command from a
+client.
+
+### Install
+
+Install the `agent` binary once on the host, from the clone: `cargo install --path crates/agent --locked --root ~/.local`.
+`agent hostctl` never updates itself. Then run the service with the unit `config/systemd/agent-hostctl.service`, which
+starts `agent hostctl serve --config <file>` under `systemd --user`.
+
+### hostctl.toml
+
+The human writes `hostctl.toml`; the template is `config/hostctl.example.toml`. Every value is fixed by the file, and
+the client never sends one. The keys are `socket`, `agents_home`, `units` (restarted in this order), `origin` (the git
+URL or path that `rebuild` fetches `main` from; `rebuild` is refused while it is not set), `image`, `build` (run in an
+export of the fetched commit with `IMAGE` set), `notify` (given the path of a file with the title and the text),
+`wait_minutes`, `restarts_per_hour`, and `allow_force`. The file does not name a clone: `rebuild` never reads or writes
+the human's clone. A file written for an older version may still have the removed `clone` key: it is read and ignored,
+so the file still loads, and `serve` logs once at its start that the key is no longer used. Without `origin` the file
+loads, and `rebuild` is refused. See
+[`agent hostctl restart`](#agent-hostctl-restart) and [`agent hostctl rebuild`](#agent-hostctl-rebuild) for what
+each one does.
+
+### Verbs
+
+- `status` asks the daemon for its version and for what a restart would cut now; it changes nothing. See
+  [`agent hostctl status`](#agent-hostctl-status).
+- `notify` sends the human a notification: a title of at most 120 characters and a text of at most 8 KiB, both plain
+  text. See [`agent hostctl notify`](#agent-hostctl-notify).
+- `restart` restarts the daemon's units once no blocker would be cut, or at once when the daemon does not answer.
+  `--force` is accepted only with `allow_force = true`. See [`agent hostctl restart`](#agent-hostctl-restart).
+- `rebuild` fetches `main` of the pinned `origin` into a private mirror, builds the image from an export of that commit,
+  tags it `latest` (the old one becomes `previous`), restarts the daemon and prunes old images. See
+  [`agent hostctl rebuild`](#agent-hostctl-rebuild).
+
+### Security model
+
+- **Fixed verbs.** The service knows these four verbs and no others; an unknown verb is `failed`. The programs it runs
+  (`systemctl --user`, `git`, `podman`, the build command and the notify command of the file) have fixed arguments,
+  and none runs through a shell.
+- **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and a
+  free-text `from` that is logged and shown in the notice. `from` of a restart or a rebuild must be plain text of at
+  most 120 characters.
+- **The clone is not used.** `rebuild` never reads, fetches into, merges into or builds in the human's clone, so
+  what the clone holds (hooks, settings, excluded or untracked files, a remote URL) cannot reach a program of the host.
+- **The origin is pinned and the build runs in an export.** The `origin` key is the only source of what is fetched. It
+  is fetched into a bare mirror in the state directory of the service (`XDG_STATE_HOME`, else `HOME/.local/state`, then
+  `team-agents-hostctl`, mode `0700`, not mounted into the container) with git whose system and user configuration are
+  not read, whose hooks, fsmonitor and external diff are off and whose transport is `ssh`. The build runs in a fresh
+  directory that holds the files of the fetched commit (`git archive`, unpacked by `tar`) and no repository; the directory
+  is removed after the build. The build command itself is trusted: it runs the code of `origin` `main` on the host, so
+  the origin must be one the human trusts.
+- **Private socket.** The directory of the socket is `0700` and the socket is `0600`.
+- **Rate limits.** `restarts_per_hour` admits the restarts and rebuilds of an hour; more are refused (exit 75). Notices
+  are limited too: 30 an hour for `notify`, and 30 an hour apiece for the notices of refused restarts and of restarts
+  that ran. One request runs at a time; a second one is refused (exit 75) while it runs.
+- **Log and notice.** Every request is written to `hostctl.log` beside the socket. A restart or a rebuild notifies the
+  human with what was asked, by whom and how it ended, including a refusal.
+
+### Rollback
+
+A rebuilt image that does not work is replaced by the one before it, which `rebuild` keeps as `previous`:
+
+```sh
+podman tag localhost/team-agents:previous localhost/team-agents:latest
+agent hostctl restart --config ~/.config/team-agents/hostctl.toml
+```
+
+The first command makes `latest` the previous image again; the restart runs the daemon's units on it. Replace the path
+of the configuration with the one you use.
+
 ## Configuration
 
 `agents.toml` (the agents, investigators and supervisors, their CLIs and models, tiers, limits, identity,
@@ -1289,7 +1363,11 @@ the reset the paused tasks are queued again. Another account — also another ac
 account are not touched. `agent status` shows a line per paused account: `account comp-claude paused until 15:30 (quota)` (the
 date too when the reset is more than a day away). The pause is in `state.json` (`accounts`, `account_held_tasks`): a restart of
 the daemon keeps it and its reset. The pause and its end are `decision_taken` records with `decision` `account`
-([`docs/log.md`](docs/log.md)).
+([`docs/log.md`](docs/log.md)). The refused agents themselves are kept out of new tasks, reviews and takeovers until the same
+reset (`agent status`: `refused by their provider, kept out of new tasks, reviews and takeovers: …`, in `state.json`
+`refused_agents`). When you fix the cause before it — you raise a monthly spending limit the provider named as reached —
+run `agent unhold <account>` (or `agent unhold <agent>` for one agent): the agents take new runs at once. It is a
+`control_used` record with `action` `unhold`.
 
 **The readings of the limits.** Claude Code 2.1 writes `rate_limit_event` records that tell how much of the five-hour and of the
 seven-day window of the login is used and when each resets. At the end of each run the daemon keeps the newest reading of each
@@ -1409,6 +1487,7 @@ agent stop | pause | unpause | resume <task|team>
 agent add <round> <agent>             adds a free agent to the team that owns an open round
 agent remove <team> [--force]         takes a team out: unmerged branches bundled, pull requests closed, files deleted
 agent accept <team>                   closes an accepting team as done, as if its checks had passed
+agent unhold <agent|account>          lifts a provider's hold of an agent, or of every agent of an account, at once
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
@@ -1431,6 +1510,10 @@ agent hostctl restart --config FILE [--force]
                                       restarts the daemon's units once no blocker would be cut, or at once when the
                                       daemon does not answer: 0 when done, 75 when refused for now, 1 when it failed
                                       (`--force` only when `allow_force` is set; `--socket PATH` overrides the socket)
+agent hostctl rebuild --config FILE   the image of origin/main built and tagged, the daemon restarted on it,
+                                      old images pruned: 0 when done, 75 when refused for now (no origin in FILE, origin/main
+                                      moved three times while the restart waited, or another request runs), 1 when it
+                                      failed (`--socket PATH` overrides the socket; rebuild has no `--force`)
 ```
 
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
@@ -2244,6 +2327,14 @@ A restart is admitted by `restarts_per_hour` of `FILE` (default `4` in the templ
 
 The client waits for the answer for the configured `wait_minutes` plus ten minutes. The exit status is `0` for `done`, `75` for `refused` and `1` for `failed`.
 
+### `agent hostctl rebuild`
+
+`agent hostctl rebuild --config FILE` asks the service to rebuild the image from `origin/main` and restart the daemon on it. The service does, in order: it refuses a request when `FILE` names no `origin` (`refused`, exit `75`, nothing else runs); it fetches `main` of the pinned `origin` into its private mirror, never touching the human's clone; it exports that commit to a fresh directory and runs the `build` command of `FILE` there with `IMAGE=<image>:main-<short sha>` in its environment, the short sha being the first twelve characters of the commit, then removes the directory; it tags that image `latest`, and the image `latest` was before as `previous` when there was one; it restarts the daemon's units as `agent hostctl restart` does, waiting for the blockers for at most `wait_minutes`; and it prunes the `main-*` images of `image` beyond the newest two, so `latest` and `previous` stay. Each `git`, `podman` and restart call that does not end in time is stopped and the rebuild fails naming it. The build command runs as a transient systemd user unit (`systemd-run --user`, named `team-agents-rebuild-<pid>-<short sha>`, with `IMAGE` set in the unit) and is given two hours; when it does not end in time, `systemctl --user stop` stops the unit and every process in it, including those in other process groups, before the rebuild fails. A rebuild whose request is dropped while the build runs (the service drops a request when another connection fails) stops the unit the same way before it ends. The unit is `PartOf` the service (`-p PartOf=agent-hostctl.service`), so when systemd stops or restarts the service, systemd stops the unit too. When the stop itself fails, the unit may still run, so the service records the stop that failed and refuses every rebuild (`refused`, exit `75`, naming the unit) until the next rebuild has run that stop again and it succeeded; until then the export of the build stays in place. The stop of a cancelled request is bounded to five seconds: a stop still running then is killed and recorded the same way. The record is kept in the memory of the service: it is lost when the service stops, and systemd stops the unit with the service. When `origin/main` moves while the restart waits, the rebuild starts over with the newer commit at most twice; a third move is `refused` (exit `75`), and the image tagged last stays `latest` until the next rebuild.
+
+While a rebuild waits for the blockers, the service asks origin once a minute whether `origin/main` moved; when it did, the rebuild starts over with the newer commit: fetch, export, build, tags, restart. A prune that fails is reported in the reply, and the rebuild is `done`: the new image is in place already. There is no `--force`; a rebuild waits for the blockers as a restart does. A rebuild counts against `restarts_per_hour` and is refused before its build when the hour is full.
+
+The reply is `done`, `refused` or `failed`, and the client exits `0`, `75` and `1` for them. The rebuild is logged in `hostctl.log` as a restart is, and the human is notified with a notice titled `hostctl rebuild: <outcome>`. The rollback is in [the host helper](#the-host-helper).
+
 ### Snapshots, restarts and disk
 
 Snapshots keep a worktree's work when its run was cut. When the daemon starts, it takes a snapshot of every task whose run did not end, if the round that run worked for is still open: everything in the worktree (uncommitted, staged, deleted, untracked and binary files; ignored files are left out) becomes a commit under `refs/agents/snapshots/<round>/<task>/<n>` in the repository, and the worktree, its index and its files do not change. `agent status <round>` shows the last snapshot of each task with its number, time and size, and a snapshot a prune removed says so with the reason; `agent status <task>` says how many snapshots the task has, kept and pruned. A snapshot above `[snapshot] warn_mb` (default `200`) is still taken and logged as `snapshot_large`; a snapshot that fails is logged as `snapshot_failed` and the daemon goes on. Snapshots are never pushed. Snapshots are pruned by the daemon, so a repository does not grow without bound. After each new snapshot of a task, only the newest `[snapshot] keep` (default `3`) of that task in the round stay; the older references are removed. When a round is merged, every snapshot of it is removed. A round closed in another way (abandoned, stopped, its team failed) keeps all of its snapshots, since they may be the only copy of uncommitted work. A snapshot that a briefing was built from stays until the next snapshot of its task exists. A removal that fails is logged as `snapshot_failed` and the run or the merge goes on; the removal is tried again at the next snapshot of the task and at the next start of the daemon. When the daemon starts, the snapshots of rounds merged before this version are removed once, and the log says how many. The history marks every removed row of the `snapshots` table with when and why (`pruned_at`, `prune_reason`: `beyond_keep`, `round_merged` or `merged_earlier`), so `agent status <round>` shows a pruned last snapshot as pruned. Git frees the objects of a removed snapshot in its own time. The snapshots that a bringing over of a worker's result or a worker's recovery takes are pruned the same way, after they are taken. A bringing over whose merge fails after its snapshot was taken keeps that snapshot, and it is pruned the same way. At every start of the daemon the open rounds are trimmed to `keep` as well, so a removal that failed is tried again without a new snapshot. To prune a merged round the daemon needs a checkout of its repository: it keeps one per repository under `AGENTS_HOME` in `snapshot-checkouts/<repo>`, the file of the last checkout it saw while a worktree of the repository was there. A repository that had no worktree left before this version and has no such file keeps the snapshots of its merged rounds; the start logs `snapshot_failed` for it. Snapshots are never pushed. Two events and one history table (`snapshots`) describe them, see [`docs/history.md`](docs/history.md).
@@ -2554,6 +2645,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent checkpoints <round\|task>` | lists the checkpoints of a round or a task, oldest first; `--show [N]` prints one, `--json` prints JSON lines; see [Checkpoints](#snapshots-restarts-and-disk) |
 | `agent remove <team> [--force]` | removes a team after bundling its unmerged work; `--force` first ends its active runs and checks. See the removal details below. |
 | `agent accept <team>` | closes a team that is accepting (`checking` or `failed` before its closing checks pass) as done, cancelling a running check and recording in the history that you accepted it; refused, saying why, for an unknown, pending with work going on, non-accepting or already closed team |
+| `agent unhold <agent\|account>` | lifts the hold a provider put on an agent, or on every agent and investigator of an account, after you fixed what it refused (a raised spending limit, a paid invoice): the hold is forgotten, the account's pause ends, and the tasks it held start at once, instead of at the reset the provider named, which may be days away. It prints a line for each agent lifted, or that none was held; refused for a name that is neither an agent, an investigator nor an account. No supervisor may send it. A hold from a reading of the limits (`hold_at`) is not lifted: the next reading decides it |
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans, the parts of a split and the shares of each item, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators`. Under the parts, one line per share of the team, in the order the shares were opened: `    share 1.1#2  given to claude-haiku 14:10 (reminded)`. The states are `waiting since 14:00`, `given to <member> 14:10`, with `(reminded)` once the member has had its reminder, `answered by <member> 14:40`, `returned 15:10 (not answered)` (or `(no free member)`, `(member gone)`) when the share went back to the holder, and `dropped 15:00` when its item left the phases in which a share is given out. The share IDs are described under [Shares of an item](#shares-of-an-item). The shares come in protocol 11 status replies: a client that negotiated protocol 10 or less gets the status without them, and a daemon older than this version gives none, so the lines are then absent |
