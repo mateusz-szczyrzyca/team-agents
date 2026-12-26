@@ -498,7 +498,7 @@ async fn carried_rounds_recognize_recorded_squashes_and_keep_named_and_first_par
     let team_id = crate::fixtures::team_id(0);
     let lead = owner.lead_of(&team_id).unwrap();
     let path = daemon.home.worktree_dir(&lead.repo, &lead.task);
-    std::fs::create_dir_all(&path).unwrap();
+    crate::recorded_worktree::create(&daemon.home, &path, "base\n");
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
             .args([
@@ -516,8 +516,6 @@ async fn carried_rounds_recognize_recorded_squashes_and_keep_named_and_first_par
         assert!(output.status.success(), "git {args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    git(&["init", "-q", "-b", "main"]);
-    git(&["commit", "--allow-empty", "-q", "-m", "base"]);
     git(&["switch", "-q", "-c", "item"]);
     for file in ["first.txt", "second.txt"] {
         std::fs::write(path.join(file), file).unwrap();
