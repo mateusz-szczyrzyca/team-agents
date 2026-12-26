@@ -58,6 +58,7 @@ async fn cli_settings_hooks_fail_and_are_repaired_while_sessions_keep_their_stat
         let task: TaskId = "task-20261214-100000-s1s2".parse().unwrap();
         let run: RunId = "run-20261214-100000-s1s2".parse().unwrap();
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: task.clone(),
             run: run.clone(),
             cli: CliKind::Claude,
@@ -215,6 +216,7 @@ print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-d
     let home = Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().unwrap()).unwrap());
     let engine = engine("writes", &home, &cli, &fake_home, &run_tmp).await;
     let mut job = RunJob {
+        sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
         task: "task-20261214-100000-s1s2".parse().unwrap(),
         run: "run-20261214-100000-s1s2".parse().unwrap(),
         cli: CliKind::Claude,

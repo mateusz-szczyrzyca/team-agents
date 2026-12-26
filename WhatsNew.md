@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.457.0 · agent-core 0.387.0 · agent-runtime 0.304.0 — 26.12.2026 — PR #1193
+
+### New features
+- [agent] [agent-core] [agent-runtime] With `[security] level = "strict"`, a split investigation on Codex can run only the programs you allow through execve/execveat, with a read-only worktree. Allowed programs can still load readable code, including files the run writes.
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] changed: `[security] level` (default `"normal"`) — `"strict"` now selects the reader filesystem profile for Codex split investigations; other runs keep their usual rules.
+- [agent] [agent-core] [agent-runtime] changed: `[security] reader_programs` (default `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]`) — supplies the reader's execve/execveat allowlist alongside Codex helpers and required loaders.
+
 ## agent-runtime 0.303.0 — 26.12.2026 — PR #1194
 
 ### Bug fixes

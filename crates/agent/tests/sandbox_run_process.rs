@@ -1312,6 +1312,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         .with_kernel_support(KernelSupport::NoLandlock);
 
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: TaskId::from_str("task-20261209-100000-u1u2").expect("task"),
             run: RunId::from_str("run-20261209-100000-r1r2").expect("run"),
             cli: CliKind::Claude,
@@ -1432,6 +1433,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         });
 
         let job = RunJob {
+            sandbox_profile: agent_runtime::run::SandboxProfile::Standard,
             task: TaskId::from_str("task-20261209-100000-b1b2").expect("task"),
             run: RunId::from_str("run-20261209-100000-b1b2").expect("run"),
             cli: CliKind::Claude,
