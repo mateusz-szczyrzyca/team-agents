@@ -216,10 +216,10 @@ async fn prepare_sandbox(
     let runtime_rules = runtime_rules_of(job, &core_rules, run_env.home.as_path())?;
     let rules_json = rules_document(job, &core_rules, run_env.home.as_path())?;
     let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
-    if let Some(programs) = runtime_rules.executable() {
-        if job.sandbox_profile == crate::run::SandboxProfile::Reader {
-            super::reader_prompt(parts, job, programs).await?;
-        }
+    if let Some(programs) = runtime_rules.executable()
+        && job.sandbox_profile == crate::run::SandboxProfile::Reader
+    {
+        super::reader_prompt(parts, job, programs).await?;
     }
     prepare_private_dirs(&private, run_env.home.as_path()).await?;
     prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &grant_env).await?;

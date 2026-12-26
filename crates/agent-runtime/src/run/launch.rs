@@ -557,8 +557,8 @@ async fn prepare_unsandboxed_with_git(
     })
 }
 
-/// The prompt as the CLI gets it: itself (`false`), or — when it is too long for a command line — the text that sends
-/// the agent to a file that holds it (`true`).
+/// The prompt as the CLI gets it: itself (`false`), or a reference to its run file (`true`) for long prompts and
+/// reader runs, whose final program section is added after sandbox assembly.
 async fn argument_prompt(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> Result<(String, bool), RunError> {
     if job.sandbox_profile != super::SandboxProfile::Reader && job.prompt.len() <= MAX_PROMPT_ARGUMENT_BYTES {
         return Ok((job.prompt.clone(), false));
