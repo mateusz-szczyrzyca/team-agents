@@ -304,10 +304,7 @@ fn counting_git(dir: &Path, log: &Path) -> (tempfile::TempDir, Git) {
     use std::os::unix::fs::PermissionsExt;
     let wrapper = tempfile::tempdir().unwrap();
     let program = wrapper.path().join("git");
-    let real = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
+    let real = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
     assert!(real.status.success());
     let real = String::from_utf8(real.stdout).unwrap();
     let real = real.trim();
@@ -350,11 +347,7 @@ async fn duplicate_item_and_round_receipts_run_each_git_check_once() {
     let (_wrapper, counted) = counting_git(dir.path(), &log);
     assert!(
         !counted
-            .is_merged(
-                &Revision::Head,
-                &Revision::Branch("main".parse().unwrap()),
-                &duplicated
-            )
+            .is_merged(&Revision::Head, &Revision::Branch("main".parse().unwrap()), &duplicated)
             .await
             .unwrap()
     );
