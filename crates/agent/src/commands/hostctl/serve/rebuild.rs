@@ -34,6 +34,10 @@ const TAR: &str = "tar";
 /// The program that runs a build step as a transient systemd user unit.
 const SYSTEMD_RUN: &str = "systemd-run";
 
+/// The unit of the host helper service. A build unit is `PartOf` it, so systemd stops the build when the service stops
+/// or restarts, which a dropped request cannot do.
+const HOSTCTL_UNIT: &str = "agent-hostctl.service";
+
 /// The program that stops a transient systemd user unit.
 const SYSTEMCTL: &str = "systemctl";
 
@@ -543,6 +547,8 @@ async fn build(settings: &Settings, export: &Path, short: &str) -> Result<(), Ha
     command
         .args(["--user", "--wait", "--pipe", "--collect", "--quiet", "-p"])
         .arg(format!("RuntimeMaxSec={}", BUILD_WITHIN.as_secs()))
+        .arg("-p")
+        .arg(format!("PartOf={HOSTCTL_UNIT}"))
         .arg(directory)
         .arg(format!("--unit={unit}"))
         .arg(format!("--setenv=IMAGE={}", main_reference(&settings.image, short)))
