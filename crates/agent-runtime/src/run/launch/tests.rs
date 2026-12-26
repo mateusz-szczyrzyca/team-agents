@@ -210,7 +210,7 @@ fn add_git_config_fills_the_fifth_slot_when_four_are_used() {
 mod sandbox_prepare_tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::str::FromStr;
     use std::sync::{Arc, Mutex};
@@ -2704,6 +2704,86 @@ claude = \"/usr/bin/true\"
         assert_eq!(env_value(&launch.env, "XDG_RUNTIME_DIR"), None);
         assert_eq!(env_value(&launch.env, "OPENCODE_PTY_SOCKET_DIR"), None);
         assert!(!guard.0.exists(), "codex must not get a socket directory");
+    }
+
+    // R1: every CLI's run gets its own private socket directory as TMPDIR, TMP and TEMP, and the rules grant it
+    // writable to that run only.
+    #[tokio::test]
+    async fn every_cli_gets_its_private_dir_as_tmpdir() {
+        let cases = [
+            (CliKind::Claude, "claude", "task-20261209-100101-c1a1"),
+            (CliKind::Codex, "codex", "task-20261209-100102-x1a1"),
+            (CliKind::Opencode, "opencode", "task-20261209-100103-o1a1"),
+            (CliKind::Gemini, "gemini", "task-20261209-100104-g1a1"),
+        ];
+        for mode in ["writes", "full"] {
+            for (cli, cli_name, task) in cases {
+                let (launch, guard) = launch_cli_for_task(cli, cli_name, task, mode, "").await;
+                let dir = guard.0.to_str().expect("utf8 socket dir");
+                for key in ["TMPDIR", "TMP", "TEMP"] {
+                    assert_eq!(
+                        env_value(&launch.env, key),
+                        Some(dir),
+                        "{key} of {cli:?} in {mode}"
+                    );
+                }
+                assert!(
+                    guard.0.is_dir(),
+                    "the private directory must exist for {cli:?} in {mode}"
+                );
+                let permissions = std::fs::metadata(&guard.0)
+                    .expect("socket dir metadata")
+                    .permissions();
+                let mode_bits = std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o777;
+                assert_eq!(
+                    mode_bits, 0o700,
+                    "the private directory is private for {cli:?} in {mode}"
+                );
+                let rules: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(launch.task_dir.join("sandbox-rules.json")).expect("read rules"),
+                )
+                .expect("rules json");
+                let writable = rules["writable"].as_array().expect("writable grants");
+                assert!(
+                    writable.iter().any(|grant| grant.as_str() == Some(dir)),
+                    "the private directory of {cli:?} in {mode} is granted writable: {writable:?}"
+                );
+            }
+        }
+    }
+
+    // R3: a run's temporary directory plus 64 bytes must stay within the 107-byte socket path limit; a path at the
+    // limit is accepted, and a longer one is refused with the path when the run is laid down.
+    #[tokio::test]
+    async fn a_temporary_dir_without_room_for_a_socket_is_refused() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (parts, job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let task = job.task.as_str();
+        let root_at_limit_len = 107 - 64 - 1 - task.len();
+        let root_at_limit = PathBuf::from(format!("/{}", "r".repeat(root_at_limit_len - 1)));
+        let at_limit = root_at_limit.join(task);
+        assert_eq!(at_limit.as_os_str().len() + 64, 107);
+        super::super::sandbox::private_dirs_in(&parts, &job, &root_at_limit)
+            .expect("a temporary directory at the socket path limit is accepted");
+
+        let root_over_limit = PathBuf::from(format!("/{}", "r".repeat(root_at_limit_len)));
+        let expected = root_over_limit.join(task);
+        let Err(err) = super::super::sandbox::private_dirs_in(&parts, &job, &root_over_limit) else {
+            panic!("a temporary directory over the socket path limit is refused");
+        };
+        assert!(
+            matches!(
+                &err,
+                RunError::SandboxTemporaryDirTooLong { path, length, max }
+                    if path == &expected && *length == expected.as_os_str().len() && *max == 43
+            ),
+            "{err:?}"
+        );
     }
 
     // K1: an XDG_RUNTIME_DIR the account names does not win over the task's socket directory.

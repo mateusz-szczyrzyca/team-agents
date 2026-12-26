@@ -368,6 +368,18 @@ pub enum RunError {
         /// What the operating system said.
         source: std::io::Error,
     },
+    /// A sandboxed run's temporary directory leaves too little room for a daemon socket path.
+    #[error(
+        "the temporary directory {path:?} of the sandboxed run is {length} bytes long, at most {max} bytes allowed for a daemon socket"
+    )]
+    SandboxTemporaryDirTooLong {
+        /// The run's temporary directory.
+        path: PathBuf,
+        /// Length of the path in bytes.
+        length: usize,
+        /// Longest path allowed so a daemon socket path fits.
+        max: usize,
+    },
     /// The worktree's `info/exclude` cannot be found or written.
     #[error("cannot keep files of the run out of git in {worktree:?}")]
     Exclude {

@@ -13,7 +13,7 @@ use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES,
     TASK_PRIVATE_DIRS, TaskPlaces, TeammatePlaces, cli_fixed_state, cli_granted_paths, cli_socket_dir,
-    cli_uses_socket_dir, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
+    cli_socket_root, cli_uses_socket_dir, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -256,7 +256,7 @@ fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), 
 /// The directories a sandboxed run keeps its temporary files, Serena's data and its CLI's sockets in (item 7.1). All
 /// are in the run's task, except the socket directory of claude and opencode, which is the task's own place under
 /// `/tmp` (see [`cli_socket_dir`]).
-struct PrivateDirs {
+pub(super) struct PrivateDirs {
     /// `<task dir>/tmp`: the run's TMPDIR, TMP and TEMP.
     temp: AbsolutePath,
     /// `<task dir>/cache/serena`: the run's `SERENA_HOME`.
@@ -272,6 +272,15 @@ const SERENA_CONFIG_FILE: &str = "serena_config.yml";
 
 /// Works out the [`PrivateDirs`] of the run of `job`.
 fn private_dirs(parts: &EngineParts, job: &RunJob) -> Result<PrivateDirs, RunError> {
+    private_dirs_in(parts, job, &cli_socket_root())
+}
+
+/// Works out the [`PrivateDirs`] of the run of `job` under `_socket_root`.
+pub(super) fn private_dirs_in(
+    parts: &EngineParts,
+    job: &RunJob,
+    _socket_root: &Path,
+) -> Result<PrivateDirs, RunError> {
     let task_dir = parts.store.home().task_dir(&job.task);
     let socket = match cli_socket_dir(&absolute(&task_dir)?).filter(|_| cli_uses_socket_dir(job.cli)) {
         Some(dir) => Some(absolute(&dir)?),

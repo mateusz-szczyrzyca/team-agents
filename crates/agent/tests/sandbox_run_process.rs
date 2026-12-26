@@ -2035,4 +2035,186 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
             "no file beside the lock paths is created"
         );
     }
+
+    /// Fake CLI of the read-isolation test: names its TMPDIR, writes a file in it, and tries to read another task's
+    /// directory beside it under the socket root.
+    const OTHER_TMP_PROBE_CLI: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() { printf '%s=%s\n' "$1" "$2" >> "$report"; }
+record tmpdir_value "$TMPDIR"
+if printf 'own\n' > "$TMPDIR/own" 2>/dev/null; then record own_tmpdir_write ok; else record own_tmpdir_write refused; fi
+other="$(dirname "$TMPDIR")/task-20261209-010000-o1o2"
+if cat "$other/secret" >/dev/null 2>&1; then record other_tmpdir_read unexpectedly_read; else record other_tmpdir_read refused; fi
+printf '{"type":"system","subtype":"init","session_id":"sandbox-sess-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","result":"Probed.\\nSTATUS: DONE"}\n'
+"#;
+
+    // R1, R4: a run's TMPDIR is its own directory under the socket root, and another task's directory there is not
+    // readable in `full`.
+    #[test]
+    fn a_run_cannot_read_another_tasks_temporary_dir() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let (fs_write, fs_read, _, _, _) = host_caps();
+        if !fs_write || !fs_read {
+            return;
+        }
+        let mut world = SandboxWorld::new(Some("full"));
+        std::fs::write(
+            world._dir.path().join("bin/cli/fake-claude.sh"),
+            OTHER_TMP_PROBE_CLI,
+        )
+        .expect("write other-tmp probe cli");
+        let root = agent_core::sandbox::cli_socket_root();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .expect("create private socket root");
+        let other = root.join("task-20261209-010000-o1o2");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&other)
+            .expect("create another task's private directory");
+        std::fs::write(other.join("secret"), "other task secret\n").expect("write other task secret");
+        let (task_dir, report) = run_probes(&mut world);
+        let task = task_dir.file_name().expect("task name").to_str().expect("utf8");
+        let own = agent_core::sandbox::cli_socket_root().join(task);
+        assert_eq!(report.get("tmpdir_value").map(String::as_str), own.to_str());
+        report_is(&report, "own_tmpdir_write", "ok");
+        report_is(&report, "other_tmpdir_read", "refused");
+        assert_eq!(
+            std::fs::read_to_string(other.join("secret")).expect("read other task secret"),
+            "other task secret\n"
+        );
+        std::fs::remove_dir_all(&other).expect("remove another task's directory");
+    }
+
+    /// Fake CLI that starts a daemon inside the sandboxed run, with its home under the run's TMPDIR, and runs one task
+    /// of that daemon. `__AGENTBUS__` is replaced with the built `agentbus` binary.
+    const NESTED_DAEMON_CLI: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() { printf '%s=%s\n' "$1" "$2" >> "$report"; }
+record tmpdir_value "$TMPDIR"
+home="$TMPDIR/daemon-home"
+repo="$TMPDIR/example"
+cli="$TMPDIR/nested-cli.sh"
+mkdir -p "$home/home" "$home/claude-config" "$repo"
+cat > "$cli" <<'CLI'
+#!/usr/bin/env bash
+printf '{"type":"system","subtype":"init","session_id":"nested-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"nested-1","result":"Done.\\nSTATUS: DONE"}\n'
+CLI
+chmod 755 "$cli"
+cat > "$home/agents.toml" <<EOF
+[sandbox]
+mode = "off"
+[agents.claude-1]
+cli = "claude"
+account = "fixture"
+[plan]
+bounces = 0
+[tiers]
+normal = ["claude-1"]
+[binaries]
+claude = "$cli"
+agentbus = "__AGENTBUS__"
+[accounts.fixture]
+owner = "claude"
+[accounts.fixture.env]
+CLAUDE_CONFIG_DIR = "$home/claude-config"
+[repos.example]
+base_branch = "main"
+gate = ["true"]
+[disk]
+low_free_gb = 0
+min_free_gb = 0
+EOF
+cat > "$home/secrets.toml" <<EOF
+[agent_env]
+HOME = "$home/home"
+EOF
+chmod 600 "$home/secrets.toml"
+git -C "$repo" init -q -b main
+git -C "$repo" config user.name "Fixture"
+git -C "$repo" config user.email "fixture@example.com"
+git -C "$repo" config commit.gpgsign false
+printf 'hello\n' > "$repo/README.md"
+git -C "$repo" add README.md
+git -C "$repo" commit -q -m Initial
+AGENTS_HOME="$home" agent daemon --prompts-dir "$AGENTS_HOME/prompts" >"$home/daemon.out" 2>"$home/daemon.err" &
+daemon_pid=$!
+cleanup() {
+    kill -TERM "$daemon_pid" 2>/dev/null || true
+    wait "$daemon_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+for _ in $(seq 1 100); do
+    if [ -S "$home/agent.sock" ]; then break; fi
+    sleep 0.05
+done
+if AGENTS_HOME="$home" agent status >/dev/null 2>&1; then record nested_daemon_status ok; else record nested_daemon_status failed; fi
+if (cd "$repo" && AGENTS_HOME="$home" agent run claude-1 "Nested daemon task") >/dev/null 2>&1; then
+    record nested_run_started ok
+else
+    record nested_run_started failed
+fi
+nested_task=""
+for _ in $(seq 1 100); do
+    nested_task="$(ls "$home/tasks" 2>/dev/null | grep '^task-' | head -n 1 || true)"
+    if [ -n "$nested_task" ]; then break; fi
+    sleep 0.05
+done
+state_line=""
+if [ -n "$nested_task" ]; then
+    for _ in $(seq 1 200); do
+        st="$(AGENTS_HOME="$home" agent status --task 2>/dev/null || true)"
+        state_line="$(printf '%s\n' "$st" | grep -F "$nested_task" | grep -Ev 'running|queued' | grep -E 'done|waiting|sleeping|failed' | head -n 1 || true)"
+        if [ -n "$state_line" ]; then break; fi
+        sleep 0.05
+    done
+fi
+if [ -n "$state_line" ]; then
+    if printf '%s\n' "$state_line" | grep -q 'failed'; then record nested_task_finished failed; else record nested_task_finished ok; fi
+else
+    record nested_task_finished timeout
+fi
+printf '{"type":"system","subtype":"init","session_id":"sandbox-sess-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","result":"Nested daemon probed.\\nSTATUS: DONE"}\n'
+"#;
+
+    // R1, R3: a daemon started inside a sandboxed run has its home under the run's TMPDIR, and its bus socket path
+    // fits the 107-byte limit.
+    #[test]
+    fn a_test_daemon_starts_inside_a_sandboxed_run() {
+        let (fs_write, _, _, _, _) = host_caps();
+        if !fs_write {
+            return;
+        }
+        let mut world = SandboxWorld::new(Some("writes"));
+        let script = NESTED_DAEMON_CLI.replace(
+            "__AGENTBUS__",
+            agentbus_binary().to_str().expect("utf8 agentbus path"),
+        );
+        std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), script)
+            .expect("write nested-daemon cli");
+        let (task_dir, report) = run_probes(&mut world);
+        let task = task_dir.file_name().expect("task name").to_str().expect("utf8");
+        let tmpdir = agent_core::sandbox::cli_socket_root().join(task);
+        assert_eq!(report.get("tmpdir_value").map(String::as_str), tmpdir.to_str());
+        report_is(&report, "nested_daemon_status", "ok");
+        report_is(&report, "nested_run_started", "ok");
+        report_is(&report, "nested_task_finished", "ok");
+        let bus_socket_suffix = "/daemon-home/sockets/bus-task-20261209-100000-a1b2.sock";
+        assert!(
+            tmpdir.as_os_str().len() + bus_socket_suffix.len() <= 107,
+            "the run's temporary directory {tmpdir:?} leaves no room for a nested daemon's bus socket"
+        );
+    }
 }
