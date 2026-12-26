@@ -1017,7 +1017,7 @@ file for this repository and two short examples, for a TypeScript project and fo
 [`docs/rules-keys.md`](docs/rules-keys.md) lists them all.
 
 **What goes in it.** The `[repo]` table holds the keys of `[repos.<repo>]`: `base_branch`, `gate`,
-`gate_timeout_minutes`, `publication`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
+`gate_timeout_minutes`, `publication`, `merge_method`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
 before a review: test, code and protected paths, versioned crates, worker paths and checklist), `[repo.release]` (the
 release notes file, the notes fragment and the tags for `publication = "per-item"`), `[repo.stages]` (the checks for
 the stages of a task: before the task starts, before PR published, after PR published, before PR merged, after PR merged
@@ -2976,6 +2976,17 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 `remote-cli` directory in either server layout. Directory symlinks are followed; other listing errors are reported.
 
 ### Pull requests, reviews and merges
+
+Set `merge_method` in `[repos.NAME]` of `agents.toml` or `[repo]` of `rules/<repo>.toml`,
+never both. The default, `"merge"`, creates a merge commit. With `"squash"`, the harness
+combines each pull request into one commit titled `<PR title> (#N)`, with GitHub's default
+message. Other values, including `"rebase"`, are refused. Each team saves its method when
+it is created and keeps it after configuration changes and daemon restarts. This setting
+applies to merges performed by the harness.
+
+Older team states without `merge_method` load as `"merge"`, and default teams omit the
+field from `state.json`. No migration is needed. An older binary rejects the new field
+of a squash team; keep a state backup if you need to downgrade.
 
 A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
 lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
