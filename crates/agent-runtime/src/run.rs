@@ -251,6 +251,22 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A canonical executable lies in a place the reader can modify.
+    #[error("reader program {program:?} is inside writable place {place:?}")]
+    ReaderWritableProgram {
+        /// Executable after resolving symbolic links.
+        program: PathBuf,
+        /// Canonical writable grant containing it.
+        place: PathBuf,
+    },
+    /// A requested readable root would reopen a closed program folder.
+    #[error("reader place {path:?} is inside closed program folder {closed:?}")]
+    ReaderClosedPlace {
+        /// Requested root after resolving symbolic links.
+        path: PathBuf,
+        /// Program folder that must stay closed.
+        closed: PathBuf,
+    },
     /// Read-only run access has no separate credential.
     #[error(transparent)]
     GithubAccess(#[from] agent_core::config::GithubAccessError),

@@ -1,0 +1,65 @@
+//! Reader discovery tests use only isolated filesystem fixtures.
+use super::*;
+use std::fs;
+use std::os::unix::fs::symlink;
+fn abs(path: &std::path::Path) -> AbsolutePath {
+    path.to_str().unwrap().parse().unwrap()
+}
+#[tokio::test]
+async fn an_unresolved_program_name_is_logged_once_and_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("żółw");
+    fs::write(&file, b"program").unwrap();
+    symlink(&file, dir.path().join("alias")).unwrap();
+    let names = ["missing", "missing", "żółw", "alias"].map(|s| s.parse().unwrap());
+    let result = resolve(&names, &[abs(dir.path())]).await.unwrap();
+    assert_eq!(result.paths, vec![abs(&file)]);
+    assert_eq!(result.missing, ["missing"]);
+    let result = resolve(&[file.to_str().unwrap().parse().unwrap()], &[]).await.unwrap();
+    assert_eq!(result.paths, vec![abs(&file)]);
+    assert_eq!(result.missing, Vec::<String>::new());
+}
+#[tokio::test]
+async fn reader_libraries_split_ancestors_and_skip_closed_directory_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lib");
+    let closed = root.join("git-core");
+    fs::create_dir_all(&closed).unwrap();
+    let library = root.join("liballowed.so");
+    fs::write(&library, b"library").unwrap();
+    symlink(&closed, root.join("alias")).unwrap();
+    symlink(&root, root.join("cycle")).unwrap();
+    symlink(root.join("absent"), root.join("broken")).unwrap();
+    assert_eq!(
+        readable_roots(&[root.clone(), dir.path().join("missing")], &[closed])
+            .await
+            .unwrap(),
+        vec![abs(&library)]
+    );
+}
+#[tokio::test]
+async fn reader_library_root_inside_a_closed_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let closed = dir.path().join("programs");
+    let root = closed.join("libraries");
+    fs::create_dir_all(&root).unwrap();
+    let error = readable_roots(&[root.clone()], &[closed.clone()]).await.unwrap_err();
+    assert!(matches!(error, RunError::ReaderClosedPlace { path, closed: found } if path == root && found == closed));
+}
+#[tokio::test]
+async fn a_program_inside_a_writable_grant_refuses_the_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let writable = dir.path().join("task");
+    fs::create_dir(&writable).unwrap();
+    let program = writable.join("tool");
+    fs::write(&program, "tool").unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&writable, &alias).unwrap();
+    let error = refuse_writable(&[abs(&program)], &[abs(&alias)]).await.unwrap_err();
+    assert!(
+        matches!(error, RunError::ReaderWritableProgram { program: found, place } if found == program && place == writable)
+    );
+    refuse_writable(&[abs(&program)], &[abs(&writable.join("other"))])
+        .await
+        .unwrap();
+}

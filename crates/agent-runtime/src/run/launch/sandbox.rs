@@ -1264,5 +1264,6 @@ fn wrap_process_spec(
 }
 
 mod hosted;
+mod reader;
 #[cfg(test)]
 mod tests;
