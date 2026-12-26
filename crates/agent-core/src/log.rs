@@ -409,6 +409,8 @@ pub enum LogEvent {
     SandboxApplied,
     /// A strict split uses legacy grants because its CLI has no reader profile. Fields: task, cli, reason.
     StrictReaderSkipped,
+    /// A configured reader executable could not be resolved for this run.
+    ReaderProgramMissing,
     /// A sandboxed run could not start because the kernel or system lacks the required Landlock level. Fields: `task`,
     /// `mode`, `reason`.
     SandboxUnavailable,
@@ -489,6 +491,7 @@ impl LogEvent {
             | Self::CliSettingsChanged
             | Self::BusHostFailed => LogLevel::Error,
             Self::StrictReaderSkipped
+            | Self::ReaderProgramMissing
             | Self::RoundNothingWoken
             | Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus

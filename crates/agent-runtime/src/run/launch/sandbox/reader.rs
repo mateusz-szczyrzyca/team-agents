@@ -17,7 +17,9 @@ pub(super) struct Programs {
 impl Programs {
     /// Reports each distinct unresolved name for this run.
     pub(super) fn log_missing(&self, task: &agent_core::ids::TaskId) {
-        let _task = task;
+        for program in &self.missing {
+            tracing::warn!(event = agent_core::log::LogEvent::ReaderProgramMissing.as_str(), %task, %program, "reader program missing");
+        }
     }
 }
 /// Resolves each configured name only on the run's PATH.
