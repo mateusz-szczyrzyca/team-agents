@@ -2055,24 +2055,19 @@ claude = \"/usr/bin/true\"
     }
 
     // #771: without TMPDIR, SQLite (and other programs) fall back to /var/tmp, which `access()` reports writable but
-    // the sandbox does not let the run write: the run is told the temporary directory its rules made writable, which
-    // is the task's own `tmp` directory since item 7.1.
+    // the sandbox does not let the run write: the run is told its private directory, which its rules made writable.
     #[tokio::test]
     async fn a_full_launch_names_the_writable_temp_dir_in_tmpdir() {
         let launch = launch_task_in_mode("full", "", "").await;
-        assert_eq!(
-            temp_dir_env(&launch.env),
-            Some(launch.task_dir.join("tmp").to_str().expect("utf8"))
-        );
+        let temp = agent_core::sandbox::cli_socket_root().join(launch.task_dir.file_name().expect("task name"));
+        assert_eq!(temp_dir_env(&launch.env), Some(temp.to_str().expect("utf8")));
     }
 
     #[tokio::test]
     async fn a_writes_launch_names_the_writable_temp_dir_in_tmpdir() {
         let launch = launch_task_in_mode("writes", "", "").await;
-        assert_eq!(
-            temp_dir_env(&launch.env),
-            Some(launch.task_dir.join("tmp").to_str().expect("utf8"))
-        );
+        let temp = agent_core::sandbox::cli_socket_root().join(launch.task_dir.file_name().expect("task name"));
+        assert_eq!(temp_dir_env(&launch.env), Some(temp.to_str().expect("utf8")));
     }
 
     // Without a sandbox every directory the user may write stays writable: the environment is left as it is.
@@ -2082,15 +2077,13 @@ claude = \"/usr/bin/true\"
         assert_eq!(temp_dir_env(&env), None);
     }
 
-    // Item 7.1: a TMPDIR the human named in `[agent_env]` does not win over the task's own `tmp` directory, the only
-    // temporary place the rules grant; the run's temporary files stay in its task.
+    // Item 7.1: a TMPDIR the human named in `[agent_env]` does not win over the run's own private directory, the only
+    // temporary place the rules grant.
     #[tokio::test]
     async fn a_full_launch_keeps_a_tmpdir_named_in_agent_env() {
         let launch = launch_task_in_mode("full", "", "TMPDIR = \"/opt/agents/tmp\"\n").await;
-        assert_eq!(
-            temp_dir_env(&launch.env),
-            Some(launch.task_dir.join("tmp").to_str().expect("utf8"))
-        );
+        let temp = agent_core::sandbox::cli_socket_root().join(launch.task_dir.file_name().expect("task name"));
+        assert_eq!(temp_dir_env(&launch.env), Some(temp.to_str().expect("utf8")));
     }
     #[tokio::test]
     async fn private_cache_variables_override_accounts_and_secrets_only_when_sandboxed() {
@@ -2507,32 +2500,32 @@ claude = \"/usr/bin/true\"
         env.get(&key).map(String::as_str)
     }
 
-    // K1: a sandboxed run's temporary files are its own task's, so TMPDIR, TMP and TEMP name the task's `tmp`
-    // directory, which exists before the start and is the only temporary place the rules grant.
+    // K1: a sandboxed run's temporary files are its own, so TMPDIR, TMP and TEMP name its private directory under the
+    // socket root, which exists before the start and is the only temporary place the rules grant.
     #[tokio::test]
-    async fn a_sandboxed_launch_names_the_task_tmp_dir_in_all_temp_variables() {
+    async fn a_sandboxed_launch_names_its_private_dir_in_all_temp_variables() {
         for mode in ["writes", "full"] {
             let launch = launch_task_in_mode(mode, "", "").await;
-            let tmp = launch.task_dir.join("tmp");
-            let tmp_text = tmp.to_str().expect("utf8");
+            let temp = agent_core::sandbox::cli_socket_root().join(launch.task_dir.file_name().expect("task name"));
+            let temp_text = temp.to_str().expect("utf8");
             for key in ["TMPDIR", "TMP", "TEMP"] {
-                assert_eq!(env_value(&launch.env, key), Some(tmp_text), "{key} in mode {mode}");
+                assert_eq!(env_value(&launch.env, key), Some(temp_text), "{key} in mode {mode}");
             }
             assert!(
-                tmp.is_dir(),
-                "the task's tmp directory must exist before the start in mode {mode}"
+                temp.is_dir(),
+                "the run's private directory must exist before the start in mode {mode}"
             );
         }
     }
 
-    // K1: a TMPDIR the account or the secrets name does not win over the task's directory.
+    // K1: a TMPDIR the account or the secrets name does not win over the run's private directory.
     #[tokio::test]
     async fn an_account_or_secret_tmpdir_does_not_win_in_a_sandboxed_launch() {
         let account = launch_task_in_mode("writes", "TMPDIR = \"/account/tmp\"\n", "").await;
         let secret = launch_task_in_mode("writes", "", "TMPDIR = \"/secret/tmp\"\n").await;
-        // Each launch has its own fixture, so each expects the temporary directory of its own task directory.
-        let account_tmp = account.task_dir.join("tmp");
-        let secret_tmp = secret.task_dir.join("tmp");
+        // Each launch has its own fixture, so each expects the private directory of its own task.
+        let account_tmp = agent_core::sandbox::cli_socket_root().join(account.task_dir.file_name().expect("task name"));
+        let secret_tmp = agent_core::sandbox::cli_socket_root().join(secret.task_dir.file_name().expect("task name"));
         assert_eq!(env_value(&account.env, "TMPDIR"), account_tmp.to_str());
         assert_eq!(env_value(&secret.env, "TMPDIR"), secret_tmp.to_str());
     }
@@ -2627,9 +2620,13 @@ claude = \"/usr/bin/true\"
         job.task = TaskId::from_str(task).expect("task id");
         job.cli = cli;
         ctx.agent = AgentName::from_str(&format!("{cli_name}-1")).expect("agent name");
+        let binary = match cli {
+            CliKind::Gemini => "agy",
+            CliKind::Claude | CliKind::Codex | CliKind::Opencode => cli_name,
+        };
         parts.config = Arc::new(
             Config::from_toml_str(&format!(
-                "[sandbox]\nmode = \"{mode}\"\n[agents.{cli_name}-1]\ncli = \"{cli_name}\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"{cli_name}-1\"]\n[binaries]\n{cli_name} = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"{cli_name}\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\nCODEX_HOME = \"{}\"\nXDG_CONFIG_HOME = \"{}\"\nXDG_DATA_HOME = \"{}\"\nXDG_STATE_HOME = \"{}\"\n{account_env}",
+                "[sandbox]\nmode = \"{mode}\"\n[agents.{cli_name}-1]\ncli = \"{cli_name}\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"{cli_name}-1\"]\n[binaries]\n{binary} = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"{cli_name}\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\nCODEX_HOME = \"{}\"\nXDG_CONFIG_HOME = \"{}\"\nXDG_DATA_HOME = \"{}\"\nXDG_STATE_HOME = \"{}\"\n{account_env}",
                 fake_home.join(".claude-agent").display(),
                 fake_home.join(".codex-agent").display(),
                 fake_home.join("xdg-config").display(),
@@ -2697,14 +2694,55 @@ claude = \"/usr/bin/true\"
         assert!(guard.0.is_dir(), "the socket directory must exist before the start");
     }
 
-    // K1: codex keeps its files in its own directories and gets no socket directory in `/tmp`.
+    // K1: codex keeps its files in its own directories and gets no CLI-specific socket variable.
     #[tokio::test]
-    async fn a_sandboxed_codex_launch_names_no_socket_dir() {
+    async fn a_sandboxed_codex_launch_names_no_cli_socket_variable() {
         let (launch, guard) =
             launch_cli_for_task(CliKind::Codex, "codex", "task-20261209-100013-x1a1", "writes", "").await;
         assert_eq!(env_value(&launch.env, "XDG_RUNTIME_DIR"), None);
         assert_eq!(env_value(&launch.env, "OPENCODE_PTY_SOCKET_DIR"), None);
-        assert!(!guard.0.exists(), "codex must not get a socket directory");
+        assert_eq!(env_value(&launch.env, "TMPDIR"), guard.0.to_str());
+        assert!(guard.0.is_dir(), "codex gets its private temporary directory");
+    }
+
+    // R1: every CLI's run gets its own private socket directory as TMPDIR, TMP and TEMP, and the rules grant it
+    // writable to that run only.
+    #[tokio::test]
+    async fn every_cli_gets_its_private_dir_as_tmpdir() {
+        let cases = [
+            (CliKind::Claude, "claude", "task-20261209-100101-c1a1"),
+            (CliKind::Codex, "codex", "task-20261209-100102-x1a1"),
+            (CliKind::Opencode, "opencode", "task-20261209-100103-o1a1"),
+            (CliKind::Gemini, "gemini", "task-20261209-100104-g1a1"),
+        ];
+        for mode in ["writes", "full"] {
+            for (cli, cli_name, task) in cases {
+                let (launch, guard) = launch_cli_for_task(cli, cli_name, task, mode, "").await;
+                let dir = guard.0.to_str().expect("utf8 socket dir");
+                for key in ["TMPDIR", "TMP", "TEMP"] {
+                    assert_eq!(env_value(&launch.env, key), Some(dir), "{key} of {cli:?} in {mode}");
+                }
+                assert!(
+                    guard.0.is_dir(),
+                    "the private directory must exist for {cli:?} in {mode}"
+                );
+                let permissions = std::fs::metadata(&guard.0).expect("socket dir metadata").permissions();
+                let mode_bits = std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o777;
+                assert_eq!(
+                    mode_bits, 0o700,
+                    "the private directory is private for {cli:?} in {mode}"
+                );
+                let rules: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(launch.task_dir.join("sandbox-rules.json")).expect("read rules"),
+                )
+                .expect("rules json");
+                let writable = rules["writable"].as_array().expect("writable grants");
+                assert!(
+                    writable.iter().any(|grant| grant.as_str() == Some(dir)),
+                    "the private directory of {cli:?} in {mode} is granted writable: {writable:?}"
+                );
+            }
+        }
     }
 
     // K1: an XDG_RUNTIME_DIR the account names does not win over the task's socket directory.

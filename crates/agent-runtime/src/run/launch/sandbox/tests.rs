@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -153,6 +153,56 @@ async fn wrap_process_spec_with_no_rules_and_no_cgroup_leaves_baseline_spec() {
     assert_eq!(spec.program, original_program);
     assert_eq!(spec.args, original_args);
     assert_eq!(spec.env, original_env);
+}
+
+// R3: a run's temporary directory plus 64 bytes must stay within the 107-byte socket path limit; a path at the
+// limit is accepted, and a longer one is refused with the path when the run is laid down.
+#[tokio::test]
+async fn a_temporary_dir_without_room_for_a_socket_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home_root = dir.path().join("agents-home");
+    let bin_dir = dir.path().join("bin");
+    let worktree = dir.path().join("wt");
+    std::fs::create_dir_all(&worktree).expect("wt");
+    let parts = make_parts(&home_root, &bin_dir).await;
+    let task = agent_core::ids::TaskId::from_str("task-20261209-100000-a1b2").expect("task id");
+    let job = RunJob {
+        task,
+        run: agent_core::ids::RunId::from_str("run-20261209-100000-r1r2").expect("run id"),
+        cli: agent_core::kinds::CliKind::Claude,
+        model: None,
+        extra_args: agent_core::config::CliArgs::default(),
+        mode: crate::run::RunMode::New {
+            session_id: agent_core::cli::SessionId::from_str("sess-1").expect("session"),
+        },
+        prompt: "hello".to_owned(),
+        working_dir: abs(&worktree),
+        identity: crate::run::CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+        mcp_servers: BTreeMap::new(),
+        context: None,
+        output: None,
+        sandbox_profile: crate::run::SandboxProfile::Standard,
+    };
+    let task = job.task.as_str();
+    let root_at_limit_len = 107 - 64 - 1 - task.len();
+    let root_at_limit = PathBuf::from(format!("/{}", "r".repeat(root_at_limit_len - 1)));
+    let at_limit = root_at_limit.join(task);
+    assert_eq!(at_limit.as_os_str().len() + 64, 107);
+    private_dirs_in(&parts, &job, &root_at_limit).expect("a temporary directory at the socket path limit is accepted");
+
+    let root_over_limit = PathBuf::from(format!("/{}", "r".repeat(root_at_limit_len)));
+    let expected = root_over_limit.join(task);
+    let Err(err) = private_dirs_in(&parts, &job, &root_over_limit) else {
+        panic!("a temporary directory over the socket path limit is refused");
+    };
+    assert!(
+        matches!(
+            &err,
+            RunError::SandboxTemporaryDirTooLong { path, length, max }
+                if path == &expected && *length == expected.as_os_str().len() && *max == 43
+        ),
+        "{err:?}"
+    );
 }
 
 async fn make_full_sandbox_parts(home_dir: &Path, bin: &Path, claude_cfg: &Path) -> EngineParts {

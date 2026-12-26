@@ -230,7 +230,7 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
         serde_json::json!({
             "version": 1,
             "writable": [verification.directory().as_path(), Path::new(tmp), Path::new("/dev/null"), lock.as_path(),
-                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display())), agent_core::sandbox::cli_socket_root()],
+                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display()))],
             "readable": null, "connectable": [], "scopes": ["signals", "abstract_sockets", "unix_paths"]
         })
     );
@@ -271,6 +271,31 @@ async fn verification_names_its_temporary_directory_for_sqlite_too() {
         .cloned();
     assert_eq!(sqlite, temporary);
     assert!(sqlite.is_some());
+    verification.close().await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn verification_temporary_directory_leaves_room_for_a_nested_runs_tmpdir() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("policy");
+    request.policy = *config.verify();
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+    let name = verification
+        .temporary()
+        .as_path()
+        .file_name()
+        .expect("temporary directory name");
+    let production_temp = Path::new("/tmp").join(name);
+    let nested_tmpdir = agent_core::sandbox::cli_socket_root_in(&production_temp).join("task-20261209-100000-a1b2");
+    let length = nested_tmpdir.as_os_str().len();
+    assert!(
+        length + 64 <= 107,
+        "nested run temporary directory {nested_tmpdir:?} is {length} bytes long and leaves no room for a daemon socket"
+    );
     verification.close().await.expect("cleanup");
 }
 
