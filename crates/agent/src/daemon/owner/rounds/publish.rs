@@ -20,7 +20,9 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
 use agent_core::repo_path::PathPatterns;
-use agent_core::state::{CommitId, Completion, Findings, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
+use agent_core::state::{
+    CommitId, Completion, Findings, GateRecord, ItemPhase, MergeReceipt, PullRequest, RoundLife, Team, Timestamp,
+};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision, TreeState};
@@ -742,6 +744,35 @@ fn unchanged_accounted(team: &Team, fixing: &[ItemId]) -> bool {
     })
 }
 
+/// The most recently merged record of `team`, whether on a completed item or a durable split round.
+fn newest_merged_record(team: &Team) -> Option<(PullRequest, Option<MergeReceipt>)> {
+    let items = team.items().iter().filter_map(|item| match item.phase() {
+        ItemPhase::Done {
+            completion: Completion::Merged { pr, at, .. },
+        } => Some((*at, pr.clone(), item.phase().merge_receipt())),
+        ItemPhase::Pending
+        | ItemPhase::InProgress { .. }
+        | ItemPhase::InReview { .. }
+        | ItemPhase::Fixing { .. }
+        | ItemPhase::Approved { .. }
+        | ItemPhase::Done {
+            completion: Completion::Listed,
+        } => None,
+    });
+    let rounds = team.rounds().iter().filter_map(|round| {
+        let receipt = round.merge_receipt()?.clone();
+        let at = match round.life() {
+            RoundLife::Closed { at, .. } => *at,
+            RoundLife::Open => round.opened_at(),
+        };
+        Some((at, receipt.pr.clone(), Some(receipt)))
+    });
+    items
+        .chain(rounds)
+        .max_by_key(|(at, ..)| *at)
+        .map(|(_, pr, receipt)| (pr, receipt))
+}
+
 impl Owner {
     /// The tip of `branch`, the branch of an item in the worktree of `lead`, and whether the worktree has it out.
     ///
@@ -1038,53 +1069,13 @@ impl Owner {
             .state
             .team(team_id)
             .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-        let pr = team
-            .newest_merged_pr()
-            .and_then(|number| {
-                team.items().iter().find_map(|item| match item.phase() {
-                    ItemPhase::Done {
-                        completion: Completion::Merged { pr, .. },
-                    } if pr.number == number => Some(pr.clone()),
-                    ItemPhase::Pending
-                    | ItemPhase::InProgress { .. }
-                    | ItemPhase::InReview { .. }
-                    | ItemPhase::Fixing { .. }
-                    | ItemPhase::Approved { .. }
-                    | ItemPhase::Done {
-                        completion: Completion::Listed | Completion::Merged { .. },
-                    } => None,
-                })
-            })
-            .or_else(|| {
-                // An intermediate split part returns its item to pending but keeps the merged PR on its round.
-                team.rounds()
-                    .iter()
-                    .rev()
-                    .find_map(|round| round.merge_receipt().map(|receipt| receipt.pr.clone()))
-            });
         // The classifier puts an item in the base only when the team has a merged PR, so this is not expected.
-        let Some(pr) = pr else {
+        let Some((pr, receipt)) = newest_merged_record(team) else {
             tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base_refused",
                 team = %team_id, items = ?items, reason = "the team has no merged pull request",
                 "member work already carried by the base was not delivered");
             return Ok(());
         };
-        let receipt = team
-            .items()
-            .iter()
-            .find_map(|item| {
-                item.phase()
-                    .merge_receipt()
-                    .filter(|receipt| receipt.pr.number == pr.number)
-            })
-            .or_else(|| {
-                team.rounds()
-                    .iter()
-                    .rev()
-                    .filter_map(agent_core::state::Round::merge_receipt)
-                    .find(|receipt| receipt.pr.number == pr.number)
-                    .cloned()
-            });
         for item in items {
             let mut team = self
                 .parts
