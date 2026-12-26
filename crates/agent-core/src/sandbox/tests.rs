@@ -1565,3 +1565,25 @@ fn only_gemini_has_a_fixed_cli_state() {
         );
     }
 }
+
+#[test]
+fn executable_lists_select_version_2_without_changing_normal_rules() {
+    let normal = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Full),
+        &base_env(),
+    )
+    .unwrap();
+    let before = serde_json::to_value(&normal).unwrap();
+    assert_eq!(before["version"], 1);
+    assert_eq!(before.get("executable"), None);
+    for programs in [vec![], vec![abs("/bin/sh"), abs("/usr/bin/zażółć")]] {
+        let rules = normal.clone().with_executable(programs.clone());
+        let mut actual = serde_json::to_value(&rules).unwrap();
+        assert_eq!(actual["version"], 2);
+        assert_eq!(actual["executable"], serde_json::to_value(programs).unwrap());
+        actual.as_object_mut().unwrap().remove("executable");
+        actual["version"] = serde_json::json!(1);
+        assert_eq!(actual, before);
+    }
+}
