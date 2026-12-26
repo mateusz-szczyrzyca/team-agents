@@ -11,6 +11,7 @@ use agent_core::protocol::{Command, Failure, FailureKind, Reply};
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::history::Scoped;
 use agent_runtime::process::error_chain;
+use std::pin::Pin;
 use tokio::sync::oneshot;
 
 use super::Owner;
@@ -65,9 +66,9 @@ impl Owner {
 
     /// Runs `lookup` as one job of the owner's lookups, and answers its task's askers with what it brings.
     ///
-    /// The job always brings its task's answer: [`seek`] runs the lookup in a task of its own, so a lookup that
-    /// panics answers as the owner's failure about the lost answer, and no job keeps its task's askers waiting
-    /// behind a lookup that will never end (findings 12 and 13 of fix pass 3 of PR #1190).
+    /// The job always brings its task's answer: [`Recovering`] polls the lookup in place, so a lookup that panics
+    /// answers as the owner's failure about the lost answer, and no job keeps its task's askers waiting behind a
+    /// lookup that will never end (findings 12 and 13 of fix pass 3 of PR #1190).
     fn track_lookup(
         &mut self,
         task: TaskId,
@@ -76,7 +77,7 @@ impl Owner {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let _joined_by_the_owner_loop = self
             .worker_requests_lookups
-            .spawn(Scoped::new(seek(lookup, task), dispatch));
+            .spawn(Scoped::new(Recovering::new(lookup, task), dispatch));
     }
 
     /// Serves the waiters of a lookup that is over, by the id of the job the owner loop took in.
@@ -89,9 +90,9 @@ impl Owner {
             Ok((_, pair)) => pair,
             Err(joined) => {
                 // The owner's jobs, in [`Owner::worker_requests_lookups`], are the wrapped lookups of
-                // [`seek`], which bring their task's answer even when the lookup inside breaks; an `Err` here can
-                // only be the daemon's end (`abort_all` in the shutdown sweep), whose waiters the sweep itself
-                // answers. A lookup that panics is a bug; it is logged.
+                // [`Recovering`], which bring their task's answer even when the lookup inside breaks; an `Err`
+                // here can only be the daemon's end (`abort_all` in the shutdown sweep) or the tracing job
+                // itself breaking, whose waiters the sweep itself answers.
                 if !joined.is_cancelled() {
                     tracing::error!(%joined, "the worker requests lookup ended without an answer");
                 }
@@ -160,38 +161,94 @@ async fn worker_request_lookup(bus: AgentBus, task: TaskId) -> (TaskId, Result<R
     (task, result)
 }
 
-/// Runs `lookup` in a task of its own and brings its answer, whatever the lookup does.
+/// The job of [`Owner::track_lookup`] for one lookup: the lookup polled in place, with the panic boundary around
+/// its polls.
 ///
-/// # Errors
-/// The owner's failure when the lookup's task ended without its answer — a panic in the lookup (a bug, logged
-/// `error`) or the runtime that went down under it. The answer is then the refusal the owner has about a lost
-/// lookup, so its task's askers are refused at once and their task is taken out of
-/// `worker_request_waiters` for the next ask, instead of waiting behind a lookup that will never end.
-async fn seek<F>(lookup: F, task: TaskId) -> (TaskId, Result<Reply, Failure>)
+/// # Panics
+/// Never: a panic in the lookup's own poll is caught and turned into what the job brings home instead, the refusal
+/// the owner keeps for a lost lookup, so the job's task's askers are refused at once and their task is taken out of
+/// `worker_request_waiters` for the next ask, instead of waiting behind a lookup that will never end. The lookup is
+/// then polled away, and every poll after the panic answers the same refusal. A panic the boundary does not catch —
+/// in the tracing job itself — is a bug; the join of [`LookupEnded`] logs it. The lookup is `Unpin`, the shape of a
+/// plain `async` future, so its polls are begun from a place that means no move and the pinning needs no unsafe.
+struct Recovering<F> {
+    /// The lookup, pinned for its address in the job, until its poll panicked; `None` from then on.
+    lookup: Option<Pin<Box<F>>>,
+    /// The task the lookup reads the requests for.
+    task: TaskId,
+    /// What the lookup left when its poll panicked; `None` until then.
+    panicked: Option<String>,
+}
+
+impl<F> Recovering<F>
 where
     F: std::future::Future<Output = (TaskId, Result<Reply, Failure>)> + Send + 'static,
 {
-    let work = tokio::spawn(lookup);
-    match work.await {
-        Ok(pair) => pair,
-        Err(joined) => {
-            tracing::error!(
-                event = agent_core::log::LogEvent::RequestRefused.as_str(),
-                %joined,
-                task = %task,
-                "the lookup of the requests for workers ended without its answer"
-            );
-            (
-                task,
-                Err(Failure {
-                    kind: FailureKind::Internal,
-                    message: format!(
-                        "the lookup of the requests for workers ended without its answer: {joined}; ask again"
-                    ),
-                }),
-            )
+    /// Puts `lookup` and the task it answers for into one job.
+    fn new(lookup: F, task: TaskId) -> Self {
+        // The box is the job's own memory: the lookup's address never moves past it, and `Pin<Box<F>>` unpins
+        // itself, so the polls of this job go on without the lookup having to be `Unpin`.
+        Self {
+            lookup: Some(Box::pin(lookup)),
+            task,
+            panicked: None,
         }
     }
+
+    /// What the job brings for a lookup that ended without its own answer.
+    fn lost(&self) -> Result<Reply, Failure> {
+        Err(Failure {
+            kind: FailureKind::Internal,
+            message: format!(
+                "the lookup of the requests for workers ended without its answer: {}; ask again",
+                self.panicked
+                    .as_deref()
+                    .unwrap_or("the tracing job of the owner ended instead")
+            ),
+        })
+    }
+}
+
+impl<F> std::future::Future for Recovering<F>
+where
+    F: std::future::Future<Output = (TaskId, Result<Reply, Failure>)> + Send + 'static,
+{
+    type Output = (TaskId, Result<Reply, Failure>);
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        let Some(lookup) = self.lookup.as_mut() else {
+            // The lookup panicked and was polled away: every poll after the panic answers the lost lookup.
+            return std::task::Poll::Ready((self.task.clone(), self.lost()));
+        };
+        // The lookup owns what it talks to (the subprocess it captured and the channel of its own ask); a panic in
+        // its poll leaves that state to be dropped, nothing shared is left inconsistent. The boundary holds until
+        // the lookup's task is seen again at the join of the owner loop, which answers its task's askers either way.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lookup.as_mut().poll(cx))) {
+            Ok(poll) => poll,
+            Err(payload) => {
+                let why = message_of(&payload);
+                self.lookup = None;
+                self.panicked = Some(why.clone());
+                tracing::error!(
+                    event = agent_core::log::LogEvent::RequestRefused.as_str(),
+                    reason = %why,
+                    task = %self.task,
+                    "the lookup of the requests for workers ended without its answer"
+                );
+                std::task::Poll::Ready((self.task.clone(), self.lost()))
+            }
+        }
+    }
+}
+
+/// The panic payload a lookup left: most panics carry a text; the rest cannot be told apart, so they are named as
+/// what they are.
+fn message_of(payload: &Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic payload that is not a text".to_owned())
 }
 
 /// Sends an answer to one ask of the commands, or notes the asker's connection that closed first.
