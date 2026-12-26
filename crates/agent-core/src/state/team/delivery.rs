@@ -74,6 +74,16 @@ pub enum CompleteDeliveryError {
         /// The requested round.
         round: RoundId,
     },
+    /// The observed merge belongs to a different pull request.
+    #[error("round {round} claims PR {claimed}, but the merge receipt is for PR {merged}")]
+    ReceiptOfAnotherPr {
+        /// The delivery round.
+        round: RoundId,
+        /// The claimed pull request.
+        claimed: PrNumber,
+        /// The observed merged pull request.
+        merged: PrNumber,
+    },
     /// Completion cannot predate the round.
     #[error(transparent)]
     BeforeOpening(#[from] ClosedBeforeOpened),

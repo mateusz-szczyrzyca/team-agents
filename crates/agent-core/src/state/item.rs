@@ -1300,6 +1300,15 @@ pub enum AdvanceError {
         #[source]
         source: InvalidReviews,
     },
+    /// The merged completion carries incomplete evidence.
+    #[error("item {item} has invalid merge evidence")]
+    MergeEvidence {
+        /// The item being completed.
+        item: ItemId,
+        /// The invalid evidence.
+        #[source]
+        source: InvalidMergeEvidence,
+    },
     /// The change does not carry the review pass the item is in: an approval is not made of the pull request and the reviews
     /// as recorded, or a fix pass or a merge is not on the reviewed pull request.
     #[error(
@@ -1316,6 +1325,11 @@ pub enum AdvanceError {
         item: ItemId,
     },
 }
+
+/// A merge commit cannot be retained without its merged head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a merge commit requires a merged head")]
+pub struct InvalidMergeEvidence;
 
 /// Why a review could not be given to another reviewer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
