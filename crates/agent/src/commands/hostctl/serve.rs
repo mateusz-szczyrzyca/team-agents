@@ -150,10 +150,6 @@ struct Service {
     files: AtomicU64,
 }
 
-/// Serves the socket of `config` until an error stops the service.
-///
-/// # Errors
-/// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
 /// The notice `serve` logs once at its start when the file still has the removed `clone` key; `None` when it has none.
 pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
     config.ignored_clone().map(|clone| {
@@ -164,6 +160,10 @@ pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
     })
 }
 
+/// Serves the socket of `config` until an error stops the service.
+///
+/// # Errors
+/// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     if let Some(notice) = clone_notice(config) {
         tracing::warn!("{notice}");
