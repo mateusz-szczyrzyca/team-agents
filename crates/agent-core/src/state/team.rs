@@ -1089,6 +1089,14 @@ impl CheckedMut<'_, Team> {
         self.value.close_round(id, at, how)
     }
 
+    /// See [`Team::record_round_merge`].
+    ///
+    /// # Errors
+    /// [`CloseRoundError`] when the round cannot retain the item's merge evidence.
+    pub fn record_round_merge(&mut self, id: &RoundId) -> Result<(), CloseRoundError> {
+        self.value.record_round_merge(id)
+    }
+
     /// See [`Team::advance_item`].
     ///
     /// # Errors

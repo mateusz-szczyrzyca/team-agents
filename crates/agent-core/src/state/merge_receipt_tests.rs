@@ -116,3 +116,94 @@ fn merge_evidence_is_refused_for_pending_and_listed_items_without_changing_them(
         assert_eq!(found, before);
     }
 }
+
+#[test]
+fn a_previously_approved_round_receives_merge_evidence_without_changing_its_end() {
+    let mut found = team(1);
+    let parent = "1.2".parse().unwrap();
+    found.open_round(round_id(1), Some(parent), at(1)).unwrap();
+    drive(&mut found, "1.2", PhaseKind::Approved);
+    found.close_round(&round_id(1), at(45), RoundEnd::Approved).unwrap();
+    let before = serde_json::to_value(found.round(&round_id(1)).unwrap()).unwrap();
+    let head: CommitId = "a".repeat(40).parse().unwrap();
+    let commit: CommitId = "b".repeat(40).parse().unwrap();
+    {
+        let mut item = found.item_mut(parent).unwrap();
+        item.advance(ItemPhase::Done {
+            completion: super::Completion::Merged {
+                pr: pr(7),
+                at: at(50),
+                merged_head: None,
+                merge_commit: None,
+            },
+        })
+        .unwrap();
+        item.record_merge(&head, Some(&commit)).unwrap();
+    }
+    found.record_round_merge(&round_id(1)).unwrap();
+    let mut expected = before;
+    expected["merge_receipt"] = json!({"pr":pr(7),"head":head,"commit":commit});
+    assert_eq!(
+        serde_json::to_value(found.round(&round_id(1)).unwrap()).unwrap(),
+        expected
+    );
+    let saved = serde_json::to_value(&found).unwrap();
+    let loaded: Team = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(serde_json::to_value(loaded).unwrap(), saved);
+}
+
+#[test]
+fn round_merge_evidence_requires_a_known_merged_head_and_an_existing_latest_round() {
+    use super::CloseRoundError;
+    let mut found = team(1);
+    let parent = "1.2".parse().unwrap();
+    assert_eq!(
+        found.record_round_merge(&round_id(1)),
+        Err(CloseRoundError::NoSuchRound { round: round_id(1) })
+    );
+    found.open_round(round_id(1), Some(parent), at(1)).unwrap();
+    for phase in [PhaseKind::Pending, PhaseKind::Done] {
+        if phase == PhaseKind::Done {
+            drive(&mut found, "1.2", phase);
+        }
+        let before = found.clone();
+        assert_eq!(
+            found.record_round_merge(&round_id(1)),
+            Err(CloseRoundError::EndDoesNotFit {
+                round: round_id(1),
+                how: RoundEnd::Merged,
+                item: Some(phase),
+            })
+        );
+        assert_eq!(found, before);
+    }
+}
+
+#[test]
+fn merge_evidence_cannot_be_attached_to_an_earlier_round_of_the_item() {
+    let mut found = team(1);
+    let parent = "1.2".parse().unwrap();
+    found.open_round(round_id(1), Some(parent), at(1)).unwrap();
+    drive(&mut found, "1.2", PhaseKind::Done);
+    found
+        .item_mut(parent)
+        .unwrap()
+        .record_merge(&"a".repeat(40).parse().unwrap(), None)
+        .unwrap();
+    found.close_round(&round_id(1), at(70), RoundEnd::Merged).unwrap();
+    let mut saved = serde_json::to_value(&found).unwrap();
+    let mut later = saved["rounds"][0].clone();
+    later["id"] = json!(round_id(2));
+    saved["rounds"].as_array_mut().unwrap().push(later);
+    let mut found: Team = serde_json::from_value(saved).unwrap();
+    let before = found.clone();
+    assert_eq!(
+        found.record_round_merge(&round_id(1)),
+        Err(super::CloseRoundError::EndDoesNotFit {
+            round: round_id(1),
+            how: RoundEnd::Merged,
+            item: Some(PhaseKind::Done),
+        })
+    );
+    assert_eq!(found, before);
+}

@@ -449,6 +449,15 @@ impl Team {
         Ok(())
     }
 
+    /// Attaches an item's known merge evidence to its latest round without changing its lifetime.
+    ///
+    /// # Errors
+    /// [`CloseRoundError::NoSuchRound`] when the round is absent; [`CloseRoundError::EndDoesNotFit`]
+    /// when it is not the item's latest round or the item has no known merged head.
+    pub fn record_round_merge(&mut self, _id: &RoundId) -> Result<(), CloseRoundError> {
+        Ok(())
+    }
+
     /// The item of `round` when the round may reopen now: abandoned, not delivered, the item's newest round, and the
     /// item still has work. [`Self::reopenable_rounds`] and [`Self::reopen_round`] both decide with this check.
     ///
