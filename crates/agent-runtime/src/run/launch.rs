@@ -229,7 +229,7 @@ async fn lay_down_session_prompt_copy(parts: &EngineParts, job: &RunJob) -> Resu
 /// Writes `content` to `path` (creating parent directories as needed) through a temporary file in the same directory
 /// with mode `0o600` and renames it into place, so a reader — the CLI or a test — that opens the file early sees the
 /// old file or the whole new one, never an empty or half-written one.
-async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
+pub(super) async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
     let lay_down = |source| RunError::LayDown {
         path: path.to_path_buf(),
         source,

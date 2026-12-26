@@ -270,6 +270,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The selected strict profile could not be retained with its run.
+    #[error("cannot retain strict run profile")]
+    StrictProfile(#[source] agent_runtime::run::RunError),
     /// The first run could not create its task-authored worker plan.
     #[error("cannot seed worker plan")]
     SeedPlan(#[from] seed_plan::SeedPlanError),
@@ -2248,6 +2251,10 @@ impl Owner {
             .find(|inv| inv.inv_task.as_ref() == Some(task))
             .map(|inv| &inv.kind);
         job.sandbox_profile = agent_runtime::run::SandboxProfile::for_run(task, level, job.cli, kind);
+        job.sandbox_profile
+            .keep_strict_status(self.parts.store.home(), job, kind)
+            .await
+            .map_err(OwnerError::StrictProfile)?;
         Ok(())
     }
 

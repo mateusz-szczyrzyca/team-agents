@@ -264,6 +264,12 @@ impl Home {
         self.task_dir(task).join(RUNS_DIR).join(run.as_str())
     }
 
+    /// The optional strict profile selected for one run, retained independently of later configuration changes.
+    #[must_use]
+    pub fn run_strict_profile_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
+        self.run_dir(task, run).join("strict-profile")
+    }
+
     /// The directory of the runs of `task`: a directory for each, named by its ID.
     #[must_use]
     pub fn runs_dir(&self, task: &TaskId) -> PathBuf {

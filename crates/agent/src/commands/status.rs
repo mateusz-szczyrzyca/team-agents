@@ -120,12 +120,18 @@ impl Activity {
     }
 
     /// What the line of the running task `task` says of its last activity: the time the output of its runs last changed,
-    /// or that it cannot be told; `None` when its runs have written nothing yet.
+    /// or that it cannot be told, followed by its selected strict profile when recorded.
+    /// `None` when neither output nor a profile note is available.
     fn of(&self, task: &TaskId) -> Option<String> {
-        match last_activity(&self.home, task) {
+        let activity = match last_activity(&self.home, task) {
             Ok(Some(changed)) => Some(format!("last activity {}", clock_time(changed, self.zone))),
             Ok(None) => None,
             Err(error) => Some(format!("last activity unknown ({})", error_chain(&error))),
+        };
+        match (activity, strict_profile::of_task(&self.home, task)) {
+            (Some(activity), Some(profile)) => Some(format!("{activity}, {profile}")),
+            (activity, None) => activity,
+            (None, profile) => profile,
         }
     }
 
@@ -1182,7 +1188,7 @@ async fn show_round(
         Some(activity) => activity.accounts().await?,
         None => BTreeMap::new(),
     };
-    let mut text = render_round_with_accounts(&detail, zone, &accounts);
+    let mut text = render_round_with_profiles(&detail, zone, &accounts, activity.map(|value| &value.home));
     if let Some(activity) = activity {
         text.push_str(&snapshots::snapshots_of(&activity.home, &round, activity.zone));
     }
@@ -1913,18 +1919,19 @@ pub(crate) fn render_round_in(detail: &RoundDetail, zone: Zone) -> String {
     render_round_with_accounts(detail, zone, &BTreeMap::new())
 }
 
+/// `render_round_in` with the account each agent runs with: an agent that has one is followed by it in brackets.
+#[cfg(test)]
+pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accounts: &members::Accounts) -> String {
+    render_round_with_profiles(detail, zone, accounts, None)
+}
+
 /// Renders the round with any per-run strict profile retained in `home`.
 fn render_round_with_profiles(
     detail: &RoundDetail,
     zone: Zone,
     accounts: &members::Accounts,
-    _home: Option<&Home>,
+    home: Option<&Home>,
 ) -> String {
-    render_round_with_accounts(detail, zone, accounts)
-}
-
-/// `render_round_in` with the account each agent runs with: an agent that has one is followed by it in brackets.
-pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accounts: &members::Accounts) -> String {
     let waiting = detail.waiting.as_deref().map_or_else(String::new, |waiting| {
         format!(", waits for {}", zone.stamp_waiting(waiting))
     });
@@ -2001,8 +2008,14 @@ pub(crate) fn render_round_with_accounts(detail: &RoundDetail, zone: Zone, accou
                 RunState::Running => "running".to_owned(),
                 RunState::Ended { at, .. } => format!("ended {}", zone.stamp(*at)),
             };
+            let profile = home.map_or_else(String::new, |home| strict_profile::of_run(home, &task.task, run.id()));
+            let profile = if profile.is_empty() {
+                profile
+            } else {
+                format!(", {profile}")
+            };
             lines.push(format!(
-                "    {}  started {}  {state}",
+                "    {}  started {}  {state}{profile}",
                 run.id(),
                 zone.stamp(run.started_at())
             ));
@@ -2052,6 +2065,7 @@ mod sandbox;
 mod shares;
 mod snapshots;
 mod splits;
+mod strict_profile;
 pub(crate) mod versions;
 mod workers;
 
