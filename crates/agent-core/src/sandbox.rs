@@ -431,8 +431,8 @@ pub fn cli_socket_root_in(temp_dir: &Path) -> PathBuf {
 }
 
 /// The root of the CLI socket directories of this daemon: [`cli_socket_root_in`] of its temporary directory, which is
-/// `$TMPDIR` or `/tmp`. The daemon creates it private before a verification or a run starts, and no run is granted it:
-/// only its own task's directory.
+/// `$TMPDIR` or `/tmp`. The daemon creates it private before a run starts and grants neither verifications nor runs
+/// the root: only a run's own task directory.
 #[must_use]
 pub fn cli_socket_root() -> PathBuf {
     cli_socket_root_in(&std::env::temp_dir())
