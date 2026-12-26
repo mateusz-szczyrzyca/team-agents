@@ -3129,6 +3129,8 @@ async fn rebuild_does_not_run_what_the_clone_plants() -> Result<(), TestError> {
             &clone.join(".git").join("hooks").join("post-merge"),
             &format!("touch '{}'\n", clone.join("hook-ran").to_string_lossy()),
         )?;
+        // The index is refreshed before the fsmonitor is planted: update-index would run the planted command itself.
+        git(clone, &["update-index", "--skip-worktree", "README"])?;
         let fsmonitor = clone.join("fsmonitor.sh");
         write_script(
             &fsmonitor,
@@ -3137,7 +3139,6 @@ async fn rebuild_does_not_run_what_the_clone_plants() -> Result<(), TestError> {
         git(clone, &["config", "core.fsmonitor", &fsmonitor.to_string_lossy()])?;
         std::fs::write(clone.join("GNUmakefile"), "all:\n\ttouch make-ran\n")?;
         std::fs::write(clone.join(".git").join("info").join("exclude"), "GNUmakefile\n")?;
-        git(clone, &["update-index", "--skip-worktree", "README"])?;
         Ok(())
     })
     .await?;
