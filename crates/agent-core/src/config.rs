@@ -752,6 +752,10 @@ pub enum MergeMethod {
 
 impl MergeMethod {
     /// Whether this is the default method, omitted from persisted teams for compatibility.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
     pub(crate) const fn is_merge(&self) -> bool {
         matches!(self, Self::Merge)
     }
