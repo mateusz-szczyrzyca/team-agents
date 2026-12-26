@@ -2619,7 +2619,7 @@ async fn start_service_with_origin(
             &format!("notify = [{:?}]", root.join("notify.sh").to_string_lossy().into_owned()),
         );
     if let Some(origin) = origin {
-        text.push_str(&format!("origin = {:?}\n", origin.to_string_lossy().into_owned()));
+        text = format!("{text}origin = {:?}\n", origin.to_string_lossy().into_owned());
     }
     std::fs::write(&config, text)?;
     let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
@@ -2709,7 +2709,10 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
         vec![format!("{IMAGE}:main-{}", short(&target))],
         "the build names the image of the new commit"
     );
-    assert!(!root.join("state").join("build").exists(), "the export of the build is removed");
+    assert!(
+        !root.join("state").join("build").exists(),
+        "the export of the build is removed"
+    );
     let podman = lines_of(&podman_log)?;
     assert!(
         podman.contains(&format!("tag {IMAGE}:latest {IMAGE}:previous")),
@@ -3145,7 +3148,10 @@ async fn rebuild_does_not_run_what_the_clone_plants() -> Result<(), TestError> {
     let root = dir.path().canonicalize()?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     for marker in ["hook-ran", "fsmonitor-ran", "make-ran"] {
-        assert!(!clone.join(marker).exists(), "{marker} is not written: the clone is not run");
+        assert!(
+            !clone.join(marker).exists(),
+            "{marker} is not written: the clone is not run"
+        );
     }
     let files = std::fs::read_to_string(format!("{}.files", builds.to_string_lossy()))?;
     assert!(
@@ -3204,7 +3210,11 @@ async fn rebuild_refuses_when_hostctl_names_no_origin() -> Result<(), TestError>
     stop(daemon).await?;
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(reply.text.contains("origin"), "the reply names the missing key: {}", reply.text);
+    assert!(
+        reply.text.contains("origin"),
+        "the reply names the missing key: {}",
+        reply.text
+    );
     assert!(lines_of(&builds)?.is_empty(), "nothing is built");
     assert!(!mirror_of(&root).exists(), "nothing is fetched");
     Ok(())
