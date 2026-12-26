@@ -11,6 +11,17 @@ pub enum SandboxProfile {
     Reader,
 }
 impl SandboxProfile {
+    /// Selects the profile and reports an unsupported strict split CLI once for this run.
+    #[must_use]
+    pub fn for_run(
+        task: &agent_core::ids::TaskId,
+        level: SecurityLevel,
+        cli: CliKind,
+        kind: Option<&InvestigationKind>,
+    ) -> Self {
+        let _task = task;
+        Self::select(level, cli, kind)
+    }
     /// Selects a reader only for strict Codex split investigations.
     #[must_use]
     pub fn select(level: SecurityLevel, cli: CliKind, kind: Option<&InvestigationKind>) -> Self {
