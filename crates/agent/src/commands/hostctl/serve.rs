@@ -154,6 +154,12 @@ struct Service {
 ///
 /// # Errors
 /// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
+/// The notice `serve` logs once at its start when the file still has the removed `clone` key; `None` when it has none.
+/// Stub of the RED step: it never names the key.
+pub(crate) fn clone_notice(_config: &HostConfig) -> Option<String> {
+    None
+}
+
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     let socket = config.socket();
     let listener = bind(socket).await?;
