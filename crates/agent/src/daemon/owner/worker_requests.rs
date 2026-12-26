@@ -17,8 +17,8 @@ impl Owner {
     ///
     /// # Errors
     /// [`FailureKind::Internal`] when the bus cannot be read; the caveat says so, and the asking guard reads its own
-    /// fallback. The authorization has allowed only the asking run's own task, so a name that cannot be a key of
-    /// the state never reaches this; nothing is looked up in it.
+    /// fallback. For a run the authorization has allowed only its own task; asking for another is refused before
+    /// this is reached. A name that cannot be a key of the state never gets here; nothing is looked up in it.
     pub(super) async fn worker_requests(&self, request: WorkerRequestsRequest) -> Result<Reply, Failure> {
         let requests = match self.parts.bus.helper_dump(&request.task).await {
             Ok(requests) => requests,

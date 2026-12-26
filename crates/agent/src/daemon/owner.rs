@@ -4943,8 +4943,8 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a resource run is answered by its own job, not from the state".to_owned(),
             }),
-            // A worker request is answered where the gate is queued: the dispatch above takes it before this arm.
-            // The arm remains for every new dispatch path that reaches the state's answer.
+            // A worker request is answered in the request dispatch of `handle`, above this state-side arm: the
+            // owner reaches for the bus there. The arm remains for every new dispatch path that reaches the state's answer.
             Command::WorkerRequests(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "worker requests are answered by the owner, not answered from the state".to_owned(),
