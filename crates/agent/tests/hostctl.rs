@@ -37,7 +37,6 @@ fn configuration(dir: &Path, agents_home: &Path) -> String {
         "socket = {socket:?}\n\
          agents_home = {home:?}\n\
          units = [\"team-agents-daemon.service\"]\n\
-         clone = {clone:?}\n\
          image = \"localhost/team-agents\"\n\
          build = [\"true\"]\n\
          notify = [\"true\"]\n\
@@ -46,7 +45,6 @@ fn configuration(dir: &Path, agents_home: &Path) -> String {
          allow_force = false\n",
         socket = dir.join("hostctl.sock").to_string_lossy().into_owned(),
         home = agents_home.to_string_lossy().into_owned(),
-        clone = dir.join("clone").to_string_lossy().into_owned(),
     )
 }
 
@@ -2534,12 +2532,24 @@ fn advance_origin(origin: &Path, text: &str) -> Result<String, TestError> {
     git(origin, &["rev-parse", "HEAD"])
 }
 
-/// Writes a fake `build` command into `bin`: it appends the image it is given in `IMAGE` to `log`, one build a line.
+/// Writes a fake `build` command into `bin`: it appends the image it is given in `IMAGE` to `log`, one build a line, and
+/// the names in its directory to `log.files`, one listing a build.
 fn fake_build(bin: &Path, log: &Path) -> Result<PathBuf, TestError> {
     std::fs::create_dir_all(bin)?;
     let script = bin.join("build");
-    write_script(&script, &format!("echo \"$IMAGE\" >> '{}'\n", log.to_string_lossy()))?;
+    write_script(
+        &script,
+        &format!(
+            "echo \"$IMAGE\" >> '{log}'\nls -A >> '{log}.files'\n",
+            log = log.to_string_lossy()
+        ),
+    )?;
     Ok(script)
+}
+
+/// The bare mirror of the pinned origin that `rebuild` keeps in the state directory of the test, `root/state`.
+fn mirror_of(root: &Path) -> PathBuf {
+    root.join("state").join("team-agents-hostctl").join("origin.git")
 }
 
 /// Writes a fake `podman` into `bin` that appends its arguments to `log`. The image `main-<sha>` named `new_tag` is the
@@ -2575,18 +2585,31 @@ esac
     write_script(&bin.join("podman"), &body)
 }
 
-/// Starts `agent hostctl serve` for the rebuild tests: `build` is the build command, the clone is `root/service/clone`,
-/// and the `PATH` is `bin` followed by the system directories. Waits until the socket accepts connections.
+/// Starts `agent hostctl serve` for the rebuild tests with `origin` as the pinned origin: `build` is the build command,
+/// the state directory is `root/state`, and the `PATH` is `bin` followed by the system directories. Waits until the
+/// socket accepts connections.
 async fn start_service_for_rebuild(
     root: &Path,
     agents_home: &Path,
     bin: &Path,
     build: &Path,
 ) -> Result<(Child, PathBuf), TestError> {
+    start_service_with_origin(root, agents_home, bin, build, Some(&root.join("origin"))).await
+}
+
+/// Starts `agent hostctl serve` like [`start_service_for_rebuild`], with `origin` as the `origin` key of the
+/// configuration, or without the key when it is `None`.
+async fn start_service_with_origin(
+    root: &Path,
+    agents_home: &Path,
+    bin: &Path,
+    build: &Path,
+    origin: Option<&Path>,
+) -> Result<(Child, PathBuf), TestError> {
     let service = root.join("service");
     let socket = service.join("hostctl.sock");
     let config = root.join("hostctl.toml");
-    let text = configuration(&service, agents_home)
+    let mut text = configuration(&service, agents_home)
         .replace(
             "build = [\"true\"]",
             &format!("build = [{:?}]", build.to_string_lossy().into_owned()),
@@ -2595,6 +2618,9 @@ async fn start_service_for_rebuild(
             "notify = [\"true\"]",
             &format!("notify = [{:?}]", root.join("notify.sh").to_string_lossy().into_owned()),
         );
+    if let Some(origin) = origin {
+        text.push_str(&format!("origin = {:?}\n", origin.to_string_lossy().into_owned()));
+    }
     std::fs::write(&config, text)?;
     let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
         .arg("hostctl")
@@ -2602,6 +2628,7 @@ async fn start_service_for_rebuild(
         .arg("--config")
         .arg(&config)
         .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .env("XDG_STATE_HOME", root.join("state"))
         .current_dir(root)
         .kill_on_drop(true)
         .spawn()?;
@@ -2656,6 +2683,7 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
     let builds = bin.join("builds.log");
     let build = fake_build(&bin, &builds)?;
     let (origin, clone) = origin_and_clone(&root)?;
+    let before = git(&clone, &["rev-parse", "HEAD"])?;
     let target = advance_origin(&origin, "two\n")?;
     let podman_log = bin.join("podman.log");
     fake_podman(&bin, &podman_log, &format!("main-{}", short(&target)))?;
@@ -2667,15 +2695,21 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     assert_eq!(
-        git(&clone, &["rev-parse", "HEAD"])?,
+        git(&mirror_of(&root), &["rev-parse", "refs/hostctl/main"])?,
         target,
-        "the clone is fast-forwarded to origin/main"
+        "the mirror of the pinned origin holds its main"
+    );
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"])?,
+        before,
+        "the clone is not used: it is not fetched, merged or built in"
     );
     assert_eq!(
         lines_of(&builds)?,
         vec![format!("{IMAGE}:main-{}", short(&target))],
         "the build names the image of the new commit"
     );
+    assert!(!root.join("state").join("build").exists(), "the export of the build is removed");
     let podman = lines_of(&podman_log)?;
     assert!(
         podman.contains(&format!("tag {IMAGE}:latest {IMAGE}:previous")),
@@ -2693,7 +2727,7 @@ async fn rebuild_fast_forwards_builds_tags_and_restarts() -> Result<(), TestErro
 }
 
 #[tokio::test]
-async fn rebuild_refuses_a_dirty_clone() -> Result<(), TestError> {
+async fn rebuild_ignores_a_dirty_clone() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
@@ -2704,8 +2738,7 @@ async fn rebuild_refuses_a_dirty_clone() -> Result<(), TestError> {
     let builds = bin.join("builds.log");
     let build = fake_build(&bin, &builds)?;
     let (origin, clone) = origin_and_clone(&root)?;
-    let before = git(&clone, &["rev-parse", "HEAD"])?;
-    advance_origin(&origin, "two\n")?;
+    let target = advance_origin(&origin, "two\n")?;
     std::fs::write(clone.join("README"), "edited by hand\n")?;
     let podman_log = bin.join("podman.log");
     fake_podman(&bin, &podman_log, "main-000000000000")?;
@@ -2715,21 +2748,26 @@ async fn rebuild_refuses_a_dirty_clone() -> Result<(), TestError> {
     let reply = ask_long(&socket, REBUILD).await;
     stop(daemon).await?;
     let reply = reply?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(
-        reply.text.contains("not committed"),
-        "the reply gives the reason: {}",
-        reply.text
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        std::fs::read_to_string(clone.join("README"))?,
+        "edited by hand\n",
+        "the clone is left as it is"
     );
-    assert_eq!(git(&clone, &["rev-parse", "HEAD"])?, before, "the clone is not updated");
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    assert!(lines_of(&podman_log)?.is_empty(), "no image is tagged");
-    assert!(systemctl_calls(&calls)?.is_empty(), "the daemon is not restarted");
+    assert_eq!(lines_of(&builds)?, vec![format!("{IMAGE}:main-{}", short(&target))]);
+    assert!(
+        lines_of(&podman_log)?.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest"
+    );
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn rebuild_refuses_a_diverged_clone() -> Result<(), TestError> {
+async fn rebuild_ignores_a_diverged_clone() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
@@ -2745,7 +2783,7 @@ async fn rebuild_refuses_a_diverged_clone() -> Result<(), TestError> {
     git(&clone, &["add", "LOCAL"])?;
     git(&clone, &["commit", "-q", "-m", "local"])?;
     let before = git(&clone, &["rev-parse", "HEAD"])?;
-    advance_origin(&origin, "two\n")?;
+    let target = advance_origin(&origin, "two\n")?;
     let podman_log = bin.join("podman.log");
     fake_podman(&bin, &podman_log, "main-000000000000")?;
     let state = Arc::new(FakeDaemon::default());
@@ -2754,20 +2792,17 @@ async fn rebuild_refuses_a_diverged_clone() -> Result<(), TestError> {
     let reply = ask_long(&socket, REBUILD).await;
     stop(daemon).await?;
     let reply = reply?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(
-        reply.text.contains("cannot be fast-forwarded"),
-        "the reply gives the reason: {}",
-        reply.text
-    );
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     assert_eq!(
         git(&clone, &["rev-parse", "HEAD"])?,
         before,
         "the clone is not reset or moved"
     );
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    assert!(lines_of(&podman_log)?.is_empty(), "no image is tagged");
-    assert!(systemctl_calls(&calls)?.is_empty(), "the daemon is not restarted");
+    assert_eq!(lines_of(&builds)?, vec![format!("{IMAGE}:main-{}", short(&target))]);
+    assert!(
+        lines_of(&podman_log)?.contains(&format!("tag {IMAGE}:main-{} {IMAGE}:latest", short(&target))),
+        "the new image becomes latest"
+    );
     Ok(())
 }
 
@@ -2782,7 +2817,7 @@ async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
     fake_systemctl(&bin, &calls)?;
     let builds = bin.join("builds.log");
     let build = fake_build(&bin, &builds)?;
-    let (origin, clone) = origin_and_clone(&root)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
     fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
     let state = Arc::new(FakeDaemon::default());
     state
@@ -2806,7 +2841,7 @@ async fn rebuild_starts_over_when_main_moves() -> Result<(), TestError> {
     let reply = reply?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     assert_eq!(
-        git(&clone, &["rev-parse", "HEAD"])?,
+        git(&mirror_of(&root), &["rev-parse", "refs/hostctl/main"])?,
         newer,
         "the rebuild went on from the newer commit"
     );
@@ -3041,7 +3076,7 @@ async fn rebuild_client_exits_0_when_the_rebuild_is_done() -> Result<(), TestErr
 }
 
 #[tokio::test]
-async fn rebuild_client_exits_75_when_the_clone_is_dirty() -> Result<(), TestError> {
+async fn rebuild_client_exits_0_when_the_clone_is_dirty() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
@@ -3049,7 +3084,9 @@ async fn rebuild_client_exits_75_when_the_clone_is_dirty() -> Result<(), TestErr
     let bin = root.join("bin");
     let calls = bin.join("calls.log");
     fake_systemctl(&bin, &calls)?;
-    let build = fake_build(&bin, &bin.join("builds.log"))?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    fake_podman(&bin, &bin.join("podman.log"), "main-000000000000")?;
     let (_origin, clone) = origin_and_clone(&root)?;
     std::fs::write(clone.join("README"), "edited by hand\n")?;
     let daemon = tokio::spawn(serve_daemon(
@@ -3070,61 +3107,51 @@ async fn rebuild_client_exits_75_when_the_clone_is_dirty() -> Result<(), TestErr
     stop(daemon).await?;
     assert_eq!(
         output.status.code(),
-        Some(75),
+        Some(0),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("not committed"),
-        "the client prints the reason"
+        String::from_utf8_lossy(&output.stdout).contains("built "),
+        "the client prints the reply: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    assert!(lines_of(&bin.join("builds.log"))?.is_empty(), "nothing is built");
+    assert_eq!(lines_of(&builds)?.len(), 1, "the build runs on origin/main");
     Ok(())
 }
 
 #[tokio::test]
-async fn rebuild_does_not_run_the_hooks_or_the_fsmonitor_of_the_clone() -> Result<(), TestError> {
-    let dir = tempfile::tempdir()?;
+async fn rebuild_does_not_run_what_the_clone_plants() -> Result<(), TestError> {
+    // The clone is writable by the container: its post-merge hook, its core.fsmonitor command, a GNUmakefile that git
+    // does not show (excluded) and an entry marked skip-worktree are planted. rebuild reads origin, never the clone.
+    let (reply, clone, builds, dir) = rebuild_of_a_prepared_clone(|clone| {
+        write_script(
+            &clone.join(".git").join("hooks").join("post-merge"),
+            &format!("touch '{}'\n", clone.join("hook-ran").to_string_lossy()),
+        )?;
+        let fsmonitor = clone.join("fsmonitor.sh");
+        write_script(
+            &fsmonitor,
+            &format!("touch '{}'\n", clone.join("fsmonitor-ran").to_string_lossy()),
+        )?;
+        git(clone, &["config", "core.fsmonitor", &fsmonitor.to_string_lossy()])?;
+        std::fs::write(clone.join("GNUmakefile"), "all:\n\ttouch make-ran\n")?;
+        std::fs::write(clone.join(".git").join("info").join("exclude"), "GNUmakefile\n")?;
+        git(clone, &["update-index", "--skip-worktree", "README"])?;
+        Ok(())
+    })
+    .await?;
     let root = dir.path().canonicalize()?;
-    let home = root.join("home");
-    std::fs::create_dir(&home)?;
-    let bin = root.join("bin");
-    let calls = bin.join("calls.log");
-    fake_systemctl(&bin, &calls)?;
-    let builds = bin.join("builds.log");
-    let build = fake_build(&bin, &builds)?;
-    let (origin, clone) = origin_and_clone(&root)?;
-    let target = advance_origin(&origin, "two\n")?;
-    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
-    // The clone is writable by the container, so its hooks and its fsmonitor are not trusted: git must not run them.
-    let hook_marker = root.join("hook-ran");
-    let fsmonitor_marker = root.join("fsmonitor-ran");
-    write_script(
-        &clone.join(".git").join("hooks").join("post-merge"),
-        &format!("touch '{}'\n", hook_marker.to_string_lossy()),
-    )?;
-    let fsmonitor = root.join("fsmonitor.sh");
-    write_script(&fsmonitor, &format!("touch '{}'\n", fsmonitor_marker.to_string_lossy()))?;
-    git(&clone, &["config", "core.fsmonitor", &fsmonitor.to_string_lossy()])?;
-    let state = Arc::new(FakeDaemon::default());
-    let daemon = tokio::spawn(serve_daemon(UnixListener::bind(home.join("agent.sock"))?, state));
-    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
-    let reply = ask_long(&socket, REBUILD).await;
-    stop(daemon).await?;
-    let reply = reply?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(reply.text.contains("rebuild does not trust"), "{}", reply.text);
-    assert_ne!(
-        git(&clone, &["rev-parse", "HEAD"])?,
-        target,
-        "the clone is not fast-forwarded"
-    );
-    assert!(!hook_marker.exists(), "the post-merge hook of the clone is not run");
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    for marker in ["hook-ran", "fsmonitor-ran", "make-ran"] {
+        assert!(!clone.join(marker).exists(), "{marker} is not written: the clone is not run");
+    }
+    let files = std::fs::read_to_string(format!("{}.files", builds.to_string_lossy()))?;
     assert!(
-        !fsmonitor_marker.exists(),
-        "the core.fsmonitor command of the clone is not run"
+        !files.lines().any(|name| name == "GNUmakefile" || name == ".git"),
+        "the build runs in an export of origin/main, not in the clone: {files}"
     );
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    assert!(mirror_of(&root).is_dir(), "the mirror of the pinned origin is kept");
     Ok(())
 }
 
@@ -3152,74 +3179,4 @@ async fn rebuild_of_a_prepared_clone(
     let reply = ask_long(&socket, REBUILD).await;
     stop(daemon).await?;
     Ok((reply?, clone, builds, dir))
-}
-
-#[tokio::test]
-async fn rebuild_refuses_a_clone_with_an_ignored_file() -> Result<(), TestError> {
-    // make reads GNUmakefile before Makefile, and git status does not show an excluded file.
-    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
-        std::fs::write(clone.join("GNUmakefile"), "all:\n")?;
-        std::fs::write(clone.join(".git").join("info").join("exclude"), "GNUmakefile\n")?;
-        Ok(())
-    })
-    .await?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(reply.text.contains("untracked or ignored"), "{}", reply.text);
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    Ok(())
-}
-
-#[tokio::test]
-async fn rebuild_refuses_a_clone_with_a_setting_it_does_not_trust() -> Result<(), TestError> {
-    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
-        git(clone, &["config", "core.sshCommand", "ssh"])?;
-        Ok(())
-    })
-    .await?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(reply.text.contains("rebuild does not trust"), "{}", reply.text);
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    Ok(())
-}
-
-#[tokio::test]
-async fn rebuild_refuses_a_clone_with_an_entry_marked_skip_worktree() -> Result<(), TestError> {
-    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
-        git(clone, &["update-index", "--skip-worktree", "README"])?;
-        Ok(())
-    })
-    .await?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(reply.text.contains("skip-worktree"), "{}", reply.text);
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    Ok(())
-}
-
-#[tokio::test]
-async fn rebuild_refuses_a_clone_with_an_active_hook() -> Result<(), TestError> {
-    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
-        write_script(&clone.join(".git").join("hooks").join("post-merge"), "true\n")?;
-        Ok(())
-    })
-    .await?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
-    assert!(reply.text.contains("post-merge"), "{}", reply.text);
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    Ok(())
-}
-
-#[tokio::test]
-async fn rebuild_fails_when_the_hooks_of_the_clone_cannot_be_read() -> Result<(), TestError> {
-    // The hooks directory is replaced by a file: git would not run a hook from it, and rebuild cannot tell which hooks exist.
-    let (reply, _clone, builds, _dir) = rebuild_of_a_prepared_clone(|clone| {
-        let hooks = clone.join(".git").join("hooks");
-        std::fs::remove_dir_all(&hooks)?;
-        std::fs::write(&hooks, "not a directory\n")?;
-        Ok(())
-    })
-    .await?;
-    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
-    assert!(reply.text.contains("cannot read"), "{}", reply.text);
-    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
-    Ok(())
 }
