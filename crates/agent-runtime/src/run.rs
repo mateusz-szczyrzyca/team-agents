@@ -20,6 +20,8 @@ mod second_look;
 pub mod serena;
 pub use launch::{AgentEnvironment, EnvironmentLocation, check_environment, check_environment_with_access};
 mod output;
+mod profile;
+pub use profile::SandboxProfile;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
