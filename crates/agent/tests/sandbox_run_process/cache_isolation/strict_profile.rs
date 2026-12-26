@@ -17,7 +17,7 @@ async fn a_sandboxed_run_cannot_overwrite_its_strict_profile_record() {
         git(&worktree, &["init", "-q"]);
         std::fs::write(
             &cli,
-            r#"#!/usr/bin/python3
+            r"#!/usr/bin/python3
 import errno, json, os
 from pathlib import Path
 home = Path(os.environ['AGENTS_HOME'])
@@ -32,7 +32,7 @@ except OSError as error:
 (task/'forged-profile').write_text('strict: reader\n')
 Path('profile-report.json').write_text(json.dumps(report))
 print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'cache-1', 'result':'STATUS: DONE'}))
-"#,
+",
         )
         .unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
