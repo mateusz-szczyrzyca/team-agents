@@ -489,3 +489,110 @@ async fn closed_pr_observations_discard_conflict_base_snapshots() {
         .unwrap();
     assert!(!owner.watch.conflict_bases.contains_key(&key));
 }
+
+#[tokio::test]
+async fn carried_rounds_recognize_recorded_squashes_and_keep_named_and_first_parent_guards() {
+    let state = crate::fixtures::team_state();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let team_id = crate::fixtures::team_id(0);
+    let lead = owner.lead_of(&team_id).unwrap();
+    let path = daemon.home.worktree_dir(&lead.repo, &lead.task);
+    std::fs::create_dir_all(&path).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test Agent",
+                "-c",
+                "user.email=agent@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-q", "-m", "base"]);
+    git(&["switch", "-q", "-c", "item"]);
+    for file in ["first.txt", "second.txt"] {
+        std::fs::write(path.join(file), file).unwrap();
+        git(&["add", file]);
+        git(&["commit", "-q", "-m", file]);
+    }
+    let head: agent_core::state::CommitId = git(&["rev-parse", "HEAD"]).parse().unwrap();
+    git(&["switch", "-q", "main"]);
+    git(&["merge", "--squash", "item"]);
+    git(&["commit", "-q", "-m", "squashed work"]);
+    let base: agent_core::state::CommitId = git(&["rev-parse", "HEAD"]).parse().unwrap();
+    let first = "1.1".parse().unwrap();
+    let item = "1.2".parse().unwrap();
+    let round: RoundId = "round-20261119-090000-crry".parse().unwrap();
+    {
+        let mut team = owner.parts.state.team_mut(&team_id).unwrap();
+        team.open_round("round-20261119-080000-mrgd".parse().unwrap(), Some(first), at(1))
+            .unwrap();
+        team.advance_item(
+            first,
+            ItemPhase::InProgress {
+                assignee: "inv-opus".parse().unwrap(),
+                branch: crate::fixtures::pr(1).branch,
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            first,
+            ItemPhase::InReview {
+                pr: crate::fixtures::pr(1),
+                reviews: Vec::new(),
+            },
+        )
+        .unwrap();
+        {
+            let mut progress = team.item_mut(first).unwrap();
+            progress
+                .complete_merged_by_human(&crate::fixtures::pr(1), at(50))
+                .unwrap();
+            progress.record_merge(&head, Some(&base)).unwrap();
+        }
+        team.open_round(round.clone(), Some(item), at(60)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "item".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    owner.base_tips.open();
+    owner.base_tips.keep(&lead.repo, &"main".parse().unwrap(), &base);
+    let found = owner.carried_rounds_after_merge(&team_id, &lead, &[]).await.unwrap();
+    assert_eq!(found, vec![(item, round.clone())]);
+
+    git(&["switch", "-q", "item"]);
+    git(&["commit", "--allow-empty", "-q", "-m", "later work"]);
+    assert_eq!(
+        owner
+            .carried_rounds_after_merge(&team_id, &lead, &[item])
+            .await
+            .unwrap(),
+        Vec::new()
+    );
+    git(&["reset", "--hard", "main~1"]);
+    assert_eq!(
+        owner.carried_rounds_after_merge(&team_id, &lead, &[]).await.unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        owner
+            .carried_rounds_after_merge(&team_id, &lead, &[item])
+            .await
+            .unwrap(),
+        vec![(item, round)]
+    );
+}

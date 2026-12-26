@@ -1754,3 +1754,100 @@ async fn a_description_modified_before_the_judged_run_started_does_not_verify() 
         "the modification time is one second before the judged run's start"
     );
 }
+
+/// Two member commits squashed into main, with the original head kept by the team's completed item.
+fn recorded_squash_publication() -> (tempfile::TempDir, Git, agent_core::state::State) {
+    let (dir, git) = carried_repository();
+    let path = dir.path();
+    run_git(path, &["reset", "--hard", "HEAD~1"]);
+    run_git(path, &["switch", "-q", CARRIED_BRANCH]);
+    std::fs::write(path.join("second.txt"), "another change\n").unwrap();
+    run_git(path, &["add", "second.txt"]);
+    run_git(path, &["commit", "-q", "-m", "second change"]);
+    let head: CommitId = run_git(path, &["rev-parse", "HEAD"]).parse().unwrap();
+    run_git(path, &["switch", "-q", "main"]);
+    run_git(path, &["merge", "--squash", CARRIED_BRANCH]);
+    run_git(path, &["commit", "-q", "-m", "squashed work"]);
+    let merged: CommitId = run_git(path, &["rev-parse", "HEAD"]).parse().unwrap();
+    let mut state = carried_state(Holder::Member, Merged::Yes, RoundOf::Open);
+    state
+        .team_mut(&crate::fixtures::team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .record_merge(&head, Some(&merged))
+        .unwrap();
+    (dir, git, state)
+}
+
+#[tokio::test]
+async fn a_recorded_squash_is_classified_as_carried_without_cherry_equivalence() {
+    let (dir, git, state) = recorded_squash_publication();
+    let (_daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    let team_id = crate::fixtures::team_id(0);
+    let team = owner.parts.state.team(&team_id).unwrap();
+    let lead = owner.publisher_of(&team_id, &crate::fixtures::task(1)).unwrap();
+    let joining = [Joining {
+        item: "1.2".parse().unwrap(),
+        branch: CARRIED_BRANCH.parse().unwrap(),
+    }];
+    let base = Revision::Branch("main".parse().unwrap());
+    assert!(
+        !git.cherry(&base, &Revision::Branch(joining[0].branch.clone()))
+            .await
+            .unwrap()
+            .carried()
+    );
+    let found = owner
+        .classify_no_commit(team, &lead, &joining, (&git, &base))
+        .await
+        .unwrap();
+    assert_eq!(lists(&found), [vec!["1.2".to_owned()], vec![], vec![], vec![]]);
+
+    // A later commit is still undelivered, and the untouched fork point is never inferred as carried work.
+    run_git(dir.path(), &["switch", "-q", CARRIED_BRANCH]);
+    run_git(dir.path(), &["commit", "--allow-empty", "-q", "-m", "later work"]);
+    let found = owner
+        .classify_no_commit(team, &lead, &joining, (&git, &base))
+        .await
+        .unwrap();
+    assert_eq!(lists(&found), [vec![], vec![], vec!["1.2".to_owned()], vec![]]);
+    run_git(dir.path(), &["reset", "--hard", "main~2"]);
+    let found = owner
+        .classify_no_commit(team, &lead, &joining, (&git, &base))
+        .await
+        .unwrap();
+    assert_eq!(lists(&found), [vec![], vec![], vec!["1.2".to_owned()], vec![]]);
+}
+
+#[tokio::test]
+async fn a_recorded_squash_is_not_the_finished_publishers_own_work() {
+    let (dir, git, state) = recorded_squash_publication();
+    let (_daemon, mut owner, _sinks, pulls) = owner_of(&state).await;
+    let team = crate::fixtures::team_id(0);
+    let lead = owner.publisher_of(&team, &crate::fixtures::task(1)).unwrap();
+    assert!(lead.done);
+    let base: CommitId = run_git(dir.path(), &["rev-parse", "main"]).parse().unwrap();
+    let tip: CommitId = run_git(dir.path(), &["rev-parse", CARRIED_BRANCH]).parse().unwrap();
+    owner.base_tips.open();
+    owner.base_tips.keep(&lead.repo, &"main".parse().unwrap(), &base);
+    let site = Site {
+        pulls: &pulls,
+        team: &team,
+        lead: &lead,
+    };
+    let publication = opening(CARRIED_BRANCH, &["1.2"]);
+    let found = owner
+        .publication_ancestry(site, &publication, &git, &tip)
+        .await
+        .unwrap();
+    assert_eq!(found, (Some(Revision::Commit(base)), false));
+    run_git(dir.path(), &["switch", "-q", CARRIED_BRANCH]);
+    run_git(dir.path(), &["commit", "--allow-empty", "-q", "-m", "later work"]);
+    let tip: CommitId = run_git(dir.path(), &["rev-parse", "HEAD"]).parse().unwrap();
+    let found = owner
+        .publication_ancestry(site, &publication, &git, &tip)
+        .await
+        .unwrap();
+    assert!(found.1);
+}
