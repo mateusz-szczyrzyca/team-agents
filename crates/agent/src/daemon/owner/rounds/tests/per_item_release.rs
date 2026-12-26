@@ -1217,7 +1217,7 @@ async fn final_merge_receipt(route: ReceiptRoute) {
             .unwrap();
         let item_id = item["id"].clone();
         match route {
-            ReceiptRoute::Automatic => unreachable!(),
+            ReceiptRoute::Automatic => panic!("the automatic route was handled before this branch"),
             ReceiptRoute::AlreadyMerged => {}
             ReceiptRoute::InReview => item["phase"]["phase"] = serde_json::json!("in_review"),
             ReceiptRoute::Fixing => {
@@ -1245,7 +1245,7 @@ async fn final_merge_receipt(route: ReceiptRoute) {
         super::rig::git(&tree, &["push", "origin", &format!("HEAD:{}", pr.branch)]);
         rig.github.merged_by_a_human(pr.number.get().get());
         match route {
-            ReceiptRoute::Automatic => unreachable!(),
+            ReceiptRoute::Automatic => panic!("the automatic route was handled before this branch"),
             ReceiptRoute::AlreadyMerged => merge_look(&mut stepped.owner, &team).await,
             ReceiptRoute::InReview | ReceiptRoute::Fixing => {
                 let pulls = stepped.owner.pulls.clone().unwrap();
