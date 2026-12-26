@@ -210,3 +210,39 @@ fn merge_evidence_cannot_be_attached_to_an_earlier_round_of_the_item() {
     );
     assert_eq!(found, before);
 }
+
+#[test]
+fn completion_accepts_explicit_null_merge_evidence() {
+    for head in [Value::Null, json!("a".repeat(40))] {
+        let value = json!({"how": "merged", "pr": pr(7), "at": at(50),
+            "merged_head": head, "merge_commit": null});
+        let completion = serde_json::from_value::<super::Completion>(value.clone())
+            .expect("explicit null evidence is a valid unknown value");
+        assert_eq!(
+            completion,
+            super::Completion::Merged {
+                pr: pr(7),
+                at: at(50),
+                merged_head: if head.is_null() {
+                    None
+                } else {
+                    Some("a".repeat(40).parse().unwrap())
+                },
+                merge_commit: None,
+            }
+        );
+    }
+}
+
+#[test]
+fn completion_refuses_a_merge_commit_without_its_head() {
+    for head in [None, Some(Value::Null)] {
+        let mut value = json!({"how": "merged", "pr": pr(7), "at": at(50),
+            "merge_commit": "b".repeat(40)});
+        if let Some(head) = head {
+            value["merged_head"] = head;
+        }
+        let result = serde_json::from_value::<super::Completion>(value);
+        assert!(matches!(result, Err(error) if error.is_data()));
+    }
+}
