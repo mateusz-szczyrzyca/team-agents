@@ -155,3 +155,56 @@ fn writable_no_remove_does_not_grant_execute_in_full_mode() {
         .expect("sandbox process");
     assert_status(&output, SandboxMode::Full, 126);
 }
+
+/// Requires a removal-free grant to be refused before its child writes protected state.
+fn assert_protected_no_remove_refused(mode: SandboxMode, relative: &str, alias: Option<&str>) -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let home = directory.path().join("home");
+    let protected = home.join(relative);
+    fs::create_dir_all(&protected)?;
+    let grant = match alias {
+        None => protected.clone(),
+        Some(name) => {
+            let link = directory.path().join(name);
+            std::os::unix::fs::symlink(&protected, &link)?;
+            link
+        }
+    };
+    let readable = match mode {
+        SandboxMode::Writes => serde_json::Value::Null,
+        SandboxMode::Full => json!(["/usr", "/bin", "/lib", "/lib64", "/etc", "/dev/null"]),
+    };
+    let rules = directory.path().join("rules.json");
+    let value = json!({
+        "version": 2, "writable": [], "writable_no_remove": [grant],
+        "readable": readable, "scopes": []
+    });
+    fs::write(&rules, serde_json::to_vec(&value).map_err(io::Error::other)?)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .env("HOME", &home)
+        .args(["sandbox-exec", "--rules"])
+        .arg(&rules)
+        .args(["--", "/bin/sh", "-c", r#"printf changed > "$1/marker""#, "sh"])
+        .arg(&grant)
+        .output()?;
+    if assert_status(&output, mode, 1) {
+        assert!(!protected.join("marker").exists(), "refused child must not run");
+    }
+    Ok(())
+}
+
+#[test]
+fn writable_no_remove_refuses_protected_cli_directories_and_symlink_aliases() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for alias in [None, Some("cli-alias")] {
+            assert_protected_no_remove_refused(mode, ".claude", alias).expect("isolated protected CLI grant");
+        }
+    }
+}
+
+#[test]
+fn writable_no_remove_refuses_shared_cache_symlink_aliases() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        assert_protected_no_remove_refused(mode, ".cargo", Some("cache-alias")).expect("isolated shared-cache grant");
+    }
+}
