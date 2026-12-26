@@ -1,7 +1,11 @@
 //! Independent filesystem grants for a Codex reader run.
 
-use super::{AgentSandboxConfig, RunEnvironment, SandboxRules, TaskPlaces};
+use super::{
+    AGENTS_HOME_READABLE_ENTRIES, AgentSandboxConfig, PathList, RunEnvironment, SafetyFilter, SandboxRules,
+    SandboxScope, TERMINAL_DEVICES, TaskPlaces, add_cli_dirs,
+};
 use crate::config::AbsolutePath;
+use std::path::Path;
 
 /// Builds reader rules from canonical executable files and prefiltered readable library/system places.
 /// The caller must reject canonical writable overlaps and exclude program folders from `readable`.
@@ -13,14 +17,37 @@ pub fn reader_rules(
     programs: Vec<AbsolutePath>,
     readable: Vec<AbsolutePath>,
 ) -> SandboxRules {
-    let _inputs = (task, agent, env);
+    let mut writable = PathList::default();
+    add_cli_dirs(&mut writable, agent, &SafetyFilter::new(task, env), env.home.as_path());
+    let mut no_remove = PathList::default();
+    no_remove.push_trusted(task.task_dir.as_path());
+    for device in TERMINAL_DEVICES {
+        no_remove.push_trusted(Path::new(device));
+    }
+    let mut reads = PathList::default();
+    for path in readable
+        .iter()
+        .chain(&programs)
+        .chain(task.worktree.iter())
+        .chain(task.git_common_dir.iter())
+        .chain(task.git_worktree_dir.iter())
+    {
+        reads.push_trusted(path.as_path());
+    }
+    for entry in AGENTS_HOME_READABLE_ENTRIES {
+        reads.push_trusted(&env.agents_home.as_path().join(entry));
+    }
     SandboxRules {
         version: 2,
-        writable: Vec::new(),
-        writable_no_remove: Vec::new(),
-        readable: Some(readable),
+        writable: writable.into_vec(),
+        writable_no_remove: no_remove.into_vec(),
+        readable: Some(reads.into_vec()),
         executable: Some(programs),
-        scopes: Vec::new(),
+        scopes: vec![
+            SandboxScope::Signals,
+            SandboxScope::AbstractSockets,
+            SandboxScope::UnixPaths,
+        ],
         connectable: Vec::new(),
         teammate_readable: Vec::new(),
     }
