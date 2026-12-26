@@ -53,7 +53,7 @@ impl Owner {
     ///
     /// The facts are read by one [`AgentBus::helper_dump`] per task at a time: a lookup already running serves the
     /// new asker with the same result, so a run that asks twice in a row runs the subprocess once.
-    pub(super) fn worker_requests_request(&mut self, task: &TaskId, reply: oneshot::Sender<Result<Reply, Failure>>) {
+    fn worker_requests_request(&mut self, task: &TaskId, reply: oneshot::Sender<Result<Reply, Failure>>) {
         if let Some(waiters) = self.worker_request_waiters.get_mut(task) {
             waiters.push(reply);
             return;
@@ -68,7 +68,7 @@ impl Owner {
     /// The job always brings its task's answer: [`seek`] runs the lookup in a task of its own, so a lookup that
     /// panics answers as the owner's failure about the lost answer, and no job keeps its task's askers waiting
     /// behind a lookup that will never end (findings 12 and 13 of fix pass 3 of PR #1190).
-    pub(super) fn track_lookup(
+    fn track_lookup(
         &mut self,
         task: TaskId,
         lookup: impl std::future::Future<Output = (TaskId, Result<Reply, Failure>)> + Send + 'static,
@@ -204,3 +204,7 @@ fn answer(reply: oneshot::Sender<Result<Reply, Failure>>, result: Result<Reply, 
         );
     }
 }
+
+#[cfg(test)]
+#[path = "worker_requests_tests.rs"]
+mod tests;

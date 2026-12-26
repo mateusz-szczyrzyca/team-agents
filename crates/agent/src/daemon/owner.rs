@@ -109,8 +109,6 @@ mod verify_cleanup;
 mod wakes;
 mod worker_quality;
 mod worker_requests;
-#[cfg(test)]
-mod worker_requests_tests;
 mod worker_result;
 mod worker_seconds;
 #[cfg(test)]
