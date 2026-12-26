@@ -135,6 +135,14 @@ mod guard_daemon_process {
     fn seeded(home: &Home) -> PathBuf {
         let task = TaskId::from_str(TASK).unwrap();
         let repo = RepoName::from_str("team-agents").unwrap();
+        // The home's prompts directory, absolute so the link's own directory cannot move it.
+        std::os::unix::fs::symlink(
+            std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")))
+                .unwrap()
+                .join("../../prompts"),
+            home.root().join("prompts"),
+        )
+        .unwrap();
         let member = Member::new(task.clone(), Participant::Normal("claude-1".parse().unwrap()));
         let team = Team::new(
             TeamId::from_str(TEAM).unwrap(),
@@ -258,6 +266,8 @@ mod guard_daemon_process {
             .env("AGENT_RUN_HOME", home.root())
             .env("AGENT_RUN_TASK", TASK)
             .env("AGENT_RUN_TOKEN", token)
+            // The staging of the process running the tests may name its own prompts; the hook reads the home's.
+            .env_remove("AGENTS_PROMPTS_DIR")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap()
