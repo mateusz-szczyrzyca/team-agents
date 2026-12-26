@@ -319,7 +319,15 @@ enum ItemPhaseWire {
 }
 
 strict_enum!(ReviewOutcome, ReviewOutcomeWire);
-strict_enum!(Completion, CompletionWire);
+strict_enum!(
+    Completion,
+    CompletionWire,
+    |completion| match completion {
+        Completion::Merged { .. } => &["merged_head", "merge_commit"][..],
+        Completion::Listed => &[],
+    },
+    Completion::check_evidence
+);
 strict_enum!(ItemPhase, ItemPhaseWire, |_| &[], ItemPhase::check_reviews);
 
 impl Completion {

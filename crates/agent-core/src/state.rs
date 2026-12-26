@@ -98,9 +98,9 @@ pub use holding::{Choice, HandOverError, Holding};
 pub use idle_cause::IdleCause;
 pub use item::{
     AdvanceError, AskReviewsError, BaseGateFixPass, Completion, ConflictInvestigation, FixPass, FixingWithoutFixPass,
-    InvalidAdvance, InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn, PhaseKind,
-    PullRequest, Rejection, RejectionError, ReplaceReviewError, Review, ReviewOutcome, StartBaseGateFixError,
-    SubmitReviewError,
+    InvalidAdvance, InvalidMergeEvidence, InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn,
+    PhaseKind, PullRequest, Rejection, RejectionError, ReplaceReviewError, Review, ReviewOutcome,
+    StartBaseGateFixError, SubmitReviewError,
 };
 pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading};
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
