@@ -144,3 +144,66 @@ async fn a_timed_out_build_unit_is_stopped_with_every_process_in_it() {
         "the unit is stopped once, by name"
     );
 }
+
+#[tokio::test]
+async fn a_cancelled_build_unit_is_stopped_with_every_process_in_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin directory");
+    let calls = dir.path().join("systemctl.log");
+    let systemd_run = write_script(&bin, "systemd-run", FAKE_SYSTEMD_RUN);
+    let systemctl = write_script(
+        &bin,
+        "systemctl",
+        &FAKE_SYSTEMCTL.replace("LOG", &calls.to_string_lossy()),
+    );
+    let pid_file = dir.path().join("descendant.pid");
+    // The descendant gets a session of its own: only the unit, not the process group, reaches it.
+    let mut command = ProcessCommand::new(&systemd_run);
+    command
+        .args([
+            "--user",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--quiet",
+            "-p",
+            "RuntimeMaxSec=60",
+            "--unit=team-agents-rebuild-test",
+            "--setenv=IMAGE=localhost/team-agents:main-abc",
+            "--",
+            "sh",
+            "-c",
+            "setsid sleep 60 & echo $! > \"$1\"; wait",
+            "sh",
+        ])
+        .arg(&pid_file);
+    let mut stop = ProcessCommand::new(&systemctl);
+    stop.args(["--user", "stop", "team-agents-rebuild-test"]);
+
+    // The request is cancelled while the build still runs: its step future is dropped before the bound of the unit.
+    let cancelled = tokio::time::timeout(
+        Duration::from_secs(2),
+        run_unit("the build command", command, stop, Duration::from_secs(60)),
+    )
+    .await;
+
+    assert!(
+        matches!(cancelled, Err(_)),
+        "the build was still running when its request was cancelled"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap_or_default(),
+        "--user stop team-agents-rebuild-test\n",
+        "a cancelled request stops its unit by name"
+    );
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("the descendant wrote its pid")
+        .trim()
+        .parse()
+        .expect("the pid is a number");
+    assert!(
+        !is_alive(pid),
+        "the descendant of the unit is stopped when its request is cancelled"
+    );
+}
