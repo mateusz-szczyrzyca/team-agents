@@ -128,7 +128,9 @@ async fn strict_profile_notes_preserve_the_daemon_selection() {
             .parts
             .store
             .home()
-            .run_dir(&job.task, &job.run)
+            .records_dir(&job.task)
+            .join("runs")
+            .join(job.run.as_str())
             .join("strict-profile");
         let actual = match std::fs::read_to_string(note) {
             Ok(text) => Some(text),

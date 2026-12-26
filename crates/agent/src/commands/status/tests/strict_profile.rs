@@ -7,7 +7,11 @@ fn show(note: Option<&str>) -> String {
     let round = detail(&team_with_rounds());
     if let Some(note) = note {
         let task = &round.tasks[0];
-        let path = home.run_dir(&task.task, task.runs[0].id()).join("strict-profile");
+        let path = home
+            .records_dir(&task.task)
+            .join("runs")
+            .join(task.runs[0].id().as_str())
+            .join("strict-profile");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, note).unwrap();
     }
@@ -56,7 +60,11 @@ fn strict_profile_is_shown_on_the_running_task_line() {
     let run = &runs.runs.last().unwrap().start.value.run;
     let activity = Activity::new(home.clone(), Zone::Fixed(UtcOffset::UTC));
     let before = activity.of(&task);
-    let path = home.run_dir(&task, run).join("strict-profile");
+    let path = home
+        .records_dir(&task)
+        .join("runs")
+        .join(run.as_str())
+        .join("strict-profile");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "strict: reader\n").unwrap();
     let expected = before.map_or_else(|| "strict: reader".to_owned(), |line| format!("{line}, strict: reader"));
