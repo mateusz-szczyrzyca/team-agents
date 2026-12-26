@@ -28,6 +28,29 @@ impl SandboxProfile {
         }
         profile
     }
+    /// Retains a strict split run's selected profile for status, including unsupported CLIs.
+    ///
+    /// Call after strict-level selection with the authoritative investigation kind.
+    /// Older runs without this optional note retain their previous status output.
+    ///
+    /// # Errors
+    /// [`super::RunError::LayDown`] when the run's profile note cannot be written.
+    pub async fn keep_strict_status(
+        self,
+        home: &crate::store::Home,
+        job: &super::RunJob,
+        kind: Option<&InvestigationKind>,
+    ) -> Result<(), super::RunError> {
+        if !matches!(kind, Some(InvestigationKind::Split { .. })) {
+            return Ok(());
+        }
+        let note = match self {
+            Self::Reader => "strict: reader\n".to_owned(),
+            Self::Standard => format!("strict: not reader ({})\n", job.cli.as_str()),
+        };
+        super::launch::write_file(&home.run_strict_profile_file(&job.task, &job.run), &note).await
+    }
+
     /// Selects a reader only for strict Codex split investigations.
     #[must_use]
     pub fn select(level: SecurityLevel, cli: CliKind, kind: Option<&InvestigationKind>) -> Self {

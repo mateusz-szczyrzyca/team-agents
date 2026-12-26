@@ -518,3 +518,5 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"protected-
 }
 
 mod cli_settings;
+
+mod strict_profile;

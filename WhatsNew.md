@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.458.0 · agent-core 0.389.0 · agent-runtime 0.306.0 — 26.12.2026 — PR #1197
+
+### New features
+- [agent] [agent-core] [agent-runtime] Under the strict level a split investigation on Codex is told which programs it may run, and `agent status` shows its run as `strict: reader` (or `strict: not reader (<cli>)`).
+
 ## agent-core 0.388.0 · agent-runtime 0.305.0 — 26.12.2026 — PR #1195
 
 ### Bug fixes

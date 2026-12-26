@@ -271,6 +271,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The selected strict profile could not be retained with its run.
+    #[error("cannot retain strict run profile")]
+    StrictProfile(#[source] Box<agent_runtime::run::RunError>),
     /// The first run could not create its task-authored worker plan.
     #[error("cannot seed worker plan")]
     SeedPlan(#[from] seed_plan::SeedPlanError),
@@ -2206,7 +2209,7 @@ impl Owner {
             last_message.as_ref(),
         ))
         .await;
-        let plan = match planned {
+        let mut plan = match planned {
             Ok(plan) => plan,
             Err(problem) => {
                 if let Ok(located) = self.locate(&task) {
@@ -2250,6 +2253,10 @@ impl Owner {
                 return self.fail_to_start(&task, error_chain(&problem)).await;
             }
         };
+        // A run without its selected profile must not start under other rules: only this task's start fails.
+        if let Err(problem) = self.select_run_profile(&task, &mut plan.job).await {
+            return self.fail_to_start(&task, error_chain(&problem)).await;
+        }
         let reason = run_why(&self.parts.state, &task, why.as_ref());
         self.time_done_run(&task, &rounds).await;
         self.begin(&task, plan, rounds, (reason, woke)).await
@@ -2272,6 +2279,10 @@ impl Owner {
             .find(|inv| inv.inv_task.as_ref() == Some(task))
             .map(|inv| &inv.kind);
         job.sandbox_profile = agent_runtime::run::SandboxProfile::for_run(task, level, job.cli, kind);
+        job.sandbox_profile
+            .keep_strict_status(self.parts.store.home(), job, kind)
+            .await
+            .map_err(|source| OwnerError::StrictProfile(Box::new(source)))?;
         Ok(())
     }
 
@@ -2284,7 +2295,6 @@ impl Owner {
         (reason, woke): (RunWhy, Option<wakes::WakeNote>),
     ) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
-        self.select_run_profile(task, &mut plan.job).await?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
