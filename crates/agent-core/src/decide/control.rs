@@ -330,9 +330,8 @@ fn authorize_control(
 fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
     match command {
         Command::Gate(gate) => &gate.task == task,
+        Command::WorkerRequests(request) => &request.task == task,
         Command::ResourceRun(request) => &request.task == task,
-        // A stub for the RED step: the daemon never answers a run's `worker_requests` yet.
-        Command::WorkerRequests(_) => false,
         Command::Run(_)
         | Command::Status(_)
         | Command::Show(_)

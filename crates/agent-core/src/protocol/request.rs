@@ -865,10 +865,6 @@ mod tests {
                 json!({"command": "gate", "task": TASK}),
             ),
             (
-                Command::WorkerRequests(WorkerRequestsRequest { task: task(2) }),
-                json!({"command": "worker_requests", "task": TASK}),
-            ),
-            (
                 Command::Subscribe(SubscribeRequest { team: None }),
                 json!({"command": "subscribe"}),
             ),
@@ -883,6 +879,16 @@ mod tests {
             assert_eq!(value, expected);
             assert_eq!(serde_json::from_value::<Command>(value).unwrap(), command);
         }
+    }
+
+    #[test]
+    fn a_worker_requests_command_writes_its_json_and_reads_back_equal() {
+        let command = Command::WorkerRequests(WorkerRequestsRequest { task: task(2) });
+
+        let value = body(&command);
+
+        assert_eq!(value, json!({"command": "worker_requests", "task": TASK}));
+        assert_eq!(serde_json::from_value::<Command>(value).unwrap(), command);
     }
 
     #[test]
