@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Output, Stdio};
+use std::process::{Command as StdCommand, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
@@ -238,6 +238,55 @@ fn build_unit_name(pid: u32, short: &str) -> String {
     format!("team-agents-rebuild-{pid}-{short}")
 }
 
+/// The stop of a build unit that its step has not seen end: dropped while still armed, it stops the unit.
+///
+/// A cancelled request drops the step's future, and with it only the `systemd-run` client, which `kill_on_drop` ends:
+/// the unit would go on alone and keep the build lock. Drop cannot await, so the stop runs as a short synchronous
+/// command there; its failure is logged, because nothing can return it from `drop`.
+struct UnitStop {
+    /// The stop command; `None` once the step has disarmed the guard or taken the command for a timed-out stop.
+    command: Option<StdCommand>,
+}
+
+impl UnitStop {
+    /// Arms the guard with `command`, the `systemctl --user stop` of the unit.
+    fn armed(command: StdCommand) -> Self {
+        Self { command: Some(command) }
+    }
+
+    /// Disarms the guard: the unit has ended, so there is nothing to stop.
+    fn disarm(&mut self) {
+        self.command = None;
+    }
+
+    /// Takes the stop command out of the guard, so the caller runs it and the drop does not run it again.
+    fn take(&mut self) -> Option<StdCommand> {
+        self.command.take()
+    }
+}
+
+impl Drop for UnitStop {
+    /// Stops the unit if the guard is still armed, and logs a stop that fails or cannot start.
+    fn drop(&mut self) {
+        let Some(mut command) = self.command.take() else {
+            return;
+        };
+        match command.output() {
+            Ok(output) if output.status.success() => {}
+            // The stderr is only written to the log, so a lossy conversion loses nothing that is acted on.
+            Ok(output) => tracing::warn!(
+                status = %output.status,
+                stderr = %String::from_utf8_lossy(&output.stderr),
+                "cannot stop the build unit of a cancelled request"
+            ),
+            Err(source) => tracing::warn!(
+                error = %error_chain(&source),
+                "cannot run the stop of the build unit of a cancelled request"
+            ),
+        }
+    }
+}
+
 /// Runs the program of a build step as the transient systemd user unit of `command`, within `within`. When the bound
 /// ends, `unit_stop` stops the unit, and with it every process the unit holds, before the step is reported as hung: the
 /// unit is what bounds the processes of a build, not the child that starts it. A failed stop is returned, so the
@@ -261,14 +310,22 @@ async fn run_unit(
         step: step.to_owned(),
         source,
     })?;
+    // Armed until the unit has ended: a step that is cancelled before then stops the unit when it is dropped.
+    let mut stop = UnitStop::armed(unit_stop.into_std());
     match tokio::time::timeout(within, collect(&mut child)).await {
-        Ok(Ok((status, stdout, stderr))) => Ok(Output { status, stdout, stderr }),
+        Ok(Ok((status, stdout, stderr))) => {
+            stop.disarm();
+            Ok(Output { status, stdout, stderr })
+        }
         Ok(Err(source)) => Err(RebuildError::Wait {
             step: step.to_owned(),
             source,
         }),
         Err(_elapsed) => {
-            run("systemctl --user stop", unit_stop, COMMAND_WITHIN).await?;
+            // Only the timeout takes the stop out of the guard: it runs here, where its failure can be returned.
+            if let Some(stop_command) = stop.take() {
+                run("systemctl --user stop", ProcessCommand::from(stop_command), COMMAND_WITHIN).await?;
+            }
             Err(RebuildError::Hung {
                 step: step.to_owned(),
                 seconds: within.as_secs(),
