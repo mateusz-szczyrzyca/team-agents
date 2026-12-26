@@ -86,8 +86,9 @@ Deserialization checks part membership, uniqueness and previously merged depende
 
 Schema remains 15. A merged item completion may retain `merged_head` (the final PR head, including
 Release) and `merge_commit` (the commit GitHub reports for the merge). Both are optional commit-ID
-strings: absent means unknown, and unknown fields are omitted when saving. Automatic merges and
-merges made outside the harness retain the observed final head.
+strings: absent or null means unknown, and unknown fields are omitted when saving. A merge commit
+requires its head. Automatic merges, accepted deliveries and merges made outside the harness retain
+the observed final head.
 
 A completed round may retain `merge_receipt`: an object with `pr` (the ordinary pull-request record),
 `head` (the final PR head) and optional `commit` (the merge commit). The receipt survives an intermediate

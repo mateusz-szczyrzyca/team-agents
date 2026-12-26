@@ -15,8 +15,8 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    CommitId, Completion, ItemPhase, MergeConflict, MergeReceipt, PrNumber, PullRequest, ReviewOutcome, RoundEnd,
-    RunEnd, Timestamp,
+    CommitId, Completion, ItemMut, ItemPhase, MergeConflict, MergeReceipt, PrNumber, PullRequest, ReviewOutcome,
+    RoundEnd, RunEnd, Timestamp,
 };
 use agent_core::status::RunOutcome;
 use agent_runtime::git::{GitError, Revision};
@@ -919,24 +919,12 @@ impl Owner {
 
     /// Completes one item and retains evidence before its round can reset a split parent.
     fn complete_item_phase<'a>(
-        &mut self,
+        item: &mut ItemMut<'_>,
         about: &About<'_>,
         id: ItemId,
         method: CompleteMethod<'a>,
     ) -> Result<Option<&'a MergeReceipt>, OwnerError> {
         let About { site, pr, now, .. } = *about;
-        let mut team_mut = self
-            .parts
-            .state
-            .team_mut(site.team)
-            .ok_or_else(|| OwnerError::LostTeam {
-                team: site.team.clone(),
-            })?;
-        let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
-            team: site.team.clone(),
-            item: id,
-        })?;
-        item.end_merge_conflict();
         let completion = match method {
             CompleteMethod::MergedByHuman(_) => item.complete_merged_by_human(pr, now),
             CompleteMethod::Approved(_) => {
@@ -963,23 +951,20 @@ impl Owner {
                 }
             }
         };
-        completion.map_err(|source| OwnerError::Item {
-            team: site.team.clone(),
-            item: id,
-            source,
-        })?;
         let receipt = match method {
             CompleteMethod::Approved(receipt) => receipt,
             CompleteMethod::MergedByHuman(receipt) => Some(receipt),
         };
-        if let Some(receipt) = receipt {
-            item.record_merge(&receipt.head, receipt.commit.as_ref())
-                .map_err(|source| OwnerError::Item {
-                    team: site.team.clone(),
-                    item: id,
-                    source,
-                })?;
-        }
+        completion
+            .and_then(|()| match receipt {
+                Some(receipt) => item.record_merge(&receipt.head, receipt.commit.as_ref()),
+                None => Ok(()),
+            })
+            .map_err(|source| OwnerError::Item {
+                team: site.team.clone(),
+                item: id,
+                source,
+            })?;
         Ok(receipt)
     }
 
@@ -993,15 +978,22 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let About { site, pr, url, now } = *about;
         for id in items {
-            let receipt = self.complete_item_phase(about, *id, method)?;
             let round = self.round_of_item(site.team, *id)?;
+            let mut team_mut = self
+                .parts
+                .state
+                .team_mut(site.team)
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: site.team.clone(),
+                })?;
+            let mut item = team_mut.item_mut(*id).ok_or_else(|| OwnerError::LostItem {
+                team: site.team.clone(),
+                item: *id,
+            })?;
+            item.end_merge_conflict();
+            let receipt = Self::complete_item_phase(&mut item, about, *id, method)?;
             if receipt.is_some() {
-                self.parts
-                    .state
-                    .team_mut(site.team)
-                    .ok_or_else(|| OwnerError::LostTeam {
-                        team: site.team.clone(),
-                    })?
+                team_mut
                     .record_round_merge(&round)
                     .map_err(|source| OwnerError::CloseRound {
                         round: round.clone(),
@@ -1059,7 +1051,12 @@ impl Owner {
             values,
             now,
         );
-        self.complete_carried_items(about, items.first().copied(), look).await?;
+        let receipt = match method {
+            CompleteMethod::Approved(receipt) => receipt,
+            CompleteMethod::MergedByHuman(receipt) => Some(receipt),
+        };
+        self.complete_carried_items(about, items.first().copied(), look, receipt)
+            .await?;
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.
@@ -1122,6 +1119,7 @@ impl Owner {
         about: &About<'_>,
         publishing: Option<ItemId>,
         look: &mut Look,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), OwnerError> {
         let About { site, pr, now, .. } = *about;
         let Some(publisher) = self.pr_publisher(site.team, pr)? else {
@@ -1156,14 +1154,13 @@ impl Owner {
                     "member work already carried by the base was not delivered");
                 continue;
             }
-            self.finish_delivery(site.team, &round, now, look)?;
+            self.finish_delivery(site.team, &round, now, look, receipt)?;
             self.save().await?;
             tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
                 team = %site.team, %round, %item, pr = pr.number.get().get(),
                 "member work already carried by the base was delivered");
         }
-        self.complete_named_pending_items(site.team, pr, &named, now, look)
-            .await
+        self.complete_named_pending_items(about, &named, look, receipt).await
     }
 
     /// The items of `team_id` that the description of the merged pull request names as done. The description is the
@@ -1208,12 +1205,13 @@ impl Owner {
     /// [`OwnerError::OpenRound`] if its round cannot be opened.
     async fn complete_named_pending_items(
         &mut self,
-        team_id: &TeamId,
-        pr: &PullRequest,
+        about: &About<'_>,
         named: &[ItemId],
-        now: Timestamp,
         look: &mut Look,
+        receipt: Option<&MergeReceipt>,
     ) -> Result<(), OwnerError> {
+        let About { site, pr, now, .. } = *about;
+        let team_id = site.team;
         for &id in named {
             let pending = self
                 .parts
@@ -1239,6 +1237,10 @@ impl Owner {
                     });
                 };
                 item.complete_unstarted_with_pr(pr, now)
+                    .and_then(|()| match receipt {
+                        Some(receipt) => item.record_merge(&receipt.head, receipt.commit.as_ref()),
+                        None => Ok(()),
+                    })
                     .map_err(|source| OwnerError::Item {
                         team: team_id.clone(),
                         item: id,

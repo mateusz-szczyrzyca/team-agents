@@ -331,19 +331,26 @@ strict_enum!(
 strict_enum!(ItemPhase, ItemPhaseWire, |_| &[], ItemPhase::check_reviews);
 
 impl Completion {
+    /// Constructs a merged completion from optional observed evidence.
+    fn merged(pr: PullRequest, at: Timestamp, receipt: Option<&MergeReceipt>) -> Self {
+        Self::Merged {
+            pr,
+            at,
+            merged_head: receipt.map(|receipt| receipt.head.clone()),
+            merge_commit: receipt.and_then(|receipt| receipt.commit.clone()),
+        }
+    }
+
     /// Rejects a merge commit whose head is unknown.
     fn check_evidence(&self) -> Result<(), InvalidMergeEvidence> {
-        if matches!(
-            self,
+        match self {
             Self::Merged {
                 merged_head: None,
                 merge_commit: Some(_),
                 ..
-            }
-        ) {
-            return Err(InvalidMergeEvidence);
+            } => Err(InvalidMergeEvidence),
+            Self::Merged { .. } | Self::Listed => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -364,27 +371,23 @@ impl ItemPhase {
     /// The observed final PR head and optional merge commit, when this item has retained them.
     #[must_use]
     pub fn merge_receipt(&self) -> Option<MergeReceipt> {
-        match self {
-            Self::Done {
-                completion:
-                    Completion::Merged {
-                        pr,
-                        merged_head: Some(head),
-                        merge_commit,
-                        ..
-                    },
-            } => Some(MergeReceipt {
-                pr: pr.clone(),
-                head: head.clone(),
-                commit: merge_commit.clone(),
-            }),
-            Self::Pending
-            | Self::InProgress { .. }
-            | Self::InReview { .. }
-            | Self::Fixing { .. }
-            | Self::Approved { .. }
-            | Self::Done { .. } => None,
-        }
+        let Self::Done { completion } = self else {
+            return None;
+        };
+        let Completion::Merged {
+            pr,
+            merged_head: Some(head),
+            merge_commit,
+            ..
+        } = completion
+        else {
+            return None;
+        };
+        Some(MergeReceipt {
+            pr: pr.clone(),
+            head: head.clone(),
+            commit: merge_commit.clone(),
+        })
     }
 
     /// Checks the reviews this phase carries: a review pass names no reviewer and no task twice, and an approved item
@@ -1138,12 +1141,7 @@ impl CheckedMut<'_, ItemProgress> {
             && after_opinions(ledger, pass, &ledger.fixed_answers(pass), Tip::Unchanged) == Next::DecideUnchanged
         {
             self.value.phase = ItemPhase::Done {
-                completion: Completion::Merged {
-                    pr: pr.clone(),
-                    at,
-                    merged_head: None,
-                    merge_commit: None,
-                },
+                completion: Completion::merged(pr.clone(), at, None),
             };
             return Ok(());
         }
@@ -1172,12 +1170,7 @@ impl CheckedMut<'_, ItemProgress> {
             .into());
         }
         self.value.phase = ItemPhase::Done {
-            completion: Completion::Merged {
-                pr: pr.clone(),
-                at,
-                merged_head: None,
-                merge_commit: None,
-            },
+            completion: Completion::merged(pr.clone(), at, None),
         };
         Ok(())
     }
@@ -1194,12 +1187,7 @@ impl CheckedMut<'_, ItemProgress> {
                 return Err(AdvanceError::ReviewPassNotKept { item: self.value.id });
             }
             self.value.phase = ItemPhase::Done {
-                completion: Completion::Merged {
-                    pr: pr.clone(),
-                    at,
-                    merged_head: None,
-                    merge_commit: None,
-                },
+                completion: Completion::merged(pr.clone(), at, None),
             };
             Ok(())
         } else {
@@ -1659,12 +1647,7 @@ impl ItemProgress {
             return Err(super::CompleteDeliveryError::NotWorking { round: round.clone() });
         }
         self.phase = ItemPhase::Done {
-            completion: Completion::Merged {
-                pr,
-                at,
-                merged_head: receipt.map(|receipt| receipt.head.clone()),
-                merge_commit: receipt.and_then(|receipt| receipt.commit.clone()),
-            },
+            completion: Completion::merged(pr, at, receipt),
         };
         Ok(())
     }
