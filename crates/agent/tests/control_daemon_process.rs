@@ -1538,6 +1538,38 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn an_empty_supervisor_directory_uses_the_owner_socket() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        eventually("the control socket", || home.socket_file().exists());
+
+        let status = agent()
+            .arg("status")
+            .env("AGENTS_HOME", home.root())
+            .env("AGENT_SUPERVISOR_DIR", "")
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "an empty AGENT_SUPERVISOR_DIR is not a supervisor: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let rows = daemon_log_rows(&home);
+        assert!(
+            rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested).is_empty(),
+            "the command did not use supervisor.sock: {rows:?}"
+        );
+    }
+
+    #[test]
     fn a_supervisor_notice_names_the_supervisor() {
         let (_dir, home) = supervisor_home(&["alpha"]);
         let base = std::fs::read_to_string(home.config_file()).unwrap();

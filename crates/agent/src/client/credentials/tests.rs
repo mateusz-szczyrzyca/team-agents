@@ -241,9 +241,37 @@ async fn a_supervisor_directory_without_its_token_is_reported() {
     );
 }
 
+#[tokio::test]
+async fn a_supervisor_token_that_exceeds_the_limit_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let supervisor = dir.path().join("supervisors").join("alpha");
+    tokio::fs::create_dir_all(&supervisor).await.unwrap();
+    tokio::fs::write(supervisor.join("token"), "a".repeat(4097))
+        .await
+        .unwrap();
+    let run = RunEnvironment {
+        supervisor: Some(supervisor.clone()),
+        ..RunEnvironment::default()
+    };
+    let error = select(dir.path(), &run, Client::Cli).await.unwrap_err();
+    assert!(
+        matches!(&error, CredentialError::Supervisor { dir: found, source }
+            if *found == supervisor && source.kind() == io::ErrorKind::InvalidData),
+        "{error}"
+    );
+}
+
 #[test]
 fn the_supervisor_socket_lies_beside_the_supervisors_directory() {
     let home = std::path::Path::new("/agents-home");
     let socket = home.join("supervisor-socket").join("supervisor.sock");
     assert_eq!(supervisor_socket_path(&home.join("supervisors").join("alpha")), socket);
+}
+
+#[test]
+fn a_supervisor_directory_with_fewer_than_two_parents_keeps_the_socket_beside_it() {
+    for directory in [Path::new("alpha"), Path::new("/alpha"), Path::new("")] {
+        let expected = directory.join("supervisor-socket").join("supervisor.sock");
+        assert_eq!(supervisor_socket_path(directory), expected, "{directory:?}");
+    }
 }
