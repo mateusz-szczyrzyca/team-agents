@@ -3094,6 +3094,32 @@ fn a_non_regular_document_is_named_not_fatal() {
 }
 
 #[test]
+fn an_unreadable_document_is_named_not_fatal() {
+    use tracing_subscriber::prelude::*;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let secret = documents_dir.join("secret.md");
+    std::fs::write(&secret, "# Secret\n").expect("write secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod secret");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+    let warnings = WarningCount::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+
+    let wake_path =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("an unreadable document is not fatal");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/secret.md");
+    assert!(line.contains("unreadable"), "an unreadable document must be named: {line}");
+    assert!(!line.contains("missing"), "an unreadable document is not missing: {line}");
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second run stays non-fatal");
+    assert_eq!(warnings.count(), 1, "an unreadable document must be logged once");
+}
+
+#[test]
 fn a_document_symlink_outside_its_directory_is_not_read() {
     let dir = tempfile::tempdir().expect("temp dir");
     let work_dir = dir.path().join("state/work");
