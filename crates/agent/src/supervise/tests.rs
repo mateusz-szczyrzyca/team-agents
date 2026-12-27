@@ -2617,18 +2617,25 @@ fn a_prompt_dir_inside_agents_home_does_not_grant_agents_home() {
     std::fs::write(home_root.join("secrets.toml"), "secret-token\n").expect("write secrets");
     std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
     let report = dir.path().join("state/work/report.txt");
+    let real_agent = agent_binary();
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let fake_cli = bin_dir.join("fake-claude");
     write_executable(
-        &dir.path().join("fake-claude"),
+        &fake_cli,
         &format!(
             "#!/bin/sh\nset -eu\nif cat {secrets:?} >/dev/null 2>&1; then printf 'SECRET=READ\\n' > {report:?}; else printf 'SECRET=DENIED\\n' > {report:?}; fi\nexit 9\n",
             secrets = home_root.join("secrets.toml"),
             report = report,
         ),
     );
+    let old_cli = format!("{:?}", dir.path().join("fake-claude").to_string_lossy().into_owned());
+    let new_cli = format!("{:?}", fake_cli.to_string_lossy().into_owned());
+    let agents_toml = std::fs::read_to_string(home_root.join("agents.toml"))
+        .expect("read agents.toml")
+        .replace(&old_cli, &new_cli);
+    std::fs::write(home_root.join("agents.toml"), agents_toml).expect("write agents.toml");
     args.cgroup_base = Some(fake_cgroup_base(dir.path()));
-    let real_agent = agent_binary();
-    let bin_dir = dir.path().join("bin");
-    std::fs::create_dir_all(&bin_dir).expect("create bin dir");
     let wrapper_agent = bin_dir.join("fake-agent");
     write_executable(
         &wrapper_agent,
