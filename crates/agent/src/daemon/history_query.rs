@@ -8,6 +8,7 @@ use agent_core::protocol::{
 };
 use agent_runtime::history::{LogFilter, LogWindow, ReadError, Reader, RunRow};
 use agent_runtime::process::error_chain;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{collections::BTreeMap, num::NonZeroUsize, path::Path, time::Duration};
@@ -191,8 +192,11 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
         continuation = continuation.or(next);
     }
     let resume = query.steps.is_none().then_some(query.after.as_ref()).flatten();
-    let row_runs = rows.iter().filter_map(|row| row.run());
-    for run in row_runs.skip_while(|run| resume.is_some_and(|after| *run != after)) {
+    let row_runs: BTreeSet<_> = rows.iter().filter_map(|row| row.run()).collect();
+    for run in row_runs
+        .into_iter()
+        .skip_while(|run| resume.is_some_and(|after| *run < after))
+    {
         cancel.check()?;
         if !runs.contains_key(run) {
             let estimated = reader.run_metadata_size(run).map_err(|error| read_failure(&error))?;

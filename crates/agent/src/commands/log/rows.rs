@@ -1,6 +1,7 @@
 //! CLI row predicates, separate from the preserved story command.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -321,15 +322,30 @@ impl RowArgs {
                     (false, _) => HistoryWindow::After { id, limit: ask },
                 };
                 let mut after = None;
+                let mut seen = BTreeSet::new();
+                let mut found: Option<Vec<LogEntry>> = None;
                 let mut page = loop {
-                    let (found, page_runs, _, page_usage, next) = request(window, None, after.clone())?;
+                    let pinned = found.as_ref().and_then(|rows| {
+                        let last = rows.last()?;
+                        Some(HistoryWindow::Before {
+                            id: last.id().saturating_add(1),
+                            limit: u32::try_from(rows.len()).unwrap_or(ask),
+                        })
+                    });
+                    let (page_rows, page_runs, _, page_usage, next) =
+                        request(pinned.unwrap_or(window), None, after.clone())?;
                     runs.extend(page_runs);
                     usage.extend(page_usage);
-                    match next {
-                        Some(run) if Some(&run) != after.as_ref() => after = Some(run),
-                        Some(run) => return Err(LogError::HistoryCut(run)),
-                        None => break found,
+                    if found.is_none() {
+                        found = Some(page_rows);
                     }
+                    let Some(run) = next else {
+                        break found.unwrap_or_default();
+                    };
+                    if !seen.insert(run.clone()) {
+                        return Err(LogError::HistoryCut(run));
+                    }
+                    after = Some(run);
                 };
                 let got = u32::try_from(page.len()).unwrap_or(PAGE_ROWS);
                 id = page.iter().map(LogEntry::id).fold(id, i64::max);
