@@ -792,10 +792,7 @@ fn a_daemon_page_keeps_every_step_when_a_later_number_has_an_earlier_time() {
 
     let timed = feed.apply_daemon(
         vec![daemon_run(1, true, false)],
-        vec![
-            daemon_step(1, 2, 2, "cargo test"),
-            daemon_step(1, 1, 3, "cargo build"),
-        ],
+        vec![daemon_step(1, 2, 2, "cargo test"), daemon_step(1, 1, 3, "cargo build")],
     );
 
     let mut numbers: Vec<u32> = timed.iter().map(|timed| timed.step.number.get()).collect();

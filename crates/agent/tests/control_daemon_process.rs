@@ -2443,7 +2443,12 @@ mod control_daemon_process {
     }
 
     /// Seeds `count` daemon log rows on `task`, each with a message of `bytes` bytes, and returns the time of the last.
-    fn seed_task_rows(home: &Home, task: &agent_core::ids::TaskId, count: usize, bytes: usize) -> agent_core::state::Timestamp {
+    fn seed_task_rows(
+        home: &Home,
+        task: &agent_core::ids::TaskId,
+        count: usize,
+        bytes: usize,
+    ) -> agent_core::state::Timestamp {
         use agent_core::history::{Cut, MaxTextBytes};
         use agent_core::log::{LogEvent, LogRecord, LogTaskScope};
         use agent_runtime::history::{HistoryDb, Store};
@@ -2471,7 +2476,11 @@ mod control_daemon_process {
         home: &Home,
         steps: usize,
         bytes: usize,
-    ) -> (agent_core::ids::TaskId, agent_core::ids::RunId, agent_core::state::Timestamp) {
+    ) -> (
+        agent_core::ids::TaskId,
+        agent_core::ids::RunId,
+        agent_core::state::Timestamp,
+    ) {
         use std::collections::BTreeMap;
         use std::num::NonZeroU32;
 
@@ -2554,14 +2563,37 @@ mod control_daemon_process {
         let empty = tempfile::tempdir().expect("a temporary directory");
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
         for args in [
-            vec!["--json", "--utc", "--until", &until, "--task", task.as_str(), "-n", "1001"],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "--task",
+                task.as_str(),
+                "-n",
+                "1001",
+            ],
             vec!["--utc", "--until", &until, "--task", task.as_str(), "-n", "1001"],
         ] {
             let direct = log_from_file(&home, &args);
-            assert_eq!(direct.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&direct.stderr));
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
             let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
-            assert_eq!(through.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&through.stderr));
-            assert_eq!(String::from_utf8_lossy(&through.stdout), String::from_utf8_lossy(&direct.stdout), "{args:?}");
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
         }
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
@@ -2577,32 +2609,57 @@ mod control_daemon_process {
         let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
         let _ = seed_task_rows(&home, &task, 3, 16);
         let request = |id: u64, query: HistoryQuery| {
-            let mut request = Request::new(RequestId(id), Client::Cli, ProtocolCommand::History(HistoryRequest { query }));
+            let mut request = Request::new(
+                RequestId(id),
+                Client::Cli,
+                ProtocolCommand::History(HistoryRequest { query }),
+            );
             request.token = Some(ControlToken::new(alpha.clone()));
             send_request(&socket, &request)
         };
-        let too_many = request(1, HistoryQuery { window: HistoryWindow::Newest { limit: 1001 }, ..HistoryQuery::default() });
+        let too_many = request(
+            1,
+            HistoryQuery {
+                window: HistoryWindow::Newest { limit: 1001 },
+                ..HistoryQuery::default()
+            },
+        );
         match too_many.result {
             Outcome::Error { error } => {
                 assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
                 assert!(error.message.contains("1000"), "{error:?}");
             }
-            other => panic!("a limit of 1001 is refused: {other:?}"),
+            other @ Outcome::Ok { .. } => panic!("a limit of 1001 is refused: {other:?}"),
         }
-        let full = request(2, HistoryQuery { task: Some(task.clone()), window: HistoryWindow::Newest { limit: 1000 }, ..HistoryQuery::default() });
+        let full = request(
+            2,
+            HistoryQuery {
+                task: Some(task.clone()),
+                window: HistoryWindow::Newest { limit: 1000 },
+                ..HistoryQuery::default()
+            },
+        );
         match full.result {
-            Outcome::Ok { reply: Reply::History { rows, .. } } => assert_eq!(rows.len(), 3, "1000 rows are served"),
+            Outcome::Ok {
+                reply: Reply::History { rows, .. },
+            } => assert_eq!(rows.len(), 3, "1000 rows are served"),
             other => panic!("a limit of 1000 is served: {other:?}"),
         }
         let big: agent_core::ids::TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
         let _ = seed_task_rows(&home, &big, 5, 1_000_000);
-        let oversized = request(3, HistoryQuery { task: Some(big), ..HistoryQuery::newest(10) });
+        let oversized = request(
+            3,
+            HistoryQuery {
+                task: Some(big),
+                ..HistoryQuery::newest(10)
+            },
+        );
         match oversized.result {
             Outcome::Error { error } => {
                 assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
                 assert!(error.message.contains("exceeds"), "{error:?}");
             }
-            other => panic!("an answer over 4 MiB is refused: {other:?}"),
+            other @ Outcome::Ok { .. } => panic!("an answer over 4 MiB is refused: {other:?}"),
         }
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
@@ -2620,10 +2677,24 @@ mod control_daemon_process {
             vec!["--utc", "--until", &until, "--task", task.as_str(), "-n", "1"],
         ] {
             let direct = log_from_file(&home, &args);
-            assert_eq!(direct.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&direct.stderr));
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
             let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
-            assert_eq!(through.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&through.stderr));
-            assert_eq!(String::from_utf8_lossy(&through.stdout), String::from_utf8_lossy(&direct.stdout), "{args:?}");
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
         }
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
@@ -2646,11 +2717,24 @@ mod control_daemon_process {
             "100",
         ];
         let direct = log_from_file(&home, &args);
-        assert_eq!(direct.status.code(), Some(0), "{}", String::from_utf8_lossy(&direct.stderr));
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
         assert!(direct.stdout.is_empty(), "{}", String::from_utf8_lossy(&direct.stdout));
         let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
-        assert_eq!(through.status.code(), Some(0), "{}", String::from_utf8_lossy(&through.stderr));
-        assert_eq!(String::from_utf8_lossy(&through.stdout), String::from_utf8_lossy(&direct.stdout));
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
@@ -2668,14 +2752,38 @@ mod control_daemon_process {
             let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
             assert!(!through.status.success(), "{args:?} must not open the missing history");
             let stderr = String::from_utf8_lossy(&through.stderr);
-            assert!(stderr.contains("-n") && stderr.contains("agent log"), "{args:?}: {stderr}");
+            assert!(
+                stderr.contains("-n") && stderr.contains("agent log"),
+                "{args:?}: {stderr}"
+            );
         }
-        let row_args = ["--utc", "--until", "2026-11-21T12:50:05Z", "--team", "team-20261121-132909-4qem", "-n", "50"];
+        let row_args = [
+            "--utc",
+            "--until",
+            "2026-11-21T12:50:05Z",
+            "--team",
+            "team-20261121-132909-4qem",
+            "-n",
+            "50",
+        ];
         let direct = log_from_file(&home, &row_args);
-        assert_eq!(direct.status.code(), Some(0), "{}", String::from_utf8_lossy(&direct.stderr));
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
         let through = log_as_supervisor(&home, "alpha", &empty_home, &row_args);
-        assert_eq!(through.status.code(), Some(0), "{}", String::from_utf8_lossy(&through.stderr));
-        assert_eq!(String::from_utf8_lossy(&through.stdout), String::from_utf8_lossy(&direct.stdout));
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
@@ -2694,7 +2802,11 @@ mod control_daemon_process {
         eventually("the audited status request", || {
             agent_runtime::history::Reader::open(&home.history_file())
                 .ok()
-                .and_then(|reader| reader.log_rows(&filter, agent_runtime::history::LogWindow::Newest(10)).ok())
+                .and_then(|reader| {
+                    reader
+                        .log_rows(&filter, agent_runtime::history::LogWindow::Newest(10))
+                        .ok()
+                })
                 .is_some_and(|rows| !rows.is_empty())
         });
         let empty = tempfile::tempdir().expect("a temporary directory");
@@ -2712,7 +2824,10 @@ mod control_daemon_process {
         child.kill().expect("the follow is stopped");
         let output = child.wait_with_output().expect("the follow ends");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(!stdout.contains("\"command\":\"history\""), "the follow hides its own audit rows: {stdout}");
+        assert!(
+            !stdout.contains("\"command\":\"history\""),
+            "the follow hides its own audit rows: {stdout}"
+        );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
         let rows = agent_runtime::history::Reader::open(&home.history_file())
@@ -2728,7 +2843,10 @@ mod control_daemon_process {
             })
             .count();
         assert!(own_requests >= 1, "the follow's requests are audited");
-        assert!(own_requests <= 8, "the follow polls slowly: {own_requests} history requests");
+        assert!(
+            own_requests <= 8,
+            "the follow polls slowly: {own_requests} history requests"
+        );
     }
 
     #[test]
@@ -2761,10 +2879,12 @@ mod control_daemon_process {
         let status = send_request(&socket, &status_request(11, Client::Cli, Some(&alpha)));
         let elapsed = started.elapsed();
         assert!(matches!(status.result, Outcome::Ok { .. }), "{status:?}");
-        assert!(elapsed < Duration::from_millis(100), "status waited {elapsed:?} behind the history read");
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "status waited {elapsed:?} behind the history read"
+        );
         let _history = pending.join().expect("the history request ends");
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
-
 }
