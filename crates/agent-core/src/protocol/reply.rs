@@ -182,8 +182,7 @@ pub struct HistoryRun {
     /// Whether the run ended; a covered run that ended is complete.
     pub ended: HistoryEnd,
 }
-/// What a run's stream told of its context and cost, as a history answer carries it. The cost keeps the bits of its
-/// value so the answer compares and orders as an `Eq` value; a missing part stays `None`.
+/// What a run's stream told of its context and cost, as a history answer carries it. The cost keeps the bits of its value so the answer compares and orders as an `Eq` value; a missing part stays `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryUsage {

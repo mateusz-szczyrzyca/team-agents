@@ -146,8 +146,9 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
     }
     let rows_only = filter.level.is_some() || filter.event.is_some() || filter.supervisor.is_some();
     if let Some(cursors) = query.steps.as_ref().filter(|_| !rows_only) {
+        let budget = (MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES - 65_536).saturating_sub(used);
         let (page, next) = reader
-            .covered_page(&filter, query.after.as_ref(), MAX_HISTORY_RUNS)
+            .covered_page(&filter, query.after.as_ref(), MAX_HISTORY_RUNS, budget)
             .map_err(|error| read_failure(&error))?;
         'runs: for found in page {
             cancel.check()?;

@@ -251,10 +251,7 @@ impl RowArgs {
         }
     }
     /// Prints a row query through the daemon's read-only `history` command, for a supervisor without a history file.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "daemon pagination, step cursors and follow share one loop"
-    )]
+    #[expect(clippy::too_many_lines, reason = "shared paging and follow loop")]
     fn print_daemon(
         &self,
         socket: &Path,
