@@ -546,7 +546,7 @@ enum Rule {
 /// The supervisor policy of each command, one arm per variant.
 fn rule_of(command: &Command) -> Rule {
     match command {
-        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => Rule::Always,
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) | Command::History(_) => Rule::Always,
         Command::Gate(_)
         | Command::ResourceRun(_)
         | Command::RestartCheck
@@ -565,7 +565,6 @@ fn rule_of(command: &Command) -> Rule {
         Command::Add(_) => Rule::Needs(Permission::Add),
         Command::Accept(_) => Rule::Needs(Permission::Accept),
         Command::Notify(_) => Rule::Needs(Permission::Notify),
-        Command::History(_) => Rule::Always,
     }
 }
 
