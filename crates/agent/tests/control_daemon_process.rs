@@ -1557,6 +1557,15 @@ mod control_daemon_process {
         ]
     }
 
+    /// Waits until the daemon's whole-second clock is past `until`, so a supervisor history request audited after it
+    /// lies outside the `--until` comparison.
+    fn wait_past_log_time(until: &str) {
+        eventually("the clock to pass the latest log timestamp", || {
+            agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock)
+                .is_ok_and(|now| now.to_string().as_str() > until)
+        });
+    }
+
     #[test]
     fn the_cli_in_a_supervisor_uses_its_socket() {
         let (_dir, home) = supervisor_home(&["alpha"]);
@@ -1809,6 +1818,7 @@ mod control_daemon_process {
             .max()
             .unwrap()
             .to_string();
+        wait_past_log_time(&until);
         let empty = tempfile::tempdir().unwrap();
         let empty_home = empty.path().canonicalize().unwrap();
         let cases = log_cases(&until);
