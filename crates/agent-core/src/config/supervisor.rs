@@ -177,6 +177,23 @@ pub struct SupervisorConfig {
     pub run_minutes: Minutes,
 }
 
+impl SupervisorConfig {
+    /// The wake-up limits of this supervisor for the loop of `agent supervise`.
+    #[must_use]
+    pub fn wake_limits(&self) -> crate::supervise::Limits {
+        crate::supervise::Limits {
+            runs_per_hour: NonZeroU32::MIN,
+            run_length: std::time::Duration::ZERO,
+        }
+    }
+
+    /// How long a round may stay idle with an agent as its owner before the supervisor is woken about it.
+    #[must_use]
+    pub fn stall_after(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
 /// The `stall_minutes` of a supervisor that does not set it: half an hour without an agent's progress.
 const DEFAULT_STALL_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
 

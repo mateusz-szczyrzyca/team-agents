@@ -574,3 +574,24 @@ cli = "claude"
         );
     }
 }
+
+#[test]
+fn a_supervisor_converts_its_wake_limits_for_the_loop() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+runs_per_hour = 4
+run_minutes = 15
+stall_minutes = 45
+"#
+    );
+
+    let config = Config::from_toml_str(&text).expect("valid supervisors configuration");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+    let limits = supervisor.wake_limits();
+    assert_eq!(limits.runs_per_hour, std::num::NonZeroU32::new(4).expect("four"));
+    assert_eq!(limits.run_length, std::time::Duration::from_mins(15));
+    assert_eq!(supervisor.stall_after(), std::time::Duration::from_mins(45));
+}
