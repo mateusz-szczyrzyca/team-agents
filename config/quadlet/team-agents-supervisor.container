@@ -5,8 +5,8 @@
 # (README.long.md, "Installation with Podman"). The container runs `agent supervise --name alpha`: it has no
 # model in it; it wakes a model run only on events (README.long.md, "Supervisors").
 #
-# Do not install this unit before `agent supervise` exists (part 1.1b of the supervisor task): until then the
-# command is unknown and the unit would restart in a loop.
+# The model run is not built until item 1.2 of the supervisor task: until then the loop stops at its first wake-up,
+# and the unit's restart shows that failure in the journal.
 #
 # It has its own network namespace, like the daemon's, and mounts only what the supervisor needs. It does not
 # mount agent.sock, control.token, secrets.toml, history.db or another supervisor's directory.
@@ -69,7 +69,9 @@ Volume=%h/.claude:/var/lib/team-agents-supervisor/.claude:rw
 Secret=team-agents-supervisor-alpha-gh,type=env,target=GH_TOKEN
 
 # `agent supervise` runs until stopped; after a crash the unit starts it again, so a dead loop is not silent.
-Exec=agent supervise --name alpha
+# FILE is the host configuration (`hostctl.toml`), copied into the state volume: its socket carries the one notice
+# to the human when the hourly limit holds the queue back.
+Exec=agent supervise --name alpha --hostctl /var/lib/team-agents-supervisor/hostctl.toml
 
 [Service]
 # Start the container again after a crash or a failure, but not after a stop by the human.

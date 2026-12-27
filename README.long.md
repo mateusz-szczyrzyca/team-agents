@@ -521,8 +521,8 @@ configured supervisors, checks and human answers behave as before.
 
 ### Supervisor wake-up limits
 
-Three keys of `[supervisors.NAME]` set when a supervisor is woken and how many model runs it may make. They are read
-now; the command that uses them, `agent supervise --name NAME`, comes with the next part of the supervisor task.
+Three keys of `[supervisors.NAME]` set when a supervisor is woken and how many model runs it may make. The command that
+uses them is `agent supervise --name NAME --hostctl FILE`.
 
 | Key | Default | Bounds | Meaning |
 |---|---|---|---|
@@ -530,13 +530,18 @@ now; the command that uses them, `agent supervise --name NAME`, comes with the n
 | `runs_per_hour` | `6` | at least `1` | most model runs started in one hour; further wake-ups wait for the next hour |
 | `run_minutes` | `20` | a whole number of minutes, at least `1` | a model run that lasts this long is stopped |
 
-A value of `0` is refused when the configuration is read. The rules behind these keys (events that wait for the next
-run, one queued entry per kind of event, one notice per hour when the limit holds the queue back) are in place; the
-loop that feeds them with events is not yet.
+A value of `0` is refused when the configuration is read.
+
+`agent supervise --name NAME --hostctl FILE` follows the daemon's events on `supervisor.sock` with the token of
+`AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, a daemon
+that has not answered for two minutes, and every hour. A round that is idle past `stall_minutes` is not yet a wake-up:
+its check comes with a later part of the supervisor task. Events that arrive during a run wait for the next one, and at
+most `runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice
+through `agent hostctl notify` (the socket of `FILE`). The model run itself is not built yet (part 1.2 of the supervisor
+task): until then the command stops at its first wake-up and says so.
 
 The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
-`team-agents-supervisor.volume`): copy it once per supervisor, as described in its header. Do not install it before
-`agent supervise` exists, or the unit restarts in a loop.
+`team-agents-supervisor.volume`): copy it once per supervisor, as described in its header.
 
 ### GitHub tokens
 

@@ -14,19 +14,15 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use crate::lines::{LineError, read_line, write_line};
 
 /// The file of a supervisor's directory that holds its token, as the daemon writes it.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 const TOKEN_FILE: &str = "token";
 
 /// The longest token file read: a token is 64 bytes, and anything longer is not one.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 const MAX_TOKEN_BYTES: u64 = 4096;
 
 /// The number of the subscription request: the link sends one request, so it is always the first.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 const SUBSCRIBE_ID: RequestId = RequestId(1);
 
 /// A connection to `supervisor.sock` that carries the supervisor's token.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 pub(crate) struct SupervisorLink {
     /// The token sent with every request; never printed.
     token: ControlToken,
@@ -38,7 +34,6 @@ pub(crate) struct SupervisorLink {
 
 /// Why the supervisor's connection to the daemon failed.
 #[derive(Debug, thiserror::Error)]
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 pub(crate) enum LinkError {
     /// The socket could not be connected to; the daemon is not running or its socket is not there.
     #[error("cannot connect to the supervisor socket {socket:?}")]
@@ -85,7 +80,6 @@ pub(crate) enum LinkError {
 ///
 /// # Errors
 /// [`LinkError::Token`] when the file cannot be read.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 pub(crate) async fn read_token(dir: &Path) -> Result<ControlToken, LinkError> {
     let path = dir.join(TOKEN_FILE);
     let text = tokio::fs::read_to_string(&path)
@@ -108,7 +102,6 @@ impl SupervisorLink {
     ///
     /// # Errors
     /// [`LinkError::Connect`] when the socket cannot be connected to.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
     pub(crate) async fn connect(socket: &Path, token: ControlToken) -> Result<Self, LinkError> {
         let stream = UnixStream::connect(socket).await.map_err(|source| LinkError::Connect {
             socket: socket.to_path_buf(),
@@ -126,7 +119,6 @@ impl SupervisorLink {
     ///
     /// # Errors
     /// [`LinkError::Refused`] when the daemon refuses, or a send or read error.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
     pub(crate) async fn subscribe(&mut self) -> Result<(), LinkError> {
         let mut request = Request::new(
             SUBSCRIBE_ID,
@@ -160,7 +152,6 @@ impl SupervisorLink {
     ///
     /// # Errors
     /// [`LinkError::Read`] or [`LinkError::Decode`] when a line cannot be read or is not a frame.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
     pub(crate) async fn next_event(&mut self) -> Result<Option<Event>, LinkError> {
         loop {
             let line = read_line(&mut self.reader, MAX_FRAME_BYTES)
@@ -181,7 +172,6 @@ impl SupervisorLink {
     /// # Errors
     /// [`LinkError::Closed`] when the daemon closes the connection; the read and decode errors as in
     /// [`Self::next_event`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
     async fn next_frame(&mut self) -> Result<Frame, LinkError> {
         let line = read_line(&mut self.reader, MAX_FRAME_BYTES)
             .await

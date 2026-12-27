@@ -203,7 +203,7 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
 ///
 /// # Errors
 /// [`HostctlError::Read`] when the file cannot be read, [`HostctlError::Parse`] when it is not a valid configuration.
-fn read_config(path: &Path) -> Result<HostConfig, HostctlError> {
+pub(crate) fn read_config(path: &Path) -> Result<HostConfig, HostctlError> {
     let text = std::fs::read_to_string(path).map_err(|source| HostctlError::Read {
         path: path.to_owned(),
         source,

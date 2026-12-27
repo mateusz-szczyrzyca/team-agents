@@ -192,6 +192,13 @@ const RESTART_CHECK_ABOUT: &str = "Lists what a restart of the daemon would cut 
 /// The name of the command that runs the host side of the supervisor: `agent hostctl <verb>`.
 const HOSTCTL: &str = "hostctl";
 
+/// The name of the command that runs a configured supervisor: `agent supervise --name NAME`.
+const SUPERVISE: &str = "supervise";
+
+/// What `agent supervise` is for, as the help says.
+const SUPERVISE_ABOUT: &str =
+    "Run a configured supervisor: it wakes on questions, notices, merges, stalls, a silent daemon and every hour.";
+
 /// What `agent hostctl` is for, as the help says.
 const HOSTCTL_ABOUT: &str = "Runs on the host, not in a sandbox: the verbs that ask the daemon and restart it, with the configuration the human writes";
 
@@ -288,6 +295,9 @@ fn command() -> clap::Command {
                 .subcommand_required(true)
                 .about(HOSTCTL_ABOUT),
         ))
+        .subcommand(supervise::SuperviseArgs::augment_args(
+            clap::Command::new(SUPERVISE).about(SUPERVISE_ABOUT),
+        ))
         .subcommand(LogArgs::augment_args(clap::Command::new(LOG)).about(LOG_ABOUT))
         .subcommand(CheckpointsArgs::augment_args(clap::Command::new(CHECKPOINTS)).about(CHECKPOINTS_ABOUT))
         .subcommand(DebugArgs::augment_args(clap::Command::new(DEBUG)).about(DEBUG_ABOUT));
@@ -330,6 +340,8 @@ enum Invocation {
     RestartCheck,
     /// `hostctl`: a verb of the host side of the supervisor.
     Hostctl(HostctlVerb),
+    /// `supervise`: runs a configured supervisor.
+    Supervise(supervise::SuperviseArgs),
     /// `sandbox-exec`.
     SandboxExec(SandboxExecArgs),
     /// `_bus-relay`.
@@ -381,6 +393,11 @@ where
     }
     if let Some((HOSTCTL, hostctl)) = matches.subcommand() {
         return Ok(Invocation::Hostctl(HostctlVerb::from_arg_matches(hostctl)?));
+    }
+    if let Some((SUPERVISE, supervise)) = matches.subcommand() {
+        return Ok(Invocation::Supervise(supervise::SuperviseArgs::from_arg_matches(
+            supervise,
+        )?));
     }
     if let Some((BUS_HEAD, head)) = matches.subcommand() {
         return Ok(Invocation::BusHead(bus_identity::HeadArgs::from_arg_matches(head)?));
@@ -888,6 +905,9 @@ enum CommandError {
     /// `hostctl`: the host side of the supervisor could not do its work.
     #[error(transparent)]
     Hostctl(#[from] hostctl::HostctlError),
+    /// `supervise`: the supervisor could not run.
+    #[error(transparent)]
+    Supervise(Box<supervise::SuperviseError>),
     /// `agent stop`, `pause`, `unpause` or `resume` failed.
     #[error(transparent)]
     Control(#[from] ControlError),
@@ -1020,6 +1040,7 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
+        Ok(Invocation::Supervise(args)) => finish(execute_supervise(environment, &args), err)?,
         Ok(Invocation::Hostctl(verb)) => match hostctl::execute(verb, out) {
             Ok(code) => code,
             Err(error) => finish(Err(error.into()), err)?,
@@ -1089,6 +1110,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Run(_)
                 | CommandError::Daemon(_)
                 | CommandError::Hostctl(_)
+                | CommandError::Supervise(_)
                 | CommandError::Control(_)
                 | CommandError::Swap(_)
                 | CommandError::Add(_)
@@ -1152,6 +1174,16 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
 /// # Errors
 /// [`CommandError::Runtime`] when the runtime cannot be built, [`CommandError::Environment`] when there is no home,
 /// [`CommandError::Client`] when the daemon cannot be asked and [`CommandError::Control`] when it answers badly.
+/// Carries out `agent supervise` on the home of the environment.
+///
+/// # Errors
+/// [`CommandError::Environment`] when there is no home, and what [`supervise::execute`] gives.
+fn execute_supervise(environment: &Environment, args: &supervise::SuperviseArgs) -> Result<(), CommandError> {
+    let home = environment.home()?;
+    supervise::execute(&home, args).map_err(|error| CommandError::Supervise(Box::new(error)))
+}
+
+/// Carries out `agent restart-check` on the daemon's socket.
 fn execute_restart_check(environment: &Environment, out: &mut impl Write) -> Result<ExitCode, CommandError> {
     let home = environment.home()?;
     let socket = home.socket_file();

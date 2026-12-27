@@ -193,3 +193,146 @@ fn question_frame() -> Frame {
     };
     Frame::Event(Event::new(at, kind))
 }
+
+/// A notifier that counts the notices it is asked to send.
+#[derive(Default)]
+struct CountingNotifier {
+    /// The number of notices sent.
+    sent: std::sync::Mutex<usize>,
+}
+
+impl super::run::Notify for CountingNotifier {
+    fn notify(
+        &self,
+        _title: &str,
+        _text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        *self.sent.lock().expect("the notices lock") += 1;
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+}
+
+/// The sources of a loop whose daemon does not listen: the socket of `dir` is not there.
+fn sources_without_daemon(dir: &Path) -> super::run::Sources {
+    super::run::Sources {
+        socket: dir.join("supervisor.sock"),
+        token: ControlToken::new("token-alpha".to_owned()),
+        notifications: dir.join("notifications"),
+    }
+}
+
+/// A round of the team that was merged.
+fn merged_frame() -> Frame {
+    let team = "team-20261226-223629-74zz".parse().expect("a team id");
+    let round = "round-20261226-223629-74zz".parse().expect("a round id");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    Frame::Event(Event::new(
+        at,
+        EventKind::RoundClosed {
+            team,
+            round,
+            item: None,
+            how: agent_core::state::RoundEnd::Merged,
+        },
+    ))
+}
+
+#[tokio::test]
+async fn a_merged_round_wakes_the_supervisor() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&socket, vec![merged_frame()]);
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        Arc::clone(&runner),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_daemon_wakes_the_supervisor_after_two_minutes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let runner = Arc::new(RecordingRunner::default());
+    let notifier = Arc::new(CountingNotifier::default());
+    let looping = super::run::supervise(
+        sources_without_daemon(dir.path()),
+        limits(),
+        Arc::clone(&runner),
+        notifier,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is silent");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_back_queue_tells_the_human_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let runner = Arc::new(RecordingRunner::default());
+    let notifier = Arc::new(CountingNotifier::default());
+    let one_run = Limits {
+        runs_per_hour: std::num::NonZeroU32::new(1).expect("one"),
+        run_length: std::time::Duration::from_mins(20),
+    };
+    let looping = super::run::supervise(
+        sources_without_daemon(dir.path()),
+        one_run,
+        Arc::clone(&runner),
+        Arc::clone(&notifier),
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(61), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on for the whole hour");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+    assert_eq!(*notifier.sent.lock().expect("the notices lock"), 1);
+}
+
+#[tokio::test]
+async fn a_new_notification_file_is_seen_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut watch = super::run::NoticeWatch::start(dir.path().to_path_buf())
+        .await
+        .expect("the directory can be watched");
+    std::fs::write(dir.path().join("notification-1.md"), "text").expect("write the notification");
+
+    assert_eq!(watch.new_files().await.expect("a scan"), 1);
+    assert_eq!(watch.new_files().await.expect("a scan"), 0);
+}
+
+#[tokio::test]
+async fn the_command_stops_at_its_first_wake_up_while_the_model_run_is_not_built() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&sources.socket, vec![question_frame()]);
+
+    let error = super::run::supervise(
+        sources,
+        limits(),
+        Arc::new(super::run::NotImplementedRun),
+        Arc::new(CountingNotifier::default()),
+    )
+    .await
+    .expect_err("the first wake-up cannot run");
+    daemon.await.expect("the fake daemon ends");
+
+    assert!(matches!(error, super::run::LoopError::Run(RunFailure::NotImplemented)));
+}
