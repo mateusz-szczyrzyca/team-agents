@@ -56,8 +56,7 @@ pub(crate) enum CredentialError {
 
 /// Selects the run identity only for its own canonical home; otherwise reads the owner's token afresh.
 ///
-/// A process whose environment names `AGENT_SUPERVISOR_DIR` is a supervisor's client: it presents the
-/// credential of the directory, on the supervisors' socket, and is never a run or the owner of the daemon.
+/// A process whose environment names `AGENT_SUPERVISOR_DIR` is a supervisor's client on the supervisors' socket, never a run or the owner.
 ///
 /// # Errors
 /// [`CredentialError`] when a home or credential cannot be read, or the matching run identity is invalid.
@@ -88,12 +87,8 @@ pub(super) async fn select(
     Ok((client, owner_token(home).await?))
 }
 
-/// The socket the supervisor's client reaches its daemon on: `supervisor.sock` in the home that carries the
-/// supervisor's directory, that is two levels above it (`supervisors/NAME`).
-///
-/// The supervisor's container mounts its own directory and the home's `supervisor-socket` at their places in the
-/// same layout, so the socket is a sibling of the supervisor's parents; a directory with fewer than two parents
-/// leaves the socket beside it.
+/// The socket the supervisor's client reaches its daemon on: `supervisor.sock` in the home two levels above the
+/// supervisor's directory (`supervisors/NAME`), matching the container's mounts; a shallower directory uses its parent.
 #[must_use]
 pub(crate) fn supervisor_socket_path(supervisor: &Path) -> PathBuf {
     let root = supervisor
@@ -128,34 +123,24 @@ async fn canonical_home(path: &Path) -> Result<PathBuf, CredentialError> {
         })
 }
 
-/// Reads the credential of the supervisor whose `dir` is mounted into its container.
-///
-/// # Errors
-/// [`CredentialError::Supervisor`] when the token file cannot be read or exceeds [`MAX_TOKEN_BYTES`].
+/// Reads the supervisor's credential from `dir/token`.
 async fn read_supervisor_token(dir: &Path) -> Result<String, CredentialError> {
-    let path = dir.join(SUPERVISOR_TOKEN_FILE);
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(source) => {
-            return Err(CredentialError::Supervisor {
-                dir: dir.to_owned(),
-                source,
-            });
-        }
+    let failed = |source| CredentialError::Supervisor {
+        dir: dir.to_owned(),
+        source,
     };
+    let path = dir.join(SUPERVISOR_TOKEN_FILE);
+    let file = tokio::fs::File::open(&path).await.map_err(failed)?;
     let mut value = String::new();
     file.take(u64::from(MAX_TOKEN_BYTES).saturating_add(1))
         .read_to_string(&mut value)
         .await
-        .map_err(|source| CredentialError::Supervisor {
-            dir: dir.to_owned(),
-            source,
-        })?;
+        .map_err(failed)?;
     if value.len() > usize::from(MAX_TOKEN_BYTES) {
-        return Err(CredentialError::Supervisor {
-            dir: dir.to_owned(),
-            source: io::Error::new(io::ErrorKind::InvalidData, "the supervisor's token exceeds 4096 bytes"),
-        });
+        return Err(failed(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the supervisor's token exceeds 4096 bytes",
+        )));
     }
     Ok(value)
 }

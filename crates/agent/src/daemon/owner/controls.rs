@@ -861,11 +861,8 @@ fn nothing_done(steer: Steer, target: &Target, skipped: &[(TaskId, TaskStatus, S
 impl Owner {
     // ---- notify -----------------------------------------------------------------------
 
-    /// Files a supervisor's or the human's `notify` as a notification for the human, and runs the
-    /// notification command on it.
-    ///
-    /// The notification names its sender on the first line of its body, so that a person can tell whose
-    /// report it was; the supervisor's permission is checked in the daemon's access gate, before dispatch.
+    /// Files a supervisor's or the human's `notify` as a notification for the human, with its sender on the
+    /// body's first line, and runs the notification command on it.
     ///
     /// # Errors
     /// [`OwnerError`] when the notification cannot be queued or the clock fails.
@@ -875,29 +872,26 @@ impl Owner {
         decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let agent_core::protocol::NotifyRequest { title, text } = request;
-        // The bounds are the ones `agent hostctl notify` checks: a one-line title of at most 120 characters and
-        // a plain text of at most 8 KiB, whatever the CLI carries.
-        if let Err(error) = agent_core::hostctl::check_notification(&title, &text) {
-            return Ok(Err(Failure {
-                kind: FailureKind::Invalid,
-                message: format!("the notification cannot be made: {error}"),
-            }));
-        }
         let from = match decided_by {
             DecidedBy::Supervisor { name } => format!("supervisor {name}"),
             DecidedBy::Human => "the human".to_owned(),
             DecidedBy::Run { task } => format!("the run of task {task}"),
         };
-        let notification =
-            match agent_runtime::notify::Notification::new(title.trim(), &format!("From: {from}\n\n{text}\n")) {
-                Ok(notification) => notification,
-                Err(error) => {
-                    return Ok(Err(Failure {
-                        kind: FailureKind::Invalid,
-                        message: format!("the notification cannot be made: {error}"),
-                    }));
-                }
-            };
+        // The bounds are the ones `agent hostctl notify` checks: a title of at most 120 characters, 8 KiB of text.
+        let notification = match agent_core::hostctl::check_notification(&title, &text)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                agent_runtime::notify::Notification::new(title.trim(), &format!("From: {from}\n\n{text}\n"))
+                    .map_err(|error| error.to_string())
+            }) {
+            Ok(notification) => notification,
+            Err(error) => {
+                return Ok(Err(Failure {
+                    kind: FailureKind::Invalid,
+                    message: format!("the notification cannot be made: {error}"),
+                }));
+            }
+        };
         let at = Timestamp::now(&self.parts.clock)?;
         let delivery = crate::daemon::notifier::Delivery {
             at,

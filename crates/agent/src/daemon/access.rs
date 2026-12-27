@@ -84,8 +84,7 @@ impl AccessGate {
             log_refusal(listener, request, refusal);
         }
         if listener == Listener::Supervisor {
-            // Every request on the supervisors' socket is audited, refused ones too: the human reads it with
-            // `agent log`, and the credential itself is never written.
+            // Audit every request on the supervisors' socket, refused ones too; the credential is never written.
             log_supervisor_request(request, &decision, carried_name.as_ref());
         }
         decision
@@ -195,9 +194,8 @@ fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
     }
 }
 
-/// Records one request on the supervisors' socket in the daemon's log: `served` when the access gate granted
-/// authority, or the kind of its refusal. `carried_name` is the configured supervisor whose token the request
-/// carried, also when the permissions refused it.
+/// Records one request on the supervisors' socket: `served`, or its refusal kind. `carried_name` is the
+/// configured supervisor whose token the request carried, also when the permissions refused it.
 fn log_supervisor_request(
     request: &Request,
     decision: &Result<Authority, Refusal>,
@@ -208,23 +206,13 @@ fn log_supervisor_request(
         Err(refusal) => refusal.supervisor_request_outcome(),
     }
     .as_str();
-    let command = request.command.name();
-    if let Some(name) = carried_name {
-        tracing::info!(
-            event = LogEvent::SupervisorRequested.as_str(),
-            %command,
-            outcome = outcome,
-            %name,
-            "a supervisor's request reached the daemon"
-        );
-    } else {
-        tracing::info!(
-            event = LogEvent::SupervisorRequested.as_str(),
-            %command,
-            outcome = outcome,
-            "a supervisor's request reached the daemon"
-        );
-    }
+    tracing::info!(
+        event = LogEvent::SupervisorRequested.as_str(),
+        command = %request.command.name(),
+        outcome = outcome,
+        name = carried_name.map(tracing::field::display),
+        "a supervisor's request reached the daemon"
+    );
 }
 
 /// The name of a listener for the log.

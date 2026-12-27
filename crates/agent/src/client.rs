@@ -140,7 +140,7 @@ impl Connection {
     /// Connects using a captured environment, including when protocol negotiation reconnects.
     async fn connect_with_run(socket: &Path, run: RunEnvironment) -> Result<Self, ClientError> {
         use std::borrow::Cow;
-        let socket: Cow<'_, std::path::Path> = match &run.supervisor {
+        let socket = match &run.supervisor {
             Some(supervisor) => Cow::Owned(credentials::supervisor_socket_path(supervisor)),
             None => Cow::Borrowed(socket),
         };

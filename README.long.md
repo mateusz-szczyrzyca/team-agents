@@ -498,26 +498,13 @@ out of the run's readable places, so a run cannot steal a supervisor's credentia
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
 `status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
-other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify`
-permission lets a supervisor report to the human: the daemon files its request as a notification whose body names the
-sender (`From: supervisor alpha`) and runs the configured notification command on it. A `notify` outside the bounds
-`agent hostctl notify` checks — a one-line title of at most 120 characters, a plain text of at most 8 KiB — is
-refused without anything filed. A command the supervisor's permissions do not grant is refused with the permission
-it lacks (``this supervisor may not send `pause`: it needs the `pause` permission``) and logged as
-`request_refused`. A control the supervisor is allowed to send is recorded in the history with the supervisor as
-its decider.
+other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify` permission lets a supervisor report to the human: the daemon files a notification whose body names the sender (`From: supervisor alpha`) and runs the notification command; a notice outside `agent hostctl notify`'s bounds (a one-line title of at most 120 characters, plain text of at most 8 KiB) is refused without anything filed. A command the
+supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
+it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
+recorded in the history with the supervisor as its decider.
 
-Every request that reaches the daemon through `supervisor.sock` is audited, refused ones too, in the daemon's log
-as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`,
-`refused_human_only`, `refused`), and `name` when a configured supervisor's token carried it — so `agent log` answers who asked the
-daemon for what as a supervisor. The credential itself is never in the log.
-
-A supervisor's container sets `AGENT_SUPERVISOR_DIR` in the environment of the `agent` command line it runs: the
-client then reads the credential from `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token`, and
-talks to `supervisor.sock` in the directory beside the supervisors' home. Inside, the supervisor's own directory has
-to live at `<agents-home>/supervisors/<name>` with `<agents-home>/supervisor-socket/` beside it, the layout of
-`AGENTS_HOME`, so the client finds both. Overrides by run variables take a back seat: a process that is in a
-supervisor's directory is the supervisor, not a run.
+Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
+talks to `supervisor.sock` beside `<agents-home>/supervisors/<name>`; a process inside it is the supervisor, not a run.
 
 A supervisor cannot decide what only the human may decide. Its answer to a security question, the question that the
 security check of a round asks the human, is refused with a reason that names the question and its task (`question 1
