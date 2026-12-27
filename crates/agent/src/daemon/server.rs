@@ -927,3 +927,70 @@ mod request_span_tests {
         assert_eq!(line, "pipelined\n");
     }
 }
+
+#[cfg(test)]
+mod history_owner_tests {
+    use std::time::Duration;
+
+    use agent_core::history::MaxTextBytes;
+    use agent_core::protocol::{
+        Client, Command, Frame, HistoryQuery, HistoryRequest, Outcome, Reply, Request, RequestId,
+    };
+    use agent_runtime::history::HistoryDb;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    use super::{AccessGate, Board, Listener, Subscription, answer_gated};
+
+    #[tokio::test]
+    async fn history_is_answered_while_the_owner_inbox_is_never_served() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("history.db");
+        drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+        let (client, server) = tokio::net::UnixStream::pair().expect("a stream pair");
+        let (_read, mut write) = server.into_split();
+        let (inbox, _unserved) = tokio::sync::mpsc::channel(1);
+        let mut subscription: Option<Subscription> = None;
+        let request = Request::new(
+            RequestId(1),
+            Client::Cli,
+            Command::History(HistoryRequest {
+                query: HistoryQuery::newest(1),
+            }),
+        );
+        let line = request.to_line().expect("the request encodes");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            answer_gated(
+                &line,
+                &inbox,
+                &AccessGate::unguarded(),
+                Listener::Control,
+                &Board::default(),
+                Some(path.as_path()),
+                &mut subscription,
+                &mut write,
+            ),
+        )
+        .await
+        .expect("history is answered while the owner inbox is unserved")
+        .expect("the answer is written");
+        let mut reader = BufReader::new(client);
+        let mut answer = String::new();
+        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut answer))
+            .await
+            .expect("the answer arrives")
+            .expect("the answer is read");
+        let Frame::Response(response) = Frame::from_line(&answer).expect("the answer is a frame") else {
+            panic!("the answer is not a response: {answer}");
+        };
+        assert!(
+            matches!(
+                response.result,
+                Outcome::Ok {
+                    reply: Reply::History { .. }
+                }
+            ),
+            "the history request is answered: {answer}"
+        );
+    }
+}

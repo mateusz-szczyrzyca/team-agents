@@ -185,8 +185,20 @@ pub struct HistoryRun {
     pub ended: RunEnd,
 }
 
-/// A run's usage on the wire as (first context, last context, tokens written, cost in USD bits); `None` where not told.
-pub type HistoryUsage = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+/// What a run's stream told of its context and cost, as a history answer carries it. The cost keeps the bits of its
+/// value so the answer compares and orders as an `Eq` value; a missing part stays `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryUsage {
+    /// Tokens of the context of the run's first model call; none when the stream does not show one.
+    pub first_context: Option<u64>,
+    /// Tokens of the context of the run's last model call; none when the stream does not show one.
+    pub last_context: Option<u64>,
+    /// Output tokens the model wrote over the run; none when the stream does not show one.
+    pub tokens_written: Option<u64>,
+    /// The bits of the cost in US dollars the CLI reported; none when it reports none.
+    pub cost_usd_bits: Option<u64>,
+}
 
 impl From<RunUsage> for HistoryUsage {
     fn from(
@@ -197,17 +209,29 @@ impl From<RunUsage> for HistoryUsage {
             cost_usd,
         }: RunUsage,
     ) -> Self {
-        (first_context, last_context, tokens_written, cost_usd.map(f64::to_bits))
-    }
-}
-
-impl From<HistoryUsage> for RunUsage {
-    fn from((first_context, last_context, tokens_written, cost): HistoryUsage) -> Self {
         Self {
             first_context,
             last_context,
             tokens_written,
-            cost_usd: cost.map(f64::from_bits),
+            cost_usd_bits: cost_usd.map(f64::to_bits),
+        }
+    }
+}
+
+impl From<HistoryUsage> for RunUsage {
+    fn from(
+        HistoryUsage {
+            first_context,
+            last_context,
+            tokens_written,
+            cost_usd_bits,
+        }: HistoryUsage,
+    ) -> Self {
+        Self {
+            first_context,
+            last_context,
+            tokens_written,
+            cost_usd: cost_usd_bits.map(f64::from_bits),
         }
     }
 }
