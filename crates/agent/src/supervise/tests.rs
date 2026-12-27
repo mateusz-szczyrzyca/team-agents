@@ -362,19 +362,59 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     std::fs::create_dir_all(home_root.join("supervisor-socket")).expect("socket dir");
     std::fs::create_dir_all(&state_dir).expect("state dir");
 
-    let agents_toml = "\
-[agents.normal]\n\
-cli = \"codex\"\n\
-[investigators.inv]\n\
-cli = \"claude\"\n\
-[tiers]\n\
-normal = [\"normal\"]\n\
-[control]\n\
-require_token = true\n\
-[sandbox]\n\
-mode = \"full\"\n\
-[supervisors.alpha]\n\
-cli = \"claude\"\n";
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin_dir = dir.path().join("bin");
+    let prompts_dir = dir.path().join("prompts");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    std::fs::create_dir_all(prompts_dir.join("supervisor")).expect("prompts dir");
+    std::fs::write(
+        prompts_dir.join("supervisor/wake.md"),
+        "Supervisor {{supervisor}}\n{{events}}\n",
+    )
+    .expect("write wake prompt");
+
+    let rules_capture = dir.path().join("rules-capture.json");
+    let cli_capture = dir.path().join("cli-capture.txt");
+    let fake_cli = bin_dir.join("fake-claude");
+    std::fs::write(
+        &fake_cli,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf 'DIR=%s\\n' \"$AGENT_SUPERVISOR_DIR\" > {}\nexit 7\n",
+            cli_capture.display()
+        ),
+    )
+    .expect("write fake cli");
+    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake cli");
+
+    let fake_agent = bin_dir.join("fake-agent");
+    std::fs::write(
+        &fake_agent,
+        format!(
+            "#!/bin/sh\nset -eu\n[ \"$1\" = sandbox-exec ] && [ \"$2\" = --rules ] && [ \"$4\" = -- ]\ncp \"$3\" {}\nshift 4\nexec \"$@\"\n",
+            rules_capture.display()
+        ),
+    )
+    .expect("write fake agent");
+    std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake agent");
+
+    let agents_toml = format!(
+        "[binaries]\n\
+         claude = {cli:?}\n\
+         [agents.normal]\n\
+         cli = \"codex\"\n\
+         [investigators.inv]\n\
+         cli = \"claude\"\n\
+         [tiers]\n\
+         normal = [\"normal\"]\n\
+         [control]\n\
+         require_token = true\n\
+         [sandbox]\n\
+         mode = \"full\"\n\
+         [supervisors.alpha]\n\
+         cli = \"claude\"\n",
+        cli = fake_cli.to_string_lossy().into_owned(),
+    );
     std::fs::write(home_root.join("agents.toml"), agents_toml).expect("write agents.toml");
     std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
 
@@ -411,15 +451,26 @@ cli = \"claude\"\n";
         name: "alpha".to_owned(),
         hostctl: hostctl_path,
     };
-    let error = super::execute(&home, &args).expect_err("first wake-up stops at NotImplementedRun");
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, fake_agent)
+        .expect_err("fake CLI exits 7 after proving sandboxed execution");
     daemon.join().expect("fake daemon thread");
 
     assert!(
         matches!(
             error,
-            super::SuperviseError::Loop(super::run::LoopError::Run(RunFailure::NotImplemented))
+            super::SuperviseError::Loop(super::run::LoopError::Run(RunFailure::Model(
+                super::model::ModelError::Exited(_)
+            )))
         ),
-        "expected NotImplementedRun after subscribing, got {error:?}"
+        "expected sandboxed fake CLI exit after subscribing, got {error:?}"
+    );
+    let rules_text = std::fs::read_to_string(&rules_capture).expect("sandbox-exec rules written");
+    let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
+    assert!(parsed.readable().is_some(), "supervisor run must use full sandbox mode");
+    let cli_out = std::fs::read_to_string(&cli_capture).expect("fake CLI must have run");
+    assert!(
+        cli_out.contains(&format!("DIR={}", home_root.join("supervisors/alpha").display())),
+        "AGENT_SUPERVISOR_DIR must reach fake CLI: {cli_out:?}"
     );
 }
 
