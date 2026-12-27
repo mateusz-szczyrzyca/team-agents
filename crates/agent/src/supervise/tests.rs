@@ -95,9 +95,9 @@ struct RecordingRunner {
 }
 
 impl ModelRun for RecordingRunner {
-    async fn run(&self, events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+    fn run(&self, events: Vec<WakeEvent>) -> impl Future<Output = Result<(), RunFailure>> + Send {
         self.runs.lock().expect("the runs lock").push(events);
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
@@ -136,7 +136,7 @@ fn team_started_frame() -> Frame {
 fn limits() -> Limits {
     Limits {
         runs_per_hour: std::num::NonZeroU32::new(6).expect("six"),
-        run_length: std::time::Duration::from_secs(20 * 60),
+        run_length: std::time::Duration::from_mins(20),
     }
 }
 
@@ -151,7 +151,7 @@ async fn a_question_starts_a_run_with_the_question() {
         &socket,
         ControlToken::new("token-alpha".to_owned()),
         limits(),
-        runner.clone(),
+        Arc::clone(&runner),
     )
     .await
     .expect("the loop ends when the daemon closes the connection");
@@ -172,7 +172,7 @@ async fn an_event_that_wakes_nobody_starts_no_run() {
         &socket,
         ControlToken::new("token-alpha".to_owned()),
         limits(),
-        runner.clone(),
+        Arc::clone(&runner),
     )
     .await
     .expect("the loop ends when the daemon closes the connection");
