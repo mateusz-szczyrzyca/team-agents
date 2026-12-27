@@ -48,8 +48,8 @@ pub(crate) enum CredentialError {
     Supervisor {
         /// The directory the environment names.
         dir: PathBuf,
-        /// Why the file could not be read.
-        cause: io::Error,
+        /// Filesystem failure; kept as the cause of the error.
+        source: io::Error,
     },
 }
 
@@ -141,7 +141,7 @@ async fn read_supervisor_token(dir: &Path) -> Result<String, CredentialError> {
         Err(source) => {
             return Err(CredentialError::Supervisor {
                 dir: dir.to_owned(),
-                cause: source,
+                source,
             });
         }
     };
@@ -151,12 +151,12 @@ async fn read_supervisor_token(dir: &Path) -> Result<String, CredentialError> {
         .await
         .map_err(|source| CredentialError::Supervisor {
             dir: dir.to_owned(),
-            cause: source,
+            source,
         })?;
     if value.len() > usize::from(MAX_TOKEN_BYTES) {
         return Err(CredentialError::Supervisor {
             dir: dir.to_owned(),
-            cause: io::Error::new(io::ErrorKind::InvalidData, "the supervisor's token exceeds 4096 bytes"),
+            source: io::Error::new(io::ErrorKind::InvalidData, "the supervisor's token exceeds 4096 bytes"),
         });
     }
     Ok(value)
