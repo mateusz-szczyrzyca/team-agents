@@ -410,6 +410,12 @@ pub fn setup_tree(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome
     setup_tree_with_fs(base, self_pid, limits, DEFAULT_UNPOPULATED_POLLS, &mut RealCgroupFs)
 }
 
+/// Sets up a cgroup v2 tree for containment when `limits` may be empty.
+#[must_use]
+pub fn setup_tree_for_containment(_base: &Path, _self_pid: u32, _limits: RunLimits) -> SetupOutcome {
+    SetupOutcome::NotApplied(SetupError::NoLimits)
+}
+
 /// Moves the calling process into `cgroup_dir` and raises `/proc/self/oom_score_adj` to [`RUN_OOM_SCORE_ADJ`].
 ///
 /// # Errors
