@@ -58,7 +58,7 @@ const SUPERVISOR_TOKEN_FILE: &str = "token";
 
 /// Selects the run identity only for its own canonical home; otherwise reads the owner's token afresh.
 ///
-/// A process whose environment names [`SUPERVISOR_DIR_VARIABLE`] is a supervisor's client: it presents the
+/// A process whose environment names `AGENT_SUPERVISOR_DIR` is a supervisor's client: it presents the
 /// credential of the directory, on the supervisors' socket, and is never a run or the owner of the daemon.
 ///
 /// # Errors
