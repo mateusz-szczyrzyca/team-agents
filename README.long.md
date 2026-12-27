@@ -44,6 +44,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 
 - [How it works](#how-it-works)
 - [Security](#security)
+- [Supervisors](#supervisors)
 - [Security level](#security-level)
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -642,6 +643,18 @@ hooks, and the hooks path of an outer run (a `cargo test` started by an agent) i
   once, and nothing starts until it runs again.
 - After an incident: stop everything, revoke the agents' keys and tokens (GitHub, providers, SSH), check the
   transcripts and the git history of the affected repositories, and rebuild the host if in doubt.
+
+
+## Supervisors
+
+A supervisor is an agent that watches the daemon for the human and is not one of the daemon's runs: it is configured
+under `[supervisors.NAME]` in `agents.toml`, talks to the daemon only through `supervisor.sock` with its own token,
+and may send the commands its `permissions` grant it — what only the human may decide stays with the human.
+`agent supervise` is the command that keeps it awake: it wakes the supervisor on a question, a merged round, a
+notification or a round that has stalled, and its model run is prompted from `prompts/supervisor/wake.md`, which
+lists the human's documents. [Supervisor tokens](#supervisor-tokens) describes the credential, the socket and the
+permissions, [Supervisor wake-up limits](#supervisor-wake-up-limits) the keys that pace its runs, and the header of
+`config/quadlet/team-agents-supervisor.container` how to run one in a container.
 
 
 ## Security level
