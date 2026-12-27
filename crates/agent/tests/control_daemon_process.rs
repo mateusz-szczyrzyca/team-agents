@@ -1703,4 +1703,53 @@ mod control_daemon_process {
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
+
+    #[test]
+    fn a_supervisor_notice_accepts_a_unicode_title_at_the_bound() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+        let title = "é".repeat(120);
+
+        let mut request = Request::new(
+            RequestId(6),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: title.clone(),
+                text: "ok".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let answer = send_request(&socket, &request);
+        assert!(
+            matches!(answer.result, Outcome::Ok { .. }),
+            "hostctl's 120-character title bound includes non-ASCII text: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let notifications: Vec<_> = std::fs::read_dir(home.root().join("notifications"))
+            .expect("the daemon files notifications")
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text: Vec<_> = notifications
+            .iter()
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert!(
+            text.iter().any(|file| file.starts_with(&format!("{title}\n"))),
+            "the whole title is the notification's first line: {text:?}"
+        );
+    }
 }
