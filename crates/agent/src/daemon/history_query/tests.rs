@@ -610,3 +610,202 @@ fn a_bad_run_beyond_the_metadata_budget_is_not_decoded() {
     assert!(runs.len() < 6, "the page does not load the whole scope");
     assert!(continuation.is_some(), "the page names the next run");
 }
+
+fn seed_prompt_rows(path: &std::path::Path, count: u32, prompt_bytes: usize) {
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    let mut records = vec![Record::Team(Box::new(TeamStart {
+        team: team(),
+        at: at(0),
+        repo: "example".to_owned(),
+        base_branch: "main".parse().expect("a literal branch is valid"),
+        merge: agent_core::state::MergeMode::NoMerge,
+        task_list: String::new(),
+        plan: Vec::new(),
+    }))];
+    let prompt = "p".repeat(prompt_bytes);
+    for number in 1..=count {
+        records.push(Record::Run(Box::new(RunStart {
+            run: run(number),
+            team: team(),
+            task: task(),
+            at: at(number),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round()],
+            why: RunWhy::FirstRun,
+            prompt: prompt.clone(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })));
+    }
+    db.write(&records).expect("the runs are written");
+    let logs: Vec<LogRecord> = (2..=count)
+        .map(|number| LogRecord {
+            at: at(number),
+            module: "test".to_owned(),
+            event: LogEvent::TaskStatusChanged,
+            team: Some(LogTeamScope::new(team(), [round()])),
+            task: Some(LogTaskScope::new(task(), Some(run(number)))),
+            message: format!("row {number}"),
+            fields: BTreeMap::new(),
+            cut: Cut::default(),
+        })
+        .collect();
+    db.write_logs(&logs).expect("the rows are written");
+}
+
+#[test]
+fn row_only_runs_stay_within_the_answer_budget_and_continue() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    seed_prompt_rows(&path, 6, 900_000);
+    for steps in [None, Some(BTreeMap::new())] {
+        let query = HistoryQuery {
+            task: Some(task()),
+            steps,
+            ..HistoryQuery::newest(6)
+        };
+        let reply = read(&path, &query).unwrap_or_else(|error| panic!("{query:?} is refused: {error:?}"));
+        let (rows, runs, continuation) = match reply {
+            Reply::History {
+                rows,
+                runs,
+                continuation,
+                ..
+            } => (rows, runs, continuation),
+            other => panic!("a history reply: {other:?}"),
+        };
+        assert_eq!(rows.len(), 5, "{query:?} keeps its rows");
+        assert!(runs.len() < 6, "{query:?} loaded {} runs", runs.len());
+        assert!(continuation.is_some(), "{query:?} names the next page");
+        let encoded: usize = runs
+            .iter()
+            .map(|run| serde_json::to_string(run).expect("a run encodes").len())
+            .sum::<usize>()
+            + rows
+                .iter()
+                .map(|row| serde_json::to_string(row).expect("a row encodes").len())
+                .sum::<usize>();
+        assert!(encoded < 4 << 20, "{query:?} stays within the answer budget: {encoded}");
+    }
+}
+
+fn seed_oversized_run_then_steps(path: &std::path::Path) {
+    let limit = MaxTextBytes::new(3 << 20).expect("3 MiB is a valid text limit");
+    let mut db = HistoryDb::open(path, limit).expect("the history opens");
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team(),
+            at: at(0),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: agent_core::state::MergeMode::NoMerge,
+            task_list: String::new(),
+            plan: Vec::new(),
+        })),
+        Record::Run(Box::new(RunStart {
+            run: run(1),
+            team: team(),
+            task: task(),
+            at: at(1),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round()],
+            why: RunWhy::FirstRun,
+            prompt: "p".repeat(3_000_000),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+        Record::RunEnd(Box::new(RunEndRecord {
+            run: run(1),
+            at: at(2),
+            end: RunEnd::NoStatus { exit_code: None },
+            final_message: Some("f".repeat(3_000_000)),
+        })),
+        Record::Run(Box::new(RunStart {
+            run: run(2),
+            team: team(),
+            task: task(),
+            at: at(3),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round()],
+            why: RunWhy::FirstRun,
+            prompt: "small".to_owned(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+        Record::Step(Box::new(Step {
+            run: run(2),
+            number: NonZeroU32::new(1).expect("a step number starts at one"),
+            at: at(3),
+            event: ActivityEvent::Command("second run step".to_owned()),
+        })),
+    ];
+    db.write(&records).expect("the runs are written");
+}
+
+#[test]
+fn an_oversized_covered_run_continues_to_the_next_runs_steps() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    seed_oversized_run_then_steps(&path);
+    let mut after = None;
+    let mut cursors = BTreeMap::new();
+    let mut steps = Vec::new();
+    let mut pages = 0;
+    loop {
+        let query = HistoryQuery {
+            task: Some(task()),
+            steps: Some(cursors.clone()),
+            after: after.clone(),
+            ..HistoryQuery::newest(10)
+        };
+        let reply = read(&path, &query).unwrap_or_else(|error| panic!("{query:?} is refused: {error:?}"));
+        let (batch, next) = match reply {
+            Reply::History {
+                steps, continuation, ..
+            } => (steps, continuation),
+            other => panic!("a history reply: {other:?}"),
+        };
+        pages += 1;
+        cursors.extend(batch.iter().map(|step| (step.run.clone(), step.number.get())));
+        steps.extend(batch);
+        match next {
+            Some(run) => {
+                assert_ne!(Some(&run), after.as_ref(), "the continuation advances past the cut run");
+                after = Some(run);
+            }
+            None => break,
+        }
+        assert!(pages < 5, "the pages advance to the end");
+    }
+    assert!(
+        steps.iter().any(|step| step.run == run(2)),
+        "the steps of the run after the oversized one come back: {steps:?}"
+    );
+}
