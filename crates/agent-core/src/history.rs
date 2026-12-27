@@ -559,7 +559,8 @@ pub struct RoundOpening {
 }
 
 /// Who runs: the agent of a run with the tier, CLI and model it had.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentIdentity {
     /// The agent's name.
     pub name: String,
@@ -572,7 +573,8 @@ pub struct AgentIdentity {
 }
 
 /// Why a run starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunWhy {
     /// The first run of a task.
     FirstRun,
@@ -697,7 +699,8 @@ impl RunWhy {
 }
 
 /// A run starting, as the owner decided it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunStart {
     /// The run.
     pub run: RunId,
@@ -774,7 +777,8 @@ pub struct RunSession {
 }
 
 /// One step of a run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     /// The run.
     pub run: RunId,

@@ -370,7 +370,7 @@ impl Owner {
                 .inv_get(record.id)
                 .await
                 .map_err(|source| OwnerError::Bus { source })?;
-            if self.parts.settings.config.investigators().is_empty()
+            if self.parts.settings.config.general_investigators().next().is_none()
                 || !self.is_investigation_requester_live(&request.from_task)
             {
                 self.fail_investigation(&request, "no investigator or live requester is available", None)

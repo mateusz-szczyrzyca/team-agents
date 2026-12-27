@@ -38,12 +38,14 @@ pub use reply::{
     Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
     TeamSummary, Versions, mark_runs_elsewhere,
 };
+pub use reply::{Coverage, HistoryEnd, HistoryRun, HistoryUsage};
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
     Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
     NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText,
     ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest, WorkerRequestsRequest,
 };
+pub use request::{HistoryQuery, HistoryRequest, HistoryWindow};
 
 /// The legacy protocol version, retained for strict clients predating split execution.
 pub const PROTOCOL_VERSION: u32 = 3;
@@ -667,11 +669,18 @@ fn strip_no_tool_metadata(value: &mut serde_json::Value) -> bool {
 }
 
 impl Frame {
+    /// Whether this is a history answer, whose rows, runs, steps and usage no older format strips.
+    fn is_history_reply(&self) -> bool {
+        matches!(self, Self::Response(response) if matches!(&response.result, Outcome::Ok { reply: Reply::History { .. } }))
+    }
     /// The frame as one line ending with a newline.
     ///
     /// # Errors
     /// [`EncodeError`] when the serializer fails.
     pub fn to_line(&self) -> Result<String, EncodeError> {
+        if self.is_history_reply() {
+            return encode(self);
+        }
         if let Self::Response(Response {
             id,
             result: Outcome::Ok {
@@ -704,6 +713,9 @@ impl Frame {
     /// # Errors
     /// [`EncodeError`] when serialization fails.
     pub fn to_line_for(&self, format: ReplyFormat) -> Result<String, EncodeError> {
+        if self.is_history_reply() {
+            return encode(self);
+        }
         // Only protocol 14 carries the shared devices: an older client would refuse the field, so it is left out.
         if format != ReplyFormat::Resources
             && let Self::Response(response) = self
@@ -1024,6 +1036,84 @@ mod tests {
             let err = Frame::from_line(line).unwrap_err();
 
             assert!(matches!(err, ProtocolError::Malformed { .. }), "{line}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn history_usage_keeps_its_named_fields_on_the_wire() {
+        use crate::cli::RunUsage;
+
+        let usage = RunUsage {
+            first_context: Some(10),
+            last_context: Some(20),
+            tokens_written: Some(30),
+            cost_usd: Some(0.5),
+        };
+        let wire = serde_json::to_value(HistoryUsage::from(usage)).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "first_context": 10,
+                "last_context": 20,
+                "tokens_written": 30,
+                "cost_usd_bits": 0.5_f64.to_bits(),
+            })
+        );
+        let back: HistoryUsage = serde_json::from_value(wire).unwrap();
+        assert_eq!(RunUsage::from(back), usage);
+    }
+
+    #[test]
+    fn history_rows_keep_their_structured_fields_in_every_format() {
+        use std::collections::BTreeMap;
+        use std::num::NonZeroU64;
+
+        use crate::log::{HistoryRow, LogEvent, LogLevel};
+
+        let fields: BTreeMap<String, serde_json::Value> =
+            serde_json::from_value(json!({"part": "1.2", "nested": {"used_tool": true}})).unwrap();
+        let row = HistoryRow {
+            id: 1,
+            first_at: at(0),
+            at: at(0),
+            level: LogLevel::Info,
+            event: LogEvent::SupervisorRequested,
+            module: "test".into(),
+            team: None,
+            rounds: vec![],
+            task: None,
+            run: None,
+            message: "message".into(),
+            fields: fields.clone(),
+            count: NonZeroU64::new(1).unwrap(),
+            cut: String::new(),
+        };
+        let frame = Frame::Response(Response::ok(
+            RequestId(1),
+            Reply::History {
+                rows: vec![row],
+                runs: vec![],
+                steps: vec![],
+                usage: BTreeMap::new(),
+                continuation: None,
+            },
+        ));
+        for format in [
+            ReplyFormat::Legacy,
+            ReplyFormat::Split,
+            ReplyFormat::Plan,
+            ReplyFormat::Executor,
+            ReplyFormat::Versions,
+            ReplyFormat::FailedReason,
+            ReplyFormat::Swap,
+            ReplyFormat::Shares,
+            ReplyFormat::Resume,
+            ReplyFormat::IdleCause,
+            ReplyFormat::Resources,
+        ] {
+            let line = frame.to_line_for(format).unwrap();
+            let read = Frame::from_line_negotiated(&line).unwrap();
+            assert_eq!(read, frame, "format {format:?}: {line}");
         }
     }
 }

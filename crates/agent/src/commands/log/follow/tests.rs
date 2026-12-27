@@ -742,3 +742,60 @@ fn a_history_with_no_usage_at_all_tells_no_usage_line_at_a_run_end() {
 
     assert!(!text.contains("usage:"), "{text}");
 }
+
+/// A history answer's run for `number`, encoded as the wire carries its coverage and end.
+fn daemon_run(number: u32, covered: bool, ended: bool) -> agent_core::protocol::HistoryRun {
+    serde_json::from_value(serde_json::json!({
+        "start": start(number, "claude-1", 1, 1),
+        "covered": covered,
+        "ended": ended,
+    }))
+    .expect("a run of a history answer decodes")
+}
+
+/// A step `number` of run `of` at `second`.
+fn daemon_step(of: u32, number: u32, second: u32, text: &str) -> Step {
+    Step {
+        run: run(of),
+        number: NonZeroU32::new(number).expect("a step number starts at one"),
+        at: at(second),
+        event: ActivityEvent::Command(text.to_owned()),
+    }
+}
+
+#[test]
+fn a_daemon_page_returns_the_unread_step_of_a_covered_run_that_ended() {
+    let mut feed = Feed::daemon(
+        of_task(1),
+        StepView::Listed,
+        agent_core::local_time::Zone::Utc,
+        agent_core::story::PromptView::Preview,
+    );
+
+    let timed = feed.apply_daemon(
+        vec![daemon_run(1, true, true)],
+        vec![daemon_step(1, 1, 2, "cargo build")],
+    );
+
+    assert_eq!(timed.len(), 1, "the ended run's unread step is returned");
+    assert_eq!(timed[0].step.number.get(), 1);
+}
+
+#[test]
+fn a_daemon_page_keeps_every_step_when_a_later_number_has_an_earlier_time() {
+    let mut feed = Feed::daemon(
+        of_task(1),
+        StepView::Listed,
+        agent_core::local_time::Zone::Utc,
+        agent_core::story::PromptView::Preview,
+    );
+
+    let timed = feed.apply_daemon(
+        vec![daemon_run(1, true, false)],
+        vec![daemon_step(1, 2, 2, "cargo test"), daemon_step(1, 1, 3, "cargo build")],
+    );
+
+    let mut numbers: Vec<u32> = timed.iter().map(|timed| timed.step.number.get()).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, vec![1, 2], "both steps are returned");
+}

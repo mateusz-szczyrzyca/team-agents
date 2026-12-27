@@ -1516,7 +1516,7 @@ agent accept <team>                   closes an accepting team as done, as if it
 agent unhold <agent|account>          lifts a provider's hold of an agent, or of every agent of an account, at once
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
-          [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
+          [--task|--run|--agent|--level|--event|--supervisor NAME|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
 agent log --models [--days N]         per agent and role: delivery, time per item, tokens and problems
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
@@ -2587,6 +2587,7 @@ Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with 
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
+A supervisor may always ask `history`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 
@@ -3238,6 +3239,13 @@ With `[security] check = "always"`, or `"paths"` for a pull request whose diff t
 daemon starts an investigator from outside the team on an approved pull request, at the reviewed tip, before it merges
 it. The checker is chosen from `[security] agents`, or from the free investigators; it is never a member of the team
 nor a reviewer of the last review pass. With `check = "off"` (the default) no check runs and nothing changes.
+
+An investigator with `security_only = true` in its `[investigators.NAME]` table is kept for this check alone: the daemon
+never asks it for a review, an investigation or a hand-over, `agent run` refuses it as a soloist, a member or a
+coordinator, and it does not count toward the investigators a team must leave outside it for `[review]
+min_first_full_reviews`. It is still listed by `agent status` and the account views. The configuration is refused when
+`[replacement] agents` names such an investigator, or when a non-empty `[security] agents` leaves it out (it could
+never be used); with an empty `[security] agents` it is one of the free investigators the checker is chosen from.
 
 The checker reads the threat document named by `[security] document` (relative paths start at `AGENTS_HOME`). The daemon
 copies it into the checker's own task directory, where no other run can read it; the source under `AGENTS_HOME` stays

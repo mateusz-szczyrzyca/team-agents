@@ -10,7 +10,8 @@
 //! - Every pull request gets the configured number of reviews from investigators outside the team, so a team that leaves
 //!   fewer configured investigators outside it is refused.
 //!
-//! The checks run in this order and the first fault found is the one reported: every requested agent is configured;
+//! The checks run in this order and the first fault found is the one reported: every requested agent is configured and
+//! is no `security_only` investigator;
 //! the explicit coordinator is configured, is not a worker and is one of the requested agents; some requested agent
 //! can take items; a team has a member besides its coordinator; enough investigators stay outside.
 
@@ -62,6 +63,12 @@ pub enum TeamPlanError {
     #[error("{name} is not an agent or investigator of the configuration")]
     UnknownAgent {
         /// The unknown name.
+        name: AgentName,
+    },
+    /// A named agent is a `security_only` investigator, which only checks approved pull requests for security.
+    #[error("{name} is a security_only investigator: it only checks approved pull requests for security")]
+    SecurityOnlyInvestigator {
+        /// The security-only investigator named.
         name: AgentName,
     },
     /// The coordinator asked for is a worker, and workers never coordinate.
@@ -125,7 +132,16 @@ pub fn plan_team(request: &TeamRequest<'_>, config: &Config, rng: &mut impl Rng)
         .agents
         .as_slice()
         .iter()
-        .map(|name| resolve(name, config).ok_or_else(|| TeamPlanError::UnknownAgent { name: name.clone() }))
+        .map(|name| {
+            let security_only = config
+                .investigators()
+                .iter()
+                .any(|(known, investigator)| investigator.security_only && known.as_str() == name.as_str());
+            if security_only {
+                return Err(TeamPlanError::SecurityOnlyInvestigator { name: name.clone() });
+            }
+            resolve(name, config).ok_or_else(|| TeamPlanError::UnknownAgent { name: name.clone() })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let explicit = request
         .flag_coordinator
@@ -224,7 +240,7 @@ fn draw<'a>(mut candidates: impl Iterator<Item = &'a Participant>, rng: &mut imp
 
 /// Checks that the investigators the team does not have are enough for the reviews of its pull requests.
 fn check_reviewers(in_team: usize, config: &Config) -> Result<(), TeamPlanError> {
-    let configured = config.investigators().len();
+    let configured = config.general_investigators().count();
     let required = config.review().min_first_full_reviews().get();
     if configured.saturating_sub(in_team) >= required {
         return Ok(());
@@ -263,8 +279,7 @@ fn worker_names<'a>(people: impl Iterator<Item = &'a Participant>) -> Vec<AgentN
 #[must_use]
 pub fn needs_review_rotation_warning(config: &Config, agents: &AgentList) -> bool {
     let outside = config
-        .investigators()
-        .keys()
+        .general_investigators()
         .filter(|investigator| {
             !agents
                 .as_slice()
@@ -274,6 +289,9 @@ pub fn needs_review_rotation_warning(config: &Config, agents: &AgentList) -> boo
         .count();
     outside < config.review().min_first_full_reviews().get().saturating_mul(2)
 }
+
+#[cfg(test)]
+mod security_only_tests;
 
 #[cfg(test)]
 mod tests {

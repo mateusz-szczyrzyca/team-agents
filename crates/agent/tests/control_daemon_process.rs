@@ -21,6 +21,7 @@ mod control_daemon_process {
         Client, Command as ProtocolCommand, ControlToken, FailureKind, Frame, Outcome, Request, RequestId, Response,
         StatusRequest, WorkerRequestsRequest,
     };
+    use agent_core::protocol::{HistoryQuery, HistoryRequest, Reply};
     use agent_runtime::store::Home;
     use rustix::process::{Pid, Signal};
 
@@ -1494,6 +1495,77 @@ mod control_daemon_process {
         home.root().join("supervisors").join(name)
     }
 
+    /// Runs `agent log` directly against `home`'s history file, with the times in UTC.
+    fn log_from_file(home: &Home, args: &[&str]) -> Output {
+        let mut command = agent();
+        command
+            .env("AGENTS_HOME", home.root())
+            .env("TZ", "UTC0")
+            .env_remove("AGENT_SUPERVISOR_DIR")
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .arg("log")
+            .args(args);
+        command.output().unwrap()
+    }
+
+    /// Runs `agent log` as the supervisor `name` with `empty_home` as its home: it has no `history.db`, as in the
+    /// supervisor's container, while the supervisor's directory and socket belong to `home`.
+    fn log_as_supervisor(home: &Home, name: &str, empty_home: &Path, args: &[&str]) -> Output {
+        let mut command = supervisor_agent(home, name);
+        command
+            .env("AGENTS_HOME", empty_home)
+            .env("TZ", "UTC0")
+            .arg("log")
+            .args(args);
+        command.output().unwrap()
+    }
+
+    /// The `agent log` argument lists whose file and daemon output must match before `until`.
+    fn log_cases(until: &str) -> Vec<Vec<&str>> {
+        vec![
+            vec!["--json", "--utc", "--until", until, "-n", "100"],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                until,
+                "-n",
+                "100",
+                "--supervisor",
+                "alpha",
+            ],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                until,
+                "-n",
+                "100",
+                "--event",
+                "supervisor_requested",
+                "--level",
+                "info",
+                "--grep",
+                "reached",
+                "--supervisor",
+                "alpha",
+            ],
+            vec!["--utc", "--until", until, "-n", "100", "--supervisor", "alpha"],
+            vec!["--json", "--utc", "--until", until, "-n", "1", "--supervisor", "alpha"],
+        ]
+    }
+
+    /// Waits until the daemon's whole-second clock is past `until`, so a supervisor history request audited after it
+    /// lies outside the `--until` comparison.
+    fn wait_past_log_time(until: &str) {
+        eventually("the clock to pass the latest log timestamp", || {
+            agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock)
+                .is_ok_and(|now| now.to_string().as_str() > until)
+        });
+    }
+
     #[test]
     fn the_cli_in_a_supervisor_uses_its_socket() {
         let (_dir, home) = supervisor_home(&["alpha"]);
@@ -1947,5 +2019,972 @@ mod control_daemon_process {
             !notifications.iter().any(|file| file.starts_with("alpha notice 30\n")),
             "the refused 31st notice files nothing: {notifications:?}"
         );
+    }
+
+    #[test]
+    fn the_log_through_the_daemon_matches_the_log_of_the_file() {
+        use agent_core::log::LogEvent;
+        use agent_runtime::history::{LogFilter, LogWindow, Reader};
+
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let served = send_request(&socket, &status_request(1, Client::Cli, Some(&alpha)));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "the supervisor's status is served: {served:?}"
+        );
+        let anonymous = send_request(&socket, &status_request(2, Client::Cli, None));
+        assert!(
+            matches!(anonymous.result, Outcome::Error { .. }),
+            "a request without a token is refused: {anonymous:?}"
+        );
+        let filter = LogFilter {
+            event: Some(LogEvent::SupervisorRequested),
+            ..LogFilter::default()
+        };
+        eventually("the supervisor requests in the history", || {
+            Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| reader.log_rows(&filter, LogWindow::Newest(100)).ok())
+                .is_some_and(|rows| rows.len() >= 2)
+        });
+        let rows = Reader::open(&home.history_file())
+            .unwrap()
+            .log_rows(&filter, LogWindow::Newest(100))
+            .unwrap();
+        // The logs of the daemon are audited too, after this moment; `--until` keeps the comparison to the requests
+        // recorded before it, so the two logs see the same rows.
+        let until = rows
+            .iter()
+            .map(agent_core::log::LogEntry::at)
+            .max()
+            .unwrap()
+            .to_string();
+        wait_past_log_time(&until);
+        let empty = tempfile::tempdir().unwrap();
+        let empty_home = empty.path().canonicalize().unwrap();
+        let cases = log_cases(&until);
+        for args in &cases {
+            let direct = log_from_file(&home, args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "the direct log succeeds for {args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "the log through the daemon succeeds for {args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "the log through the daemon matches the log of the file for {args:?}"
+            );
+        }
+        let filtered = log_as_supervisor(
+            &home,
+            "alpha",
+            &empty_home,
+            &[
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--supervisor",
+                "alpha",
+            ],
+        );
+        let filtered = String::from_utf8(filtered.stdout).unwrap();
+        assert!(!filtered.is_empty(), "--supervisor alpha shows alpha's rows");
+        assert!(filtered.contains("\"name\":\"alpha\""), "{filtered}");
+        assert!(
+            !filtered.contains("refused_without_a_token"),
+            "--supervisor alpha leaves out requests that carried no name: {filtered}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_may_read_the_history() {
+        use agent_core::log::LogEvent;
+        use agent_runtime::history::{LogFilter, LogWindow, Reader};
+
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let status = send_request(&socket, &status_request(1, Client::Cli, Some(&alpha)));
+        assert!(
+            matches!(status.result, Outcome::Ok { .. }),
+            "the supervisor's status is served: {status:?}"
+        );
+        let filter = LogFilter {
+            event: Some(LogEvent::SupervisorRequested),
+            ..LogFilter::default()
+        };
+        eventually("the supervisor request in the history", || {
+            Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| reader.log_rows(&filter, LogWindow::Newest(10)).ok())
+                .is_some_and(|rows| !rows.is_empty())
+        });
+
+        let query = HistoryQuery {
+            event: Some(LogEvent::SupervisorRequested),
+            supervisor: Some("alpha".parse().unwrap()),
+            ..HistoryQuery::newest(100)
+        };
+        let mut request = Request::new(
+            RequestId(7),
+            Client::Cli,
+            ProtocolCommand::History(HistoryRequest { query }),
+        );
+        request.token = Some(ControlToken::new(alpha.clone()));
+        let answer = send_request(&socket, &request);
+        let rows = match answer.result {
+            Outcome::Ok {
+                reply: Reply::History { rows, .. },
+            } => rows,
+            other => panic!("a supervisor without permissions reads the history: {other:?}"),
+        };
+        assert!(!rows.is_empty(), "the supervisor's own request is in the history");
+        assert!(
+            rows.iter().all(|row| row.event == LogEvent::SupervisorRequested
+                && row.fields.get("name").and_then(|value| value.as_str()) == Some("alpha")),
+            "the rows are alpha's supervisor requests: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.fields.get("command").and_then(|value| value.as_str()) == Some("status")),
+            "the status request of alpha is among them: {rows:?}"
+        );
+        eventually("the history request audited", || {
+            Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| reader.log_rows(&filter, LogWindow::Newest(100)).ok())
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.fields().get("command").and_then(|value| value.as_str()) == Some("history")
+                            && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
+                            && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
+                    })
+                })
+        });
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// Writes a team, a task's run with a command step, a daemon row and the run's usage into `home`'s history.
+    fn seed_recorded_run(home: &Home) -> (agent_core::ids::TaskId, agent_core::ids::RunId) {
+        use std::collections::BTreeMap;
+        use std::num::NonZeroU32;
+
+        use agent_core::cli::{ActivityEvent, RunUsage};
+        use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, Step, TeamStart};
+        use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+        use agent_core::kinds::{CliKind, Role, Tier};
+        use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
+        use agent_core::state::Timestamp;
+        use agent_runtime::history::{HistoryDb, RunUsageRecord, Store};
+
+        let at = |second: u32| -> Timestamp {
+            format!("2026-11-21T12:50:{second:02}Z")
+                .parse()
+                .expect("a literal time is valid")
+        };
+        let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+        let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+        let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+        let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+        let prompt = (1..=8)
+            .map(|line| format!("prompt line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).expect("the history opens");
+        db.write(&[
+            Record::Team(Box::new(TeamStart {
+                team: team.clone(),
+                at: at(0),
+                repo: "example".to_owned(),
+                base_branch: "main".parse().expect("a literal branch is valid"),
+                merge: agent_core::state::MergeMode::NoMerge,
+                task_list: String::new(),
+                plan: Vec::new(),
+            })),
+            Record::Run(Box::new(RunStart {
+                run: run.clone(),
+                team: team.clone(),
+                task: task.clone(),
+                at: at(1),
+                agent: AgentIdentity {
+                    name: "claude-1".to_owned(),
+                    tier: Tier::Normal,
+                    cli: CliKind::Claude,
+                    model: None,
+                },
+                role: Role::Solo,
+                rounds: vec![round.clone()],
+                why: RunWhy::FirstRun,
+                prompt,
+                worktree: "/home/example/worktrees/example/task"
+                    .parse()
+                    .expect("a literal path is valid"),
+                branch: "agents/example/task".parse().expect("a literal branch is valid"),
+                session: None,
+            })),
+        ])
+        .expect("the team and run are written");
+        db.write(&[Record::Step(Box::new(Step {
+            run: run.clone(),
+            number: NonZeroU32::new(1).expect("a step number starts at one"),
+            at: at(2),
+            event: ActivityEvent::Command("cargo test --all".to_owned()),
+        }))])
+        .expect("the step is written");
+        db.write_logs(&[LogRecord {
+            at: at(3),
+            module: "test".to_owned(),
+            event: LogEvent::TaskStatusChanged,
+            team: Some(LogTeamScope::new(team, [round])),
+            task: Some(LogTaskScope::new(task.clone(), Some(run.clone()))),
+            message: "ordinary row".to_owned(),
+            fields: BTreeMap::new(),
+            cut: Cut::default(),
+        }])
+        .expect("the row is written");
+        db.write_usage(&[RunUsageRecord {
+            run: run.clone(),
+            usage: RunUsage {
+                first_context: Some(10),
+                last_context: Some(20),
+                tokens_written: Some(30),
+                cost_usd: Some(0.5),
+            },
+        }])
+        .expect("the usage is written");
+        (task, run)
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the recorded-run parity test drives the file and daemon paths and every output format in one flow"
+    )]
+    fn the_log_through_the_daemon_matches_the_log_of_a_recorded_run() {
+        use agent_core::log::LogEvent;
+        use agent_runtime::history::{LogFilter, LogWindow, Reader};
+
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let served = send_request(&socket, &status_request(1, Client::Cli, Some(&alpha)));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "the supervisor's status is served: {served:?}"
+        );
+        let (task, run) = seed_recorded_run(&home);
+        let filter = LogFilter {
+            task: Some(task.clone()),
+            ..LogFilter::default()
+        };
+        let rows = Reader::open(&home.history_file())
+            .expect("the history opens")
+            .log_rows(&filter, LogWindow::Newest(100))
+            .expect("the task's rows are read");
+        assert_eq!(rows.len(), 1, "the seeded ordinary row is in the history: {rows:?}");
+        assert_eq!(rows[0].event(), LogEvent::TaskStatusChanged);
+        let until = rows[0].at().to_string();
+        let task_text = task.as_str();
+        let run_text = run.as_str();
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let cases = vec![
+            vec!["--utc", "--until", &until, "-n", "100", "--task", task_text],
+            vec![
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--task",
+                task_text,
+                "--prompts",
+            ],
+            vec!["--utc", "--until", &until, "-n", "100", "--task", task_text, "--full"],
+            vec!["--json", "--utc", "--until", &until, "-n", "100", "--task", task_text],
+            vec!["--utc", "--until", &until, "-n", "100", "--run", run_text],
+            vec!["--utc", "--until", &until, "-n", "2", "--task", task_text],
+            vec![
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--task",
+                task_text,
+                "--no-steps",
+            ],
+        ];
+        for args in &cases {
+            let direct = log_from_file(&home, args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "the direct log succeeds for {args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "the log through the daemon succeeds for {args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "the log through the daemon matches the log of the file for {args:?}"
+            );
+        }
+        let direct_prompts = log_from_file(&home, &["--utc", "--until", &until, "--task", task_text, "--prompts"]);
+        let direct_text = String::from_utf8(direct_prompts.stdout).expect("the direct log is text");
+        assert!(
+            direct_text.contains("prompt line 8"),
+            "the whole prompt is in the direct text: {direct_text}"
+        );
+        assert!(direct_text.contains("cargo test --all"), "{direct_text}");
+        for args in [
+            vec![
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--task",
+                task_text,
+                "--supervisor",
+                "alpha",
+            ],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--task",
+                task_text,
+                "--supervisor",
+                "alpha",
+            ],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            assert!(
+                direct.stdout.is_empty(),
+                "an ordinary run has no row or step for --supervisor alpha: {}",
+                String::from_utf8_lossy(&direct.stdout)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert!(
+                through.stdout.is_empty(),
+                "the daemon's log has no row or step for --supervisor alpha: {}",
+                String::from_utf8_lossy(&through.stdout)
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// A history time `offset` seconds after 2026-11-21T12:50:00Z.
+    fn history_time(offset: u32) -> agent_core::state::Timestamp {
+        let seconds = offset % 60;
+        let total_minutes = 50 + offset / 60;
+        let hour = 12 + total_minutes / 60;
+        let minute = total_minutes % 60;
+        format!("2026-11-21T{hour:02}:{minute:02}:{seconds:02}Z")
+            .parse()
+            .expect("a literal time is valid")
+    }
+
+    /// Starts the daemon of a home with the named supervisors and waits for its supervisor socket.
+    fn supervisor_daemon(names: &[&str]) -> (tempfile::TempDir, Home, Daemon) {
+        let (dir, home) = supervisor_home(names);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        (dir, home, daemon)
+    }
+
+    /// Seeds `count` daemon log rows on `task`, each with a message of `bytes` bytes, and returns the time of the last.
+    fn seed_task_rows(
+        home: &Home,
+        task: &agent_core::ids::TaskId,
+        count: usize,
+        bytes: usize,
+    ) -> agent_core::state::Timestamp {
+        use agent_core::history::{Cut, MaxTextBytes};
+        use agent_core::log::{LogEvent, LogRecord, LogTaskScope};
+        use agent_runtime::history::{HistoryDb, Store};
+
+        let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).expect("the history opens");
+        let message = "x".repeat(bytes);
+        let records: Vec<LogRecord> = (0..count)
+            .map(|index| LogRecord {
+                at: history_time(100 + u32::try_from(index).unwrap()),
+                module: "test".to_owned(),
+                event: LogEvent::TaskStatusChanged,
+                team: None,
+                task: Some(LogTaskScope::new(task.clone(), None)),
+                message: message.clone(),
+                fields: std::collections::BTreeMap::new(),
+                cut: Cut::default(),
+            })
+            .collect();
+        db.write_logs(&records).expect("the rows are written");
+        history_time(100 + u32::try_from(count).unwrap())
+    }
+
+    /// Seeds a team and run with `steps` command steps of `bytes` bytes each and one row of the task.
+    fn seed_large_steps(
+        home: &Home,
+        steps: usize,
+        bytes: usize,
+    ) -> (
+        agent_core::ids::TaskId,
+        agent_core::ids::RunId,
+        agent_core::state::Timestamp,
+    ) {
+        use std::collections::BTreeMap;
+        use std::num::NonZeroU32;
+
+        use agent_core::cli::ActivityEvent;
+        use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, Step, TeamStart};
+        use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+        use agent_core::kinds::{CliKind, Role, Tier};
+        use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
+        use agent_runtime::history::{HistoryDb, Store};
+
+        let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+        let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+        let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+        let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+        let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).expect("the history opens");
+        db.write(&[
+            Record::Team(Box::new(TeamStart {
+                team: team.clone(),
+                at: history_time(0),
+                repo: "example".to_owned(),
+                base_branch: "main".parse().expect("a literal branch is valid"),
+                merge: agent_core::state::MergeMode::NoMerge,
+                task_list: String::new(),
+                plan: Vec::new(),
+            })),
+            Record::Run(Box::new(RunStart {
+                run: run.clone(),
+                team: team.clone(),
+                task: task.clone(),
+                at: history_time(1),
+                agent: AgentIdentity {
+                    name: "claude-1".to_owned(),
+                    tier: Tier::Normal,
+                    cli: CliKind::Claude,
+                    model: None,
+                },
+                role: Role::Solo,
+                rounds: vec![round.clone()],
+                why: RunWhy::FirstRun,
+                prompt: "a prompt".to_owned(),
+                worktree: "/home/example/worktrees/example/task"
+                    .parse()
+                    .expect("a literal path is valid"),
+                branch: "agents/example/task".parse().expect("a literal branch is valid"),
+                session: None,
+            })),
+        ])
+        .expect("the team and run are written");
+        let text = "s".repeat(bytes);
+        let bodies: Vec<Record> = (1..=steps)
+            .map(|index| {
+                Record::Step(Box::new(Step {
+                    run: run.clone(),
+                    number: NonZeroU32::new(u32::try_from(index).unwrap()).expect("a step number starts at one"),
+                    at: history_time(2 + u32::try_from(index).unwrap()),
+                    event: ActivityEvent::Command(text.clone()),
+                }))
+            })
+            .collect();
+        db.write(&bodies).expect("the steps are written");
+        db.write_logs(&[LogRecord {
+            at: history_time(2 + u32::try_from(steps).unwrap()),
+            module: "test".to_owned(),
+            event: LogEvent::TaskStatusChanged,
+            team: Some(LogTeamScope::new(team, [round])),
+            task: Some(LogTaskScope::new(task.clone(), Some(run.clone()))),
+            message: "ordinary row".to_owned(),
+            fields: BTreeMap::new(),
+            cut: Cut::default(),
+        }])
+        .expect("the row is written");
+        (task, run, history_time(2 + u32::try_from(steps).unwrap()))
+    }
+
+    /// Seeds `count` runs whose prompts of `prompt_bytes` bytes together pass the 4 MiB answer budget, each with an
+    /// end row and usage; returns the time after the last row.
+    fn seed_row_only_runs(home: &Home, count: u32, prompt_bytes: usize) -> agent_core::state::Timestamp {
+        use std::collections::BTreeMap;
+
+        use agent_core::cli::RunUsage;
+        use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, TeamStart};
+        use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+        use agent_core::kinds::{CliKind, Role, Tier};
+        use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
+        use agent_runtime::history::{HistoryDb, RunUsageRecord, Store};
+
+        let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+        let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+        let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+        let prompt = "p".repeat(prompt_bytes);
+        let mut records = vec![Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at: history_time(0),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: agent_core::state::MergeMode::NoMerge,
+            task_list: String::new(),
+            plan: Vec::new(),
+        }))];
+        let mut rows = Vec::new();
+        let mut usages = Vec::new();
+        for number in 1..=count {
+            let run: RunId = format!("run-20261121-132909-{number:04}")
+                .parse()
+                .expect("a literal id is valid");
+            records.push(Record::Run(Box::new(RunStart {
+                run: run.clone(),
+                team: team.clone(),
+                task: task.clone(),
+                at: history_time(number),
+                agent: AgentIdentity {
+                    name: "claude-1".to_owned(),
+                    tier: Tier::Normal,
+                    cli: CliKind::Claude,
+                    model: None,
+                },
+                role: Role::Solo,
+                rounds: vec![round.clone()],
+                why: RunWhy::FirstRun,
+                prompt: prompt.clone(),
+                worktree: "/home/example/worktrees/example/task"
+                    .parse()
+                    .expect("a literal path is valid"),
+                branch: "agents/example/task".parse().expect("a literal branch is valid"),
+                session: None,
+            })));
+            rows.push(LogRecord {
+                at: history_time(number),
+                module: "test".to_owned(),
+                event: LogEvent::RunEnded,
+                team: Some(LogTeamScope::new(team.clone(), [round.clone()])),
+                task: Some(LogTaskScope::new(task.clone(), Some(run.clone()))),
+                message: format!("run {number} ended"),
+                fields: BTreeMap::new(),
+                cut: Cut::default(),
+            });
+            usages.push(RunUsageRecord {
+                run,
+                usage: RunUsage {
+                    first_context: Some(u64::from(number)),
+                    last_context: Some(u64::from(number)),
+                    tokens_written: Some(u64::from(number)),
+                    cost_usd: Some(0.25),
+                },
+            });
+        }
+        let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).expect("the history opens");
+        db.write(&records).expect("the runs are written");
+        db.write_logs(&rows).expect("the rows are written");
+        db.write_usage(&usages).expect("the usage is written");
+        history_time(count + 1)
+    }
+
+    #[test]
+    fn row_only_runs_past_the_answer_budget_match_the_file_through_the_daemon() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let count = 60;
+        let until = seed_row_only_runs(&home, count, 80_000).to_string();
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args = ["--utc", "--until", &until, "-n", "1000"];
+        let direct = log_from_file(&home, &args);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "the direct log succeeds: {}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        let direct_text = String::from_utf8(direct.stdout).expect("the direct log is text");
+        let last = format!("run-20261121-132909-{count:04}");
+        assert!(
+            direct_text.contains(&format!(
+                "run {last} usage: context first {count}, last {count}; output {count}; cost 0.250000 USD"
+            )),
+            "the direct text carries the last run's usage: {direct_text}"
+        );
+        assert!(
+            direct_text
+                .lines()
+                .any(|line| line.contains("(claude-1)") && line.contains(&last)),
+            "the direct text carries the last run's subject: {direct_text}"
+        );
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "the log through the daemon succeeds: {}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            direct_text,
+            "the daemon prints every row with the same subject and usage as the file"
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn the_daemon_pages_a_log_longer_than_one_history_page() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+        let until = seed_task_rows(&home, &task, 1003, 16).to_string();
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        for args in [
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "--task",
+                task.as_str(),
+                "-n",
+                "1001",
+            ],
+            vec!["--utc", "--until", &until, "--task", task.as_str(), "-n", "1001"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_history_page_limit_is_bounded_and_an_oversized_answer_is_refused() {
+        use agent_core::protocol::HistoryWindow;
+
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let socket = supervisor_socket(&home);
+        let alpha = supervisor_token(&home, "alpha");
+        let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+        let _ = seed_task_rows(&home, &task, 3, 16);
+        let request = |id: u64, query: HistoryQuery| {
+            let mut request = Request::new(
+                RequestId(id),
+                Client::Cli,
+                ProtocolCommand::History(HistoryRequest { query }),
+            );
+            request.token = Some(ControlToken::new(alpha.clone()));
+            send_request(&socket, &request)
+        };
+        let too_many = request(
+            1,
+            HistoryQuery {
+                window: HistoryWindow::Newest { limit: 1001 },
+                ..HistoryQuery::default()
+            },
+        );
+        match too_many.result {
+            Outcome::Error { error } => {
+                assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+                assert!(error.message.contains("1000"), "{error:?}");
+            }
+            other @ Outcome::Ok { .. } => panic!("a limit of 1001 is refused: {other:?}"),
+        }
+        let full = request(
+            2,
+            HistoryQuery {
+                task: Some(task.clone()),
+                window: HistoryWindow::Newest { limit: 1000 },
+                ..HistoryQuery::default()
+            },
+        );
+        match full.result {
+            Outcome::Ok {
+                reply: Reply::History { rows, .. },
+            } => assert_eq!(rows.len(), 3, "1000 rows are served"),
+            other => panic!("a limit of 1000 is served: {other:?}"),
+        }
+        let big: agent_core::ids::TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+        let _ = seed_task_rows(&home, &big, 5, 1_000_000);
+        let oversized = request(
+            3,
+            HistoryQuery {
+                task: Some(big),
+                ..HistoryQuery::newest(10)
+            },
+        );
+        match oversized.result {
+            Outcome::Error { error } => {
+                assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+                assert!(error.message.contains("exceeds"), "{error:?}");
+            }
+            other @ Outcome::Ok { .. } => panic!("an answer over 4 MiB is refused: {other:?}"),
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_query_with_large_steps_matches_the_file_for_json_and_one_line() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (task, _run, until) = seed_large_steps(&home, 39, 128 * 1024);
+        let until = until.to_string();
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        for args in [
+            vec!["--json", "--utc", "--until", &until, "--task", task.as_str(), "-n", "1"],
+            vec!["--utc", "--until", &until, "--task", task.as_str(), "-n", "1"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_no_steps_time_filtered_query_prints_nothing_like_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args = [
+            "--utc",
+            "--run",
+            run.as_str(),
+            "--since",
+            "2026-11-21T13:00:00Z",
+            "--no-steps",
+            "-n",
+            "100",
+        ];
+        let direct = log_from_file(&home, &args);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        assert!(direct.stdout.is_empty(), "{}", String::from_utf8_lossy(&direct.stdout));
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_story_without_a_history_names_the_row_form() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        for args in [
+            vec!["--team", "team-20261121-132909-4qem"],
+            vec!["--round", "round-20261121-132909-q1w2"],
+        ] {
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert!(!through.status.success(), "{args:?} must not open the missing history");
+            let stderr = String::from_utf8_lossy(&through.stderr);
+            assert!(
+                stderr.contains("-n") && stderr.contains("agent log"),
+                "{args:?}: {stderr}"
+            );
+        }
+        let row_args = [
+            "--utc",
+            "--until",
+            "2026-11-21T12:50:05Z",
+            "--team",
+            "team-20261121-132909-4qem",
+            "-n",
+            "50",
+        ];
+        let direct = log_from_file(&home, &row_args);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &row_args);
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_follow_polls_slowly_and_hides_its_own_audit_rows() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let socket = supervisor_socket(&home);
+        let alpha = supervisor_token(&home, "alpha");
+        let served = send_request(&socket, &status_request(1, Client::Cli, Some(&alpha)));
+        assert!(matches!(served.result, Outcome::Ok { .. }), "{served:?}");
+        let filter = agent_runtime::history::LogFilter {
+            event: Some(agent_core::log::LogEvent::SupervisorRequested),
+            ..agent_runtime::history::LogFilter::default()
+        };
+        let audit_rows = || {
+            agent_runtime::history::Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| {
+                    reader
+                        .log_rows(&filter, agent_runtime::history::LogWindow::Newest(1000))
+                        .ok()
+                })
+                .unwrap_or_default()
+        };
+        let own_requests = || {
+            audit_rows()
+                .iter()
+                .filter(|row| {
+                    row.fields().get("command").and_then(|value| value.as_str()) == Some("history")
+                        && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
+                        && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
+                })
+                .count()
+        };
+        eventually("the audited status request", || !audit_rows().is_empty());
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let mut follow = supervisor_agent(&home, "alpha");
+        follow
+            .env("AGENTS_HOME", &empty_home)
+            .env("TZ", "UTC0")
+            .arg("log")
+            .args(["--json", "--utc", "--follow", "-n", "1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = follow.spawn().expect("the follow starts");
+        let deadline = Instant::now() + PATIENCE;
+        while own_requests() < 2 {
+            if let Some(status) = child.try_wait().expect("the follow status is checked") {
+                let output = child.wait_with_output().expect("the follow output is read");
+                panic!(
+                    "the follow exited before its second poll ({status:?}): {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the follow's second poll"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            child.try_wait().expect("the follow status is checked").is_none(),
+            "the follow is still running after its second poll"
+        );
+        child.kill().expect("the follow is stopped");
+        let output = child.wait_with_output().expect("the follow ends");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("\"command\":\"history\""),
+            "the follow hides its own audit rows: {stdout}"
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let requests = own_requests();
+        assert!(requests >= 2, "the follow polls again: {requests} history requests");
+        assert!(requests <= 8, "the follow polls slowly: {requests} history requests");
     }
 }

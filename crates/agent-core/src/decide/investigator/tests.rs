@@ -591,3 +591,30 @@ fn an_investigator_waiting_in_the_asking_team_stays_free() {
     let free = free_for_request(&state, &config, fixtures::at(10), &fixtures::team_id(1));
     assert_eq!(free, ["inv-a".parse().unwrap(), "inv-b".parse().unwrap()].into());
 }
+
+#[test]
+fn a_security_only_investigator_is_free_for_a_security_check_but_never_for_a_request() {
+    use crate::state::{State, fixtures};
+
+    let config = crate::config::Config::from_toml_str(
+        r#"
+[investigators.inv-a]
+cli = "claude"
+
+[investigators.inv-guard]
+cli = "claude"
+security_only = true
+"#,
+    )
+    .unwrap();
+    let state = State::new();
+
+    let request = free_for_request(&state, &config, fixtures::at(10), &fixtures::team_id(1));
+    let security = free_for_security_check(&state, &config, fixtures::at(10), &fixtures::team_id(1));
+
+    assert_eq!(request, ["inv-a".parse().unwrap()].into());
+    assert_eq!(
+        security,
+        ["inv-a".parse().unwrap(), "inv-guard".parse().unwrap()].into()
+    );
+}

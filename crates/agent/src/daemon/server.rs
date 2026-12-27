@@ -215,6 +215,7 @@ pub(super) async fn serve(listener: UnixListener, inbox: mpsc::Sender<Message>, 
         Arc::new(AccessGate::unguarded()),
         Listener::Control,
         Arc::new(Board::default()),
+        None,
         shutdown,
     )
     .await;
@@ -228,6 +229,7 @@ pub(super) async fn serve_gated(
     access: Arc<AccessGate>,
     listener_kind: Listener,
     board: Arc<Board>,
+    history_path: Option<PathBuf>,
     shutdown: CancellationToken,
 ) {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -263,6 +265,7 @@ pub(super) async fn serve_gated(
                         Arc::clone(&access),
                         listener_kind,
                         Arc::clone(&board),
+                        history_path.clone(),
                         shutdown.clone(),
                         permit,
                     ),
@@ -344,18 +347,20 @@ const fn team_of(kind: &EventKind) -> &TeamId {
 
 /// Serves one connection until it ends, `shutdown` is cancelled or the owner is gone. The shutdown ends it wherever it
 /// waits, also in a write to a client that does not read.
+#[expect(clippy::too_many_arguments, reason = "gate, listener, board, history path")]
 async fn connection(
     stream: UnixStream,
     inbox: mpsc::Sender<Message>,
     access: Arc<AccessGate>,
     listener_kind: Listener,
     board: Arc<Board>,
+    history_path: Option<PathBuf>,
     shutdown: CancellationToken,
     _permit: OwnedSemaphorePermit,
 ) {
     tokio::select! {
         () = shutdown.cancelled() => {}
-        () = exchange(stream, &inbox, &access, listener_kind, &board) => {}
+        () = exchange(stream, &inbox, &access, listener_kind, &board, history_path.as_deref()) => {}
     }
 }
 
@@ -367,6 +372,7 @@ async fn exchange(
     access: &AccessGate,
     listener_kind: Listener,
     board: &Board,
+    history_path: Option<&Path>,
 ) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
@@ -386,6 +392,7 @@ async fn exchange(
                     access,
                     listener_kind,
                     board,
+                    history_path,
                     &mut subscription,
                     &mut write,
                 ) => sent,
@@ -542,6 +549,7 @@ async fn answer(
         &AccessGate::unguarded(),
         Listener::Control,
         &Board::default(),
+        None,
         subscription,
         write,
     )
@@ -549,12 +557,14 @@ async fn answer(
 }
 
 /// Reads `line` as a request, has the owner answer it and writes the answer.
+#[expect(clippy::too_many_arguments, reason = "gate, listener, board, history path, writer")]
 async fn answer_gated(
     line: &str,
     inbox: &mpsc::Sender<Message>,
     access: &AccessGate,
     listener_kind: Listener,
     board: &Board,
+    history_path: Option<&Path>,
     subscription: &mut Option<Subscription>,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Result<(), LineError> {
@@ -625,6 +635,9 @@ async fn answer_gated(
                     Err(_closed) => Err(gone()),
                 }
             }
+            Command::History(request) => super::history_query::answer(&board.history, history_path, request)
+                .await
+                .map(|reply| (reply, None)),
             command => match ask(inbox, client, command, authority).await {
                 Ok(Asked::Answered(answer)) => answer.map(|reply| (reply, None)),
                 Ok(Asked::Dropped) => return Ok(()),
@@ -906,5 +919,71 @@ mod request_span_tests {
         let mut line = String::new();
         reader.read_line(&mut line).await.unwrap();
         assert_eq!(line, "pipelined\n");
+    }
+}
+#[cfg(test)]
+mod history_owner_tests {
+    use std::time::Duration;
+
+    use agent_core::history::MaxTextBytes;
+    use agent_core::protocol::{
+        Client, Command, Frame, HistoryQuery, HistoryRequest, Outcome, Reply, Request, RequestId,
+    };
+    use agent_runtime::history::HistoryDb;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    use super::{AccessGate, Board, Listener, Subscription, answer_gated};
+
+    #[tokio::test]
+    async fn history_is_answered_while_the_owner_inbox_is_never_served() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("history.db");
+        drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+        let (client, server) = tokio::net::UnixStream::pair().expect("a stream pair");
+        let (_read, mut write) = server.into_split();
+        let (inbox, _unserved) = tokio::sync::mpsc::channel(1);
+        let mut subscription: Option<Subscription> = None;
+        let request = Request::new(
+            RequestId(1),
+            Client::Cli,
+            Command::History(HistoryRequest {
+                query: HistoryQuery::newest(1),
+            }),
+        );
+        let line = request.to_line().expect("the request encodes");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            answer_gated(
+                &line,
+                &inbox,
+                &AccessGate::unguarded(),
+                Listener::Control,
+                &Board::default(),
+                Some(path.as_path()),
+                &mut subscription,
+                &mut write,
+            ),
+        )
+        .await
+        .expect("history is answered while the owner inbox is unserved")
+        .expect("the answer is written");
+        let mut reader = BufReader::new(client);
+        let mut answer = String::new();
+        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut answer))
+            .await
+            .expect("the answer arrives")
+            .expect("the answer is read");
+        let Frame::Response(response) = Frame::from_line(&answer).expect("the answer is a frame") else {
+            panic!("the answer is not a response: {answer}");
+        };
+        assert!(
+            matches!(
+                response.result,
+                Outcome::Ok {
+                    reply: Reply::History { .. }
+                }
+            ),
+            "the history request is answered: {answer}"
+        );
     }
 }

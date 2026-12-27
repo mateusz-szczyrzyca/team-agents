@@ -74,7 +74,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), and item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), are in main; next 2.2 (the history through the daemon, PR #1221 in review), 1.3 (the human's documents) and 3.1 |
+| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), and item 2.2, the history's rows through the daemon (PR #1221), are in main; next 1.3 (the human's documents, in review) and 3.1 |
 | 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
@@ -85,6 +85,20 @@ the bug fixes, report to the human — without becoming a hole:
 - **The human:** is asked only through question files.
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
+
+## A task list produced by an item
+
+- task file: `task-research-produces-task-list.md` (4 items in 2 features, ~1,300 lines with the +50 %; owner 27.12);
+- beside supervisor task 4: a vague task goes to an investigator, whose item writes the task list (`Produces: task-list PATH`);
+- the harness checks that list with `agent run`'s own rules before review (`agent run --check -f FILE` too);
+- after the merge you are asked (`a`, `run: <agents>`, `b`), and on approval the list starts as a new team.
+
+## A supervisor reads every history view through the daemon
+
+- after supervisor task 3; no task file yet;
+- item 2.2 (#1221) sends only row queries, follow and `--show log` through the daemon;
+- story views (`--team`/`--round` without a row flag), the other `--show` views, `--stats`, `--calls`, `--models` and
+  `--reminders` still read the local file, so a supervisor gets an error naming the row form instead.
 
 ## `agent test`
 

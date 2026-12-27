@@ -207,7 +207,7 @@ Top-level key and tables:
 ### `[agents.NAME]` and `[investigators.NAME]`
 
 The name is 1 to 32 bytes of `a-z`, `0-9` and `-`, starting with a letter and not ending with `-`: it becomes part of
-branch names, file names and unit names. The two tables have the same keys:
+branch names, file names and unit names. The two tables have the same keys, but for `security_only`, which only an investigator has:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -220,6 +220,7 @@ branch names, file names and unit names. The two tables have the same keys:
 | `capabilities` | array of strings (no whitespace) | `[]` | declared capabilities matched against worker request `requires`, in `<namespace>:<value>` form (e.g. `["build:rust", "os:linux"]`); namespaces are `os`, `arch`, `build`, `test`, `hw`, `net`, and values contain lowercase ASCII letters, digits, `.`, `_`, or `-` |
 | `account` | name of an `[accounts.NAME]` | none | the account the agent runs with (see [`[accounts.NAME]`](#accountsname)); without it the agent behaves as before. An account that no `[accounts.*]` table defines, and a name that does not start with `<owner>-`, are refused at load, naming the agent and the account |
 | `sandbox` | `"off"`, `"writes"` or `"full"` | the value of `[sandbox] mode` | the sandbox of this agent's runs, winning over `[sandbox] mode` |
+| `security_only` | `true` or `false` | `false` | **`[investigators.NAME]` only.** `true` makes the investigator a security checker and nothing else: it is never a reviewer, never answers an investigation, never works alone or in a team (`agent run` refuses it) and never takes a task over, and it does not count toward the investigators `[review] min_first_full_reviews` needs outside a team. It stays on `agent status` and in the account views. Refused at load when `[replacement] agents` names it (`ConfigError::ReplacementSecurityOnly`), and when `[security] agents` is not empty and does not name it (`ConfigError::SecurityOnlyUnused`) |
 
 An agent runs one task at a time: add `claude-2` for more parallel work. The investigators review every pull request
 and may coordinate a team. Every pull request gets `[review] min_first_full_reviews` reviews (default two) from investigators outside the team.
@@ -234,7 +235,7 @@ investigator name. The table has all keys of an investigator and these of its ow
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `notify`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, `notify` → `notify`, …); `status`, `show` and `subscribe` are always allowed, `gate`, `restart_check` and `worker_requests` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
+| `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `notify`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, `notify` → `notify`, …); `status`, `show`, `subscribe` and `history` are always allowed, `gate`, `restart_check` and `worker_requests` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
 | `stall_minutes` | integer, at least 1 | `30` | minutes a round may stay idle with an agent as its owner before the supervisor is woken about it; a round the harness works on is never a stall |
 | `runs_per_hour` | integer, at least 1 | `6` | most model runs of this supervisor started in one hour; further wake-ups wait for the next hour and the human is notified once |
@@ -509,7 +510,7 @@ checks only the approved pull requests whose diff touches a path of `paths`. Omi
 | `reader_programs` | list of program names or absolute paths | `["sh", "cat", "head", "tail", "grep", "rg", "ls", "wc", "cut", "sort", "uniq", "nl", "tr", "diff", "find", "sed", "od", "date", "git"]` | programs allowed through execve/execveat for strict Codex split investigations, alongside required helpers and loaders; an empty list is accepted; readable code can still be loaded or interpreted; stays machine-wide (only in `agents.toml`) |
 | `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or (`"paths"`) check only one whose diff matches `paths`; other values are refused; may also be set per repository in `rules/<repo>.toml` |
 | `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing; may also be set per repository in `rules/<repo>.toml` |
-| `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused; stays machine-wide (only in `agents.toml`) |
+| `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator, `security_only` ones included. Unknown names, duplicates and normal agents or workers are refused, and so is a non-empty list that leaves out a `security_only` investigator; stays machine-wide (only in `agents.toml`) |
 | `document` | nonempty path | `"security/security-threats.md"` | the threat document; relative paths start at `AGENTS_HOME`, absolute paths are accepted. Configuration parsing does not read or install the document; may also be set per repository in `rules/<repo>.toml` |
 
 Default paths cover sandbox and container setup, cgroups, the control socket and tokens, GitHub and merge/review

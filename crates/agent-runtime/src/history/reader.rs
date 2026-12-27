@@ -54,6 +54,14 @@ use super::usage::{has_table, read_count};
 /// How long a reader waits for the lock of a database that is being checkpointed.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// SQL expression estimating the encoded metadata bytes of a run aliased `r`, with slack for fields counted separately.
+const RUN_METADATA_BYTES_SQL: &str = "\
+    length(CAST(json_quote(r.prompt) AS BLOB)) + length(CAST(r.worktree AS BLOB)) + length(CAST(r.branch AS BLOB)) \
+    + COALESCE(length(CAST(r.session AS BLOB)), 0) + length(CAST(r.cut AS BLOB)) \
+    + COALESCE((SELECT length(CAST(json_quote(l.args) AS BLOB)) + length(CAST(json_quote(l.env_names) AS BLOB)) \
+    + length(CAST(l.working_dir AS BLOB)) + length(CAST(l.program AS BLOB)) + length(CAST(l.cut AS BLOB)) \
+    FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT length(CAST(json_quote(e.final_message) AS BLOB)) \
+    + length(CAST(e.cut AS BLOB)) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
 /// The least severe level a page of the daemon log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinLevel {
@@ -422,6 +430,11 @@ impl Reader {
         Ok(Self { connection })
     }
 
+    /// An interrupt that stops the query this reader is running, for a caller that cancels its history read.
+    pub fn interrupt_handle(&self) -> impl Fn() + Send + Sync + 'static {
+        let handle = self.connection.get_interrupt_handle();
+        move || handle.interrupt()
+    }
     /// A snapshot of the database to read one answer from.
     fn snapshot(&self, table: &'static str) -> Result<Transaction<'_>, ReadError> {
         self.connection.unchecked_transaction().map_err(query(table))
@@ -809,6 +822,65 @@ impl Reader {
         read_runs(&snapshot, &ids)
     }
 
+    /// One bounded page of covered runs from `after`, by count and estimated metadata `budget`; returns the next run.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the database or a selected row is invalid.
+    pub fn covered_page(
+        &self,
+        filter: &query::LogFilter,
+        after: Option<&RunId>,
+        limit: NonZeroUsize,
+        budget: usize,
+    ) -> Result<(Vec<RunRow>, Option<RunId>), ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        let sql = format!(
+            "SELECT r.run, {RUN_METADATA_BYTES_SQL} FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
+             AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) AND (?3 IS NULL OR r.agent = ?3) \
+             AND (?5 IS NULL OR r.team = ?5) AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round=?4)) \
+             AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
+             ORDER BY r.at, r.rowid LIMIT ?7"
+        );
+        let mut statement = snapshot.prepare(&sql).map_err(query("runs"))?;
+        let rows: Vec<(String, i64)> = statement
+            .query_map(
+                params![
+                    filter.run.as_ref().map(ToString::to_string),
+                    filter.task.as_ref().map(ToString::to_string),
+                    filter.agent.as_ref().map(ToString::to_string),
+                    filter.round.as_ref().map(ToString::to_string),
+                    filter.team.as_ref().map(ToString::to_string),
+                    after.map(RunId::as_str),
+                    i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX),
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(query("runs"))?
+            .collect::<Result<_, _>>()
+            .map_err(query("runs"))?;
+        let (mut ids, mut next, mut total) = (Vec::new(), None, 0i64);
+        for (id, size) in &rows {
+            let exceeds = total.saturating_add(*size) > i64::try_from(budget).unwrap_or(i64::MAX);
+            if ids.len() == limit.get() || (exceeds && !ids.is_empty()) {
+                next = Some(Row_::of("runs", id).value("run", RunId::from_str(id))?);
+                break;
+            }
+            total = total.saturating_add(*size);
+            ids.push(id.clone());
+        }
+        Ok((read_runs(&snapshot, &ids)?, next))
+    }
+    /// The estimated encoded metadata bytes of `run` as [`Self::covered_page`] counts them; `None` without a start row.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the database cannot be read.
+    pub fn run_metadata_size(&self, run: &RunId) -> Result<Option<usize>, ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        let sql = format!("SELECT {RUN_METADATA_BYTES_SQL} FROM runs r WHERE r.run = ?1");
+        let row = snapshot.query_row(&sql, params![run.as_str()], |r| r.get(0));
+        let size: Option<i64> = row.optional().map_err(query("runs"))?;
+        Ok(size.and_then(|size| usize::try_from(size).ok()))
+    }
     /// The run `run`.
     ///
     /// # Errors
@@ -827,6 +899,13 @@ impl Reader {
         read_steps(&snapshot, run)
     }
 
+    /// The step of `run` right after step `after`, when there is one.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn step_after(&self, run: &RunId, after: u32) -> Result<Option<Stored<Step>>, ReadError> {
+        read_step_after(&self.snapshot("steps")?, run, after)
+    }
     /// The recorded steps of a task across all runs, ordered by run start and step number.
     ///
     /// # Errors

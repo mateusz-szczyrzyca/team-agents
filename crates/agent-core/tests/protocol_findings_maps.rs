@@ -272,7 +272,8 @@ mod protocol_findings_maps {
                 | Reply::ResourceRun { .. }
                 | Reply::WorkerRequests { .. }
                 | Reply::Unheld { .. }
-                | Reply::Notified { .. } => {}
+                | Reply::Notified { .. }
+                | Reply::History { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

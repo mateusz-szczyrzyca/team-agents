@@ -221,7 +221,8 @@ pub enum BuildRunError {
 }
 
 /// One step of a run, as the activity log shows it. The runtime adds the time and cuts long texts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivityEvent {
     /// A message of the agent.
     Text(String),
@@ -270,7 +271,8 @@ pub enum ActivityEvent {
 }
 
 /// How a call of the agent ended, as far as its CLI says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CallOutcome {
     /// The call ended and the CLI does not call it failed.
     Ok,
@@ -291,7 +293,8 @@ impl CallOutcome {
 
 /// What a CLI recorded of the end of one call. A field the CLI does not record is `None`, never a made-up value: only
 /// Codex records the exit code of a command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallResult {
     /// Whether the call failed.
     pub outcome: CallOutcome,
