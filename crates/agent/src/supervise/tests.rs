@@ -1786,6 +1786,48 @@ async fn a_symlinked_tmp_directory_is_refused() {
 }
 
 #[tokio::test]
+async fn a_model_planted_run_symlink_does_not_change_its_target() {
+    for link_run_dir in [true, false] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        let target = outside.join("sandbox-rules.json");
+        std::fs::write(&target, "untouched\n").expect("write target");
+        let config = sandboxed_config(
+            dir.path(),
+            agent_core::kinds::CliKind::Claude,
+            claude_account_env(&dir.path().join("account")),
+            "#!/bin/sh\nexit 0\n",
+            std::time::Duration::from_secs(30),
+        );
+        let work_dir = config.layout.work_dir.clone();
+        std::fs::create_dir_all(&work_dir).expect("create work dir");
+        let run_dir = work_dir.join(".run");
+        if link_run_dir {
+            std::os::unix::fs::symlink(&outside, &run_dir).expect("link .run to outside");
+        } else {
+            std::fs::create_dir_all(&run_dir).expect("create .run");
+            std::os::unix::fs::symlink(&target, run_dir.join("sandbox-rules.json")).expect("link rules");
+        }
+
+        super::model::SandboxedModelRun::new(config)
+            .run_once(&[WakeEvent::Tick])
+            .await
+            .expect("the run succeeds");
+
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read target"),
+            "untouched\n",
+            "the planted symlink target must not be overwritten"
+        );
+        assert!(
+            !outside.join("claude-settings.json").exists(),
+            "run files must not be written into the symlink target"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_run_joins_a_cgroup_with_the_configured_limits_and_kills_it_on_completion() {
     let dir = tempfile::tempdir().expect("temp dir");
     let base = dir.path().join("cg");
