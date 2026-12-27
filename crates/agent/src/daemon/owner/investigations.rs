@@ -37,7 +37,7 @@ impl Owner {
     pub(super) async fn serve_investigations(&mut self, team_id: &TeamId) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let configured_keys: BTreeSet<InvestigatorName> =
-            self.parts.settings.config.investigators().keys().cloned().collect();
+            self.parts.settings.config.general_investigators().cloned().collect();
         let Some(slots) = NonZeroUsize::new(configured_keys.len()) else {
             return Ok(());
         };
@@ -429,8 +429,7 @@ impl Owner {
             .parts
             .settings
             .config
-            .investigators()
-            .keys()
+            .general_investigators()
             .any(|candidate| !record.failed_with.contains(candidate) && requester != Some(candidate));
         if !can_retry {
             return self

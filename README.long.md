@@ -3237,6 +3237,13 @@ daemon starts an investigator from outside the team on an approved pull request,
 it. The checker is chosen from `[security] agents`, or from the free investigators; it is never a member of the team
 nor a reviewer of the last review pass. With `check = "off"` (the default) no check runs and nothing changes.
 
+An investigator with `security_only = true` in its `[investigators.NAME]` table is kept for this check alone: the daemon
+never asks it for a review, an investigation or a hand-over, `agent run` refuses it as a soloist, a member or a
+coordinator, and it does not count toward the investigators a team must leave outside it for `[review]
+min_first_full_reviews`. It is still listed by `agent status` and the account views. The configuration is refused when
+`[replacement] agents` names such an investigator, or when a non-empty `[security] agents` leaves it out (it could
+never be used); with an empty `[security] agents` it is one of the free investigators the checker is chosen from.
+
 The checker reads the threat document named by `[security] document` (relative paths start at `AGENTS_HOME`). The daemon
 copies it into the checker's own task directory, where no other run can read it; the source under `AGENTS_HOME` stays
 out of every run's reach. A missing document is not guessed at: the daemon asks the human a question on the checker's
