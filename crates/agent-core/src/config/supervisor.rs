@@ -196,10 +196,8 @@ impl SupervisorConfig {
 
 /// The `stall_minutes` of a supervisor that does not set it: half an hour without an agent's progress.
 const DEFAULT_STALL_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
-
 /// The `runs_per_hour` of a supervisor that does not set it.
 const DEFAULT_RUNS_PER_HOUR: NonZeroU32 = NonZeroU32::new(6).unwrap();
-
 /// The `run_minutes` of a supervisor that does not set it: a model run is stopped after twenty minutes.
 const DEFAULT_RUN_MINUTES: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
@@ -207,12 +205,10 @@ const DEFAULT_RUN_MINUTES: NonZeroU32 = NonZeroU32::new(20).unwrap();
 fn default_stall_minutes() -> Minutes {
     Minutes::literal(DEFAULT_STALL_MINUTES)
 }
-
 /// The serde default of `runs_per_hour`.
 const fn default_runs_per_hour() -> NonZeroU32 {
     DEFAULT_RUNS_PER_HOUR
 }
-
 /// The serde default of `run_minutes`.
 fn default_run_minutes() -> Minutes {
     Minutes::literal(DEFAULT_RUN_MINUTES)

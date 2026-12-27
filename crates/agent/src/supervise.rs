@@ -24,7 +24,6 @@ pub(crate) struct SuperviseArgs {
     #[arg(long, value_name = "FILE")]
     hostctl: PathBuf,
 }
-
 /// Why `agent supervise` could not run the supervisor.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SuperviseError {
@@ -53,22 +52,19 @@ pub(crate) enum SuperviseError {
     #[error("the supervisor stopped")]
     Loop(#[source] LoopError),
 }
-
 /// Runs the supervisor named in `args` until it fails (at the first wake-up until item 1.2 builds the model run).
-///
-/// # Errors
-/// [`SuperviseError`] when the configuration, token or host file cannot be read, or the loop fails.
 pub(crate) fn execute(home: &Home, args: &SuperviseArgs) -> Result<(), SuperviseError> {
-    let Some(config) = Settings::load_home_config_sync(home).map_err(SuperviseError::Config)? else {
-        return Err(SuperviseError::NoConfig(args.name.clone()));
-    };
+    let config = Settings::load_home_config_sync(home)
+        .map_err(SuperviseError::Config)?
+        .ok_or_else(|| SuperviseError::NoConfig(args.name.clone()))?;
     let name: SupervisorName = args
         .name
         .parse()
         .map_err(|e| SuperviseError::Name(args.name.clone(), e))?;
-    let Some(sup) = config.supervisors().get(&name) else {
-        return Err(SuperviseError::Unknown(args.name.clone()));
-    };
+    let sup = config
+        .supervisors()
+        .get(&name)
+        .ok_or_else(|| SuperviseError::Unknown(args.name.clone()))?;
     let hostctl = read_config(&args.hostctl).map_err(|e| SuperviseError::Hostctl(args.hostctl.clone(), Box::new(e)))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -76,10 +72,9 @@ pub(crate) fn execute(home: &Home, args: &SuperviseArgs) -> Result<(), Supervise
         .map_err(SuperviseError::Runtime)?;
     rt.block_on(async {
         let dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
-        let token = read_token(&dir).await.map_err(SuperviseError::Token)?;
         let sources = Sources {
             socket: home.supervisor_socket_file(),
-            token,
+            token: read_token(&dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
         let notifier = Arc::new(HostNotifier(hostctl.socket().to_path_buf()));

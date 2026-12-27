@@ -1169,12 +1169,7 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
     })
 }
 
-/// Carries out `agent restart-check` on a runtime of its own; its exit status tells whether a restart would cut anything.
-///
 /// Carries out `agent supervise` on the home of the environment.
-///
-/// # Errors
-/// [`CommandError::Environment`] when there is no home, and what [`supervise::execute`] gives.
 fn execute_supervise(environment: &Environment, args: &supervise::SuperviseArgs) -> Result<(), CommandError> {
     let home = environment.home()?;
     supervise::execute(&home, args).map_err(|error| CommandError::Supervise(Box::new(error)))
