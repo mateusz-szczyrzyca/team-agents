@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use agent_core::protocol::{ControlToken, EventKind};
 use agent_core::state::RoundEnd;
+use agent_core::status::ItemStatus;
 use agent_core::supervise::{Limits, Step, Supervision, WakeEvent};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -114,6 +115,10 @@ pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
         EventKind::QuestionAsked { .. } => Some(WakeEvent::Question),
         EventKind::RoundClosed {
             how: RoundEnd::Merged, ..
+        }
+        | EventKind::ItemStatus {
+            status: ItemStatus::Done,
+            ..
         } => Some(WakeEvent::Merge),
         EventKind::TeamStarted { .. }
         | EventKind::TeamUpdated { .. }
