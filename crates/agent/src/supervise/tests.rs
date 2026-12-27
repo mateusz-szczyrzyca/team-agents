@@ -3315,6 +3315,56 @@ async fn a_wrapper_failure_before_the_cli_keeps_the_changed_mark() {
     );
 }
 
+#[tokio::test]
+async fn a_failed_state_save_after_a_successful_run_returns_the_error_and_kills_the_cgroup() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let tree = fake_cgroup_tree(
+        &base,
+        RunLimits {
+            memory_max_mib: 64,
+            cpu_percent: 0,
+            tasks_max: 32,
+        },
+    );
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let state_path = dir.path().join("state/document-hashes.json");
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        &format!(
+            "#!/bin/sh\nset -eu\nrm -f {} && mkdir {} && exit 0\n",
+            state_path.display(),
+            state_path.display()
+        ),
+        std::time::Duration::from_secs(30),
+    );
+    config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .with_cgroup_tree(Some(tree))
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a failed state save must fail the run");
+    assert!(
+        matches!(
+            &error,
+            super::model::ModelError::Io("replace document hashes", path, _) if *path == state_path
+        ),
+        "expected a document hash save error, got {error:?}"
+    );
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&cgroup_capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
+        "1\n"
+    );
+}
+
 #[test]
 fn document_hash_state_errors_carry_the_path_and_cause() {
     let cases = [
