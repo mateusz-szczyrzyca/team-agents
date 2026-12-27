@@ -58,6 +58,8 @@ pub(crate) struct SandboxedRunConfig {
     pub(crate) account_env: BTreeMap<EnvName, String>,
     /// Working directory and symlink targets for the run.
     pub(crate) layout: RunLayout,
+    /// The installation's `AGENTS_HOME`, whose secrets and other entries must stay outside the grants.
+    pub(crate) agents_home: PathBuf,
     /// Directory of this supervisor's token (`AGENTS_HOME/supervisors/NAME`), passed as `AGENT_SUPERVISOR_DIR`.
     pub(crate) supervisor_dir: PathBuf,
     /// Directory holding prompt templates (`prompts/`).
@@ -496,7 +498,13 @@ fn build_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path) -> Result<Sa
         .iter()
         .map(|p| to_abs(p))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(supervisor_rules(&writable, &readable, &connectable))
+    Ok(supervisor_rules(
+        &writable,
+        &readable,
+        &connectable,
+        &config.agents_home,
+        config.name.as_str(),
+    ))
 }
 fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
     let text = path

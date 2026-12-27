@@ -953,6 +953,8 @@ pub fn supervisor_rules(
     writable: &[AbsolutePath],
     readable: &[AbsolutePath],
     connectable: &[AbsolutePath],
+    _agents_home: &Path,
+    _supervisor: &str,
 ) -> SandboxRules {
     let (mut writes, mut reads, mut sockets) = (PathList::default(), PathList::default(), PathList::default());
     for path in writable

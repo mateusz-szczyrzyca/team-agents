@@ -130,6 +130,7 @@ fn execute_with_agent_and_cgroup_base(
         fallback
     });
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
+    readable_mounts.push(prompts_dir.to_path_buf());
     readable_mounts.push(prompts_dir.parent().unwrap_or(prompts_dir).to_path_buf());
     let limits = config.limits().run_limits();
     let cgroup_base = cgroup_base.map_err(SuperviseError::CgroupBase)?;
@@ -164,6 +165,7 @@ fn execute_with_agent_and_cgroup_base(
                 skills_dir,
                 documents_dir: home.root().join("supervision/documents"),
             },
+            agents_home: home.root().to_path_buf(),
             supervisor_dir: supervisor_dir.clone(),
             prompts_dir: prompts_dir.to_path_buf(),
             readable_mounts,

@@ -276,6 +276,7 @@ fn sandboxed_config(
             skills_dir,
             documents_dir,
         },
+        agents_home: dir.join("agents-rs"),
         supervisor_dir,
         prompts_dir,
         readable_mounts: vec![bin_dir.clone()],
@@ -1465,6 +1466,7 @@ async fn the_run_cannot_read_outside_its_mounts() {
             skills_dir: skills_dir.clone(),
             documents_dir: documents_dir.clone(),
         },
+        agents_home: dir.path().join("agents-rs"),
         supervisor_dir: supervisor_dir.clone(),
         prompts_dir,
         readable_mounts: vec![bin_dir.clone()],
@@ -1583,6 +1585,7 @@ async fn a_run_past_run_minutes_is_stopped() {
             skills_dir,
             documents_dir,
         },
+        agents_home: dir.path().join("agents-rs"),
         supervisor_dir,
         prompts_dir,
         readable_mounts: vec![bin_dir],
@@ -2519,6 +2522,169 @@ fn an_explicit_cgroup_base_is_used_for_the_run_cgroup() {
         cg.starts_with(base.join("runs")),
         "the explicit base must hold the run cgroup: {cg:?}"
     );
+}
+
+#[test]
+fn configured_repository_clones_are_readable_without_agents_home() {
+    use std::io::{BufRead, BufReader as StdBufReader, Write};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, prompts_dir, mut args, _marker) = supervisor_run_fixture(dir.path());
+    std::fs::write(dir.path().join("agents-rs/supervisors/alpha/token"), "token-alpha\n").expect("write token");
+    let agents_toml = std::fs::read_to_string(dir.path().join("agents-rs/agents.toml")).expect("read agents.toml");
+    std::fs::write(
+        dir.path().join("agents-rs/agents.toml"),
+        format!(
+            "{agents_toml}\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\ngate_timeout_minutes = 1\n"
+        ),
+    )
+    .expect("write agents.toml");
+    let clone = dir.path().join("projects/team-agents");
+    std::fs::create_dir_all(&clone).expect("create clone");
+    let capture = dir.path().join("rules.json");
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let fake_agent = bin_dir.join("fake-agent");
+    write_executable(
+        &fake_agent,
+        &format!(
+            "#!/bin/sh\nset -eu\ncg=\"\"\nrules=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) rules=\"$2\"; shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\nif [ -n \"$cg\" ]; then : > \"$cg/cgroup.procs\"; printf 'populated 0\\n' > \"$cg/cgroup.events\"; fi\ncp \"$rules\" {}\nexec \"$@\"\n",
+            capture.display()
+        ),
+    );
+    write_executable(&dir.path().join("fake-claude"), "#!/bin/sh\nexit 7\n");
+    args.cgroup_base = Some(fake_cgroup_base(dir.path()));
+    let socket = home.supervisor_socket_file();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind socket");
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut writer = stream.try_clone().expect("clone stream");
+        let mut line = String::new();
+        StdBufReader::new(stream).read_line(&mut line).expect("read subscribe");
+        let request: Request = serde_json::from_str(&line).expect("parse subscribe");
+        let subscribed = Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }));
+        for frame in [subscribed, question_frame()] {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            writeln!(writer, "{encoded}").expect("write frame");
+        }
+    });
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, fake_agent)
+        .expect_err("fake CLI exits 7 after the sandboxed run starts");
+    daemon.join().expect("fake daemon thread");
+
+    assert!(
+        matches!(
+            error,
+            super::SuperviseError::Loop(super::run::LoopError::Run(super::run::RunFailure::Model(
+                super::model::ModelError::Exited(_)
+            )))
+        ),
+        "expected sandboxed fake CLI exit, got {error:?}"
+    );
+    let rules_text = std::fs::read_to_string(&capture).expect("rules captured");
+    let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
+    let readable = parsed.readable().expect("supervisor runs must use full sandbox mode");
+    let home_root = dir.path().join("agents-rs");
+    assert!(
+        readable.iter().any(|p| p.as_path() == prompts_dir.as_path()),
+        "prompts_dir must be readable: {readable:?}"
+    );
+    assert!(
+        readable.iter().any(|p| p.as_path() == clone.as_path()),
+        "configured repository clone must be readable: {readable:?}"
+    );
+    assert!(
+        readable.iter().all(|p| !home_root.starts_with(p.as_path())),
+        "no AGENTS_HOME or its ancestor may be readable: {readable:?}"
+    );
+}
+
+#[test]
+fn a_prompt_dir_inside_agents_home_does_not_grant_agents_home() {
+    use std::io::{BufRead, BufReader as StdBufReader, Write};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, _unused_prompts, mut args, _marker) = supervisor_run_fixture(dir.path());
+    let home_root = dir.path().join("agents-rs");
+    let prompts_dir = home_root.join("prompts");
+    std::fs::create_dir_all(prompts_dir.join("supervisor")).expect("prompts dir");
+    std::fs::write(
+        prompts_dir.join("supervisor/wake.md"),
+        "Supervisor {{supervisor}}\n{{events}}\n",
+    )
+    .expect("write wake prompt");
+    std::fs::create_dir_all(home_root.join("supervision/documents")).expect("documents dir");
+    std::fs::write(home_root.join("secrets.toml"), "secret-token\n").expect("write secrets");
+    std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
+    let report = dir.path().join("state/work/report.txt");
+    write_executable(
+        &dir.path().join("fake-claude"),
+        &format!(
+            "#!/bin/sh\nset -eu\nif cat {secrets:?} >/dev/null 2>&1; then printf 'SECRET=READ\\n' > {report:?}; else printf 'SECRET=DENIED\\n' > {report:?}; fi\nexit 9\n",
+            secrets = home_root.join("secrets.toml"),
+            report = report,
+        ),
+    );
+    args.cgroup_base = Some(fake_cgroup_base(dir.path()));
+    let real_agent = agent_binary();
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let wrapper_agent = bin_dir.join("fake-agent");
+    write_executable(
+        &wrapper_agent,
+        &format!(
+            "#!/bin/sh\nset -eu\ncg=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--cgroup\" ]; then cg=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nif [ -n \"$cg\" ]; then : > \"$cg/cgroup.procs\"; fi\nexec \"{}\" \"$@\"\n",
+            real_agent.display()
+        ),
+    );
+    let socket = home.supervisor_socket_file();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind socket");
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut writer = stream.try_clone().expect("clone stream");
+        let mut line = String::new();
+        StdBufReader::new(stream).read_line(&mut line).expect("read subscribe");
+        let request: Request = serde_json::from_str(&line).expect("parse subscribe");
+        let subscribed = Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }));
+        for frame in [subscribed, question_frame()] {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            writeln!(writer, "{encoded}").expect("write frame");
+        }
+    });
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, wrapper_agent)
+        .expect_err("fake CLI exits 9 after the sandboxed run starts");
+    daemon.join().expect("fake daemon thread");
+
+    assert!(
+        matches!(
+            error,
+            super::SuperviseError::Loop(super::run::LoopError::Run(super::run::RunFailure::Model(
+                super::model::ModelError::Exited(_)
+            )))
+        ),
+        "expected sandboxed fake CLI exit, got {error:?}"
+    );
+    let rules_text = std::fs::read_to_string(dir.path().join("state/.run/sandbox-rules.json")).expect("rules written");
+    let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
+    let readable = parsed.readable().expect("supervisor runs must use full sandbox mode");
+    assert!(
+        readable.iter().all(|p| !home_root.starts_with(p.as_path())),
+        "no AGENTS_HOME or its ancestor may be readable: {readable:?}"
+    );
+    assert!(
+        readable.iter().all(|p| p.as_path() != prompts_dir.as_path()),
+        "prompts inside AGENTS_HOME must not be readable: {readable:?}"
+    );
+    if matches!(
+        agent_runtime::sandbox::probe_kernel(),
+        agent_runtime::sandbox::KernelSupport::Landlock(_)
+    ) {
+        let body = std::fs::read_to_string(&report).expect("fake CLI wrote its report");
+        assert!(
+            body.contains("SECRET=DENIED"),
+            "Landlock must deny reading AGENTS_HOME/secrets.toml: {body:?}"
+        );
+    }
 }
 
 #[test]

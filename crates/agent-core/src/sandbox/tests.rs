@@ -11,7 +11,7 @@ use crate::ids::AgentName;
 use crate::kinds::CliKind;
 use crate::sandbox::{
     AgentSandboxConfig, RunEnvironment, SANDBOX_RULES_VERSION, SandboxRules, SandboxScope, TaskPlaces, TeammatePlaces,
-    sandbox_rules,
+    sandbox_rules, supervisor_rules,
 };
 
 fn abs(path: &str) -> AbsolutePath {
@@ -1613,6 +1613,72 @@ fn empty_writable_no_remove_preserves_legacy_bytes() {
         assert_eq!(
             serde_json::to_vec(&rules.with_writable_no_remove(vec![])).expect("serialize empty"),
             before
+        );
+    }
+}
+
+#[test]
+fn supervisor_rules_refuse_grants_overlapping_agents_home_and_secrets() {
+    let agents_home = Path::new("/home/dev/agents-rs");
+    let readable = vec![
+        abs("/usr/local/share/team-agents/prompts"),
+        abs("/home/dev/projects/x"),
+        abs("/home/dev/agents-rs/tasks"),
+        abs("/home/dev/agents-rs/supervisors/alpha"),
+        abs("/home/dev/agents-rs/supervision/documents"),
+        abs("/home/dev/agents-rs/prompts"),
+        abs("/home/dev/agents-rs/secrets.toml"),
+        abs("/home/dev/agents-rs/supervisors/beta"),
+        abs("/home/dev"),
+        abs("/home/dev/.ssh"),
+        abs("/run/secrets"),
+    ];
+    let writable = vec![
+        abs("/home/dev/state/work"),
+        abs("/home/dev/agents-rs/work"),
+        abs("/home/dev/agents-rs/tasks"),
+        abs("/home/dev/.ssh"),
+        abs("/run/secrets"),
+    ];
+    let rules = supervisor_rules(&writable, &readable, &[], agents_home, "alpha");
+    let reads = rules.readable().expect("full rules");
+    for allowed in [
+        "/usr/local/share/team-agents/prompts",
+        "/home/dev/projects/x",
+        "/home/dev/agents-rs/tasks",
+        "/home/dev/agents-rs/supervisors/alpha",
+        "/home/dev/agents-rs/supervision/documents",
+    ] {
+        assert!(contains_path(reads, allowed), "{allowed} must be readable: {reads:?}");
+    }
+    for denied in [
+        "/home/dev/agents-rs/prompts",
+        "/home/dev/agents-rs/secrets.toml",
+        "/home/dev/agents-rs/supervisors/beta",
+        "/home/dev",
+        "/home/dev/.ssh",
+        "/run/secrets",
+    ] {
+        assert!(
+            !contains_path(reads, denied),
+            "{denied} must not be readable: {reads:?}"
+        );
+    }
+    assert!(
+        !reads.iter().any(|p| agents_home.starts_with(p.as_path())),
+        "no readable grant may be AGENTS_HOME or its ancestor: {reads:?}"
+    );
+    let writes = rules.writable();
+    assert!(contains_path(writes, "/home/dev/state/work"));
+    for denied in [
+        "/home/dev/agents-rs/work",
+        "/home/dev/agents-rs/tasks",
+        "/home/dev/.ssh",
+        "/run/secrets",
+    ] {
+        assert!(
+            !contains_path(writes, denied),
+            "{denied} must not be writable: {writes:?}"
         );
     }
 }
