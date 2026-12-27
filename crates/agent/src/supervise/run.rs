@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+use tokio::{sync::mpsc, task, time::Instant};
 
 use super::socket::{LinkError, SupervisorLink};
 use crate::commands::hostctl::{HostctlError, notify};
@@ -129,7 +129,7 @@ pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
 /// Aborts a spawned task if its owner future is dropped before joining it.
 struct AbortOnDrop<T>(
     /// Owned task handle until taken for explicit joining.
-    Option<JoinHandle<T>>,
+    Option<task::JoinHandle<T>>,
 );
 impl<T> AbortOnDrop<T> {
     /// Aborts the task if still owned and awaits its exit, logging any non-cancellation failure.
@@ -201,12 +201,15 @@ impl<R: ModelRun, N: Notify> Wakeups<R, N> {
             Step::Limited { notify: false } | Step::Wait => Ok(()),
         }
     }
-    /// Waits for the active model run to finish and dispatches any queued events; pends when idle.
-    async fn next_finished(&mut self) -> Result<(), LoopError> {
-        let Some(handle) = self.running.0.as_mut() else {
-            return std::future::pending().await;
-        };
-        let result = handle.await;
+    /// Awaits the active model run handle; pends when idle. Cancel-safe: no state changes after `.await`.
+    async fn await_run(&mut self) -> Result<Result<(), RunFailure>, task::JoinError> {
+        match self.running.0.as_mut() {
+            Some(handle) => handle.await,
+            None => std::future::pending().await,
+        }
+    }
+    /// Clears the finished run, propagates any error, and dispatches queued events.
+    async fn complete_run(&mut self, result: Result<Result<(), RunFailure>, task::JoinError>) -> Result<(), LoopError> {
         self.running.0 = None;
         result.map_err(LoopError::RunJoin)?.map_err(LoopError::Run)?;
         let step = self.supervision.finish(self.clock.elapsed());
@@ -228,15 +231,15 @@ pub(crate) async fn wake_loop<R: ModelRun>(
     let mut wakeups = Wakeups::new(limits, runner, Arc::new(Quiet));
     loop {
         tokio::select! {
-            done = wakeups.next_finished() => done?,
+            done = wakeups.await_run() => wakeups.complete_run(done).await?,
             next = link.next_event() => match next.map_err(LoopError::Link)? {
                 Some(event) => if let Some(wake) = wake_of(&event.event) { wakeups.offer(wake).await?; },
                 None => break,
             },
         }
     }
-    while wakeups.running.0.is_some() {
-        wakeups.next_finished().await?;
+    while let Some(handle) = wakeups.running.0.take() {
+        wakeups.complete_run(handle.await).await?;
     }
     Ok(())
 }
@@ -347,7 +350,7 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
         let mut tick = tokio::time::interval_at(Instant::now() + TICK_EVERY, TICK_EVERY);
         loop {
             tokio::select! {
-                done = wakeups.next_finished() => done?,
+                done = wakeups.await_run() => wakeups.complete_run(done).await?,
                 item = receiver.recv() => match item {
                     Some(wake) => wakeups.offer(wake).await?,
                     None => break,
@@ -377,6 +380,6 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
     outcome
 }
 /// Observes a finished reader task, returning [`LoopError::ReaderJoin`] if it panicked.
-pub(super) async fn join_reader(reader: JoinHandle<()>) -> Result<(), LoopError> {
+pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), LoopError> {
     reader.await.map_err(LoopError::ReaderJoin)
 }
