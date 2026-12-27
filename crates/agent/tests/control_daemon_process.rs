@@ -1792,7 +1792,7 @@ mod control_daemon_process {
         let answer = send_request(&socket, &request);
         match answer.result {
             Outcome::Error { error } => assert_eq!(error.kind, FailureKind::Invalid, "{error:?}"),
-            other => panic!("expected an invalid failure: {other:?}"),
+            other @ Outcome::Ok { .. } => panic!("expected an invalid failure: {other:?}"),
         }
 
         let ended = stop(daemon);
