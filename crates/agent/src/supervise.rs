@@ -12,7 +12,8 @@ use std::{
     sync::Arc,
 };
 
-use agent_core::config::{Config, SupervisorName};
+use agent_core::config::{Config, SupervisorConfig, SupervisorName};
+use agent_core::hostctl::HostConfig;
 use agent_runtime::cgroup::{
     CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment, validate_cgroup_base,
 };
@@ -205,6 +206,17 @@ fn execute_with_agent_and_cgroup_base(
         })
         .with_cgroup_tree(cgroup_tree),
     );
+    run_loop(home, hostctl, sup, &supervisor_dir, runner)
+}
+
+/// Runs the supervisor's event loop on a new runtime, with the host client and the configured revive permission.
+fn run_loop(
+    home: &Home,
+    hostctl: &HostConfig,
+    sup: &SupervisorConfig,
+    supervisor_dir: &Path,
+    runner: Arc<SandboxedModelRun>,
+) -> Result<(), SuperviseError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -212,7 +224,7 @@ fn execute_with_agent_and_cgroup_base(
     rt.block_on(async {
         let sources = Sources {
             socket: home.supervisor_socket_file(),
-            token: read_token(&supervisor_dir).await.map_err(SuperviseError::Token)?,
+            token: read_token(supervisor_dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
         let host = Arc::new(HostClient::new(hostctl.socket().to_path_buf(), hostctl.wait_minutes()));
