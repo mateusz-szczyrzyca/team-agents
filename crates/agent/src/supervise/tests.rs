@@ -999,3 +999,85 @@ async fn the_run_cannot_read_outside_its_mounts() {
         "rendered wake prompt must reach CLI: {captured:?}"
     );
 }
+
+#[tokio::test]
+async fn a_run_past_run_minutes_is_stopped() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    let supervisor_dir = dir.path().join("supervisors/alpha");
+    let prompts_dir = dir.path().join("prompts");
+    let bin_dir = dir.path().join("bin");
+    for path in [
+        skills_dir.clone(),
+        documents_dir.clone(),
+        supervisor_dir.clone(),
+        prompts_dir.join("supervisor"),
+        bin_dir.clone(),
+    ] {
+        std::fs::create_dir_all(&path).expect("create test dir");
+    }
+    std::fs::write(
+        prompts_dir.join("supervisor/wake.md"),
+        "Supervisor {{supervisor}}\n{{events}}\n",
+    )
+    .expect("write wake prompt");
+
+    let finished_marker = dir.path().join("finished.txt");
+    let fake_cli = bin_dir.join("slow-claude");
+    std::fs::write(
+        &fake_cli,
+        format!(
+            "#!/bin/sh\nset -eu\nsleep 2\nprintf done > {}\n",
+            finished_marker.display()
+        ),
+    )
+    .expect("write slow cli");
+    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod slow cli");
+
+    let fake_agent = bin_dir.join("fake-agent");
+    std::fs::write(&fake_agent, "#!/bin/sh\nset -eu\nshift 4\nexec \"$@\"\n").expect("write fake agent");
+    std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake agent");
+
+    let limit = Duration::from_millis(150);
+    let config = super::model::SandboxedRunConfig {
+        name: "alpha".parse().expect("supervisor name"),
+        cli: agent_core::kinds::CliKind::Claude,
+        program: fake_cli.to_string_lossy().into_owned().parse().expect("program"),
+        model: None,
+        extra_args: agent_core::config::CliArgs::default(),
+        context: None,
+        output: None,
+        account_env: BTreeMap::new(),
+        layout: super::model::RunLayout {
+            work_dir,
+            skills_dir,
+            documents_dir,
+        },
+        supervisor_dir,
+        prompts_dir,
+        readable_mounts: vec![bin_dir],
+        connectable_sockets: Vec::new(),
+        agent_bin: fake_agent,
+        run_timeout: limit,
+    };
+
+    let err = super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a run past run_minutes must be stopped");
+
+    assert!(
+        matches!(err, super::model::ModelError::TimedOut { limit: got } if got == limit),
+        "expected ModelError::TimedOut, got {err:?}"
+    );
+    assert!(
+        !finished_marker.exists(),
+        "timed-out process must be stopped before finishing"
+    );
+}

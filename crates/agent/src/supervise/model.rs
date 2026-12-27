@@ -255,6 +255,12 @@ pub(crate) enum ModelError {
         /// Process exit status.
         status: ExitStatus,
     },
+    /// The sandboxed model run exceeded `run_minutes` and was stopped.
+    #[error("supervisor model run exceeded {limit:?} and was stopped")]
+    TimedOut {
+        /// Configured run duration limit.
+        limit: Duration,
+    },
 }
 
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/`
