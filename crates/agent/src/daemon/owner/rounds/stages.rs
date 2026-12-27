@@ -339,7 +339,8 @@ impl Owner {
         Ok(())
     }
 
-    /// The pull request whose merge commit is `commit` in `team`, from the history's merged records.
+    /// The pull request whose merge commit is `commit` in `team`, from the team's durable merge receipts and history's
+    /// merged records.
     fn merged_pr_of_commit(&self, team: &TeamId, commit: &CommitId) -> Option<PrNumber> {
         self.merged_pull_commits(team)
             .into_iter()
@@ -371,10 +372,9 @@ impl Owner {
         }
     }
 
-    /// The merge commit recorded by the team's durable receipts or the history for each pull request of `team`.
+    /// The merge commit recorded by the team's durable merge receipts or the history for each pull request of `team`.
     ///
-    /// A receipt's commit must differ from its merged head: a receipt that reports the head itself adds no merge
-    /// commit of its own, so legacy history and two-parent fallbacks still decide that case.
+    /// Receipts are read first, so a durable receipt wins over the history's record for the same pull request.
     fn merged_pull_commits(&self, team: &TeamId) -> HashMap<PrNumber, CommitId> {
         let mut commits = HashMap::new();
         let records =
@@ -403,9 +403,7 @@ impl Owner {
                 .filter_map(|round| round.merge_receipt().cloned())
                 .chain(found.items().iter().filter_map(|item| item.phase().merge_receipt()));
             for receipt in receipts {
-                if let Some(commit) = receipt.commit
-                    && commit != receipt.head
-                {
+                if let Some(commit) = receipt.commit {
                     commits.insert(receipt.pr.number, commit);
                 }
             }
