@@ -1723,6 +1723,37 @@ async fn the_run_sets_home_to_the_state_volume() {
 }
 
 #[tokio::test]
+async fn the_run_overrides_an_account_home_with_the_state_volume() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let capture = dir.path().join("home.txt");
+    let mut account_env = claude_account_env(&dir.path().join("account"));
+    let account_home = dir.path().join("account-home");
+    std::fs::create_dir_all(&account_home).expect("create account home");
+    account_env.insert(
+        "HOME".parse().expect("env name"),
+        account_home.display().to_string(),
+    );
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        account_env,
+        &format!("#!/bin/sh\nset -eu\nprintf '%s' \"$HOME\" > {}\n", capture.display()),
+        std::time::Duration::from_secs(30),
+    );
+    let expected = dir.path().join("state");
+
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("the run succeeds");
+
+    assert_eq!(
+        std::fs::read_to_string(&capture).expect("HOME captured"),
+        expected.display().to_string()
+    );
+}
+
+#[tokio::test]
 async fn a_symlinked_tmp_directory_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
     let socket_dir = dir.path().join("supervisor-socket");
