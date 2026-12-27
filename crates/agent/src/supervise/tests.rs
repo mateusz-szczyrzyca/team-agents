@@ -3055,11 +3055,9 @@ fn a_missing_document_is_logged_once() {
     std::fs::create_dir_all(&documents_dir).expect("documents dir");
     let layout = document_layout(work_dir, skills_dir, documents_dir, &["alpha-duties.md"], Vec::new());
     let warnings = WarningCount::default();
-    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(warnings.clone()));
-    tracing::dispatcher::with_default(&dispatch, || {
-        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("first missing run");
-        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second missing run");
-    });
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("first missing run");
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second missing run");
 
     assert_eq!(warnings.count(), 1, "a missing document must be logged once");
 }
