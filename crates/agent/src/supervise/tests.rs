@@ -3191,14 +3191,8 @@ fn a_failed_preparation_keeps_the_changed_mark() {
 fn document_hash_state_errors_carry_the_path_and_cause() {
     let cases = [
         ("{ not json", serde_json::error::Category::Syntax),
-        (
-            r#"{"hashes": [], "missing": []}"#,
-            serde_json::error::Category::Data,
-        ),
-        (
-            r#"{"hashes": {}, "missing": {}}"#,
-            serde_json::error::Category::Data,
-        ),
+        (r#"{"hashes": [], "missing": []}"#, serde_json::error::Category::Data),
+        (r#"{"hashes": {}, "missing": {}}"#, serde_json::error::Category::Data),
         (
             r#"{"hashes": {"documents/goals.md": 7}, "missing": []}"#,
             serde_json::error::Category::Data,
