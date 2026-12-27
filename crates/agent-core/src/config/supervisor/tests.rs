@@ -496,7 +496,7 @@ fn unknown_permission_message_lists_every_permission_name() {
     assert_eq!(error.value, "launch");
     assert_eq!(
         error.to_string(),
-        "unknown permission \"launch\" in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, run"
+        "unknown permission \"launch\" in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, notify, run"
     );
 }
 
