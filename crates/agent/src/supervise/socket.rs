@@ -88,10 +88,12 @@ pub(crate) enum LinkError {
 #[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
 pub(crate) async fn read_token(dir: &Path) -> Result<ControlToken, LinkError> {
     let path = dir.join(TOKEN_FILE);
-    let text = tokio::fs::read_to_string(&path).await.map_err(|source| LinkError::Token {
-        path: path.clone(),
-        source,
-    })?;
+    let text = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|source| LinkError::Token {
+            path: path.clone(),
+            source,
+        })?;
     if u64::try_from(text.len()).map_or(true, |len| len > MAX_TOKEN_BYTES) {
         return Err(LinkError::Token {
             path,
@@ -161,7 +163,9 @@ impl SupervisorLink {
     #[cfg_attr(not(test), expect(dead_code, reason = "wired by the loop of step 3.2"))]
     pub(crate) async fn next_event(&mut self) -> Result<Option<Event>, LinkError> {
         loop {
-            let line = read_line(&mut self.reader, MAX_FRAME_BYTES).await.map_err(LinkError::Read)?;
+            let line = read_line(&mut self.reader, MAX_FRAME_BYTES)
+                .await
+                .map_err(LinkError::Read)?;
             let Some(line) = line else {
                 return Ok(None);
             };

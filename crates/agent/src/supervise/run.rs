@@ -71,7 +71,9 @@ pub(crate) async fn wake_loop<R: ModelRun>(
     limits: Limits,
     runner: Arc<R>,
 ) -> Result<(), LoopError> {
-    let mut link = super::socket::SupervisorLink::connect(socket, token).await.map_err(LoopError::Link)?;
+    let mut link = super::socket::SupervisorLink::connect(socket, token)
+        .await
+        .map_err(LoopError::Link)?;
     link.subscribe().await.map_err(LoopError::Link)?;
     let clock = Instant::now();
     let mut supervision = Supervision::new(limits);

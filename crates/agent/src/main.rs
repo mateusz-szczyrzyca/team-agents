@@ -59,7 +59,6 @@ mod requests_source_tests;
 #[cfg(test)]
 #[path = "tests/run_command.rs"]
 mod run_command_tests;
-mod supervise;
 mod split_context;
 #[cfg(test)]
 #[path = "tests/status_devices.rs"]
@@ -73,6 +72,7 @@ mod status_short_tests;
 #[cfg(test)]
 #[path = "tests/steer_commands.rs"]
 mod steer_command_tests;
+mod supervise;
 #[cfg(test)]
 #[path = "tests/testing.rs"]
 mod testing;
