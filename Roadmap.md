@@ -86,6 +86,13 @@ the bug fixes, report to the human — without becoming a hole:
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
 
+## A task list produced by an item
+
+- task file: `task-research-produces-task-list.md` (4 items in 2 features, ~1,300 lines with the +50 %; owner 27.12);
+- beside supervisor task 4: a vague task goes to an investigator, whose item writes the task list (`Produces: task-list PATH`);
+- the harness checks that list with `agent run`'s own rules before review (`agent run --check -f FILE` too);
+- after the merge you are asked (`a`, `run: <agents>`, `b`), and on approval the list starts as a new team.
+
 ## `agent test`
 
 - task file: `task-daemon-runs-focused-tests.md` (2 items, ~700 lines);
