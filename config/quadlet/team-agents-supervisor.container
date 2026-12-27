@@ -50,6 +50,7 @@ Volume=%h/agents-rs/notifications:%h/agents-rs/notifications:ro
 Volume=%h/agents-rs/rules:%h/agents-rs/rules:ro
 Volume=%h/agents-rs/worktrees:%h/agents-rs/worktrees:ro
 # The human's documents: goals, roadmaps and rules of thumb. Edited on the host, read by every supervisor.
+# Project documents named by [repo] supervisor_documents are read from the repository clones mounted below.
 Volume=%h/agents-rs/supervision/documents:%h/agents-rs/supervision/documents:ro
 # The repository clone, read-only: the skills, the docs and git log. Add one Volume= per repository of agents.toml.
 Volume=%h/projects/team-agents:%h/projects/team-agents:ro

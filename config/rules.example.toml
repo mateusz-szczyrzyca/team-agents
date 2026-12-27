@@ -17,6 +17,8 @@ gate_timeout_minutes = 30
 publication = "per-item"
 size_exclude = ["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]
 build_dirs = ["target"]
+# supervisor_documents = ["Roadmap.md", "docs/goals.md"]   Markdown documents of this repository listed in a
+#                               supervisor's wake.md, read from its clone
 
 [repo.checks]
 test_paths = ["**/tests/", "**/tests.rs", "*_tests.rs", "*_test.go", "*.bats"]
