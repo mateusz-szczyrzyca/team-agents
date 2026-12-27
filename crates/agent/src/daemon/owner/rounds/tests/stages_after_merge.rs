@@ -2551,3 +2551,57 @@ async fn after_merge_checks_recover_from_a_squash_receipt_without_history() {
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), squash);
 }
+
+#[tokio::test]
+async fn after_merge_checks_recover_from_a_fast_forward_receipt_without_history() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "fast-forward-started").await;
+    let state_path = rig.home.state_file();
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let completion = state["teams"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["phase"]["completion"])
+        .find(|completion| completion["how"] == "merged")
+        .expect("a merged item");
+    let merged = completion["merged_head"].as_str().expect("a merged head").to_owned();
+    assert_eq!(completion["merge_commit"], json!(merged), "{completion}");
+    remove_history(&rig);
+    let head = rig.home.root().join("fast-forward-head");
+    let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
+    rig.write_rules(&after_merge_rules("head", &script));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let records_path = rig.home.stages_file(&lead);
+    let read_records = || {
+        std::fs::read(&records_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let skipped = || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|rows| {
+                rows.iter().any(|row| {
+                    row.event() == LogEvent::GitCallFailed
+                        && row.message().contains("no unambiguous merge commit is known")
+                })
+            })
+    };
+    rig.wait_for("the fast-forward receipt recovery or a skip log", || {
+        !read_records().is_empty() || skipped()
+    })
+    .await;
+    let records = read_records();
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        records.len(),
+        1,
+        "a fast-forward receipt must recover the after-merge check without history"
+    );
+    assert_eq!(records[0].commit.as_str(), merged);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), merged);
+}
