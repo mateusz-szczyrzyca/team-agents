@@ -513,7 +513,7 @@ struct LogArgs {
     #[arg(long)]
     reminders: bool,
     /// Print delivery, time, tokens and problems per model and role.
-    #[arg(long, conflicts_with_all = ["round", "team", "task", "run", "agent", "level", "event", "since", "until", "limit", "follow", "grep", "stats", "show", "reminders", "calls", "prompts", "no_steps", "full"])]
+    #[arg(long, conflicts_with_all = ["round", "team", "task", "run", "agent", "level", "event", "supervisor", "since", "until", "limit", "follow", "grep", "stats", "show", "reminders", "calls", "prompts", "no_steps", "full"])]
     models: bool,
     /// With `--reminders` or `--models`: how many days back to count.
     #[arg(long, requires = "counts", default_value_t = 7, value_name = "DAYS")]
@@ -524,7 +524,7 @@ struct LogArgs {
     #[arg(
         long,
         conflicts_with_all = [
-            "round", "team", "show", "grep", "level", "event", "reminders", "agent", "stats", "prompts", "no_steps", "full"
+            "round", "team", "show", "grep", "level", "event", "supervisor", "reminders", "agent", "stats", "prompts", "no_steps", "full"
         ]
     )]
     calls: bool,
@@ -1377,7 +1377,7 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
     Ok(())
 }
 
-/// Carries out `agent log`: reads the history in the home and prints the story; the daemon is not asked.
+/// Carries out `agent log`: reads the history in the home and prints the story; supervisor row queries use the daemon.
 ///
 /// # Errors
 /// [`CommandError`].

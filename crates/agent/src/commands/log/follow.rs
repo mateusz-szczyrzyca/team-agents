@@ -11,11 +11,14 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_core::cli::ActivityEvent;
+use agent_core::cli::RunUsage;
 use agent_core::history::RunStart;
+use agent_core::history::Step;
 use agent_core::ids::{AgentName, RoundId, RunId};
 use agent_core::local_time::Zone;
 use agent_core::log::render::event::{Detail, event_text};
 use agent_core::log::{LogEntry, LogEvent};
+use agent_core::protocol::{HistoryRun, HistoryUsage};
 use agent_core::story::{PromptView, StepView, usage_line};
 use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow};
 
@@ -113,6 +116,122 @@ impl Feed {
         Ok((feed, text))
     }
 
+    /// A feed for the daemon's history answers, empty until the first page is applied.
+    pub(crate) fn daemon(filter: LogFilter, steps: StepView, zone: Zone, prompts: PromptView) -> Self {
+        Self {
+            filter,
+            steps,
+            row_cursor: 0,
+            step_cursors: BTreeMap::new(),
+            drained: BTreeSet::new(),
+            told: BTreeSet::new(),
+            runs: BTreeMap::new(),
+            agents: Vec::new(),
+            zone,
+            prompts,
+        }
+    }
+
+    /// Takes one daemon history answer and returns its steps not read before.
+    pub(crate) fn apply_daemon(&mut self, runs: Vec<HistoryRun>, steps: Vec<Step>) -> Vec<TimedStep> {
+        let keep = self.steps != StepView::LeftOut
+            && !(self.filter.level.is_some() || self.filter.event.is_some() || self.filter.supervisor.is_some());
+        for found in runs {
+            let run = &found.start.run;
+            if found.covered && keep {
+                self.agents.extend(found.start.agent.name.parse::<AgentName>().ok());
+                if found.ended {
+                    self.drained.insert(run.clone());
+                }
+            }
+            self.runs.entry(run.clone()).or_insert(found.start);
+        }
+        if !keep {
+            return Vec::new();
+        }
+        self.agents.extend(self.filter.agent.clone());
+        self.agents.sort();
+        self.agents.dedup();
+        let mut timed = Vec::new();
+        for step in steps {
+            let run = step.run.clone();
+            let number = step.number.get();
+            if self.drained.contains(&run) || number <= self.step_cursors.get(&run).copied().unwrap_or(0) {
+                continue;
+            }
+            self.step_cursors.insert(run.clone(), number);
+            if let Some(start) = self.runs.get(&run) {
+                let found = TimedStep {
+                    at: step.at,
+                    run: start.clone(),
+                    step,
+                };
+                timed.extend(Self::wanted(&self.filter, &found).then_some(found));
+            }
+        }
+        timed.sort_by_key(|timed| (timed.at, timed.step.run.clone(), timed.step.number));
+        timed
+    }
+
+    /// The timeline of a daemon page, with `waits` for the rounds a run end waits for.
+    pub(crate) fn daemon_timeline<'a>(
+        &self,
+        rows: &'a [LogEntry],
+        steps: Vec<TimedStep>,
+        usage: BTreeMap<RunId, HistoryUsage>,
+        waits: BTreeMap<RoundId, String>,
+    ) -> Timeline<'a> {
+        let mut timeline = Timeline::new_in(rows.iter().collect(), steps, self.agents.clone(), self.zone);
+        let mut teams: BTreeMap<_, BTreeMap<RunId, RunStart>> = BTreeMap::new();
+        for (id, start) in &self.runs {
+            let team = teams.entry(start.team.clone()).or_default();
+            team.insert(id.clone(), start.clone());
+        }
+        timeline.prompts = self.prompts;
+        timeline.detail = match self.steps {
+            StepView::Whole => Detail::Full,
+            _ => Detail::Brief,
+        };
+        let teams = teams.into_iter().map(|(team, runs)| Team::new(team, runs));
+        timeline.teams.extend(teams);
+        timeline.usage = usage
+            .into_iter()
+            .map(|(run, u)| {
+                let usage = RunUsage {
+                    first_context: u.first_context,
+                    last_context: u.last_context,
+                    tokens_written: u.tokens_written,
+                    cost_usd: u.cost_usd_bits.map(f64::from_bits),
+                };
+                (run, usage)
+            })
+            .collect();
+        timeline.waits = waits;
+        timeline
+    }
+
+    /// The text of `timeline`: the newest `limit` lines on the first page, then the page keeping the runs told.
+    pub(crate) fn render(&mut self, timeline: &Timeline<'_>, initial: bool, limit: u32) -> String {
+        if !initial {
+            let mut told = std::mem::take(&mut self.told);
+            let text = timeline.page(&mut told);
+            self.told = told;
+            return text;
+        }
+        let mut text = timeline.newest(limit);
+        self.told = timeline.newest_runs(limit);
+        if limit > 0 {
+            let ended = timeline.newest_ended_runs(limit);
+            for (run, usage) in &timeline.usage {
+                if !ended.contains(run) {
+                    text.push_str(&usage_line(run, Some(usage)));
+                    text.push('\n');
+                }
+            }
+        }
+        text
+    }
+
     /// The text of what was recorded since the last page; `waits` tells what a round waits for after a run of it ended.
     ///
     /// # Errors
@@ -152,6 +271,9 @@ impl Feed {
         if self.steps == StepView::LeftOut || self.filter.level.is_some() || self.filter.event.is_some() {
             return Ok(Vec::new());
         }
+        if self.filter.supervisor.is_some() {
+            return Ok(Vec::new());
+        }
         let covered = covered_runs(reader, &self.filter)?;
         for row in &covered {
             self.runs.insert(row.start.value.run.clone(), row.start.value.clone());
@@ -189,7 +311,7 @@ impl Feed {
                 if number > after {
                     // A step the filter refuses is passed all the same: it is not read again.
                     self.step_cursors.insert(start.run.clone(), number);
-                    if self.wanted(&step) {
+                    if Self::wanted(&self.filter, &step) {
                         timed.push(step);
                     }
                 }
@@ -203,12 +325,12 @@ impl Feed {
         Ok(timed)
     }
 
-    /// Whether the filter of the follow lets `step` through: its time must be inside `--since` and `--until`, and it must
-    /// contain the phrase of `--grep` (any case), as the rows must.
-    fn wanted(&self, step: &TimedStep) -> bool {
-        self.filter.since.is_none_or(|since| step.at >= since)
-            && self.filter.until.is_none_or(|until| step.at <= until)
-            && self.filter.grep.as_deref().is_none_or(|phrase| {
+    /// Whether `filter` lets `step` through: its time must be inside `--since` and `--until`, and it must contain the
+    /// phrase of `--grep` (any case), as the rows must.
+    pub(crate) fn wanted(filter: &LogFilter, step: &TimedStep) -> bool {
+        filter.since.is_none_or(|since| step.at >= since)
+            && filter.until.is_none_or(|until| step.at <= until)
+            && filter.grep.as_deref().is_none_or(|phrase| {
                 searchable(&step.step.event)
                     .to_lowercase()
                     .contains(&phrase.to_lowercase())

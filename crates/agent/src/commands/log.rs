@@ -1,7 +1,7 @@
 //! `agent log`: tell the story of a round or a team from the history database, which is read directly: no daemon is asked.
 
 mod calls;
-mod follow;
+pub(crate) mod follow;
 pub(crate) mod models;
 pub(crate) mod reminders;
 pub(crate) mod rows;
@@ -61,6 +61,15 @@ pub(crate) enum LogError {
     /// The history cannot be read.
     #[error("cannot read the history")]
     Read(#[from] ReadError),
+    /// The history cannot be read through the daemon.
+    #[error("cannot read the history through the daemon")]
+    Daemon(#[from] crate::client::ClientError),
+    /// The daemon answered with a row that breaks the history's rules.
+    #[error("the daemon's history answer is not valid")]
+    InvalidHistory(#[from] agent_core::log::InvalidLogEntry),
+    /// The daemon answered a history request with another reply.
+    #[error("the daemon answered with a {0} reply")]
+    UnexpectedReply(&'static str),
     /// The history has no such round.
     #[error("the history has no round {round}")]
     UnknownRound {
@@ -113,6 +122,9 @@ impl LogError {
             Self::NoSubject
             | Self::TwoSubjects
             | Self::Read(_)
+            | Self::Daemon(_)
+            | Self::InvalidHistory(_)
+            | Self::UnexpectedReply(_)
             | Self::Output(_)
             | Self::FollowRuntime(_)
             | Self::RemindersAlone
