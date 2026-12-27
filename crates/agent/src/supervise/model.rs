@@ -108,7 +108,7 @@ impl SandboxedModelRun {
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
         let cfg = &self.config;
         prepare_work_dir(&cfg.layout, events)?;
-        let run_dir = cfg.layout.work_dir.join(".run");
+        let run_dir = cli_home(cfg).join(".run");
         fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
         let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(ModelError::Random)?;
         let request = RunRequest {
@@ -136,7 +136,7 @@ impl SandboxedModelRun {
                 .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
         }
         let rules_path = run_dir.join("sandbox-rules.json");
-        write_sandbox_rules(cfg, &rules_path)?;
+        write_sandbox_rules(cfg, &run_dir, &rules_path)?;
         let mut guard = RunGuard::new(self.create_cgroup(&mut rng).await?);
         let temp_dir = cfg.layout.work_dir.join("tmp");
         let mut command = Command::new(&cfg.agent_bin);
@@ -409,8 +409,8 @@ fn render_wake_prompt(prompts_dir: &Path, name: &SupervisorName, events: &[WakeE
 fn cli_home(config: &SandboxedRunConfig) -> &Path {
     config.layout.work_dir.parent().unwrap_or(&config.layout.work_dir)
 }
-fn write_sandbox_rules(config: &SandboxedRunConfig, path: &Path) -> Result<(), ModelError> {
-    let mut document = serde_json::to_value(build_sandbox_rules(config)?).map_err(ModelError::SerializeRules)?;
+fn write_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path, path: &Path) -> Result<(), ModelError> {
+    let mut document = serde_json::to_value(build_sandbox_rules(config, run_dir)?).map_err(ModelError::SerializeRules)?;
     let cli_state = cli_fixed_state(config.cli, cli_home(config))
         .iter()
         .map(|path| to_abs(path))
@@ -429,7 +429,7 @@ fn write_sandbox_rules(config: &SandboxedRunConfig, path: &Path) -> Result<(), M
     let rules_json = serde_json::to_string_pretty(&document).map_err(ModelError::SerializeRules)?;
     fs::write(path, rules_json).map_err(|s| ModelError::Io("write rules", path.to_path_buf(), s))
 }
-fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, ModelError> {
+fn build_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path) -> Result<SandboxRules, ModelError> {
     if let Some((variable, directory)) = missing_cli_state(config.cli, &config.account_env, cli_home(config)) {
         return Err(ModelError::MissingCliState { variable, directory });
     }
@@ -446,6 +446,7 @@ fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, Mode
         to_abs(&config.layout.skills_dir)?,
         to_abs(&config.layout.documents_dir)?,
         to_abs(&config.supervisor_dir)?,
+        to_abs(run_dir)?,
     ];
     let bins = [config.agent_bin.as_path(), config.program.as_path()];
     let extra = config.readable_mounts.iter().map(PathBuf::as_path).chain(
