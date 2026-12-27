@@ -1217,6 +1217,7 @@ pub(super) const fn kind_of(reply: &Reply) -> &'static str {
         Reply::Unheld { .. } => "unheld",
         Reply::RestartCheck { .. } => "restart_check",
         Reply::Notified { .. } => "notified",
+        Reply::History { .. } => "history",
         Reply::WorkerRequests { .. } => "worker_requests",
     }
 }

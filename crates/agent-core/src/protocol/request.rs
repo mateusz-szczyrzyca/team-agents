@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, MAX_REQUEST_BYTES, ProtocolError, ProtocolVersion, decode, encode};
 use crate::config::{AbsolutePath, CheckName, RepoName, TailscaleLogin};
-use crate::ids::{AgentName, RoundId, TaskId, TeamId};
+use crate::ids::{AgentName, RoundId, RunId, SupervisorName, TaskId, TeamId};
+use crate::log::{LogEvent, LogLevel};
 use crate::questions::Verdict;
-use crate::state::{MergeMode, TaskListText};
+use crate::state::{MergeMode, TaskListText, Timestamp};
 
 /// Most agents one `run` may name.
 pub const MAX_RUN_AGENTS: usize = 16;
@@ -198,6 +199,8 @@ pub enum Command {
     Unhold(UnholdRequest),
     /// A supervisor reports to the human: the daemon files it as a notification of that supervisor.
     Notify(NotifyRequest),
+    /// Read rows of the daemon's log from the history, read-only, with the filters of `agent log`.
+    History(HistoryRequest),
 }
 
 /// The task, the team or the round a command is about.
@@ -342,6 +345,94 @@ pub struct NotifyRequest {
     pub title: String,
     /// What follows the title in the notification file.
     pub text: String,
+}
+
+/// `history`: the rows of the daemon's log that the query selects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRequest {
+    /// Which rows, and which window of them, to read.
+    pub query: HistoryQuery,
+}
+
+/// The filters and the window of one history query, as `agent log` takes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    /// Literal phrase searched across recorded text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grep: Option<String>,
+    /// Owning team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamId>,
+    /// Associated round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundId>,
+    /// Task that emitted the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
+    /// Run that emitted the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    /// Agent of the recorded run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentName>,
+    /// Exact severity, rather than a severity threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<LogLevel>,
+    /// Exact event kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<LogEvent>,
+    /// Inclusive lower timestamp bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    /// Inclusive upper timestamp bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// Only the supervisor requests whose credential carried this supervisor's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor: Option<SupervisorName>,
+    /// Which window of the selected rows to return.
+    pub window: HistoryWindow,
+}
+
+impl HistoryQuery {
+    /// A query with no filter and the newest `limit` rows.
+    #[must_use]
+    pub fn newest(limit: u32) -> Self {
+        Self {
+            grep: None,
+            team: None,
+            round: None,
+            task: None,
+            run: None,
+            agent: None,
+            level: None,
+            event: None,
+            since: None,
+            until: None,
+            supervisor: None,
+            window: HistoryWindow::Newest { limit },
+        }
+    }
+}
+
+/// A bounded window of history rows, in insertion order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryWindow {
+    /// The newest rows, returned oldest first; zero returns none.
+    Newest {
+        /// Maximum rows in this window.
+        limit: u32,
+    },
+    /// Rows strictly after the durable ID, at most the given count.
+    After {
+        /// Last consumed ID; zero starts at the beginning.
+        id: i64,
+        /// Maximum rows in this page.
+        limit: u32,
+    },
 }
 
 /// `gate`: run the repository's gate in a task's worktree.
@@ -594,6 +685,7 @@ impl Command {
             Command::ResourceRun(_) => "resource_run",
             Command::Unhold(_) => "unhold",
             Command::Notify(_) => "notify",
+            Command::History(_) => "history",
         }
     }
 }

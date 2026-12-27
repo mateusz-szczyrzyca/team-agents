@@ -35,14 +35,15 @@ pub use event::{ControlAction, Event, EventKind};
 pub use reply::{
     AcceptanceCheck, AcceptanceSummary, AddRefusal, AnsweredQuestion, Failure, FailureKind, ItemCounts, MemberSummary,
     Outcome, PlanStepSummary, Removal, Reply, ResourceHolder, ResourceOutcome, ResourceRunResult, ResourceStatus,
-    Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
+    HistoryRun, HistoryUsage, Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
     TeamSummary, Versions, mark_runs_elsewhere,
 };
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
-    Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
-    NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText,
-    ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest, WorkerRequestsRequest,
+    Client, Command, ControlRequest, ControlToken, GateRequest, HistoryQuery, HistoryRequest, HistoryWindow,
+    MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES, NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest,
+    RunRequest, SayError, SayRequest, SayText, ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target,
+    UnholdRequest, WorkerRequestsRequest,
 };
 
 /// The legacy protocol version, retained for strict clients predating split execution.
@@ -1024,6 +1025,59 @@ mod tests {
             let err = Frame::from_line(line).unwrap_err();
 
             assert!(matches!(err, ProtocolError::Malformed { .. }), "{line}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn history_rows_keep_their_structured_fields_in_every_format() {
+        use std::collections::BTreeMap;
+        use std::num::NonZeroU64;
+
+        use crate::log::{HistoryRow, LogEvent, LogLevel};
+
+        let fields: BTreeMap<String, serde_json::Value> =
+            serde_json::from_value(json!({"part": "1.2", "nested": {"used_tool": true}})).unwrap();
+        let row = HistoryRow {
+            id: 1,
+            first_at: at(0),
+            at: at(0),
+            level: LogLevel::Info,
+            event: LogEvent::SupervisorRequested,
+            module: "test".into(),
+            team: None,
+            rounds: vec![],
+            task: None,
+            run: None,
+            message: "message".into(),
+            fields: fields.clone(),
+            count: NonZeroU64::new(1).unwrap(),
+            cut: String::new(),
+        };
+        let frame = Frame::Response(Response::ok(
+            RequestId(1),
+            Reply::History {
+                rows: vec![row],
+                runs: vec![],
+                steps: vec![],
+                usage: BTreeMap::new(),
+            },
+        ));
+        for format in [
+            ReplyFormat::Legacy,
+            ReplyFormat::Split,
+            ReplyFormat::Plan,
+            ReplyFormat::Executor,
+            ReplyFormat::Versions,
+            ReplyFormat::FailedReason,
+            ReplyFormat::Swap,
+            ReplyFormat::Shares,
+            ReplyFormat::Resume,
+            ReplyFormat::IdleCause,
+            ReplyFormat::Resources,
+        ] {
+            let line = frame.to_line_for(format).unwrap();
+            let read = Frame::from_line_negotiated(&line).unwrap();
+            assert_eq!(read, frame, "format {format:?}: {line}");
         }
     }
 }

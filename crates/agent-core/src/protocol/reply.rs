@@ -10,9 +10,11 @@ use crate::config::{AbsolutePath, CheckName, Limits, RepoName, StageName};
 use crate::decide::control::DecidedBy;
 use crate::decide::restart::RestartBlocker;
 use crate::decide::slot::{Going, busy_run, limit_for};
-use crate::history::HistoryHealth;
-use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
+use crate::cli::RunUsage;
+use crate::history::{HistoryHealth, RunStart, Step};
+use crate::ids::{AgentName, BranchName, ItemId, RoundId, RunId, TaskId, TeamId};
 use crate::kinds::Role;
+use crate::log::HistoryRow;
 use crate::plan::judge::JudgementState;
 use crate::state::{
     Acceptance, AcceptanceBy, ChecksRecord, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member,
@@ -130,6 +132,55 @@ pub enum ResourceOutcome {
         /// Human-readable reason.
         reason: String,
     },
+}
+
+/// What a run's stream told of its context and cost, as a history answer carries it. The cost keeps the bits of its
+/// value so the answer compares and orders as an `Eq` value; a missing part stays `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryUsage {
+    /// Tokens of the context of the run's first model call; none when the stream does not show one.
+    pub first_context: Option<u64>,
+    /// Tokens of the context of the run's last model call; none when the stream does not show one.
+    pub last_context: Option<u64>,
+    /// Output tokens the model wrote over the run; none when the stream does not show one.
+    pub tokens_written: Option<u64>,
+    /// The bits of the cost in US dollars the CLI reported; none when it reports none.
+    pub cost_usd_bits: Option<u64>,
+}
+
+impl From<&RunUsage> for HistoryUsage {
+    fn from(usage: &RunUsage) -> Self {
+        Self {
+            first_context: usage.first_context,
+            last_context: usage.last_context,
+            tokens_written: usage.tokens_written,
+            cost_usd_bits: usage.cost_usd.map(f64::to_bits),
+        }
+    }
+}
+
+impl From<&HistoryUsage> for RunUsage {
+    fn from(usage: &HistoryUsage) -> Self {
+        Self {
+            first_context: usage.first_context,
+            last_context: usage.last_context,
+            tokens_written: usage.tokens_written,
+            cost_usd: usage.cost_usd_bits.map(f64::from_bits),
+        }
+    }
+}
+
+/// One run of a history answer: its start, whether the query's scope covers it, and whether it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRun {
+    /// The start of the run.
+    pub start: RunStart,
+    /// Whether the scope of the query covers the run, so its steps and usage are part of the answer.
+    pub covered: bool,
+    /// Whether the run ended; a covered run that ended is complete.
+    pub ended: bool,
 }
 
 /// What a request that was carried out gives back.
@@ -258,6 +309,17 @@ pub enum Reply {
     Notified {
         /// The sender of the notification, as `From:` names it.
         from: String,
+    },
+    /// `history`: the rows the query selected, oldest first, with the runs, steps and usage its scope covers.
+    History {
+        /// The selected rows.
+        rows: Vec<HistoryRow>,
+        /// The runs of the rows and of the scope, with whether the scope covers them and whether they ended.
+        runs: Vec<HistoryRun>,
+        /// The steps of the covered runs, oldest first.
+        steps: Vec<Step>,
+        /// What each covered run's stream told of its context and cost.
+        usage: std::collections::BTreeMap<RunId, HistoryUsage>,
     },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
     /// restart cuts nothing.

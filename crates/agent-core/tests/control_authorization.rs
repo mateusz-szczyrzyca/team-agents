@@ -61,6 +61,7 @@ fn command_index(command: &Command) -> usize {
         Command::WorkerRequests(_) => 18,
         Command::Unhold(_) => 19,
         Command::Notify(_) => 20,
+        Command::History(_) => 21,
     }
 }
 
@@ -564,6 +565,7 @@ fn rule_of(command: &Command) -> Rule {
         Command::Add(_) => Rule::Needs(Permission::Add),
         Command::Accept(_) => Rule::Needs(Permission::Accept),
         Command::Notify(_) => Rule::Needs(Permission::Notify),
+        Command::History(_) => Rule::Always,
     }
 }
 
