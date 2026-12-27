@@ -1,5 +1,6 @@
 //! Tests of the supervisor's connection to the daemon's supervisor socket, against a fake daemon on a temporary socket.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use agent_core::protocol::{Command, ControlToken, Event, EventKind, Frame, Reply, Request, Response};
@@ -13,6 +14,12 @@ use agent_core::supervise::{Limits, WakeEvent};
 
 use super::run::{ModelRun, RunFailure, wake_loop};
 use super::socket::{LinkError, SupervisorLink, read_token};
+
+/// Writes an executable shell script at `path`.
+fn write_executable(path: &Path, body: &str) {
+    std::fs::write(path, body).expect("write script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod script");
+}
 
 /// Writes one frame as a JSON line.
 async fn send_frame(write: &mut (impl AsyncWriteExt + Unpin), frame: &Frame) {
@@ -338,6 +345,10 @@ async fn the_command_stops_at_its_first_wake_up_while_the_model_run_is_not_built
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "container-mount fixture and full-sandbox assertions"
+)]
 fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     let unit_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/quadlet/team-agents-supervisor.container");
     let unit = std::fs::read_to_string(&unit_path).expect("read the supervisor quadlet");
@@ -362,8 +373,6 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     std::fs::create_dir_all(home_root.join("supervisor-socket")).expect("socket dir");
     std::fs::create_dir_all(&state_dir).expect("state dir");
 
-    use std::os::unix::fs::PermissionsExt;
-
     let bin_dir = dir.path().join("bin");
     let prompts_dir = dir.path().join("prompts");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
@@ -377,26 +386,21 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     let rules_capture = dir.path().join("rules-capture.json");
     let cli_capture = dir.path().join("cli-capture.txt");
     let fake_cli = bin_dir.join("fake-claude");
-    std::fs::write(
+    write_executable(
         &fake_cli,
-        format!(
+        &format!(
             "#!/bin/sh\nset -eu\nprintf 'DIR=%s\\n' \"$AGENT_SUPERVISOR_DIR\" > {}\nexit 7\n",
             cli_capture.display()
         ),
-    )
-    .expect("write fake cli");
-    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake cli");
-
+    );
     let fake_agent = bin_dir.join("fake-agent");
-    std::fs::write(
+    write_executable(
         &fake_agent,
-        format!(
+        &format!(
             "#!/bin/sh\nset -eu\n[ \"$1\" = sandbox-exec ] && [ \"$2\" = --rules ] && [ \"$4\" = -- ]\ncp \"$3\" {}\nshift 4\nexec \"$@\"\n",
             rules_capture.display()
         ),
-    )
-    .expect("write fake agent");
-    std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake agent");
+    );
 
     let agents_toml = format!(
         "[binaries]\n\
@@ -921,6 +925,7 @@ fn the_run_sees_the_skills_under_both_names() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "end-to-end fixture setup and mount assertions")]
 async fn the_run_cannot_read_outside_its_mounts() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;

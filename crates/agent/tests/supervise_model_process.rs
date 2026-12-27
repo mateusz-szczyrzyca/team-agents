@@ -11,6 +11,10 @@ use agent_core::state::Timestamp;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Landlock process fixture and assertions"
+)]
 fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
     let dir = tempfile::tempdir().expect("temp dir");
     let home = dir.path().join("agents-rs");
