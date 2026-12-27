@@ -91,7 +91,6 @@ impl SandboxedModelRun {
         self.cgroup_tree = tree;
         self
     }
-    /// Creates this run's cgroup when a tree is configured.
     async fn create_cgroup(&self, rng: &mut StdRng) -> Result<Option<RunCgroup>, ModelError> {
         let Some(tree) = &self.cgroup_tree else {
             return Ok(None);
@@ -99,10 +98,10 @@ impl SandboxedModelRun {
         let task = TaskId::generate(&SystemClock, rng).map_err(ModelError::GenerateId)?;
         let run = RunId::generate(&SystemClock, rng).map_err(ModelError::GenerateId)?;
         let tree = Arc::clone(tree);
-        let created = tokio::task::spawn_blocking(move || tree.create_run(&task, &run))
+        let run = tokio::task::spawn_blocking(move || tree.create_run(&task, &run))
             .await
-            .map_err(ModelError::CgroupTask)?;
-        let run = created.map_err(ModelError::CgroupCreate)?;
+            .map_err(ModelError::CgroupTask)?
+            .map_err(ModelError::CgroupCreate)?;
         ensure_cgroup_procs(&run)?;
         Ok(Some(run))
     }
@@ -147,11 +146,14 @@ impl SandboxedModelRun {
             fs::write(file.path.as_path(), &file.content)
                 .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
         }
-        let mut guard = RunGuard::new(self.create_cgroup(&mut rng).await?);
+        let mut guard = RunGuard {
+            cgroup: self.create_cgroup(&mut rng).await?,
+            group: None,
+        };
         let temp_dir = cfg.layout.work_dir.join("tmp");
         let mut command = Command::new(&cfg.agent_bin);
         command.arg("sandbox-exec");
-        if let Some(dir) = guard.path() {
+        if let Some(dir) = guard.cgroup.as_ref().map(RunCgroup::path) {
             command.arg("--cgroup").arg(dir);
         }
         command
@@ -183,24 +185,12 @@ impl SandboxedModelRun {
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(rustix::process::Pid::from_raw);
-        guard.set_group(group);
+        guard.group = group;
         let outcome = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
             Ok(result) => result
                 .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
                 .and_then(|status| status.success().then_some(()).ok_or(ModelError::Exited(status))),
-            Err(_elapsed) => {
-                let finished = guard.finish().await;
-                if let Err(e) = child.start_kill() {
-                    tracing::warn!(error = %e, "cannot kill timed-out supervisor model process");
-                }
-                if let Err(e) = child.wait().await {
-                    tracing::warn!(error = %e, "cannot reap timed-out supervisor model process");
-                }
-                if let Err(cleanup) = finished {
-                    tracing::warn!(error = %cleanup, "cannot finish supervisor model cgroup after a timed-out run");
-                }
-                return Err(ModelError::TimedOut { limit: cfg.run_timeout });
-            }
+            Err(_elapsed) => return Err(stop_timed_out(&mut child, guard, cfg.run_timeout).await),
         };
         let finished = guard.finish().await;
         match (outcome, finished) {
@@ -214,6 +204,19 @@ impl SandboxedModelRun {
         }
     }
 }
+async fn stop_timed_out(child: &mut tokio::process::Child, guard: RunGuard, limit: Duration) -> ModelError {
+    let finished = guard.finish().await;
+    if let Err(e) = child.start_kill() {
+        tracing::warn!(error = %e, "cannot kill timed-out supervisor model process");
+    }
+    if let Err(e) = child.wait().await {
+        tracing::warn!(error = %e, "cannot reap timed-out supervisor model process");
+    }
+    if let Err(cleanup) = finished {
+        tracing::warn!(error = %cleanup, "cannot finish supervisor model cgroup after a timed-out run");
+    }
+    ModelError::TimedOut { limit }
+}
 /// Owns one run's cgroup and process group, killing descendants on completion, timeout or cancellation.
 struct RunGuard {
     /// Cgroup of the run, when a cgroup tree is configured.
@@ -222,19 +225,6 @@ struct RunGuard {
     group: Option<rustix::process::Pid>,
 }
 impl RunGuard {
-    /// Guards `cgroup` for one run.
-    fn new(cgroup: Option<RunCgroup>) -> Self {
-        Self { cgroup, group: None }
-    }
-    /// The run's cgroup directory, when it has one.
-    fn path(&self) -> Option<&Path> {
-        self.cgroup.as_ref().map(RunCgroup::path)
-    }
-    /// Records the process group of the spawned CLI.
-    fn set_group(&mut self, group: Option<rustix::process::Pid>) {
-        self.group = group;
-    }
-    /// Kills the CLI's process group, logging a failure other than the group already being gone.
     fn kill_group(&self) {
         let Some(group) = self.group else {
             return;
@@ -245,7 +235,6 @@ impl RunGuard {
             tracing::warn!(error = %source, "cannot kill supervisor model process group");
         }
     }
-    /// Kills the process group and cgroup, waits for the cgroup to empty and removes it.
     async fn finish(mut self) -> Result<(), ModelError> {
         self.kill_group();
         let Some(cgroup) = self.cgroup.take() else {
@@ -352,7 +341,6 @@ pub(crate) enum ModelError {
     #[error("the supervisor run directory {0:?} is not a real directory")]
     RunDirNotDirectory(PathBuf),
 }
-/// Ensures the run cgroup has `cgroup.procs` for `sandbox-exec` to join; cgroupfs creates it with the directory.
 fn ensure_cgroup_procs(cgroup: &RunCgroup) -> Result<(), ModelError> {
     let path = cgroup.path().join("cgroup.procs");
     match fs::metadata(&path) {
@@ -389,7 +377,6 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     fs::write(&wake_path, body).map_err(|s| ModelError::Io("write wake.md", wake_path.clone(), s))?;
     Ok(wake_path)
 }
-/// Ensures `work_dir/tmp` is a real directory, refusing a symlink a previous model run could have left there.
 fn ensure_temp_dir(work_dir: &Path) -> Result<(), ModelError> {
     let tmp = work_dir.join("tmp");
     match fs::create_dir(&tmp) {

@@ -24,7 +24,6 @@ use socket::{LinkError, read_token};
 
 /// Read-only entries under `AGENTS_HOME` mounted for a supervisor's model run.
 const HOME_READABLE_ENTRIES: [&str; 6] = ["agents.toml", "tasks", "records", "notifications", "rules", "worktrees"];
-
 /// The arguments of `agent supervise`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct SuperviseArgs {
@@ -97,7 +96,6 @@ pub(crate) fn execute_with_agent(
     };
     execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, cgroup_base)
 }
-
 /// Runs the supervisor named in `args` with the given cgroup base result, refusing to start when no cgroup tree can be set up.
 fn execute_with_agent_and_cgroup_base(
     home: &Home,

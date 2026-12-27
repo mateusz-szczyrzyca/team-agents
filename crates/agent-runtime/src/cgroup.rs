@@ -446,7 +446,6 @@ pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
         }),
     }
 }
-
 /// Sets up the daemon's cgroup v2 tree under `base` using production poll bounds.
 ///
 /// When cleaning up populated leftover run cgroups, this blocks the calling thread in `std::thread::sleep` for up to
@@ -459,7 +458,6 @@ pub fn setup_tree(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome
     }
     setup_tree_for_containment(base, self_pid, limits)
 }
-
 /// Sets up a cgroup v2 tree for containment when `limits` may be empty.
 ///
 /// Unlike [`setup_tree`], empty limits are accepted: the tree still isolates each run in its own cgroup, without

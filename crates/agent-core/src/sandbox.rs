@@ -987,7 +987,6 @@ pub fn supervisor_rules(
         teammate_readable: Vec::new(),
     }
 }
-
 #[cfg(test)]
 mod tests;
 
