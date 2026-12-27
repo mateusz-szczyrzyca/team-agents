@@ -1093,7 +1093,7 @@ impl Owner {
             let result = async {
                 let tip = git.rev_parse(&Revision::Branch(branch.clone())).await?;
                 Ok::<bool, GitError>(
-                    git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?
+                    git.is_merged(&Revision::Commit(tip.clone()), &base, team).await?
                         && (is_named || !git.on_first_parent_line(&base, &tip).await?),
                 )
             }

@@ -903,6 +903,13 @@ catalog text to both status views. After scheduling each team's work, an unowned
 `daemon_task_failed` with `operation=round_wait` and its round ID. Deduplication lasts for the daemon's lifetime.
 No wait label or publication correction counter is added to `state.json`.
 
+Delivery and publication recognize a branch through ancestry or recorded merge evidence of the same team:
+its tip must equal or precede the recorded merged head, and the recorded merge commit must still be in the
+current base. Both completed items and durable completed split rounds supply evidence. Missing evidence
+falls back to ancestry; commits after the merged head remain unpublished work. Carried-item recognition
+retains the named-item and first-parent safeguards; a branch at an untouched base fork point is not inferred
+as carried work. Git cherry equivalence remains available for individually equivalent commits.
+
 An accepted delivery claim is optional durable round metadata naming another round's PR in the same team or an external merged PR for a split part.
 The daemon binds a claim to the coordinator run's round references, checks the clean member checkout against
 fresh base and published PR commits (or verifies an external merged PR for a split part), and refuses unverifiable claims before publication. Accepted claims are

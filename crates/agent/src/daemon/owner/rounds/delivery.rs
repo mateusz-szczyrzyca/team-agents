@@ -244,10 +244,12 @@ impl Owner {
                 source,
             })?;
         let base = Revision::Commit(base_tip);
-        git.verify_delivery(&item, &remote.head_branch, &base).await?;
-        verify_published_tip(&git, &item, &base, &remote.head).await?;
+        let team = self.parts.state.team(team_id).ok_or(ClaimError::Member)?;
+        git.verify_delivery_for_team(&item, &remote.head_branch, &base, team)
+            .await?;
+        verify_published_tip(&git, &item, &base, &remote.head, team).await?;
         if parent_branch != item && remote.head_branch == parent_branch {
-            verify_published_tip(&git, &parent_branch, &base, &remote.head).await?;
+            verify_published_tip(&git, &parent_branch, &base, &remote.head, team).await?;
         }
 
         let pr = if let Some(pr) = recorded_pr.filter(|p| {
@@ -514,6 +516,7 @@ async fn verify_published_tip(
     item: &BranchName,
     base: &Revision,
     head: &agent_core::state::CommitId,
+    team: &agent_core::state::Team,
 ) -> Result<(), DeliveryGitError> {
     let tip = git
         .rev_parse(&Revision::Branch(item.clone()))
@@ -524,7 +527,7 @@ async fn verify_published_tip(
         })?;
     let tip = Revision::Commit(tip);
     if git
-        .is_ancestor(&tip, base)
+        .is_merged(&tip, base, team)
         .await
         .map_err(|source| DeliveryGitError::Read {
             read: DeliveryRead::Base,
