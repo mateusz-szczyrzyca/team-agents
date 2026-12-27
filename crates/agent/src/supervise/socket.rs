@@ -65,6 +65,15 @@ pub(crate) enum LinkError {
     #[error("the supervisor socket did not answer in time")]
     Timeout,
 }
+/// Parses an idle round's `waiting` line into its owner and UTC start time, or `None` when unowned or undated.
+#[must_use]
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into StallWatch in the GREEN commit"))]
+pub(crate) fn parse_wait_line(
+    _line: &str,
+) -> Option<(agent_core::supervise::RoundOwner, agent_core::state::Timestamp)> {
+    None
+}
+
 /// Reads the supervisor's token from `dir/token`, failing with [`LinkError::Token`] if unreadable or too long.
 pub(crate) async fn read_token(dir: &Path) -> Result<ControlToken, LinkError> {
     let path = dir.join(TOKEN_FILE);

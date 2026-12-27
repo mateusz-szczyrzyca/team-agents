@@ -1081,3 +1081,35 @@ async fn a_run_past_run_minutes_is_stopped() {
         "timed-out process must be stopped before finishing"
     );
 }
+
+#[test]
+fn parse_wait_line_distinguishes_harness_and_agent_owners() {
+    use agent_core::supervise::RoundOwner;
+
+    let expected_ts: Timestamp = "2026-11-22T03:12:00Z".parse().expect("timestamp");
+
+    assert_eq!(
+        super::socket::parse_wait_line(
+            "the queued run of its task to start, owed by the harness since 2026-11-22 03:12, after the run of codex-1 in team-20261122-140915-aaaa"
+        ),
+        Some((RoundOwner::Harness, expected_ts))
+    );
+    assert_eq!(
+        super::socket::parse_wait_line("a review of PR #1, owed by the reviewers since 2026-11-22 03:12"),
+        Some((RoundOwner::Agent, expected_ts))
+    );
+    assert_eq!(
+        super::socket::parse_wait_line("a fix, owed by the lead since 2026-11-22 03:12"),
+        Some((RoundOwner::Agent, expected_ts))
+    );
+    assert_eq!(
+        super::socket::parse_wait_line("an answer of the human, owed by the human since 2026-11-22 03:12"),
+        Some((RoundOwner::Agent, expected_ts))
+    );
+    assert_eq!(
+        super::socket::parse_wait_line("GitHub: open PR, tried 1 time, next try 2026-11-22 03:13"),
+        None
+    );
+    assert_eq!(super::socket::parse_wait_line("nothing: this is a defect"), None);
+    assert_eq!(super::socket::parse_wait_line("a fix, owed by the lead"), None);
+}
