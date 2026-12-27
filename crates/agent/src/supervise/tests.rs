@@ -2879,6 +2879,7 @@ fn the_documents_directory_is_listed_with_goals_first() {
     std::fs::create_dir_all(&skills_dir).expect("skills dir");
     std::fs::create_dir_all(&documents_dir).expect("documents dir");
     let goals_body = "# Goals\n\nbody\n";
+    std::fs::write(documents_dir.join("agenda.md"), "# Agenda\n\nbody\n").expect("agenda");
     std::fs::write(documents_dir.join("roadmap.md"), "# Roadmap\n\nbody\n").expect("roadmap");
     std::fs::write(documents_dir.join("goals.md"), goals_body).expect("goals");
     std::fs::write(documents_dir.join("alpha-duties.md"), "# Duties\n\nbody\n").expect("duties");
@@ -2894,10 +2895,15 @@ fn the_documents_directory_is_listed_with_goals_first() {
         .lines()
         .position(|line| line.contains("documents/goals.md"))
         .expect("goals listed");
+    let agenda_at = wake
+        .lines()
+        .position(|line| line.contains("documents/agenda.md"))
+        .expect("agenda listed");
     let roadmap_at = wake
         .lines()
         .position(|line| line.contains("documents/roadmap.md"))
         .expect("roadmap listed");
+    assert!(goals_at < agenda_at, "goals.md must be listed before agenda.md: {wake}");
     assert!(goals_at < roadmap_at, "goals.md must be listed first: {wake}");
     let goals = wake_line(&wake, "documents/goals.md");
     assert!(goals.contains("Goals"), "first heading must be listed: {goals}");
