@@ -3278,6 +3278,43 @@ async fn a_failed_launch_keeps_the_changed_mark() {
     );
 }
 
+#[tokio::test]
+async fn a_wrapper_failure_before_the_cli_keeps_the_changed_mark() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    std::fs::write(config.layout.documents_dir.join("goals.md"), "# Goals\nv1\n").expect("goals");
+    let wake_path = config.layout.work_dir.join("wake.md");
+    let wrapper_failure = dir.path().join("bin/failing-sandbox-exec");
+    write_executable(&wrapper_failure, "#!/bin/sh\nexit 3\n");
+    let mut failing = config.clone();
+    failing.agent_bin = wrapper_failure;
+
+    let error = super::model::SandboxedModelRun::new(failing)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a sandbox-exec failure before the CLI must fail the launch");
+    assert!(
+        matches!(&error, super::model::ModelError::Exited(status) if status.code() == Some(3)),
+        "expected the wrapper's exit status, got {error:?}"
+    );
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("retry launches");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/goals.md");
+    assert!(
+        line.contains("changed"),
+        "a sandbox-exec failure before the CLI must not consume the changed mark: {line}"
+    );
+}
+
 #[test]
 fn document_hash_state_errors_carry_the_path_and_cause() {
     let cases = [
