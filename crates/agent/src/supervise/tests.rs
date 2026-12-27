@@ -1742,10 +1742,7 @@ async fn the_run_overrides_an_account_home_with_the_state_volume() {
     let mut account_env = claude_account_env(&dir.path().join("account"));
     let account_home = dir.path().join("account-home");
     std::fs::create_dir_all(&account_home).expect("create account home");
-    account_env.insert(
-        "HOME".parse().expect("env name"),
-        account_home.display().to_string(),
-    );
+    account_env.insert("HOME".parse().expect("env name"), account_home.display().to_string());
     let config = sandboxed_config(
         dir.path(),
         agent_core::kinds::CliKind::Claude,
@@ -1953,11 +1950,7 @@ async fn a_timed_out_child_in_another_process_group_is_stopped_promptly() {
     config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
     let runner = super::model::SandboxedModelRun::new(config).with_cgroup_tree(Some(tree));
 
-    let timed = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        runner.run_once(&[WakeEvent::Tick]),
-    )
-    .await;
+    let timed = tokio::time::timeout(std::time::Duration::from_secs(1), runner.run_once(&[WakeEvent::Tick])).await;
     let error = timed
         .expect("a timed-out run must not wait for a child that left its process group")
         .expect_err("a run past its limit is stopped");
@@ -2075,7 +2068,10 @@ fn a_cgroup_base_without_controllers_refuses_the_supervisor_run() {
     let error = super::execute_with_agent(&home, &prompts_dir, &args, dir.path().join("unused-agent"))
         .expect_err("a base that is not a directory must be refused");
     assert!(
-        matches!(&error, super::SuperviseError::CgroupBase(CgroupBaseError::NotADirectory { .. })),
+        matches!(
+            &error,
+            super::SuperviseError::CgroupBase(CgroupBaseError::NotADirectory { .. })
+        ),
         "expected NotADirectory, got {error:?}"
     );
     assert!(!marker.exists(), "the model run must not start without a cgroup");
@@ -2138,11 +2134,7 @@ fn an_explicit_cgroup_base_is_used_for_the_run_cgroup() {
         ),
         "expected sandboxed fake CLI exit after joining the cgroup, got {error:?}"
     );
-    let cg = PathBuf::from(
-        std::fs::read_to_string(&capture)
-            .expect("cgroup path captured")
-            .trim(),
-    );
+    let cg = PathBuf::from(std::fs::read_to_string(&capture).expect("cgroup path captured").trim());
     assert!(
         cg.starts_with(base.join("runs")),
         "the explicit base must hold the run cgroup: {cg:?}"
