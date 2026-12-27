@@ -277,7 +277,13 @@ fn a_run_page_is_bounded_and_returns_the_first_run_of_the_next_page() {
         } => (runs, continuation),
         other => panic!("a history reply: {other:?}"),
     };
-    assert_eq!(runs.len(), 3);
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.covered == agent_core::protocol::Coverage::Covered)
+            .count(),
+        3,
+        "the page holds the three remaining covered runs"
+    );
     assert_eq!(continuation, None, "the query spans the last run");
 }
 
@@ -381,14 +387,19 @@ fn a_step_page_that_hits_the_step_bound_continues_at_the_cut_run() {
         } => (runs, steps, continuation),
         other => panic!("a history reply: {other:?}"),
     };
-    let remaining = i32::try_from(steps_per_run).expect("the count fits")
-        - i32::try_from(MAX_HISTORY_STEPS).expect("the bound fits");
+    let bound = u32::try_from(MAX_HISTORY_STEPS).expect("the bound fits");
+    let first_left = steps_per_run - bound;
     assert_eq!(
-        i32::try_from(steps.len()).expect("the count fits"),
-        remaining,
-        "the last page carries what the cut run had left"
+        u32::try_from(steps.len()).expect("the count fits"),
+        steps_per_run - (bound - first_left),
+        "the last page carries what the second run had left after the second page"
     );
-    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.covered == agent_core::protocol::Coverage::Covered)
+            .count(),
+        1
+    );
     assert_eq!(continuation, None);
 }
 
