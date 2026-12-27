@@ -535,7 +535,7 @@ A value of `0` is refused when the configuration is read.
 `agent supervise --name NAME --hostctl FILE` follows the daemon's events on `supervisor.sock` with the token of
 `AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, a daemon
 that has not answered for two minutes, and every hour. A round that is idle past `stall_minutes` is not yet a wake-up:
-its check comes with a later part of the supervisor task. Events that arrive during a run wait for the next one, and at
+its polling comes with item 1.2 of the supervisor task. Events that arrive during a run wait for the next one, and at
 most `runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice
 through `agent hostctl notify` (the socket of `FILE`). The model run itself is not built yet (part 1.2 of the supervisor
 task): until then the command stops at its first wake-up and says so.

@@ -1,5 +1,4 @@
-//! The supervisor's connection to the daemon's `supervisor.sock`: it sends the supervisor's token with each request
-//! and reads the events of a subscription.
+//! The supervisor's connection to `supervisor.sock`: sends the supervisor's token and reads subscription events.
 
 use std::path::{Path, PathBuf};
 
@@ -15,10 +14,8 @@ use crate::lines::{LineError, read_line, write_line};
 
 /// The file of a supervisor's directory that holds its token, as the daemon writes it.
 const TOKEN_FILE: &str = "token";
-
 /// The longest token file read: a token is 64 bytes, and anything longer is not one.
 const MAX_TOKEN_BYTES: u64 = 4096;
-
 /// The number of the subscription request: the link sends one request, so it is always the first.
 const SUBSCRIBE_ID: RequestId = RequestId(1);
 
@@ -36,23 +33,11 @@ pub(crate) struct SupervisorLink {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LinkError {
     /// The socket could not be connected to; the daemon is not running or its socket is not there.
-    #[error("cannot connect to the supervisor socket {socket:?}")]
-    Connect {
-        /// The socket that was asked for.
-        socket: PathBuf,
-        /// The OS failure.
-        #[source]
-        source: std::io::Error,
-    },
+    #[error("cannot connect to the supervisor socket {0:?}")]
+    Connect(PathBuf, #[source] std::io::Error),
     /// The token file could not be read.
-    #[error("cannot read the supervisor token {path:?}")]
-    Token {
-        /// The token file.
-        path: PathBuf,
-        /// The OS failure.
-        #[source]
-        source: std::io::Error,
-    },
+    #[error("cannot read the supervisor token {0:?}")]
+    Token(PathBuf, #[source] std::io::Error),
     /// The request could not be encoded.
     #[error("cannot encode a request for the supervisor socket")]
     Encode(#[source] EncodeError),
@@ -63,11 +48,8 @@ pub(crate) enum LinkError {
     #[error("cannot read from the supervisor socket")]
     Read(#[source] LineError),
     /// The daemon refused the subscription: the reason is its own.
-    #[error("the daemon refused the subscription: {reason}")]
-    Refused {
-        /// The reason the daemon gave.
-        reason: String,
-    },
+    #[error("the daemon refused the subscription: {0}")]
+    Refused(String),
     /// A line of the daemon is not a protocol frame.
     #[error("the supervisor socket sent a line that is not a protocol frame")]
     Decode(#[source] serde_json::Error),
@@ -79,20 +61,14 @@ pub(crate) enum LinkError {
 /// Reads the supervisor's token from `dir/token`, the file the daemon writes for each configured supervisor.
 ///
 /// # Errors
-/// [`LinkError::Token`] when the file cannot be read.
+/// [`LinkError::Token`] when the file cannot be read or is longer than a token.
 pub(crate) async fn read_token(dir: &Path) -> Result<ControlToken, LinkError> {
     let path = dir.join(TOKEN_FILE);
     let text = tokio::fs::read_to_string(&path)
         .await
-        .map_err(|source| LinkError::Token {
-            path: path.clone(),
-            source,
-        })?;
-    if u64::try_from(text.len()).map_or(true, |len| len > MAX_TOKEN_BYTES) {
-        return Err(LinkError::Token {
-            path,
-            source: std::io::Error::other("the token file is longer than a token"),
-        });
+        .map_err(|s| LinkError::Token(path.clone(), s))?;
+    if !u64::try_from(text.len()).is_ok_and(|len| len <= MAX_TOKEN_BYTES) {
+        return Err(LinkError::Token(path, std::io::Error::other("token file too long")));
     }
     Ok(ControlToken::new(text.trim_end().to_owned()))
 }
@@ -103,11 +79,10 @@ impl SupervisorLink {
     /// # Errors
     /// [`LinkError::Connect`] when the socket cannot be connected to.
     pub(crate) async fn connect(socket: &Path, token: ControlToken) -> Result<Self, LinkError> {
-        let stream = UnixStream::connect(socket).await.map_err(|source| LinkError::Connect {
-            socket: socket.to_path_buf(),
-            source,
-        })?;
-        let (read, writer) = stream.into_split();
+        let (read, writer) = UnixStream::connect(socket)
+            .await
+            .map_err(|s| LinkError::Connect(socket.to_path_buf(), s))?
+            .into_split();
         Ok(Self {
             token,
             reader: BufReader::new(read),
@@ -115,35 +90,35 @@ impl SupervisorLink {
         })
     }
 
+    /// Connects to `socket` and subscribes to every team's events.
+    ///
+    /// # Errors
+    /// Any error from [`Self::connect`] or [`Self::subscribe`].
+    pub(crate) async fn open(socket: &Path, token: ControlToken) -> Result<Self, LinkError> {
+        let mut link = Self::connect(socket, token).await?;
+        link.subscribe().await?;
+        Ok(link)
+    }
+
     /// Subscribes to every team's events and waits for the daemon's answer.
     ///
     /// # Errors
-    /// [`LinkError::Refused`] when the daemon refuses, or a send or read error.
+    /// [`LinkError::Refused`] when the daemon refuses, or a send, read, decode or close error.
     pub(crate) async fn subscribe(&mut self) -> Result<(), LinkError> {
-        let mut request = Request::new(
-            SUBSCRIBE_ID,
-            Client::Cli,
-            Command::Subscribe(SubscribeRequest { team: None }),
-        );
+        let cmd = Command::Subscribe(SubscribeRequest { team: None });
+        let mut request = Request::new(SUBSCRIBE_ID, Client::Cli, cmd);
         request.token = Some(self.token.clone());
         let line = request.to_line().map_err(LinkError::Encode)?;
         write_line(&mut self.writer, &line).await.map_err(LinkError::Send)?;
         loop {
-            match self.next_frame().await? {
-                Frame::Event(_) => {}
-                Frame::Response(response) => {
-                    return match response.result {
-                        Outcome::Ok {
-                            reply: Reply::Subscribed { .. },
-                        } => Ok(()),
-                        Outcome::Ok { .. } => Err(LinkError::Refused {
-                            reason: "the daemon answered the subscription with another reply".to_owned(),
-                        }),
-                        Outcome::Error { error } => Err(LinkError::Refused {
-                            reason: format!("{:?}", error.kind),
-                        }),
-                    };
-                }
+            if let Frame::Response(response) = self.next_frame().await?.ok_or(LinkError::Closed)? {
+                return match response.result {
+                    Outcome::Ok {
+                        reply: Reply::Subscribed { .. },
+                    } => Ok(()),
+                    Outcome::Ok { .. } => Err(LinkError::Refused("unexpected reply to subscribe".to_owned())),
+                    Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
+                };
             }
         }
     }
@@ -153,30 +128,22 @@ impl SupervisorLink {
     /// # Errors
     /// [`LinkError::Read`] or [`LinkError::Decode`] when a line cannot be read or is not a frame.
     pub(crate) async fn next_event(&mut self) -> Result<Option<Event>, LinkError> {
-        loop {
-            let line = read_line(&mut self.reader, MAX_FRAME_BYTES)
-                .await
-                .map_err(LinkError::Read)?;
-            let Some(line) = line else {
-                return Ok(None);
-            };
-            match serde_json::from_str::<Frame>(&line).map_err(LinkError::Decode)? {
-                Frame::Event(event) => return Ok(Some(event)),
-                Frame::Response(_) => {}
+        while let Some(frame) = self.next_frame().await? {
+            if let Frame::Event(event) = frame {
+                return Ok(Some(event));
             }
         }
+        Ok(None)
     }
 
-    /// The next frame of the daemon, of any kind.
-    ///
-    /// # Errors
-    /// [`LinkError::Closed`] when the daemon closes the connection; the read and decode errors as in
-    /// [`Self::next_event`].
-    async fn next_frame(&mut self) -> Result<Frame, LinkError> {
-        let line = read_line(&mut self.reader, MAX_FRAME_BYTES)
+    /// Reads the next protocol frame, or `None` when the daemon closes the connection.
+    async fn next_frame(&mut self) -> Result<Option<Frame>, LinkError> {
+        let Some(line) = read_line(&mut self.reader, MAX_FRAME_BYTES)
             .await
             .map_err(LinkError::Read)?
-            .ok_or(LinkError::Closed)?;
-        serde_json::from_str(&line).map_err(LinkError::Decode)
+        else {
+            return Ok(None);
+        };
+        serde_json::from_str(&line).map(Some).map_err(LinkError::Decode)
     }
 }

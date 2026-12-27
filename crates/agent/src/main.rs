@@ -1171,9 +1171,6 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
 
 /// Carries out `agent restart-check` on a runtime of its own; its exit status tells whether a restart would cut anything.
 ///
-/// # Errors
-/// [`CommandError::Runtime`] when the runtime cannot be built, [`CommandError::Environment`] when there is no home,
-/// [`CommandError::Client`] when the daemon cannot be asked and [`CommandError::Control`] when it answers badly.
 /// Carries out `agent supervise` on the home of the environment.
 ///
 /// # Errors
@@ -1184,6 +1181,10 @@ fn execute_supervise(environment: &Environment, args: &supervise::SuperviseArgs)
 }
 
 /// Carries out `agent restart-check` on the daemon's socket.
+///
+/// # Errors
+/// [`CommandError::Runtime`] when the runtime cannot be built, [`CommandError::Environment`] when there is no home,
+/// [`CommandError::Client`] when the daemon cannot be asked and [`CommandError::Control`] when it answers badly.
 fn execute_restart_check(environment: &Environment, out: &mut impl Write) -> Result<ExitCode, CommandError> {
     let home = environment.home()?;
     let socket = home.socket_file();
