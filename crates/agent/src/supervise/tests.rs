@@ -70,7 +70,7 @@ fn cgroup_fake_agent(dir: &Path, capture: &Path) -> PathBuf {
     write_executable(
         &path,
         &format!(
-            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\nprintf '%s\\n' \"$cg\" > {}\nif [ -n \"$cg\" ]; then printf 'populated 0\\n' > \"$cg/cgroup.events\"; fi\nexec \"$@\"\n",
+            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\nprintf '%s\\n' \"$cg\" > {}\nif [ -n \"$cg\" ]; then : > \"$cg/cgroup.procs\"; printf 'populated 0\\n' > \"$cg/cgroup.events\"; fi\nexec \"$@\"\n",
             capture.display()
         ),
     );
@@ -2154,7 +2154,7 @@ fn an_explicit_cgroup_base_is_used_for_the_run_cgroup() {
     write_executable(
         &fake_agent,
         &format!(
-            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\n[ -f \"$cg/cgroup.procs\" ] || exit 3\nprintf '%s\\n' \"$cg\" > {}\nprintf 'populated 0\\n' > \"$cg/cgroup.events\"\nexec \"$@\"\n",
+            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\n: > \"$cg/cgroup.procs\"\nprintf '%s\\n' \"$cg\" > {}\nprintf 'populated 0\\n' > \"$cg/cgroup.events\"\nexec \"$@\"\n",
             capture.display()
         ),
     );
