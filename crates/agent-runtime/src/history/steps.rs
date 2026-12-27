@@ -6,29 +6,27 @@
 //! orders it among the rows and not among the steps, so the time of a row gives its place in the day: a step recorded
 //! between two rows prints between them.
 
-#[cfg(test)]
-mod tests;
-
 use agent_core::history::{RunStart, Step};
 use agent_core::state::Timestamp;
-use agent_runtime::history::{LogFilter, ReadError, Reader, RunRow};
+
+use super::{LogFilter, ReadError, Reader, RunRow};
 
 /// A step of a covered run, at its place in the day.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TimedStep {
+pub struct TimedStep {
     /// The step.
-    pub(crate) step: Step,
+    pub step: Step,
     /// The start of its run.
-    pub(crate) run: RunStart,
+    pub run: RunStart,
     /// When the step was recorded.
-    pub(crate) at: Timestamp,
+    pub at: Timestamp,
 }
 
 /// The steps of `run`, oldest first.
 ///
 /// # Errors
 /// [`ReadError`] when the history cannot be read.
-pub(crate) fn run_steps(reader: &Reader, run: &RunStart) -> Result<Vec<TimedStep>, ReadError> {
+pub fn run_steps(reader: &Reader, run: &RunStart) -> Result<Vec<TimedStep>, ReadError> {
     reader
         .steps(&run.run)?
         .iter()
@@ -48,7 +46,7 @@ pub(crate) fn run_steps(reader: &Reader, run: &RunStart) -> Result<Vec<TimedStep
 ///
 /// # Errors
 /// [`ReadError`] when the history cannot be read.
-pub(crate) fn covered_runs(reader: &Reader, filter: &LogFilter) -> Result<Vec<RunRow>, ReadError> {
+pub fn covered_runs(reader: &Reader, filter: &LogFilter) -> Result<Vec<RunRow>, ReadError> {
     let runs = if let Some(run) = &filter.run {
         reader.run(run)?.into_iter().collect()
     } else if let Some(task) = &filter.task {

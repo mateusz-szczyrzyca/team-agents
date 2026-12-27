@@ -64,6 +64,7 @@ mod checks;
 mod control;
 mod gate;
 mod history;
+mod history_query;
 mod merge;
 mod notice;
 mod notifier;
@@ -725,6 +726,7 @@ async fn run_with_rng_and_log_layer(
                 Arc::clone(&access),
                 Listener::Supervisor,
                 Arc::clone(&board),
+                Some(setup.home.history_file()),
                 serving.clone(),
             ),
             dispatch.clone(),
@@ -737,6 +739,7 @@ async fn run_with_rng_and_log_layer(
             Arc::clone(&access),
             Listener::Control,
             Arc::clone(&board),
+            Some(setup.home.history_file()),
             serving,
         ),
         dispatch.clone(),

@@ -125,6 +125,13 @@ pub enum LogWindow {
         /// Maximum rows in this page.
         limit: u32,
     },
+    /// The newest rows strictly before the durable ID, returned oldest first.
+    Before {
+        /// Exclusive upper ID.
+        id: i64,
+        /// Maximum rows in this page.
+        limit: u32,
+    },
 }
 
 impl Reader {
@@ -175,7 +182,7 @@ impl Reader {
         while let Some(row) = rows.next().map_err(query("daemon_logs"))? {
             entries.push(decode_daemon_log(&snapshot, row)?);
         }
-        if matches!(window, LogWindow::Newest(_)) {
+        if matches!(window, LogWindow::Newest(_) | LogWindow::Before { .. }) {
             entries.reverse();
         }
         Ok(entries)
@@ -190,6 +197,10 @@ fn log_query(filter: &LogFilter, window: LogWindow) -> (String, Vec<Value>) {
         LogWindow::After { id, limit } => {
             selection.add("l.id > ?", id);
             ("ASC", limit)
+        }
+        LogWindow::Before { id, limit } => {
+            selection.add("l.id < ?", id);
+            ("DESC", limit)
         }
     };
     if selection.predicates.is_empty() {

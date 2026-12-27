@@ -919,7 +919,7 @@ of a task (`answer`, `question_asked`, `question_answered`) to `number`.
 | `worker_requests` | `task` (a run may ask for its own task only) | `worker_requests` (`requests`, empty when none) |
 | `restart_check` | — | `restart_check` (`blockers`: a list of `{"kind": "run" \| "pool_worker" \| "harness" \| "stage_job", …}`; empty when a restart would cut nothing) |
 | `subscribe` | `team?` | `subscribed`, then events |
-| `history` | `query`: the row filters of `agent log` (`grep?`, `team?`, `round?`, `task?`, `run?`, `agent?`, `level?`, `event?`, `since?`, `until?`, `supervisor?`) and `window` (`{"kind":"newest","limit":N}` or `{"kind":"after","id":N,"limit":M}`) | `history` (`rows`, `runs`, `steps` and `usage` of their scope, read-only from `history.db`; always allowed to a supervisor) |
+| `history` | `query`: the row filters of `agent log` (`grep?`, `team?`, `round?`, `task?`, `run?`, `agent?`, `level?`, `event?`, `since?`, `until?`, `supervisor?`), `window` (`{"kind":"newest"|"after"|"before","id?":N,"limit":N}`) and `steps` (per-run last step cursor, absent when none are wanted) | `history` (`rows`, `runs`, `steps` and `usage` of their scope, read-only from `history.db`; always allowed to a supervisor) |
 
 A `target` is `{"team": "team-…"}`, `{"task": "task-…"}` or `{"round": "round-…"}`; the controls (`stop`, `pause`, `unpause`,
 `resume`, `say`) take a team or a task and refuse a round with `invalid`. A `verdict` is a string: `ok` (any case) accepts the
@@ -976,8 +976,6 @@ is recorded; a gate that waits for its turn when its task is stopped keeps its p
 its turn comes, without running), and `internal` otherwise: a gate still waiting when the daemon shuts down gets `internal`
 ("the daemon is shutting down"), and so does a worktree git cannot read after the command ran (nothing is recorded; the
 message names the log).
-
-Since item 2.2 also `history`: the daemon reads `history.db` read-only and answers with the rows selected by the `agent log` row filters and window, with the runs, steps and usage of their scope, without changing the state or asking the owner's loop for a write.
 
 A line that is not a valid request is answered with `invalid` under the request ID `0` (its own ID cannot be
 read) and the connection goes on; a request over the limit is answered with `invalid` and the connection is closed.

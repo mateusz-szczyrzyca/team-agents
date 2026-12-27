@@ -827,6 +827,15 @@ impl Reader {
         read_steps(&snapshot, run)
     }
 
+    /// The step of `run` right after step `after`, when there is one.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn step_after(&self, run: &RunId, after: u32) -> Result<Option<Stored<Step>>, ReadError> {
+        let snapshot = self.snapshot("steps")?;
+        read_step_after(&snapshot, run, after)
+    }
+
     /// The recorded steps of a task across all runs, ordered by run start and step number.
     ///
     /// # Errors

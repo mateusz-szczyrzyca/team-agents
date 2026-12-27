@@ -20,7 +20,7 @@ use agent_core::log::render::{record_line_in, steps::step_line_with};
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::story::{PromptView, usage_line};
 
-use super::steps::TimedStep;
+use agent_runtime::history::TimedStep;
 
 /// What one thing of the text is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,19 +11,17 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_core::cli::ActivityEvent;
-use agent_core::cli::RunUsage;
 use agent_core::history::RunStart;
 use agent_core::history::Step;
 use agent_core::ids::{AgentName, RoundId, RunId};
 use agent_core::local_time::Zone;
 use agent_core::log::render::event::{Detail, event_text};
 use agent_core::log::{LogEntry, LogEvent};
-use agent_core::protocol::{HistoryRun, HistoryUsage};
+use agent_core::protocol::{Coverage, HistoryRun, HistoryUsage, RunEnd};
 use agent_core::story::{PromptView, StepView, usage_line};
-use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow};
+use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow, TimedStep, covered_runs, run_steps};
 
 use super::LogError;
-use super::steps::{TimedStep, covered_runs, run_steps};
 use super::timeline::{Team, Timeline};
 
 /// The most rows one page of a follow reads; the next page reads the rest.
@@ -133,18 +131,17 @@ impl Feed {
     }
 
     /// Takes one daemon history answer and returns its steps not read before.
-    pub(crate) fn apply_daemon(&mut self, runs: Vec<HistoryRun>, steps: Vec<Step>) -> Vec<TimedStep> {
+    pub(crate) fn apply_daemon(&mut self, runs: Vec<HistoryRun>, mut steps: Vec<Step>) -> Vec<TimedStep> {
         let keep = self.steps != StepView::LeftOut
             && !(self.filter.level.is_some() || self.filter.event.is_some() || self.filter.supervisor.is_some());
+        let mut ended = Vec::new();
         for found in runs {
-            let run = &found.start.run;
-            if found.covered && keep {
+            let run = found.start.run.clone();
+            if found.covered == Coverage::Covered && keep {
                 self.agents.extend(found.start.agent.name.parse::<AgentName>().ok());
-                if found.ended {
-                    self.drained.insert(run.clone());
-                }
+                ended.extend((found.ended == RunEnd::Ended).then(|| run.clone()));
             }
-            self.runs.entry(run.clone()).or_insert(found.start);
+            self.runs.entry(run).or_insert(found.start);
         }
         if !keep {
             return Vec::new();
@@ -152,66 +149,43 @@ impl Feed {
         self.agents.extend(self.filter.agent.clone());
         self.agents.sort();
         self.agents.dedup();
+        // Consume steps in number order before the display sort, so later steps cannot skip earlier ones.
+        steps.sort_by(|a, b| a.run.cmp(&b.run).then(a.number.cmp(&b.number)));
         let mut timed = Vec::new();
         for step in steps {
-            let run = step.run.clone();
-            let number = step.number.get();
-            if self.drained.contains(&run) || number <= self.step_cursors.get(&run).copied().unwrap_or(0) {
+            let after = self.step_cursors.get(&step.run).copied().unwrap_or(0);
+            if self.drained.contains(&step.run) || step.number.get() <= after {
                 continue;
             }
-            self.step_cursors.insert(run.clone(), number);
-            if let Some(start) = self.runs.get(&run) {
+            self.step_cursors.insert(step.run.clone(), step.number.get());
+            if let Some(start) = self.runs.get(&step.run) {
                 let found = TimedStep {
                     at: step.at,
                     run: start.clone(),
                     step,
                 };
-                timed.extend(Self::wanted(&self.filter, &found).then_some(found));
+                timed.extend(self.wanted(&found).then_some(found));
             }
         }
+        // The whole answer's steps were consumed: only now is an ended run complete.
+        self.drained.extend(ended);
         timed.sort_by_key(|timed| (timed.at, timed.step.run.clone(), timed.step.number));
         timed
     }
 
-    /// The timeline of a daemon page, with `waits` for the rounds a run end waits for.
-    pub(crate) fn daemon_timeline<'a>(
-        &self,
-        rows: &'a [LogEntry],
+    /// The text of a daemon page: the newest `limit` lines on the first page, then the page keeping the runs told.
+    pub(crate) fn daemon_text(
+        &mut self,
+        rows: &[LogEntry],
         steps: Vec<TimedStep>,
         usage: BTreeMap<RunId, HistoryUsage>,
         waits: BTreeMap<RoundId, String>,
-    ) -> Timeline<'a> {
-        let mut timeline = Timeline::new_in(rows.iter().collect(), steps, self.agents.clone(), self.zone);
-        let mut teams: BTreeMap<_, BTreeMap<RunId, RunStart>> = BTreeMap::new();
-        for (id, start) in &self.runs {
-            let team = teams.entry(start.team.clone()).or_default();
-            team.insert(id.clone(), start.clone());
-        }
-        timeline.prompts = self.prompts;
-        timeline.detail = match self.steps {
-            StepView::Whole => Detail::Full,
-            _ => Detail::Brief,
-        };
-        let teams = teams.into_iter().map(|(team, runs)| Team::new(team, runs));
-        timeline.teams.extend(teams);
-        timeline.usage = usage
-            .into_iter()
-            .map(|(run, u)| {
-                let usage = RunUsage {
-                    first_context: u.first_context,
-                    last_context: u.last_context,
-                    tokens_written: u.tokens_written,
-                    cost_usd: u.cost_usd_bits.map(f64::from_bits),
-                };
-                (run, usage)
-            })
-            .collect();
+        initial: bool,
+        limit: u32,
+    ) -> String {
+        let mut timeline = self.build_timeline(rows, steps);
+        timeline.usage = usage.into_iter().map(|(run, u)| (run, u.into())).collect();
         timeline.waits = waits;
-        timeline
-    }
-
-    /// The text of `timeline`: the newest `limit` lines on the first page, then the page keeping the runs told.
-    pub(crate) fn render(&mut self, timeline: &Timeline<'_>, initial: bool, limit: u32) -> String {
         if !initial {
             let mut told = std::mem::take(&mut self.told);
             let text = timeline.page(&mut told);
@@ -220,6 +194,7 @@ impl Feed {
         }
         let mut text = timeline.newest(limit);
         self.told = timeline.newest_runs(limit);
+        // The usage of a run whose end row the text does not show is told after the text, so no usage is lost.
         if limit > 0 {
             let ended = timeline.newest_ended_runs(limit);
             for (run, usage) in &timeline.usage {
@@ -268,10 +243,11 @@ impl Feed {
     /// The runs the follow covers, noted as known; none when it prints no steps.
     fn covered(&mut self, reader: &Reader) -> Result<Vec<RunRow>, LogError> {
         // A level and an event name only the rows of the daemon: no step has either.
-        if self.steps == StepView::LeftOut || self.filter.level.is_some() || self.filter.event.is_some() {
-            return Ok(Vec::new());
-        }
-        if self.filter.supervisor.is_some() {
+        if self.steps == StepView::LeftOut
+            || self.filter.level.is_some()
+            || self.filter.event.is_some()
+            || self.filter.supervisor.is_some()
+        {
             return Ok(Vec::new());
         }
         let covered = covered_runs(reader, &self.filter)?;
@@ -311,7 +287,7 @@ impl Feed {
                 if number > after {
                     // A step the filter refuses is passed all the same: it is not read again.
                     self.step_cursors.insert(start.run.clone(), number);
-                    if Self::wanted(&self.filter, &step) {
+                    if self.wanted(&step) {
                         timed.push(step);
                     }
                 }
@@ -325,12 +301,12 @@ impl Feed {
         Ok(timed)
     }
 
-    /// Whether `filter` lets `step` through: its time must be inside `--since` and `--until`, and it must contain the
-    /// phrase of `--grep` (any case), as the rows must.
-    pub(crate) fn wanted(filter: &LogFilter, step: &TimedStep) -> bool {
-        filter.since.is_none_or(|since| step.at >= since)
-            && filter.until.is_none_or(|until| step.at <= until)
-            && filter.grep.as_deref().is_none_or(|phrase| {
+    /// Whether the filter of the follow lets `step` through: its time must be inside `--since` and `--until`, and it must
+    /// contain the phrase of `--grep` (any case), as the rows must.
+    fn wanted(&self, step: &TimedStep) -> bool {
+        self.filter.since.is_none_or(|since| step.at >= since)
+            && self.filter.until.is_none_or(|until| step.at <= until)
+            && self.filter.grep.as_deref().is_none_or(|phrase| {
                 searchable(&step.step.event)
                     .to_lowercase()
                     .contains(&phrase.to_lowercase())
@@ -352,6 +328,14 @@ impl Feed {
                 self.runs.insert(run.clone(), found.start.value);
             }
         }
+        let mut timeline = self.build_timeline(rows, steps);
+        let ids: Vec<RunId> = self.runs.keys().cloned().collect();
+        timeline.usage = reader.run_usages(&ids)?;
+        Ok(timeline)
+    }
+
+    /// Builds a timeline of `rows` and `steps` with the known runs, prompt and detail view.
+    fn build_timeline<'a>(&self, rows: &'a [LogEntry], steps: Vec<TimedStep>) -> Timeline<'a> {
         let mut timeline = Timeline::new_in(rows.iter().collect(), steps, self.agents.clone(), self.zone);
         let mut teams: BTreeMap<_, BTreeMap<RunId, RunStart>> = BTreeMap::new();
         for (id, start) in &self.runs {
@@ -369,9 +353,7 @@ impl Feed {
         timeline
             .teams
             .extend(teams.into_iter().map(|(team, runs)| Team::new(team, runs)));
-        let ids: Vec<RunId> = self.runs.keys().cloned().collect();
-        timeline.usage = reader.run_usages(&ids)?;
-        Ok(timeline)
+        timeline
     }
 }
 

@@ -6,7 +6,7 @@ zone) with the offset valid at each moment, as `date` shows it, in the form `202
 cannot be found is shown as UTC, marked `UTC`. `agent log --utc` prints the times of the files (RFC 3339, `Z`) instead.
 
 `agent log` tells what happened from [the history](history.md). It opens `history.db` read-only and asks no daemon, so it
-works when the daemon is stopped, crashed or never started. The exception is a supervisor whose environment names `AGENT_SUPERVISOR_DIR` and whose home has no `history.db`: its row queries (bare `agent log`, row filters and `--show log`) are answered by the daemon through the read-only `history` command, with the same filters, text and JSON rows, and `--follow` pages; other views and `--stats` still open the history file directly. Without arguments it prints the newest `100` daemon log
+works when the daemon is stopped, crashed or never started. The exception is a supervisor whose environment names `AGENT_SUPERVISOR_DIR` and whose home has no `history.db`: its row queries (bare `agent log`, row filters and `--show log`) are answered by the daemon through the read-only `history` command, with the same filters, text and JSON rows, and `--follow` pages (polling the daemon every two seconds and hiding its own `history` audit rows). Other views and `--stats` stay local: with no `history.db` they fail with an error naming the row form, for example `agent log --team T -n 50`. Without arguments it prints the newest `100` daemon log
 rows, in write order. A single round or team argument retains the story described below. Search, following,
 focused views, statistics and retention use the same database.
 
@@ -80,7 +80,7 @@ redacted text as the history. A read-only pre-search database returns no search 
 
 `-f` prints the initial newest matching rows and then new rows in insertion order, each ID once. `-n 0 -f` starts
 with future rows only. The reader polls every `100` ms without contacting the daemon, so a daemon restart does not
-interrupt following; a supervisor's row query polled through the daemon follows over its socket connection and stops if the connection closes. The durable cursor survives retention even when every log row is deleted. Updates to an existing
+interrupt following; a supervisor's row query polled through the daemon follows over its socket connection every two seconds and stops if the connection closes. The durable cursor survives retention even when every log row is deleted. Updates to an existing
 coalesced warning are not new rows and are not printed again. Stop following with Ctrl-C.
 
 ### Lines of the rows, and the steps of the runs

@@ -111,7 +111,7 @@ use crate::commands::status::{
 use crate::commands::stop::stop;
 use crate::commands::swap::swap;
 use crate::commands::unpause::unpause;
-use crate::environment::{EditorError, Environment, EnvironmentError};
+use crate::environment::{EditorError, Environment, EnvironmentError, RunEnvironment};
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::process::error_chain;
 use agent_runtime::settings::{Settings, SettingsError};
@@ -1387,6 +1387,14 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     use agent_core::story::{PromptView, StepView, StoryOptions};
 
     let home = environment.home()?;
+    let missing_local = RunEnvironment::from_process().supervisor.is_some() && !home.history_file().exists();
+    let local_only = args.models
+        || args.reminders
+        || args.calls
+        || (!args.rows.requested() && args.round.is_some() != args.team.is_some());
+    if missing_local && local_only {
+        return Err(LogError::missing_local_history(args.round.as_ref(), args.team.as_ref()).into());
+    }
     if args.models {
         let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
         let format = if args.json {

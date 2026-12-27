@@ -1,6 +1,6 @@
 //! Requests: what a client asks of the daemon.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
@@ -383,6 +383,9 @@ pub struct HistoryQuery {
     pub supervisor: Option<SupervisorName>,
     /// Which window of the selected rows to return.
     pub window: HistoryWindow,
+    /// For each run, the number of the last step the client consumed; absent when no steps are wanted.
+    #[serde(default)]
+    pub steps: Option<BTreeMap<RunId, u32>>,
 }
 
 impl HistoryQuery {
@@ -408,6 +411,13 @@ pub enum HistoryWindow {
     /// Rows strictly after the durable ID, at most the given count.
     After {
         /// Last consumed ID; zero starts at the beginning.
+        id: i64,
+        /// Maximum rows in this page.
+        limit: u32,
+    },
+    /// The newest rows strictly before the durable ID, at most the given count.
+    Before {
+        /// Exclusive upper ID; rows with this ID or later are left out.
         id: i64,
         /// Maximum rows in this page.
         limit: u32,

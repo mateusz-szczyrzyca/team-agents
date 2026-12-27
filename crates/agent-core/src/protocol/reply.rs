@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ProtocolVersion;
 use super::request::RequestId;
+use crate::cli::RunUsage;
 use crate::config::{AbsolutePath, CheckName, Limits, RepoName, StageName};
 use crate::decide::control::DecidedBy;
 use crate::decide::restart::RestartBlocker;
@@ -17,7 +18,7 @@ use crate::log::HistoryRow;
 use crate::plan::judge::JudgementState;
 use crate::state::{
     Acceptance, AcceptanceBy, ChecksRecord, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member,
-    MergeMode, Participant, PullRequest, Question, QuestionState, Review, Round, Run, RunEnd, RunState,
+    MergeMode, Participant, PullRequest, Question, QuestionState, Review, Round, Run, RunEnd as StateRunEnd, RunState,
     StageCheckOutcome, StageCheckRecord, StartHold, SubjectDecidedBy, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
@@ -133,19 +134,44 @@ pub enum ResourceOutcome {
     },
 }
 
-/// What a run's stream told of its context and cost; the cost keeps its bits so the answer is `Eq`.
+/// Whether a history query's scope covers a run of the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryUsage {
-    /// Tokens of the context of the first model call; none when not shown.
-    pub first_context: Option<u64>,
-    /// Tokens of the context of the last model call; none when not shown.
-    pub last_context: Option<u64>,
-    /// Output tokens written over the run; none when not shown.
-    pub tokens_written: Option<u64>,
-    /// The bits of the cost in US dollars; none when not reported.
-    pub cost_usd_bits: Option<u64>,
+#[serde(from = "bool", into = "bool")]
+pub enum Coverage {
+    /// The scope covers the run, so its steps and usage are part of the answer.
+    Covered,
+    /// Only a row of the answer refers to the run; its steps are not part of the answer.
+    RowOnly,
 }
+
+/// Implements the boolean wire encoding of a two-variant enum.
+macro_rules! bool_enum {
+    ($enum:ty, $yes:ident, $no:ident) => {
+        impl From<bool> for $enum {
+            fn from(value: bool) -> Self {
+                if value { Self::$yes } else { Self::$no }
+            }
+        }
+        impl From<$enum> for bool {
+            fn from(value: $enum) -> Self {
+                value == <$enum>::$yes
+            }
+        }
+    };
+}
+bool_enum!(Coverage, Covered, RowOnly);
+
+/// Whether a run of a history answer has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum RunEnd {
+    /// The run ended; a covered run that ended is complete.
+    Ended,
+    /// The run has not ended.
+    Going,
+}
+
+bool_enum!(RunEnd, Ended, Going);
 
 /// One run of a history answer: its start, whether the query's scope covers it, and whether it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,9 +180,36 @@ pub struct HistoryRun {
     /// The start of the run.
     pub start: RunStart,
     /// Whether the scope covers the run, so its steps and usage are part of the answer.
-    pub covered: bool,
+    pub covered: Coverage,
     /// Whether the run ended; a covered run that ended is complete.
-    pub ended: bool,
+    pub ended: RunEnd,
+}
+
+/// A run's usage on the wire as (first context, last context, tokens written, cost in USD bits); `None` where not told.
+pub type HistoryUsage = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+
+impl From<RunUsage> for HistoryUsage {
+    fn from(
+        RunUsage {
+            first_context,
+            last_context,
+            tokens_written,
+            cost_usd,
+        }: RunUsage,
+    ) -> Self {
+        (first_context, last_context, tokens_written, cost_usd.map(f64::to_bits))
+    }
+}
+
+impl From<HistoryUsage> for RunUsage {
+    fn from((first_context, last_context, tokens_written, cost): HistoryUsage) -> Self {
+        Self {
+            first_context,
+            last_context,
+            tokens_written,
+            cost_usd: cost.map(f64::from_bits),
+        }
+    }
 }
 
 /// What a request that was carried out gives back.
@@ -982,7 +1035,7 @@ fn failed_reason_of(member: &Member) -> Option<String> {
             matches!(
                 run.state(),
                 RunState::Ended {
-                    end: RunEnd::Reported {
+                    end: StateRunEnd::Reported {
                         outcome: RunOutcome::Failed
                     },
                     ..
