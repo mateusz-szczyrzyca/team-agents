@@ -363,8 +363,7 @@ pub(super) async fn poll_stalls(
         .into_iter()
         .filter_map(|(round, line)| {
             let (owner, since) = parse_wait_line(&line)?;
-            let elapsed = now - since.as_utc();
-            let idle = Duration::try_from(elapsed).unwrap_or_default();
+            let idle = Duration::try_from(now - since.as_utc()).unwrap_or_default();
             stall(idle, owner, stall_after).map(|_| (round, since))
         })
         .collect();
@@ -413,7 +412,7 @@ pub(crate) async fn supervise_with_stall<R: ModelRun, N: Notify>(
                     let step = wakeups.supervision.poll(wakeups.clock.elapsed());
                     wakeups.dispatch(step).await?;
                 },
-                _ = stall_poll.tick(), if stall_after.is_some() => {
+                _ = stall_poll.tick() => {
                     if let Some(after) = stall_after {
                         let count = poll_stalls(&stall_socket, &stall_token, after, &mut reported_stalls, time::UtcDateTime::now()).await;
                         for _ in 0..count { wakeups.offer(WakeEvent::Stall).await?; }

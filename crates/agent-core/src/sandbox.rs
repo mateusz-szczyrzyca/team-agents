@@ -947,14 +947,36 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     }
 }
 
+/// Whether a supervisor model run may be granted `path`: never secrets or a path overlapping `AGENTS_HOME`, except the listed readable entries and its own `supervisors/NAME`.
+fn supervisor_grant_allowed(path: &Path, agents_home: &Path, supervisor: &str, writable: bool) -> bool {
+    let norm = normalize_lexical(path);
+    let agents_home = normalize_lexical(agents_home);
+    let home = normalize_lexical(agents_home.parent().unwrap_or(&agents_home));
+    let denied = norm == Path::new("/")
+        || HOME_SECRET_DIRS.iter().any(|rel| overlaps(&norm, &home.join(rel)))
+        || ABSOLUTE_SECRET_DIRS
+            .iter()
+            .any(|secret| overlaps(&norm, Path::new(*secret)))
+        || (writable && overlaps(&norm, &agents_home));
+    if denied || !overlaps(&norm, &agents_home) {
+        return !denied;
+    }
+    let entries = "agents.toml,tasks,records,notifications,rules,worktrees,supervision/documents";
+    entries
+        .split(',')
+        .map(|rel| agents_home.join(rel))
+        .chain([agents_home.join("supervisors").join(supervisor)])
+        .any(|entry| norm.starts_with(entry))
+}
+
 /// Full Landlock sandbox rules for one supervisor model run.
 #[must_use]
 pub fn supervisor_rules(
     writable: &[AbsolutePath],
     readable: &[AbsolutePath],
     connectable: &[AbsolutePath],
-    _agents_home: &Path,
-    _supervisor: &str,
+    agents_home: &Path,
+    supervisor: &str,
 ) -> SandboxRules {
     let (mut writes, mut reads, mut sockets) = (PathList::default(), PathList::default(), PathList::default());
     for path in writable
@@ -962,14 +984,18 @@ pub fn supervisor_rules(
         .map(AbsolutePath::as_path)
         .chain(TERMINAL_DEVICES.iter().map(Path::new))
     {
-        writes.push_trusted(path);
+        if supervisor_grant_allowed(path, agents_home, supervisor, true) {
+            writes.push_trusted(path);
+        }
     }
     for path in SYSTEM_DIRECTORIES
         .iter()
         .map(Path::new)
         .chain(readable.iter().map(AbsolutePath::as_path))
     {
-        reads.push_trusted(path);
+        if supervisor_grant_allowed(path, agents_home, supervisor, false) {
+            reads.push_trusted(path);
+        }
     }
     for socket in connectable {
         sockets.push_trusted(socket.as_path());

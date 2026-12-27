@@ -190,8 +190,7 @@ impl SandboxedModelRun {
                 .and_then(|status| status.success().then_some(()).ok_or(ModelError::Exited(status))),
             Err(_elapsed) => return Err(stop_timed_out(&mut child, guard, cfg.run_timeout).await),
         };
-        let finished = guard.finish().await;
-        match (outcome, finished) {
+        match (outcome, guard.finish().await) {
             (Err(original), Err(cleanup)) => {
                 tracing::warn!(error = %cleanup, "cannot finish supervisor model cgroup after a failed run");
                 Err(original)
@@ -380,13 +379,9 @@ fn ensure_real_dir(path: &Path, action: &'static str) -> Result<(), ModelError> 
 fn write_regular_file(path: &Path, content: &str, action: &'static str) -> Result<(), ModelError> {
     let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
     let err = |s| ModelError::Io(action, path.to_path_buf(), s);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(flags)
-        .open(path)
-        .map_err(err)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true).custom_flags(flags);
+    let mut file = options.open(path).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err(err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")));
     }
@@ -427,8 +422,8 @@ fn render_wake_prompt(prompts_dir: &Path, name: &SupervisorName, events: &[WakeE
     let spec = SupervisorPrompt::Wake.spec();
     let path = prompts_dir.join(spec.path());
     let template = fs::read_to_string(&path).map_err(|s| ModelError::Io("read wake prompt", path, s))?;
-    let values = Variables::new()
-        .with("supervisor", name.as_str())
+    let values = Variables::new().with("supervisor", name.as_str());
+    let values = values
         .and_then(|v| v.with("events", render_event_lines(events)))
         .map_err(ModelError::PromptVariable)?;
     spec.render(&template, &values).map_err(ModelError::RenderPrompt)
@@ -440,19 +435,15 @@ fn write_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path, path: &Path)
     let mut document =
         serde_json::to_value(build_sandbox_rules(config, run_dir)?).map_err(ModelError::SerializeRules)?;
     let cli_state = cli_fixed_state(config.cli, cli_home(config))
-        .iter()
-        .map(|path| to_abs(path))
+        .into_iter()
+        .map(|path| to_abs(&path))
         .collect::<Result<Vec<_>, _>>()?;
-    let Some(map) = document.as_object_mut() else {
-        return Err(ModelError::SerializeRules(serde_json::Error::io(io::Error::other(
-            "rules",
-        ))));
-    };
+    let map = document
+        .as_object_mut()
+        .ok_or_else(|| ModelError::SerializeRules(serde_json::Error::io(io::Error::other("rules"))))?;
     if !cli_state.is_empty() {
-        map.insert(
-            "cli_state".to_owned(),
-            serde_json::to_value(cli_state).map_err(ModelError::SerializeRules)?,
-        );
+        let state = serde_json::to_value(cli_state).map_err(ModelError::SerializeRules)?;
+        map.insert("cli_state".to_owned(), state);
     }
     let rules_json = serde_json::to_string_pretty(&document).map_err(ModelError::SerializeRules)?;
     write_regular_file(path, &rules_json, "write rules")

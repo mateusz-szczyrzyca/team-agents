@@ -131,7 +131,10 @@ fn execute_with_agent_and_cgroup_base(
     });
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     readable_mounts.push(prompts_dir.to_path_buf());
-    readable_mounts.push(prompts_dir.parent().unwrap_or(prompts_dir).to_path_buf());
+    let projects = home.root().parent().map(|p| p.join("projects"));
+    if let Some(projects) = projects {
+        readable_mounts.extend(config.repo_names().map(|repo| projects.join(repo.as_str())));
+    }
     let limits = config.limits().run_limits();
     let cgroup_base = cgroup_base.map_err(SuperviseError::CgroupBase)?;
     let cgroup_tree = match setup_tree_for_containment(&cgroup_base, std::process::id(), limits) {

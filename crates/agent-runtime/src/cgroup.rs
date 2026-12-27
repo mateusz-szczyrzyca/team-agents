@@ -419,31 +419,22 @@ pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result
 /// [`CgroupBaseError::MissingControllersFile`] if `base/cgroup.controllers` is missing,
 /// [`CgroupBaseError::Read`] if the path cannot be inspected.
 pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
-    match fs::metadata(base) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(CgroupBaseError::NotADirectory {
-                path: base.to_path_buf(),
-            });
-        }
-        Err(source) => {
-            return Err(CgroupBaseError::Read {
-                path: base.to_path_buf(),
-                source,
-            });
-        }
+    let read = |path: &Path, source| CgroupBaseError::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    if !fs::metadata(base).map_err(|source| read(base, source))?.is_dir() {
+        return Err(CgroupBaseError::NotADirectory {
+            path: base.to_path_buf(),
+        });
     }
     let controllers = base.join("cgroup.controllers");
+    if fs::metadata(&controllers).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
     match fs::metadata(&controllers) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Ok(_) => Err(CgroupBaseError::MissingControllersFile { path: controllers }),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            Err(CgroupBaseError::MissingControllersFile { path: controllers })
-        }
-        Err(source) => Err(CgroupBaseError::Read {
-            path: controllers,
-            source,
-        }),
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(read(&controllers, source)),
+        _ => Err(CgroupBaseError::MissingControllersFile { path: controllers }),
     }
 }
 
@@ -606,11 +597,9 @@ fn try_setup_tree(
         })?;
     move_pids(&daemon_dir.join("cgroup.procs"), &pids, ops)?;
 
-    let enable = (!needed.is_empty()).then(|| Controller::enable_line(&needed));
-    if let Some(enable) = &enable {
-        let base_sub = base.join("cgroup.subtree_control");
-        fs::write(&base_sub, enable).map_err(|source| SetupError::Write { path: base_sub, source })?;
-    }
+    let enable = Controller::enable_line(&needed);
+    let base_sub = base.join("cgroup.subtree_control");
+    fs::write(&base_sub, &enable).map_err(|source| SetupError::Write { path: base_sub, source })?;
 
     let runs_dir = base.join("runs");
     ops.create_cgroup_dir(&runs_dir)
@@ -618,10 +607,8 @@ fn try_setup_tree(
             path: runs_dir.clone(),
             source,
         })?;
-    if let Some(enable) = &enable {
-        let runs_sub = runs_dir.join("cgroup.subtree_control");
-        fs::write(&runs_sub, enable).map_err(|source| SetupError::Write { path: runs_sub, source })?;
-    }
+    let runs_sub = runs_dir.join("cgroup.subtree_control");
+    fs::write(&runs_sub, &enable).map_err(|source| SetupError::Write { path: runs_sub, source })?;
 
     cleanup_leftovers(&runs_dir, max_polls, ops)?;
     Ok(CgroupTree {
