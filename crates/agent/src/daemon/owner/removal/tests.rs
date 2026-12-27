@@ -13,9 +13,12 @@ use agent_runtime::run::{FinishedRun, Progress};
 
 use crate::client::ClientError;
 use agent_core::config::AbsolutePath;
-use agent_core::ids::BranchName;
+use agent_core::ids::{BranchName, ItemId, RoundId};
 use agent_core::protocol::{Client, Command, FailureKind, RemoveRequest, Reply};
-use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, TaskRef, Team, TeamMembers};
+use agent_core::state::{
+    Crew, ItemPhase, Member, MergeMode, PrNumber, PullRequest, RoundEnd, State, TaskListText, TaskRef, Team,
+    TeamMembers,
+};
 use agent_core::status::TaskStatus;
 
 use super::super::fixture::{Daemon, pair_state};
@@ -2286,4 +2289,359 @@ async fn removing_a_team_removes_resource_base_rules_files() {
             "resource base rules for task {number} must be removed with the team"
         );
     }
+}
+
+/// A one-item team whose item and completed round carry `receipt`, or unknown legacy evidence when it is `None`.
+fn squash_merged_state(receipt: Option<(&str, &str)>) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("1. Squash work\n[ ] 1.1 The item\n    Do it.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let item: ItemId = "1.1".parse().unwrap();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let branch: BranchName = "agents/claude-1/item-1-1".parse().unwrap();
+    let pr = PullRequest {
+        number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        branch: branch.clone(),
+        opened_at: at(10),
+    };
+    team.open_round(round.clone(), Some(item), at(1)).unwrap();
+    {
+        let mut handle = team.item_mut(item).unwrap();
+        handle
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch,
+            })
+            .unwrap();
+        handle
+            .advance(ItemPhase::InReview {
+                pr: pr.clone(),
+                reviews: Vec::new(),
+            })
+            .unwrap();
+        handle.complete_merged_by_human(&pr, at(20)).unwrap();
+        if let Some((head, commit)) = receipt {
+            handle
+                .record_merge(&head.parse().unwrap(), Some(&commit.parse().unwrap()))
+                .unwrap();
+        }
+    }
+    team.close_round(&round, at(21), RoundEnd::Merged).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+/// Creates both team worktrees from `main` and their task directories.
+fn team_worktrees(
+    daemon: &Daemon,
+    checkout: &Path,
+    state: &State,
+) -> (BranchName, BranchName, std::path::PathBuf, std::path::PathBuf) {
+    let first_branch = branch_of(state, 1);
+    let second_branch = branch_of(state, 2);
+    let first_dir = daemon.home.worktree_dir(&repo(), &task(1));
+    let second_dir = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(first_dir.parent().unwrap()).unwrap();
+    worktree(&daemon.home, checkout, &first_dir, &first_branch);
+    worktree(&daemon.home, checkout, &second_dir, &second_branch);
+    for number in [1, 2] {
+        let dir = daemon.home.task_dir(&task(number));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("run.log"), "a run\n").unwrap();
+    }
+    (first_branch, second_branch, first_dir, second_dir)
+}
+
+/// Commits work on task 1's branch and squash-merges it into `main`; returns the PR head and squash commit.
+fn make_squash_merged_files(daemon: &Daemon, checkout: &Path, state: &State) -> (String, String) {
+    let (first_branch, _second_branch, first_dir, _second_dir) = team_worktrees(daemon, checkout, state);
+    std::fs::write(first_dir.join("work.txt"), "squashed\n").unwrap();
+    git(&first_dir, &["add", "work.txt"]);
+    git(&first_dir, &["commit", "-q", "-m", "squashed work"]);
+    let head = git(&first_dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(checkout, &["merge", "--squash", first_branch.as_str()]);
+    git(checkout, &["commit", "-q", "-m", "Squashed work (#1)"]);
+    let commit = git(checkout, &["rev-parse", "HEAD"]).trim().to_owned();
+    (head, commit)
+}
+
+/// Writes `state` as the home's saved state before opening the owner.
+fn save_state(daemon: &Daemon, state: &State) {
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_squash_merged_team_bundles_nothing() {
+    let scratch = pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    let dir = checkout();
+    let (head, commit) = make_squash_merged_files(&daemon, dir.path(), &scratch);
+    let state = squash_merged_state(Some((&head, &commit)));
+    save_state(&daemon, &state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(removal.bundle, None);
+    assert_eq!(removal.bundled, Vec::<BranchName>::new());
+    assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
+    for number in [1, 2] {
+        assert!(!daemon.home.worktree_dir(&repo(), &task(number)).exists());
+    }
+    let notices = daemon.notifications();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Bundle: none"), "{notices:?}");
+    assert!(
+        notices[0].contains("all work is merged into the base branch"),
+        "{notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_squash_merged_branch_without_its_worktree_bundles_nothing() {
+    let scratch = pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    let dir = checkout();
+    let (head, commit) = make_squash_merged_files(&daemon, dir.path(), &scratch);
+    let first_branch = branch_of(&scratch, 1);
+    let first_dir = daemon.home.worktree_dir(&repo(), &task(1));
+    git(
+        dir.path(),
+        &["worktree", "remove", "--force", first_dir.to_str().unwrap()],
+    );
+    let state = squash_merged_state(Some((&head, &commit)));
+    save_state(&daemon, &state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(removal.bundle, None);
+    assert_eq!(removal.bundled, Vec::<BranchName>::new());
+    assert_eq!(git(dir.path(), &["branch", "--list", first_branch.as_str()]).trim(), "");
+    assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
+}
+
+#[tokio::test]
+async fn a_squash_merged_worktree_head_bundles_nothing() {
+    let scratch = pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    let dir = checkout();
+    let (head, commit) = make_squash_merged_files(&daemon, dir.path(), &scratch);
+    let first_branch = branch_of(&scratch, 1);
+    let first_dir = daemon.home.worktree_dir(&repo(), &task(1));
+    git(
+        dir.path(),
+        &["worktree", "remove", "--force", first_dir.to_str().unwrap()],
+    );
+    git(dir.path(), &["branch", "-D", first_branch.as_str()]);
+    git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            first_dir.to_str().unwrap(),
+            &head,
+        ],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &first_dir).unwrap();
+    let state = squash_merged_state(Some((&head, &commit)));
+    save_state(&daemon, &state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(removal.bundle, None);
+    assert_eq!(removal.bundled, Vec::<BranchName>::new());
+    assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
+}
+
+#[tokio::test]
+async fn a_branch_with_commits_after_the_squash_merged_head_is_bundled() {
+    let scratch = pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    let dir = checkout();
+    let (head, commit) = make_squash_merged_files(&daemon, dir.path(), &scratch);
+    let first_branch = branch_of(&scratch, 1);
+    let first_dir = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::write(first_dir.join("more.txt"), "after the head\n").unwrap();
+    git(&first_dir, &["add", "more.txt"]);
+    git(&first_dir, &["commit", "-q", "-m", "more work"]);
+    let tip = git(&first_dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    let state = squash_merged_state(Some((&head, &commit)));
+    save_state(&daemon, &state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let bundle = daemon.home.removed_bundle(&team_id(0));
+    assert_eq!(removal.bundle, Some(abs(&bundle)));
+    assert_eq!(removal.bundled, vec![first_branch.clone()]);
+    let heads = git(dir.path(), &["bundle", "list-heads", bundle.to_str().unwrap()]);
+    assert!(heads.contains(&format!("{tip} refs/heads/{first_branch}")), "{heads}");
+    assert!(
+        heads.contains(&format!("{tip} refs/agent-removed/{}", task(1))),
+        "{heads}"
+    );
+}
+
+#[tokio::test]
+async fn removal_prefers_cached_origin_base_and_falls_back_to_local_base() {
+    for cached_origin in [true, false] {
+        let scratch = pair_state();
+        let daemon = Daemon::new(&scratch, None);
+        let dir = checkout();
+        let (head, commit) = make_squash_merged_files(&daemon, dir.path(), &scratch);
+        if cached_origin {
+            let base = git(dir.path(), &["rev-parse", "main^"]).trim().to_owned();
+            git(dir.path(), &["update-ref", "refs/remotes/origin/main", &commit]);
+            git(dir.path(), &["reset", "--hard", &base]);
+        }
+        assert!(git(dir.path(), &["remote"]).trim().is_empty());
+        let state = squash_merged_state(Some((&head, &commit)));
+        save_state(&daemon, &state);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+
+        let removal = owner
+            .remove_request(
+                &Client::Cli,
+                RemoveRequest {
+                    team: team_id(0),
+                    force: false,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(removal.bundle, None, "cached_origin={cached_origin}");
+        assert_eq!(
+            removal.bundled,
+            Vec::<BranchName>::new(),
+            "cached_origin={cached_origin}"
+        );
+        assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_merged_record_without_receipt_is_judged_by_ancestry() {
+    let scratch = pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    let dir = checkout();
+    let (unmerged, merged) = make_team_files(&daemon, dir.path(), &scratch, 1);
+    let state = squash_merged_state(None);
+    save_state(&daemon, &state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(removal.bundled, vec![unmerged.clone()]);
+    assert!(!removal.bundled.contains(&merged));
+    let bundle = daemon.home.removed_bundle(&team_id(0));
+    assert_eq!(removal.bundle, Some(abs(&bundle)));
+    let heads = git(dir.path(), &["bundle", "list-heads", bundle.to_str().unwrap()]);
+    assert!(heads.contains(&format!("refs/heads/{unmerged}")), "{heads}");
+    assert!(!heads.contains(&format!("refs/heads/{merged}")), "{heads}");
+}
+
+#[tokio::test]
+async fn an_unrelated_merge_receipt_does_not_prove_a_branch_merged() {
+    let scratch = pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    let dir = checkout();
+    let (first_branch, _second_branch, first_dir, _second_dir) =
+        team_worktrees(&daemon, dir.path(), &scratch);
+    std::fs::write(first_dir.join("work.txt"), "unrelated work\n").unwrap();
+    git(&first_dir, &["add", "work.txt"]);
+    git(&first_dir, &["commit", "-q", "-m", "unrelated work"]);
+    git(dir.path(), &["checkout", "-q", "-b", "unrelated-pr", "main"]);
+    std::fs::write(dir.path().join("other.txt"), "other work\n").unwrap();
+    git(dir.path(), &["add", "other.txt"]);
+    git(dir.path(), &["commit", "-q", "-m", "other work"]);
+    let head = git(dir.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    git(dir.path(), &["checkout", "-q", "main"]);
+    git(dir.path(), &["commit", "--allow-empty", "-qm", "unrelated squash"]);
+    let commit = git(dir.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    let state = squash_merged_state(Some((&head, &commit)));
+    save_state(&daemon, &state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(removal.bundled, vec![first_branch]);
+    assert_eq!(removal.bundle, Some(abs(&daemon.home.removed_bundle(&team_id(0)))));
 }
