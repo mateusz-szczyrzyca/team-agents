@@ -1701,7 +1701,7 @@ mod control_daemon_process {
     }
 
     #[test]
-    fn a_supervisor_request_without_a_token_is_audited_as_refused_without_a_token() {
+    fn every_supervisor_request_without_a_token_is_audited_as_refused_without_a_token() {
         let (_dir, home) = supervisor_home(&["alpha"]);
         let daemon = start_daemon(&home);
         let socket = supervisor_socket(&home);
@@ -1721,7 +1721,10 @@ mod control_daemon_process {
         let row = &requested[0];
         assert_eq!(outcome_of(row), "refused_without_a_token");
         assert!(row.fields().get("name").is_none(), "no supervisor is named: {row:?}");
-        assert_eq!(row.fields().get("command").and_then(|value| value.as_str()), Some("status"));
+        assert_eq!(
+            row.fields().get("command").and_then(|value| value.as_str()),
+            Some("status")
+        );
     }
 
     #[test]

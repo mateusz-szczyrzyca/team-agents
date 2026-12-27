@@ -35,7 +35,10 @@ fn every_supervisor_refusal_has_its_own_audit_outcome() {
     let name: SupervisorName = "alpha".parse().unwrap();
     for (outcome, text) in [
         (SupervisorRequestOutcome::Served, "served"),
-        (SupervisorRequestOutcome::RefusedWithoutAToken, "refused_without_a_token"),
+        (
+            SupervisorRequestOutcome::RefusedWithoutAToken,
+            "refused_without_a_token",
+        ),
         (SupervisorRequestOutcome::RefusedPermission, "refused_permission"),
         (SupervisorRequestOutcome::RefusedHumanOnly, "refused_human_only"),
         (SupervisorRequestOutcome::Refused, "refused"),
