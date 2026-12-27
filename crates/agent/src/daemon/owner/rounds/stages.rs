@@ -171,7 +171,12 @@ impl Owner {
                     }
                 };
                 let commit = match commits.get(&pull.number).cloned() {
-                    Some(commit) => Some(commit),
+                    Some(commit) => {
+                        if !self.ensure_commit_available(&lead, &commit).await {
+                            continue;
+                        }
+                        Some(commit)
+                    }
                     None => self.merge_commit_in_base(&lead, pull.number).await,
                 };
                 let Some(commit) = commit else {
@@ -339,6 +344,31 @@ impl Owner {
         self.merged_pull_commits(team)
             .into_iter()
             .find_map(|(pr, merged)| (merged == *commit).then_some(pr))
+    }
+
+    /// Makes `commit` available in the repository checkout of `lead`, fetching it from origin when only the remote has
+    /// the object.
+    async fn ensure_commit_available(&self, lead: &Lead, commit: &CommitId) -> bool {
+        let Some(source) = self.checkout_of_repo(&lead.repo).await else {
+            tracing::warn!(event = LogEvent::GitCallFailed.as_str(), repo = %lead.repo, task = %lead.task, commit = %commit, "the merge commit of the pull request cannot be fetched: no repository checkout is known");
+            return false;
+        };
+        let identity = agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
+        let git = self.git_for_checkout(&source, identity);
+        match git.resolve_commit(commit.as_str()).await {
+            Ok(Some(_)) => true,
+            Ok(None) => match git.fetch_commit(commit).await {
+                Ok(()) => true,
+                Err(error) => {
+                    warn_git(lead, &error, "fetch merge commit");
+                    false
+                }
+            },
+            Err(error) => {
+                warn_git(lead, &error, "resolve merge commit");
+                false
+            }
+        }
     }
 
     /// The merge commit recorded by the team's durable receipts or the history for each pull request of `team`.
