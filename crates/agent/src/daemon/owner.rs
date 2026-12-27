@@ -4893,7 +4893,7 @@ impl Owner {
                         Command::Add(request) => self.add_request(request, decided_by).await?,
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
-                        Command::Notify(request) => self.notify_command(request, decided_by).await?,
+                        Command::Notify(request) => self.notify_command(request, decided_by)?,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);

@@ -869,7 +869,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the notification cannot be queued or the clock fails.
-    pub(super) async fn notify_command(
+    pub(super) fn notify_command(
         &mut self,
         request: agent_core::protocol::NotifyRequest,
         decided_by: DecidedBy,
@@ -915,3 +915,8 @@ impl Owner {
         Ok(Ok(Reply::Notified { from }))
     }
 }
+
+#[cfg(test)]
+mod renew_tests;
+#[cfg(test)]
+mod tests;

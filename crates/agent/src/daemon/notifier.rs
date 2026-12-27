@@ -41,8 +41,16 @@ pub(super) async fn run(mut queue: mpsc::Receiver<Delivery>, notifier: Notifier,
             .join(",");
         // A notification about a team carries the team, its rounds and its task into the log and the history; a
         // supervisor's report names no team, so the file itself is the whole record of it.
-        let team = delivery.team.as_ref().map(|team| team.to_string()).unwrap_or_default();
-        let task = delivery.task.as_ref().map(|task| task.to_string()).unwrap_or_default();
+        let team = delivery
+            .team
+            .as_ref()
+            .map(std::string::ToString::to_string)
+            .unwrap_or_default();
+        let task = delivery
+            .task
+            .as_ref()
+            .map(std::string::ToString::to_string)
+            .unwrap_or_default();
         let delivery_span = tracing::error_span!(
             "notification",
             team = %team,

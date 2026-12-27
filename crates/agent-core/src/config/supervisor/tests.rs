@@ -518,7 +518,8 @@ fn every_permission_variant_is_listed_in_all() {
             Permission::Swap => 8,
             Permission::Add => 9,
             Permission::Accept => 10,
-            Permission::Run => 11,
+            Permission::Notify => 11,
+            Permission::Run => 12,
         };
         assert!(!listed[index], "duplicate permission {permission:?} in Permission::ALL");
         listed[index] = true;

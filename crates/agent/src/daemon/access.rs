@@ -197,21 +197,21 @@ fn log_supervisor_request(request: &Request, decision: &Result<Authority, Refusa
         Err(_) => "refused",
     };
     let command = request.command.name().to_owned();
-    match decision {
-        // The name is only present when a configured supervisor's credential carried the request.
-        Ok(Authority::Supervisor { name }) => tracing::info!(
+    if let Ok(Authority::Supervisor { name }) = decision {
+        tracing::info!(
             event = LogEvent::SupervisorRequested.as_str(),
             command = %command,
             outcome = outcome,
             name = %name,
             "a supervisor's request reached the daemon"
-        ),
-        _ => tracing::info!(
+        );
+    } else {
+        tracing::info!(
             event = LogEvent::SupervisorRequested.as_str(),
             command = %command,
             outcome = outcome,
             "a supervisor's request reached the daemon"
-        ),
+        );
     }
 }
 
