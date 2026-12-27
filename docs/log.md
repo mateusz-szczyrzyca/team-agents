@@ -6,7 +6,11 @@ zone) with the offset valid at each moment, as `date` shows it, in the form `202
 cannot be found is shown as UTC, marked `UTC`. `agent log --utc` prints the times of the files (RFC 3339, `Z`) instead.
 
 `agent log` tells what happened from [the history](history.md). It opens `history.db` read-only and asks no daemon, so it
-works when the daemon is stopped, crashed or never started. Without arguments it prints the newest `100` daemon log
+works when the daemon is stopped, crashed or never started. The exception is a supervisor whose environment names
+`AGENT_SUPERVISOR_DIR` and whose home has no `history.db`: its row queries (bare `agent log`, row filters and
+`--show log`) are answered by the daemon through the read-only `history` command, with the same filters, text and
+JSON rows, and `--follow` pages; other views and `--stats` still open the history file directly. Without arguments
+it prints the newest `100` daemon log
 rows, in write order. A single round or team argument retains the story described below. Search, following,
 focused views, statistics and retention use the same database.
 
@@ -20,14 +24,17 @@ agent log --round <id> --json                       # the records as JSON lines
 agent log --json                                   # the newest daemon log rows as JSON lines
 agent log --round <id> --show log                   # only this round's daemon log rows
 agent log --team <id> --level warn -n 20            # this team's newest 20 warning rows
+agent log --supervisor alpha                        # everything the supervisor alpha asked the daemon
 agent log --reminders --days 7                      # the reminders of the harness, agent by agent
 agent log --models --days 7                         # delivery, time per item, tokens and problems, model by model
 ```
 
 A lone `--round` or `--team`, with only `--prompts`, `--no-steps`, `--full` or `--json`, prints the existing story.
 `--prompts`, `--no-steps` and `--full` change its text only. No scope, both scopes together, `--show log`, or any row filter
-selects daemon log rows instead. Row filters are `--task`, `--run`, `--agent`, `--level`, `--event`, `--since`,
-`--until`, `--grep`, `-n` and `-f`. Tests of the round and team
+selects daemon log rows instead. Row filters are `--task`, `--run`, `--agent`, `--level`, `--event`, `--supervisor`,
+`--since`, `--until`, `--grep`, `-n` and `-f`. `--supervisor NAME` selects only `supervisor_requested` rows whose
+`name` field is `NAME`: every request that supervisor's token carried, served or refused, without the requests
+that carried no token. Tests of the round and team
 filters use explicit `--show log` so they compare the same kind of rows.
 
 `--reminders [--days N]` (`7` days by default) prints a table instead: one line for each agent and model with the
@@ -79,7 +86,8 @@ redacted text as the history. A read-only pre-search database returns no search 
 
 `-f` prints the initial newest matching rows and then new rows in insertion order, each ID once. `-n 0 -f` starts
 with future rows only. The reader polls every `100` ms without contacting the daemon, so a daemon restart does not
-interrupt following. The durable cursor survives retention even when every log row is deleted. Updates to an existing
+interrupt following; a supervisor's row query polled through the daemon follows over its socket connection and stops
+if the connection closes. The durable cursor survives retention even when every log row is deleted. Updates to an existing
 coalesced warning are not new rows and are not printed again. Stop following with Ctrl-C.
 
 ### Lines of the rows, and the steps of the runs
@@ -582,4 +590,4 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | `resource_acquired` | `info` | A caller got the lock of a shared resource and its command or stage check started. Fields: `resource`, `task`, `command` (for `agent resource run`) or `check` (for a stage check with `needs`). Stored in daemon history from schema 98. |
 | `resource_released` | `info` | The lock of a shared resource was freed when its command ended. Fields: `resource`, `task`, `held_seconds`. Stored in daemon history from schema 98. |
 | `resource_wait_refused` | `warn` | A caller waited for a shared resource's lock longer than its `wait_minutes` and was refused. Fields: `resource`, `task`, `wait_minutes`. Stored in daemon history from schema 98. |
-| `supervisor_requested` | `info` | Every request that reached the daemon through `supervisor.sock`, refused ones too, so the human can audit a supervisor with `agent log`. Fields: `command` (the request's name), `outcome` (`served`, `refused_without_a_token`, `refused_permission`, `refused`), and `name` (the configured supervisor whose token carried the request; absent without one). Stored in daemon history from schema 102. |
+| `supervisor_requested` | `info` | Every request that reached the daemon through `supervisor.sock`, refused ones too, so the human can audit a supervisor with `agent log --supervisor NAME`. Fields: `command` (the request's name), `outcome` (`served`, `refused_without_a_token`, `refused_permission`, `refused`), and `name` (the configured supervisor whose token carried the request; absent without one). Stored in daemon history from schema 102. |
