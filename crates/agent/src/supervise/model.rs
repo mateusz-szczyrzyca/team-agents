@@ -151,13 +151,13 @@ impl SandboxedModelRun {
             .arg(spec.program.as_path())
             .args(&spec.args)
             .current_dir(&cfg.layout.work_dir)
-            .env("HOME", cli_home(cfg))
             .env(SUPERVISOR_DIR_VARIABLE, &cfg.supervisor_dir)
             .env("TMPDIR", &temp_dir)
             .env("TMP", &temp_dir)
             .env("TEMP", &temp_dir)
             .envs(cfg.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .env("HOME", cli_home(cfg))
             .process_group(0)
             .kill_on_drop(true);
         let mut child = match command.spawn() {
