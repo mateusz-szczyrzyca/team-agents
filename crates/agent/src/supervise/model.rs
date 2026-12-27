@@ -21,8 +21,6 @@ use tokio::process::Command;
 
 /// Environment variable set on every supervisor model run, naming the directory of its token.
 pub(crate) const SUPERVISOR_DIR_ENV: &str = "AGENT_SUPERVISOR_DIR";
-/// The persistent supervisor files kept across runs.
-const PERSISTENT_FILES: [&str; 2] = ["notes.md", "decisions.md"];
 
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
@@ -205,7 +203,7 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
         replace_symlink(&layout.work_dir.join(rel), &layout.skills_dir)?;
     }
     replace_symlink(&layout.work_dir.join("documents"), &layout.documents_dir)?;
-    for name in PERSISTENT_FILES {
+    for name in ["notes.md", "decisions.md"] {
         let path = layout.work_dir.join(name);
         if let Err(err) = OpenOptions::new().write(true).create_new(true).open(&path)
             && err.kind() != io::ErrorKind::AlreadyExists

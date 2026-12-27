@@ -83,7 +83,6 @@ pub(crate) fn parse_wait_line(line: &str) -> Option<(RoundOwner, Timestamp)> {
     };
     Some((owner, ts))
 }
-
 /// Reads the supervisor's token from `dir/token`, failing with [`LinkError::Token`] if unreadable or too long.
 pub(crate) async fn read_token(dir: &Path) -> Result<ControlToken, LinkError> {
     let path = dir.join(TOKEN_FILE);
@@ -139,11 +138,10 @@ impl SupervisorLink {
             .filter(agent_core::state::Round::is_open)
         {
             let id = round.id().clone();
-            if let Reply::Round { round: detail } = link
-                .request(Command::Show(ShowRequest {
-                    target: Target::Round(id.clone()),
-                }))
-                .await?
+            let req = Command::Show(ShowRequest {
+                target: Target::Round(id.clone()),
+            });
+            if let Reply::Round { round: detail } = link.request(req).await?
                 && let Some(waiting) = detail.waiting
             {
                 waits.push((id, waiting));
