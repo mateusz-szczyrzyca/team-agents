@@ -961,6 +961,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::VerifyCheckoutRemoved,
             LogEvent::ResourceAcquired,
             LogEvent::ResourceReleased,
+            LogEvent::SupervisorRequested,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1918,12 +1919,59 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::security::record_security_check_ended_events(&mut observed).await;
     record_resource_device_missing(&mut observed).await;
     record_resource_lock_events(&mut observed).await;
+    record_supervisor_request_events(&mut observed);
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
         observed, expected,
         "every LogEvent variant must be produced by a real production cause"
     );
+}
+
+/// Records one request on `supervisor.sock` through the daemon's access gate and checks its audit row.
+fn record_supervisor_request_events(observed: &mut BTreeSet<LogEvent>) {
+    let daemon = Daemon::new(&solo_state(), None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let subscriber = tracing_subscriber::registry().with(layer);
+    let request = Request::new(
+        RequestId(1),
+        Client::Cli,
+        Command::Status(StatusRequest { target: None }),
+    );
+    tracing::subscriber::with_default(subscriber, || {
+        let refused = AccessGate::unguarded()
+            .check(agent_core::decide::control::Listener::Supervisor, &request)
+            .unwrap_err();
+        assert!(matches!(refused, agent_core::decide::control::Refusal::NotASupervisor));
+    });
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::SupervisorRequested)
+        .expect("a supervisor socket request must be audited as supervisor_requested");
+    assert_eq!(row.level(), LogLevel::Info);
+    assert!(row.team().is_none() && row.task().is_none() && row.run().is_none());
+    assert_eq!(row.fields().get("command"), Some(&json!("status")));
+    assert_eq!(row.fields().get("outcome"), Some(&json!("refused_without_a_token")));
+    assert!(row.fields().get("name").is_none());
+    observed.insert(LogEvent::SupervisorRequested);
 }
 
 /// Provokes the `ExcludedNotOnBus` event: a member that reports `STATUS: EXCLUDED` while the bus does not show it excluded.
