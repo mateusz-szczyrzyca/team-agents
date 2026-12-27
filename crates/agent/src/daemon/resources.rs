@@ -12,6 +12,7 @@ use agent_core::log::LogEvent;
 use agent_core::protocol::{ResourceHolder, ResourceStatus};
 use agent_core::state::Timestamp;
 
+use super::history_query::HistoryWork;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,8 @@ pub(crate) struct Board {
     devices: BTreeMap<CheckName, Vec<PathBuf>>,
     /// The path of the first device that cannot be read, for each unusable resource.
     missing: BTreeMap<CheckName, String>,
+    /// The bounded pool of history reads shared by every connection.
+    pub(super) history: HistoryWork,
 }
 
 /// Why the board refuses a use of a resource before it touches the lock.
@@ -56,6 +59,7 @@ impl Board {
             limits,
             devices: BTreeMap::new(),
             missing,
+            history: HistoryWork::shared(),
         }
     }
 

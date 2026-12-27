@@ -1,6 +1,7 @@
 //! Bounded, intersecting queries over the daemon log.
 
-use agent_core::ids::{AgentName, RoundId, RunId, SupervisorName, TaskId, TeamId};
+use agent_core::ids::SupervisorName;
+use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::log::{LogEntry, LogEvent, LogLevel};
 use agent_core::protocol::HistoryQuery;
 use agent_core::state::Timestamp;
@@ -94,7 +95,6 @@ pub struct LogFilter {
     /// Only the supervisor requests whose credential carried this supervisor's name.
     pub supervisor: Option<SupervisorName>,
 }
-
 impl From<&HistoryQuery> for LogFilter {
     fn from(query: &HistoryQuery) -> Self {
         Self {

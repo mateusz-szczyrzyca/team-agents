@@ -226,6 +226,10 @@ const SECS_PER_MINUTE: u64 = 60;
 
 /// What a connection asks of the owner.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a request is moved once from the connection task to the owner and its reply is fixed by the protocol"
+)]
 pub(super) enum Message {
     /// A request, to answer.
     Request {

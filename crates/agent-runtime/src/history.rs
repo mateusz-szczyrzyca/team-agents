@@ -21,7 +21,6 @@ mod redact;
 mod retention;
 pub mod schema;
 mod snapshot_prunes;
-mod steps;
 mod usage;
 mod write;
 
@@ -45,6 +44,5 @@ pub use reader::{
 pub use usage::RunUsageRecord;
 
 pub use reader::query::{LogFilter, LogWindow};
-pub use steps::{TimedStep, covered_runs, run_steps};
 
 pub use retention::{RetainError, Retention};

@@ -422,6 +422,11 @@ impl Reader {
         Ok(Self { connection })
     }
 
+    /// An interrupt that stops the query this reader is running, for a caller that cancels its history read.
+    pub fn interrupt_handle(&self) -> impl Fn() + Send + Sync + 'static {
+        let handle = self.connection.get_interrupt_handle();
+        move || handle.interrupt()
+    }
     /// A snapshot of the database to read one answer from.
     fn snapshot(&self, table: &'static str) -> Result<Transaction<'_>, ReadError> {
         self.connection.unchecked_transaction().map_err(query(table))
@@ -809,6 +814,48 @@ impl Reader {
         read_runs(&snapshot, &ids)
     }
 
+    /// One bounded page of the runs a scope covers, oldest first from `after` inclusively; the second value is the
+    /// first covered run after the page.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the database or a selected row is invalid.
+    pub fn covered_page(
+        &self,
+        filter: &query::LogFilter,
+        after: Option<&RunId>,
+        limit: NonZeroUsize,
+    ) -> Result<(Vec<RunRow>, Option<RunId>), ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        let wanted = i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX);
+        let sql = "SELECT r.run FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
+                   AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) \
+                   AND (?3 IS NULL OR r.agent = ?3) AND (?5 IS NULL OR r.team = ?5) \
+                   AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round = ?4)) \
+                   AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
+                   ORDER BY r.at, r.rowid LIMIT ?7";
+        let mut statement = snapshot.prepare(sql).map_err(query("runs"))?;
+        let mut ids: Vec<String> = statement
+            .query_map(
+                params![
+                    filter.run.as_ref().map(ToString::to_string),
+                    filter.task.as_ref().map(ToString::to_string),
+                    filter.agent.as_ref().map(ToString::to_string),
+                    filter.round.as_ref().map(ToString::to_string),
+                    filter.team.as_ref().map(ToString::to_string),
+                    after.map(RunId::as_str),
+                    wanted,
+                ],
+                |row| row.get(0),
+            )
+            .map_err(query("runs"))?
+            .collect::<Result<_, _>>()
+            .map_err(query("runs"))?;
+        let extra = (ids.len() > limit.get()).then(|| ids.pop()).flatten();
+        let next = extra
+            .map(|id| Row_::of("runs", &id).value("run", RunId::from_str(&id)))
+            .transpose()?;
+        Ok((read_runs(&snapshot, &ids)?, next))
+    }
     /// The run `run`.
     ///
     /// # Errors
@@ -835,7 +882,6 @@ impl Reader {
         let snapshot = self.snapshot("steps")?;
         read_step_after(&snapshot, run, after)
     }
-
     /// The recorded steps of a task across all runs, ordered by run start and step number.
     ///
     /// # Errors

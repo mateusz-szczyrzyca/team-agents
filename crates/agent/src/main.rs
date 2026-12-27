@@ -1391,7 +1391,7 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     let local_only = args.models
         || args.reminders
         || args.calls
-        || (!args.rows.requested() && args.round.is_some() != args.team.is_some());
+        || !args.rows.requested() && args.round.is_some() != args.team.is_some();
     if missing_local && local_only {
         return Err(LogError::missing_local_history(args.round.as_ref(), args.team.as_ref()).into());
     }

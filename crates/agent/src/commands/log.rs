@@ -127,7 +127,6 @@ impl LogError {
         };
         Self::NoLocalHistory(format!("agent log {flag} {id} -n 50"))
     }
-
     /// The exit status of the command for this failure: its own for an ID the history does not know.
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {

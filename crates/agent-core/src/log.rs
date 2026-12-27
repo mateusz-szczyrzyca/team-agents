@@ -991,7 +991,6 @@ impl LogEntry {
 
 /// One row of the daemon's log as the protocol carries it and `agent log` prints it.
 pub type HistoryRow = LogEntryParts;
-
 impl From<&LogEntry> for HistoryRow {
     fn from(entry: &LogEntry) -> Self {
         Self {
@@ -1012,7 +1011,6 @@ impl From<&LogEntry> for HistoryRow {
         }
     }
 }
-
 /// The single subject printed by a scoped history query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString, strum::VariantNames)]
 #[strum(parse_err_ty = UnknownKeyword, parse_err_fn = UnknownKeyword::of::<LogView>)]

@@ -1,16 +1,19 @@
 //! Requests: what a client asks of the daemon.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, MAX_REQUEST_BYTES, ProtocolError, ProtocolVersion, decode, encode};
 use crate::config::{AbsolutePath, CheckName, RepoName, TailscaleLogin};
-use crate::ids::{AgentName, RoundId, RunId, SupervisorName, TaskId, TeamId};
+use crate::ids::{AgentName, RoundId, TaskId, TeamId};
+use crate::ids::{RunId, SupervisorName};
 use crate::log::{LogEvent, LogLevel};
 use crate::questions::Verdict;
-use crate::state::{MergeMode, TaskListText, Timestamp};
+use crate::state::Timestamp;
+use crate::state::{MergeMode, TaskListText};
 
 /// Most agents one `run` may name.
 pub const MAX_RUN_AGENTS: usize = 16;
@@ -354,7 +357,6 @@ pub struct HistoryRequest {
     /// Which rows, and which window of them, to read.
     pub query: HistoryQuery,
 }
-
 /// The filters and the window of one history query, as `agent log` takes them.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -391,7 +393,6 @@ pub struct HistoryQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<RunId>,
 }
-
 impl HistoryQuery {
     /// A query with no filter and the newest `limit` rows.
     #[must_use]
@@ -402,7 +403,6 @@ impl HistoryQuery {
         }
     }
 }
-
 /// A bounded window of history rows, in insertion order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -427,13 +427,11 @@ pub enum HistoryWindow {
         limit: u32,
     },
 }
-
 impl Default for HistoryWindow {
     fn default() -> Self {
         Self::Newest { limit: 0 }
     }
 }
-
 /// `gate`: run the repository's gate in a task's worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

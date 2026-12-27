@@ -641,7 +641,7 @@ async fn answer_gated(
                     Err(_closed) => Err(gone()),
                 }
             }
-            Command::History(request) => super::history_query::answer(history_path, request)
+            Command::History(request) => super::history_query::answer(&board.history, history_path, request)
                 .await
                 .map(|reply| (reply, None)),
             command => match ask(inbox, client, command, authority).await {

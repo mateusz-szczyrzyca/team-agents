@@ -38,7 +38,7 @@ pub use reply::{
     Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
     TeamSummary, Versions, mark_runs_elsewhere,
 };
-pub use reply::{Coverage, HistoryRun, HistoryUsage, RunEnd};
+pub use reply::{Coverage, HistoryEnd, HistoryRun, HistoryUsage};
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
     Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
@@ -673,7 +673,6 @@ impl Frame {
     fn is_history_reply(&self) -> bool {
         matches!(self, Self::Response(response) if matches!(&response.result, Outcome::Ok { reply: Reply::History { .. } }))
     }
-
     /// The frame as one line ending with a newline.
     ///
     /// # Errors
