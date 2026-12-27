@@ -2107,3 +2107,69 @@ async fn a_run_authority_stop_through_dispatch_records_the_decider() {
     let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(event["decided_by"], serde_json::to_value(&decider).unwrap());
 }
+
+#[tokio::test]
+async fn a_supervisor_notice_cannot_take_the_slots_reserved_for_task_notifications() {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::protocol::NotifyRequest;
+    use crate::daemon::notifier;
+
+    let daemon = Daemon::new(&solo_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let (sender, mut deliveries) = tokio::sync::mpsc::channel(notifier::QUEUE);
+    owner.parts.notices = sender;
+    let at = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+    for _ in 0..notifier::QUEUE - 1 {
+        owner
+            .parts
+            .notices
+            .try_send(notifier::Delivery {
+                at,
+                rounds: Vec::new(),
+                subject: notifier::DeliverySubject::Supervisor,
+                notification: agent_runtime::notify::Notification::new("filler", "body").unwrap(),
+            })
+            .unwrap();
+    }
+
+    let refusal = owner
+        .notify_command(
+            NotifyRequest {
+                title: "A report".to_owned(),
+                text: "ok".to_owned(),
+            },
+            DecidedBy::Supervisor {
+                name: "alpha".parse().unwrap(),
+            },
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.kind, FailureKind::Refused, "{refusal:?}");
+    assert_eq!(
+        owner.parts.notices.capacity(),
+        1,
+        "the refused notice leaves the reserved slot free"
+    );
+
+    owner
+        .parts
+        .notices
+        .try_send(notifier::Delivery {
+            at,
+            rounds: Vec::new(),
+            subject: notifier::DeliverySubject::Task {
+                team: team_id(1),
+                task: task(1),
+            },
+            notification: agent_runtime::notify::Notification::new("A task notice", "body").unwrap(),
+        })
+        .expect("a task notification still has the reserved slot");
+    for _ in 0..notifier::QUEUE - 1 {
+        deliveries.try_recv().unwrap();
+    }
+    let last = deliveries.try_recv().unwrap();
+    assert!(matches!(
+        last.subject,
+        notifier::DeliverySubject::Task { task: ref queued_task, .. } if *queued_task == task(1)
+    ));
+}

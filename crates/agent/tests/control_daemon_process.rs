@@ -1856,4 +1856,92 @@ mod control_daemon_process {
             "the whole title is the notification's first line: {text:?}"
         );
     }
+
+    #[test]
+    fn a_supervisor_notice_is_rate_limited_per_supervisor() {
+        let (_dir, home) = supervisor_home(&["alpha", "beta"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        let configured = base
+            .replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            )
+            .replace(
+                "[supervisors.beta]\ncli = \"claude\"",
+                "[supervisors.beta]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            );
+        std::fs::write(home.config_file(), configured).unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let beta = supervisor_token(&home, "beta");
+
+        let notify = |id: u64, token: &str, title: &str| {
+            let mut request = Request::new(
+                RequestId(id),
+                Client::Cli,
+                ProtocolCommand::Notify(NotifyRequest {
+                    title: title.to_owned(),
+                    text: "ok".to_owned(),
+                }),
+            );
+            request.token = Some(ControlToken::new(token.to_owned()));
+            request
+        };
+
+        for n in 0..30u64 {
+            let answer = send_request(&socket, &notify(100 + n, &alpha, &format!("alpha notice {n}")));
+            assert!(
+                matches!(
+                    answer.result,
+                    Outcome::Ok {
+                        reply: agent_core::protocol::Reply::Notified { .. }
+                    }
+                ),
+                "notice {n} of alpha is admitted: {answer:?}"
+            );
+        }
+        let refused = send_request(&socket, &notify(200, &alpha, "alpha notice 30"));
+        match refused.result {
+            Outcome::Error { error } => {
+                assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
+                assert!(
+                    error.message.contains("notifications an hour"),
+                    "the refusal names the hourly limit: {error:?}"
+                );
+            }
+            other @ Outcome::Ok { .. } => panic!("the 31st notice of alpha in the hour is refused: {other:?}"),
+        }
+        let beta_answer = send_request(&socket, &notify(201, &beta, "beta notice 0"));
+        assert!(
+            matches!(
+                beta_answer.result,
+                Outcome::Ok {
+                    reply: agent_core::protocol::Reply::Notified { .. }
+                }
+            ),
+            "the limit of alpha does not limit beta: {beta_answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let notifications: Vec<_> = std::fs::read_dir(home.root().join("notifications"))
+            .expect("the daemon files notifications")
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(notifications.len(), 31, "thirty of alpha and one of beta are filed: {notifications:?}");
+        assert!(
+            notifications.iter().any(|file| file.starts_with("alpha notice 29\n")),
+            "the 30th notice is filed: {notifications:?}"
+        );
+        assert!(
+            notifications.iter().any(|file| file.starts_with("beta notice 0\n")),
+            "the notice of beta is filed: {notifications:?}"
+        );
+        assert!(
+            !notifications.iter().any(|file| file.starts_with("alpha notice 30\n")),
+            "the refused 31st notice files nothing: {notifications:?}"
+        );
+    }
 }
