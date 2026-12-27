@@ -17,7 +17,7 @@ impl SupervisorPrompt {
     #[must_use]
     pub const fn spec(self) -> PromptSpec {
         match self {
-            Self::Wake => PromptSpec::new("", Audience::Model, &[]),
+            Self::Wake => PromptSpec::new("supervisor/wake.md", Audience::Model, &["supervisor", "events"]),
         }
     }
 }
