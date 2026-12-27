@@ -124,14 +124,18 @@ fn execute_with_agent_and_cgroup_base(
     }
     .join("work");
     let supervisor_dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
-    let skills_dir = prompts_dir.parent().map(|p| p.join("skills")).filter(|p| p.is_dir()).unwrap_or_else(|| {
-        let fallback = home.root().join("skills");
-        tracing::warn!(path = %fallback.display(), "the repository clone has no skills directory; skill links point to the fallback");
-        fallback
-    });
+    let projects = home.root().parent().map(|p| p.join("projects"));
+    let skills_dir = projects
+        .as_ref()
+        .and_then(|p| config.repo_names().map(|r| p.join(r.as_str()).join("skills")).find(|s| s.is_dir()))
+        .or_else(|| prompts_dir.parent().map(|p| p.join("skills")).filter(|p| p.is_dir()))
+        .unwrap_or_else(|| {
+            let fallback = home.root().join("skills");
+            tracing::warn!(path = %fallback.display(), "the supervisor has no skills directory; skill links point to the fallback");
+            fallback
+        });
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     readable_mounts.push(prompts_dir.to_path_buf());
-    let projects = home.root().parent().map(|p| p.join("projects"));
     if let Some(projects) = projects {
         readable_mounts.extend(config.repo_names().map(|repo| projects.join(repo.as_str())));
     }

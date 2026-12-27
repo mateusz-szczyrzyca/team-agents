@@ -979,24 +979,18 @@ pub fn supervisor_rules(
     supervisor: &str,
 ) -> SandboxRules {
     let (mut writes, mut reads, mut sockets) = (PathList::default(), PathList::default(), PathList::default());
-    for path in writable
+    writable
         .iter()
         .map(AbsolutePath::as_path)
         .chain(TERMINAL_DEVICES.iter().map(Path::new))
-    {
-        if supervisor_grant_allowed(path, agents_home, supervisor, true) {
-            writes.push_trusted(path);
-        }
-    }
-    for path in SYSTEM_DIRECTORIES
+        .filter(|path| supervisor_grant_allowed(path, agents_home, supervisor, true))
+        .for_each(|path| writes.push_trusted(path));
+    SYSTEM_DIRECTORIES
         .iter()
         .map(Path::new)
         .chain(readable.iter().map(AbsolutePath::as_path))
-    {
-        if supervisor_grant_allowed(path, agents_home, supervisor, false) {
-            reads.push_trusted(path);
-        }
-    }
+        .filter(|path| supervisor_grant_allowed(path, agents_home, supervisor, false))
+        .for_each(|path| reads.push_trusted(path));
     for socket in connectable {
         sockets.push_trusted(socket.as_path());
     }
