@@ -429,10 +429,8 @@ pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
         });
     }
     let controllers = base.join("cgroup.controllers");
-    if fs::metadata(&controllers).is_ok_and(|meta| meta.is_file()) {
-        return Ok(());
-    }
     match fs::metadata(&controllers) {
+        Ok(meta) if meta.is_file() => Ok(()),
         Err(source) if source.kind() != io::ErrorKind::NotFound => Err(read(&controllers, source)),
         _ => Err(CgroupBaseError::MissingControllersFile { path: controllers }),
     }
