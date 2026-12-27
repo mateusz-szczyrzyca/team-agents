@@ -599,6 +599,32 @@ async fn a_silent_daemon_is_revived_with_revive() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn without_revive_the_human_is_only_told() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(SilentDaemonHost::default());
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        runner,
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.status_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.restarts.load(Ordering::SeqCst), 0);
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].0.contains("daemon"), "{notices:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_silent_daemon_wakes_the_supervisor_after_two_minutes() {
     let dir = tempfile::tempdir().expect("temp dir");
     let runner = Arc::new(RecordingRunner::default());
