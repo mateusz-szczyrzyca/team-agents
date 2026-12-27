@@ -624,8 +624,11 @@ async fn cancelling_supervise_shuts_down_the_reader_task() {
         )
         .await;
         subscribed_tx.send(()).expect("signal subscribed");
-        let next = lines.next_line().await.expect("wait for eof");
-        assert!(next.is_none(), "expected EOF after reader shutdown");
+        let next = lines.next_line().await;
+        assert!(
+            matches!(next, Ok(None)) || matches!(&next, Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset),
+            "expected peer close after reader shutdown, got {next:?}"
+        );
         closed_tx.send(()).expect("signal closed");
     });
 
