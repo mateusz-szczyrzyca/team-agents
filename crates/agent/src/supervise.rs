@@ -6,14 +6,21 @@ mod socket;
 #[cfg(test)]
 mod tests;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use agent_core::config::SupervisorName;
 use agent_runtime::{control_tokens::SUPERVISORS_DIR, settings::Settings, store::Home};
 
 use crate::commands::hostctl::{HostctlError, read_config};
-use run::{HostNotifier, LoopError, NotImplementedRun, Sources};
+use model::{RunLayout, SandboxedModelRun, SandboxedRunConfig};
+use run::{HostNotifier, LoopError, Sources};
 use socket::{LinkError, read_token};
+
+/// Read-only entries under `AGENTS_HOME` mounted for a supervisor's model run.
+const HOME_READABLE_ENTRIES: [&str; 6] = ["agents.toml", "tasks", "records", "notifications", "rules", "worktrees"];
 
 /// The arguments of `agent supervise`.
 #[derive(Debug, clap::Args)]
@@ -46,6 +53,9 @@ pub(crate) enum SuperviseError {
     /// The host configuration could not be read.
     #[error("cannot read the host configuration {0:?}")]
     Hostctl(PathBuf, #[source] Box<HostctlError>),
+    /// A process path needed to launch the supervisor could not be resolved.
+    #[error("cannot resolve {0}")]
+    Path(&'static str, #[source] std::io::Error),
     /// The runtime that drives the loop could not be built.
     #[error("cannot start the supervisor's runtime")]
     Runtime(#[source] std::io::Error),
@@ -53,8 +63,18 @@ pub(crate) enum SuperviseError {
     #[error("the supervisor stopped")]
     Loop(#[source] LoopError),
 }
-/// Runs the supervisor named in `args` until it fails (at the first wake-up until item 1.2 builds the model run).
-pub(crate) fn execute(home: &Home, args: &SuperviseArgs) -> Result<(), SuperviseError> {
+/// Runs the supervisor named in `args`, invoking its configured CLI in the full sandbox on each wake-up.
+pub(crate) fn execute(home: &Home, prompts_dir: &Path, args: &SuperviseArgs) -> Result<(), SuperviseError> {
+    let agent_bin = std::env::current_exe().map_err(|e| SuperviseError::Path("agent executable", e))?;
+    execute_with_agent(home, prompts_dir, args, agent_bin)
+}
+/// Runs the supervisor named in `args` using `agent_bin` as the `sandbox-exec` wrapper executable.
+pub(crate) fn execute_with_agent(
+    home: &Home,
+    prompts_dir: &Path,
+    args: &SuperviseArgs,
+    agent_bin: PathBuf,
+) -> Result<(), SuperviseError> {
     let config = Settings::load_home_config_sync(home)
         .map_err(SuperviseError::Config)?
         .ok_or_else(|| SuperviseError::NoConfig(args.name.clone()))?;
@@ -67,19 +87,63 @@ pub(crate) fn execute(home: &Home, args: &SuperviseArgs) -> Result<(), Supervise
         .get(&name)
         .ok_or_else(|| SuperviseError::Unknown(args.name.clone()))?;
     let hostctl = read_config(&args.hostctl).map_err(|e| SuperviseError::Hostctl(args.hostctl.clone(), Box::new(e)))?;
+    let work_dir = match args.hostctl.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| SuperviseError::Path("working directory", e))?,
+    };
+    let supervisor_dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
+    let skills_dir = prompts_dir
+        .parent()
+        .map(|p| p.join("skills"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| home.root().join("skills"));
+    let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
+    readable_mounts.push(prompts_dir.to_path_buf());
+    let account_env = sup
+        .investigator
+        .account
+        .as_ref()
+        .and_then(|acc| config.accounts().get(acc))
+        .map(|acc| {
+            acc.env()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let runner = Arc::new(SandboxedModelRun::new(SandboxedRunConfig {
+        name,
+        cli: sup.investigator.cli,
+        program: config.binaries().program(sup.investigator.cli).clone(),
+        model: sup.investigator.model.clone(),
+        extra_args: sup.investigator.args.clone(),
+        context: sup.investigator.context,
+        output: sup.investigator.output,
+        account_env,
+        layout: RunLayout {
+            work_dir,
+            skills_dir,
+            documents_dir: home.root().join("supervision/documents"),
+        },
+        supervisor_dir: supervisor_dir.clone(),
+        prompts_dir: prompts_dir.to_path_buf(),
+        readable_mounts,
+        connectable_sockets: vec![home.supervisor_socket_dir(), hostctl.socket().to_path_buf()],
+        agent_bin,
+        run_timeout: sup.run_minutes.as_duration(),
+    }));
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(SuperviseError::Runtime)?;
     rt.block_on(async {
-        let dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
         let sources = Sources {
             socket: home.supervisor_socket_file(),
-            token: read_token(&dir).await.map_err(SuperviseError::Token)?,
+            token: read_token(&supervisor_dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
         let notifier = Arc::new(HostNotifier(hostctl.socket().to_path_buf()));
-        run::supervise(sources, sup.wake_limits(), Arc::new(NotImplementedRun), notifier)
+        run::supervise_with_stall(sources, sup.wake_limits(), Some(sup.stall_after()), runner, notifier)
             .await
             .map_err(SuperviseError::Loop)
     })

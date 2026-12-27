@@ -2,10 +2,11 @@
 //! and runs the model through a [`ModelRun`].
 
 use agent_core::{
+    ids::RoundId,
     protocol::{ControlToken, EventKind},
-    state::RoundEnd,
+    state::{RoundEnd, Timestamp},
     status::ItemStatus,
-    supervise::{Limits, Step, Supervision, WakeEvent},
+    supervise::{Limits, Step, Supervision, WakeEvent, stall},
 };
 use std::{
     collections::BTreeSet,
@@ -19,7 +20,10 @@ use std::{
 };
 use tokio::{sync::mpsc, task, time::Instant};
 
-use super::socket::{LinkError, SupervisorLink};
+use super::{
+    model::ModelError,
+    socket::{LinkError, SupervisorLink, parse_wait_line},
+};
 use crate::commands::hostctl::{HostctlError, notify};
 
 /// How often the loop polls new notifications, checks a held-back queue, and probes or retries the daemon link.
@@ -63,16 +67,21 @@ pub(crate) enum LoopError {
 /// Why one model run failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunFailure {
-    /// The model run is not built yet: this command only wakes the supervisor and records the events.
+    /// The model run is not built yet: kept for unit tests of the stub runner.
     #[error("the supervisor's model run is not implemented yet: it comes with item 1.2")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tested directly in supervise::tests"))]
     NotImplemented,
+    /// Preparing, launching, or waiting for the sandboxed model run failed.
+    #[error("the supervisor's sandboxed model run failed")]
+    Model(#[from] ModelError),
 }
 /// One model run of a supervisor, started with the events that woke it.
 pub(crate) trait ModelRun: Send + Sync + 'static {
     /// Runs the model once with `events`, and returns when the run ends.
     fn run(&self, events: Vec<WakeEvent>) -> impl Future<Output = Result<(), RunFailure>> + Send;
 }
-/// The model run of this item: refuses every start until item 1.2 builds it.
+/// Stub model run that refuses every start; kept for unit tests.
+#[cfg_attr(not(test), expect(dead_code, reason = "tested directly in supervise::tests"))]
 pub(crate) struct NotImplementedRun;
 impl ModelRun for NotImplementedRun {
     fn run(&self, _events: Vec<WakeEvent>) -> impl Future<Output = Result<(), RunFailure>> + Send {
@@ -334,13 +343,60 @@ pub(crate) struct Sources {
     /// The directory of the notification files.
     pub(crate) notifications: PathBuf,
 }
+/// Polls `Status`/`Show` over `supervisor.sock` and returns how many newly stalled non-harness rounds were found.
+async fn poll_stalls(
+    socket: &Path,
+    token: &ControlToken,
+    stall_after: Duration,
+    reported: &mut BTreeSet<(RoundId, Timestamp)>,
+    now: time::UtcDateTime,
+) -> usize {
+    let Ok(waits) = SupervisorLink::open_round_waits(socket, token.clone())
+        .await
+        .inspect_err(|error| tracing::warn!(error = %error, "cannot poll open rounds for stalls"))
+    else {
+        return 0;
+    };
+    let active: BTreeSet<_> = waits
+        .into_iter()
+        .filter_map(|(round, line)| {
+            let (owner, since) = parse_wait_line(&line)?;
+            let elapsed = now - since.as_utc();
+            let idle = if elapsed.is_positive() {
+                elapsed.unsigned_abs()
+            } else {
+                Duration::ZERO
+            };
+            stall(idle, owner, stall_after).map(|_| (round, since))
+        })
+        .collect();
+    let fresh = active.difference(reported).count();
+    *reported = active;
+    fresh
+}
 /// Runs the supervisor until an error: daemon events, notifications, the hourly tick and a held-back queue wake it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "tests call supervise; command calls supervise_with_stall")
+)]
 pub(crate) async fn supervise<R: ModelRun, N: Notify>(
     sources: Sources,
     limits: Limits,
     runner: Arc<R>,
     notifier: Arc<N>,
 ) -> Result<(), LoopError> {
+    supervise_with_stall(sources, limits, None, runner, notifier).await
+}
+/// Runs the supervisor with optional `stall_after` polling of open rounds over `supervisor.sock`.
+pub(crate) async fn supervise_with_stall<R: ModelRun, N: Notify>(
+    sources: Sources,
+    limits: Limits,
+    stall_after: Option<Duration>,
+    runner: Arc<R>,
+    notifier: Arc<N>,
+) -> Result<(), LoopError> {
+    let (stall_socket, stall_token) = (sources.socket.clone(), sources.token.clone());
+    let mut reported_stalls = BTreeSet::new();
     let (sender, mut receiver) = mpsc::channel(FEED_CAPACITY);
     let mut reader = AbortOnDrop(Some(tokio::spawn(feed(sources.socket, sources.token, sender))));
     let mut wakeups = Wakeups::new(limits, runner, notifier);
@@ -358,6 +414,10 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
                 _ = tick.tick() => wakeups.offer(WakeEvent::Tick).await?,
                 _ = poll.tick() => {
                     for _ in 0..notices.new_files().await? { wakeups.offer(WakeEvent::Notice).await?; }
+                    if let Some(after) = stall_after {
+                        let count = poll_stalls(&stall_socket, &stall_token, after, &mut reported_stalls, time::UtcDateTime::now()).await;
+                        for _ in 0..count { wakeups.offer(WakeEvent::Stall).await?; }
+                    }
                     let step = wakeups.supervision.poll(wakeups.clock.elapsed());
                     wakeups.dispatch(step).await?;
                 }
