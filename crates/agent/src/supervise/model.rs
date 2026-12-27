@@ -432,7 +432,8 @@ fn cli_home(config: &SandboxedRunConfig) -> &Path {
     config.layout.work_dir.parent().unwrap_or(&config.layout.work_dir)
 }
 fn write_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path, path: &Path) -> Result<(), ModelError> {
-    let mut document = serde_json::to_value(build_sandbox_rules(config, run_dir)?).map_err(ModelError::SerializeRules)?;
+    let mut document =
+        serde_json::to_value(build_sandbox_rules(config, run_dir)?).map_err(ModelError::SerializeRules)?;
     let cli_state = cli_fixed_state(config.cli, cli_home(config))
         .iter()
         .map(|path| to_abs(path))

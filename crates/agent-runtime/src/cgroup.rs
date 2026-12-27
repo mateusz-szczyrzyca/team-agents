@@ -421,8 +421,17 @@ pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result
 pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
     match fs::metadata(base) {
         Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err(CgroupBaseError::NotADirectory { path: base.to_path_buf() }),
-        Err(source) => return Err(CgroupBaseError::Read { path: base.to_path_buf(), source }),
+        Ok(_) => {
+            return Err(CgroupBaseError::NotADirectory {
+                path: base.to_path_buf(),
+            });
+        }
+        Err(source) => {
+            return Err(CgroupBaseError::Read {
+                path: base.to_path_buf(),
+                source,
+            });
+        }
     }
     let controllers = base.join("cgroup.controllers");
     match fs::metadata(&controllers) {
@@ -431,7 +440,10 @@ pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             Err(CgroupBaseError::MissingControllersFile { path: controllers })
         }
-        Err(source) => Err(CgroupBaseError::Read { path: controllers, source }),
+        Err(source) => Err(CgroupBaseError::Read {
+            path: controllers,
+            source,
+        }),
     }
 }
 
