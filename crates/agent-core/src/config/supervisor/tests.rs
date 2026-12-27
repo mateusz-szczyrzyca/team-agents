@@ -463,6 +463,7 @@ fn permissions_round_trip_through_their_names() {
         (Permission::Swap, "swap"),
         (Permission::Add, "add"),
         (Permission::Accept, "accept"),
+        (Permission::Notify, "notify"),
         (Permission::Run, "run"),
     ];
 
@@ -471,13 +472,6 @@ fn permissions_round_trip_through_their_names() {
         let parsed: Permission = name.parse().expect("valid permission name");
         assert_eq!(parsed, permission);
     }
-}
-
-#[test]
-fn notify_permission_round_trips_through_its_name() {
-    let parsed: Permission = "notify".parse().expect("valid permission name");
-    assert_eq!(parsed, Permission::Notify);
-    assert_eq!(parsed.as_str(), "notify");
 }
 
 #[test]
@@ -503,7 +497,7 @@ fn unknown_permission_message_lists_every_permission_name() {
     assert_eq!(error.value, "launch");
     assert_eq!(
         error.to_string(),
-        "unknown permission \"launch\" in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, run"
+        "unknown permission \"launch\" in `permissions`: expected one of answer, stop, pause, unpause, resume, renew, say, remove, swap, add, accept, notify, run"
     );
 }
 
@@ -525,8 +519,8 @@ fn every_permission_variant_is_listed_in_all() {
             Permission::Swap => 8,
             Permission::Add => 9,
             Permission::Accept => 10,
-            Permission::Run => 11,
-            Permission::Notify => 12,
+            Permission::Notify => 11,
+            Permission::Run => 12,
         };
         assert!(!listed[index], "duplicate permission {permission:?} in Permission::ALL");
         listed[index] = true;
