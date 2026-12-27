@@ -649,3 +649,24 @@ fn a_supervisor_document_must_stay_in_the_documents_directory() {
         assert!(parse.message().contains(bad), "{bad}: {error}");
     }
 }
+
+#[test]
+fn a_supervisor_is_given_the_revive_permission() {
+    let text = format!("{BASE}\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"revive\", \"answer\"]\n");
+
+    let config = Config::from_toml_str(&text).expect("revive is a supervisor permission");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+    assert!(supervisor.revive);
+    assert_eq!(supervisor.permissions, vec![Permission::Answer]);
+}
+
+#[test]
+fn a_supervisor_without_revive_has_no_revive_permission() {
+    let text = format!("{BASE}\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"answer\"]\n");
+
+    let config = Config::from_toml_str(&text).expect("valid supervisors configuration");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+    assert!(!supervisor.revive);
+}

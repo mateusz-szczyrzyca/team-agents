@@ -181,6 +181,9 @@ pub struct SupervisorConfig {
     /// Files of the human's documents directory listed for this supervisor.
     #[serde(default)]
     pub documents: Vec<crate::repo_path::RepoPath>,
+    /// Whether the supervisor may ask the host helper to restart a daemon that stays silent.
+    #[serde(skip)]
+    pub revive: bool,
 }
 
 impl SupervisorConfig {
