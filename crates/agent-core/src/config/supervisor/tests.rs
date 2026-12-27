@@ -619,7 +619,7 @@ fn a_supervisor_lists_its_documents_from_the_shared_directory() {
         supervisor
             .documents
             .iter()
-            .map(|path| path.as_str())
+            .map(crate::repo_path::RepoPath::as_str)
             .collect::<Vec<_>>(),
         ["alpha-duties.md", "docs/notes.md"]
     );
