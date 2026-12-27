@@ -1522,6 +1522,41 @@ mod control_daemon_process {
         command.output().unwrap()
     }
 
+    /// The `agent log` argument lists whose file and daemon output must match before `until`.
+    fn log_cases(until: &str) -> Vec<Vec<&str>> {
+        vec![
+            vec!["--json", "--utc", "--until", until, "-n", "100"],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                until,
+                "-n",
+                "100",
+                "--supervisor",
+                "alpha",
+            ],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                until,
+                "-n",
+                "100",
+                "--event",
+                "supervisor_requested",
+                "--level",
+                "info",
+                "--grep",
+                "reached",
+                "--supervisor",
+                "alpha",
+            ],
+            vec!["--utc", "--until", until, "-n", "100", "--supervisor", "alpha"],
+            vec!["--json", "--utc", "--until", until, "-n", "1", "--supervisor", "alpha"],
+        ]
+    }
+
     #[test]
     fn the_cli_in_a_supervisor_uses_its_socket() {
         let (_dir, home) = supervisor_home(&["alpha"]);
@@ -1776,37 +1811,7 @@ mod control_daemon_process {
             .to_string();
         let empty = tempfile::tempdir().unwrap();
         let empty_home = empty.path().canonicalize().unwrap();
-        let cases: Vec<Vec<&str>> = vec![
-            vec!["--json", "--utc", "--until", &until, "-n", "100"],
-            vec![
-                "--json",
-                "--utc",
-                "--until",
-                &until,
-                "-n",
-                "100",
-                "--supervisor",
-                "alpha",
-            ],
-            vec![
-                "--json",
-                "--utc",
-                "--until",
-                &until,
-                "-n",
-                "100",
-                "--event",
-                "supervisor_requested",
-                "--level",
-                "info",
-                "--grep",
-                "reached",
-                "--supervisor",
-                "alpha",
-            ],
-            vec!["--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
-            vec!["--json", "--utc", "--until", &until, "-n", "1", "--supervisor", "alpha"],
-        ];
+        let cases = log_cases(&until);
         for args in &cases {
             let direct = log_from_file(&home, args);
             assert_eq!(
