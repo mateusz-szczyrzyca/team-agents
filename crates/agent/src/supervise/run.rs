@@ -362,11 +362,10 @@ async fn poll_stalls(
         .filter_map(|(round, line)| {
             let (owner, since) = parse_wait_line(&line)?;
             let elapsed = now - since.as_utc();
-            let idle = if elapsed.is_positive() {
-                elapsed.unsigned_abs()
-            } else {
-                Duration::ZERO
-            };
+            let idle = elapsed
+                .is_positive()
+                .then(|| elapsed.unsigned_abs())
+                .unwrap_or_default();
             stall(idle, owner, stall_after).map(|_| (round, since))
         })
         .collect();

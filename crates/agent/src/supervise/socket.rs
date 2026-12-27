@@ -69,16 +69,12 @@ pub(crate) enum LinkError {
     #[error("the supervisor socket did not answer in time")]
     Timeout,
 }
-/// Length of a `YYYY-MM-DD HH:MM` UTC timestamp prefix inside a round wait line.
-const WAIT_STAMP_LEN: usize = 16;
-
 /// Parses an idle round's `waiting` line into its owner and UTC start time, or `None` when unowned or undated.
 #[must_use]
 pub(crate) fn parse_wait_line(line: &str) -> Option<(RoundOwner, Timestamp)> {
     let (_, after_owed) = line.split_once(", owed by ")?;
     let (owner_text, after_since) = after_owed.split_once(" since ")?;
-    let stamp = after_since.get(..WAIT_STAMP_LEN)?;
-    let (date, hm) = stamp.split_once(' ')?;
+    let (date, hm) = after_since.get(..16)?.split_once(' ')?;
     let ts: Timestamp = format!("{date}T{hm}:00Z").parse().ok()?;
     let owner = if owner_text == WaitOwner::Harness.text() {
         RoundOwner::Harness

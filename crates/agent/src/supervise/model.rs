@@ -12,7 +12,7 @@ use std::{
 };
 
 use agent_core::cli::{BuildRunError, RunMode, RunRequest, SessionId};
-use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName, ValueRule};
+use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
 use agent_core::kinds::CliKind;
 use agent_core::prompt::{PromptError, SupervisorPrompt, Variables, VariablesError};
 use agent_core::sandbox::{SandboxRules, cli_granted_paths, supervisor_rules};
@@ -44,7 +44,6 @@ pub(crate) struct RunLayout {
     /// Directory of the human's supervision documents (`AGENTS_HOME/supervision/documents/`), linked as `documents/`.
     pub(crate) documents_dir: PathBuf,
 }
-
 /// Configuration for one sandboxed supervisor model runner.
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxedRunConfig {
@@ -79,14 +78,12 @@ pub(crate) struct SandboxedRunConfig {
     /// Maximum duration of one model run (`run_minutes`).
     pub(crate) run_timeout: Duration,
 }
-
 /// Runs a supervisor's configured CLI inside `agent sandbox-exec` with full Landlock rules.
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxedModelRun {
     /// Immutable configuration for every model run of this supervisor.
     config: SandboxedRunConfig,
 }
-
 impl SandboxedModelRun {
     /// Creates a sandboxed runner from `config`.
     #[must_use]
@@ -98,24 +95,25 @@ impl SandboxedModelRun {
     /// # Errors
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
-        prepare_work_dir(&self.config.layout, events)?;
-        let run_dir = self.config.layout.work_dir.join(RUN_DIR);
+        let cfg = &self.config;
+        prepare_work_dir(&cfg.layout, events)?;
+        let run_dir = cfg.layout.work_dir.join(RUN_DIR);
         fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
         let request = RunRequest {
-            program: self.config.program.clone(),
-            model: self.config.model.clone(),
-            extra_args: self.config.extra_args.clone(),
+            program: cfg.program.clone(),
+            model: cfg.model.clone(),
+            extra_args: cfg.extra_args.clone(),
             mode: RunMode::New {
                 session_id: new_session_id()?,
             },
-            prompt: render_wake_prompt(&self.config.prompts_dir, &self.config.name, events)?,
-            working_dir: to_abs(&self.config.layout.work_dir)?,
+            prompt: render_wake_prompt(&cfg.prompts_dir, &cfg.name, events)?,
+            working_dir: to_abs(&cfg.layout.work_dir)?,
             run_dir: to_abs(&run_dir)?,
             mcp_servers: BTreeMap::new(),
-            context: self.config.context,
-            output: self.config.output,
+            context: cfg.context,
+            output: cfg.output,
         };
-        let spec = agent_runtime::cli::adapter_for(self.config.cli)
+        let spec = agent_runtime::cli::adapter_for(cfg.cli)
             .build_run(&request)
             .map_err(ModelError::BuildRun)?;
         for file in &spec.files {
@@ -127,23 +125,23 @@ impl SandboxedModelRun {
         }
         let rules_path = run_dir.join(SANDBOX_RULES_FILE);
         let rules_json =
-            serde_json::to_string_pretty(&build_sandbox_rules(&self.config)?).map_err(ModelError::SerializeRules)?;
+            serde_json::to_string_pretty(&build_sandbox_rules(cfg)?).map_err(ModelError::SerializeRules)?;
         fs::write(&rules_path, rules_json).map_err(|s| ModelError::Io("write rules", rules_path.clone(), s))?;
-        let mut child = Command::new(&self.config.agent_bin)
+        let mut child = Command::new(&cfg.agent_bin)
             .args(["sandbox-exec", "--rules"])
             .arg(&rules_path)
             .arg("--")
             .arg(spec.program.as_path())
             .args(&spec.args)
-            .current_dir(&self.config.layout.work_dir)
-            .env(SUPERVISOR_DIR_ENV, &self.config.supervisor_dir)
-            .envs(self.config.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .current_dir(&cfg.layout.work_dir)
+            .env(SUPERVISOR_DIR_ENV, &cfg.supervisor_dir)
+            .envs(cfg.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .kill_on_drop(true)
             .spawn()
-            .map_err(|s| ModelError::Io("spawn sandbox-exec", self.config.agent_bin.clone(), s))?;
-        let status = match tokio::time::timeout(self.config.run_timeout, child.wait()).await {
-            Ok(result) => result.map_err(|s| ModelError::Io("wait for model", self.config.agent_bin.clone(), s))?,
+            .map_err(|s| ModelError::Io("spawn sandbox-exec", cfg.agent_bin.clone(), s))?;
+        let status = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
+            Ok(result) => result.map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))?,
             Err(_elapsed) => {
                 if let Err(e) = child.kill().await
                     && e.kind() != io::ErrorKind::InvalidInput
@@ -153,21 +151,17 @@ impl SandboxedModelRun {
                 if let Err(e) = child.wait().await {
                     tracing::warn!(error = %e, "cannot reap timed-out supervisor model process");
                 }
-                return Err(ModelError::TimedOut {
-                    limit: self.config.run_timeout,
-                });
+                return Err(ModelError::TimedOut { limit: cfg.run_timeout });
             }
         };
         status.success().then_some(()).ok_or(ModelError::Exited(status))
     }
 }
-
 impl super::run::ModelRun for SandboxedModelRun {
     async fn run(&self, events: Vec<WakeEvent>) -> Result<(), super::run::RunFailure> {
         self.run_once(&events).await.map_err(super::run::RunFailure::Model)
     }
 }
-
 /// Why preparing or running a supervisor's model failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelError {
@@ -183,6 +177,9 @@ pub(crate) enum ModelError {
     /// A path could not be represented as a validated absolute path.
     #[error("invalid absolute path {0:?}")]
     InvalidPath(PathBuf, #[source] InvalidValue),
+    /// A path is not valid UTF-8.
+    #[error("non-UTF-8 path {0:?}")]
+    NonUtf8Path(PathBuf),
     /// The generated session ID failed validation.
     #[error("invalid generated session id")]
     SessionId(#[source] InvalidValue),
@@ -213,14 +210,18 @@ pub(crate) enum ModelError {
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
 pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
-    for rel in ["skills", ".claude/skills", ".agents/skills"] {
-        replace_symlink(&layout.work_dir.join(rel), &layout.skills_dir)?;
+    for (rel, target) in [
+        ("skills", &layout.skills_dir),
+        (".claude/skills", &layout.skills_dir),
+        (".agents/skills", &layout.skills_dir),
+        ("documents", &layout.documents_dir),
+    ] {
+        replace_symlink(&layout.work_dir.join(rel), target)?;
     }
-    replace_symlink(&layout.work_dir.join("documents"), &layout.documents_dir)?;
     for name in PERSISTENT_FILES {
         let path = layout.work_dir.join(name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_file) => {}
+            Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(s) => return Err(ModelError::Io("create persistent file", path, s)),
         }
@@ -280,13 +281,12 @@ fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, Mode
         to_abs(&config.layout.documents_dir)?,
         to_abs(&config.supervisor_dir)?,
     ];
-    for path in &config.readable_mounts {
+    for path in config.readable_mounts.iter().map(PathBuf::as_path).chain(
+        [config.agent_bin.as_path(), config.program.as_path()]
+            .into_iter()
+            .filter_map(|b| b.parent().filter(|p| p.is_absolute())),
+    ) {
         readable.push(to_abs(path)?);
-    }
-    for bin in [config.agent_bin.as_path(), config.program.as_path()] {
-        if let Some(parent) = bin.parent().filter(|p| p.is_absolute()) {
-            readable.push(to_abs(parent)?);
-        }
     }
     let connectable = config
         .connectable_sockets
@@ -297,16 +297,9 @@ fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, Mode
 }
 /// Converts a filesystem path into a validated [`AbsolutePath`].
 fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
-    let text = path.to_str().ok_or_else(|| {
-        ModelError::InvalidPath(
-            path.to_path_buf(),
-            InvalidValue {
-                what: "path",
-                value: path.display().to_string(),
-                rule: ValueRule::Empty,
-            },
-        )
-    })?;
+    let text = path
+        .to_str()
+        .ok_or_else(|| ModelError::NonUtf8Path(path.to_path_buf()))?;
     AbsolutePath::try_from(text.to_owned()).map_err(|s| ModelError::InvalidPath(path.to_path_buf(), s))
 }
 /// Generates a fresh RFC 4122 version-4 UUID as a [`SessionId`].
