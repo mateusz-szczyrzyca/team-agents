@@ -748,8 +748,8 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     assert!(
         parsed
             .readable()
-            .is_some_and(|readable| readable.iter().any(|p| Some(p.as_path()) == prompts_dir.parent())),
-        "the repository clone must be readable"
+            .is_some_and(|readable| readable.iter().any(|p| p.as_path() == prompts_dir.as_path())),
+        "prompts_dir must be readable"
     );
     let cli_out = std::fs::read_to_string(&cli_capture).expect("fake CLI must have run");
     assert!(
