@@ -20,7 +20,7 @@ use agent_runtime::{control_tokens::SUPERVISORS_DIR, settings::Settings, store::
 
 use crate::commands::hostctl::{HostctlError, read_config};
 use model::{RunLayout, SandboxedModelRun, SandboxedRunConfig};
-use run::{HostNotifier, LoopError, Sources};
+use run::{HostClient, LoopError, Revive, Sources};
 use socket::{LinkError, read_token};
 
 /// Read-only entries under `AGENTS_HOME` mounted for a supervisor's model run.
@@ -215,9 +215,17 @@ fn execute_with_agent_and_cgroup_base(
             token: read_token(&supervisor_dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
-        let notifier = Arc::new(HostNotifier(hostctl.socket().to_path_buf()));
-        run::supervise_with_stall(sources, sup.wake_limits(), Some(sup.stall_after()), runner, notifier)
-            .await
-            .map_err(SuperviseError::Loop)
+        let host = Arc::new(HostClient::new(hostctl.socket().to_path_buf(), hostctl.wait_minutes()));
+        let revive = if sup.revive { Revive::Allowed } else { Revive::Denied };
+        run::supervise_with_host(
+            sources,
+            sup.wake_limits(),
+            Some(sup.stall_after()),
+            runner,
+            host,
+            revive,
+        )
+        .await
+        .map_err(SuperviseError::Loop)
     })
 }

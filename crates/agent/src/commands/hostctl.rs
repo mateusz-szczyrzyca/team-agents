@@ -198,6 +198,29 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
     }
 }
 
+/// Asks the service at `socket` for the daemon's status, writing its answer to `out`; 0 when the daemon answered, 1
+/// when it did not.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn status_daemon(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
+    status::send(socket, out).await
+}
+
+/// Asks the service at `socket` to restart the daemon's units in wait mode, writing its answer to `out`.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn restart_daemon(
+    socket: &Path,
+    wait_minutes: u32,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
+    serve::restart::send(socket, RestartMode::Wait, wait_minutes, out).await
+}
+
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a
 /// socket path written with `%t`.
 ///
