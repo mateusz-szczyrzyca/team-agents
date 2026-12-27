@@ -944,7 +944,6 @@ fn the_run_sees_the_skills_under_both_names() {
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "end-to-end fixture setup and mount assertions")]
 async fn the_run_cannot_read_outside_its_mounts() {
-    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
@@ -1075,7 +1074,6 @@ async fn the_run_cannot_read_outside_its_mounts() {
 
 #[tokio::test]
 async fn a_run_past_run_minutes_is_stopped() {
-    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
