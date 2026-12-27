@@ -49,6 +49,7 @@ model = "opus"
 [investigators.inv-codex]
 cli = "codex"
 args = ["-c", "model_reasoning_effort=\"high\""]
+# security_only = true   # optional: only a security checker (see [security]), never a reviewer, investigator or member
 
 # --- Supervisors (optional) --------------------------------------------------------------------------------------
 # A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their

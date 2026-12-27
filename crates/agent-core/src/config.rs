@@ -1231,8 +1231,13 @@ impl Review {
         }
     }
 
-    /// Checks that an explicit full-review requirement fits `investigators`; files predating this key keep loading.
-    fn check_roster(&self, investigators: usize) -> Result<(), ConfigError> {
+    /// Checks that an explicit full-review requirement fits `investigators`; files predating this key keep loading. A
+    /// `security_only` investigator reviews nothing, so it does not count.
+    fn check_roster(&self, investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>) -> Result<(), ConfigError> {
+        let investigators = investigators
+            .values()
+            .filter(|investigator| !investigator.security_only)
+            .count();
         if let Some(required) = self.min_first_full_reviews
             && required.get() > investigators
         {
@@ -2038,7 +2043,7 @@ impl RawConfig {
         check_snapshot(&snapshot)?;
         let worker_settings = check_workers(worker_settings)?;
         replacement::check(replacement.agents(), &agents, &investigators)?;
-        security.check_agents(&agents, &investigators)?;
+        security.check_agents(&agents, &investigators, replacement.agents())?;
         security.check_level(&agents, &investigators, &sandbox)?;
         check_list(Tier::Normal, &normal, &agents)?;
         check_list(Tier::Worker, &worker_names, &agents)?;
@@ -2048,7 +2053,7 @@ impl RawConfig {
         // fit its agents; no file written before these keys had them, so no existing configuration is refused.
         check_agent_keys(&agents, &investigators, &supervisors)?;
         let accounts = accounts::check(accounts, &agents, &investigators, &supervisors)?;
-        review.check_roster(investigators.len())?;
+        review.check_roster(&investigators)?;
         Ok(Config {
             language,
             agents,
@@ -2437,7 +2442,10 @@ impl Config {
     /// The investigators that serve general work — reviews, investigations, teams and hand-overs —, by name: every
     /// investigator but a `security_only` one, which only a security check may choose.
     pub fn general_investigators(&self) -> impl Iterator<Item = &InvestigatorName> {
-        self.investigators.keys()
+        self.investigators
+            .iter()
+            .filter(|(_, investigator)| !investigator.security_only)
+            .map(|(name, _)| name)
     }
 
     /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.

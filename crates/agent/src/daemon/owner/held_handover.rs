@@ -69,7 +69,7 @@ impl Owner {
         let going = self.all_runs_going();
         let replacement_agents = self.refusal_candidates(replacement.agents(), holder_tier, &going, now);
         let normal_agents = self.refusal_candidates(config.normal_agents(), holder_tier, &going, now);
-        let inv_names: Vec<AgentName> = config.investigators().keys().map(AgentName::from).collect();
+        let inv_names: Vec<AgentName> = config.general_investigators().map(AgentName::from).collect();
         let investigators = self.refusal_candidates(&inv_names, holder_tier, &going, now);
         let request = Request {
             role: located.role,

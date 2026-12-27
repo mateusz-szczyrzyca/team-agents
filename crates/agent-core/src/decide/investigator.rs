@@ -103,8 +103,8 @@ pub fn choose(
     )
 }
 
-/// The investigators of `config` that may take a new investigation request for the team `asked_by`: configured,
-/// not occupied anywhere, with no task currently [`crate::status::TaskStatus::Paused`], not refused at `now`, and not
+/// The investigators of `config` that may take a new investigation request for the team `asked_by`: configured and
+/// not `security_only`, not occupied anywhere, with no task currently [`crate::status::TaskStatus::Paused`], not refused at `now`, and not
 /// holding unfinished crew or reviewer work in another team (see
 /// [`crate::decide::assign::holds_unfinished_crew_task_in_other_team`]).
 #[must_use]
@@ -114,11 +114,33 @@ pub fn free_for_request(
     now: Timestamp,
     asked_by: &crate::ids::TeamId,
 ) -> BTreeSet<InvestigatorName> {
+    free_among(config.general_investigators(), state, config, now, asked_by)
+}
+
+/// The investigators of `config` that may take a security check for the team `asked_by`: those free for a request by
+/// the rules of [`free_for_request`], and the free `security_only` investigators too.
+#[must_use]
+pub fn free_for_security_check(
+    state: &crate::state::State,
+    config: &crate::config::Config,
+    now: Timestamp,
+    asked_by: &crate::ids::TeamId,
+) -> BTreeSet<InvestigatorName> {
+    free_among(config.investigators().keys(), state, config, now, asked_by)
+}
+
+/// The investigators among `names` that are free for the team `asked_by` at `now`, by the rules of
+/// [`free_for_request`].
+fn free_among<'a>(
+    names: impl Iterator<Item = &'a InvestigatorName>,
+    state: &crate::state::State,
+    config: &crate::config::Config,
+    now: Timestamp,
+    asked_by: &crate::ids::TeamId,
+) -> BTreeSet<InvestigatorName> {
     let occupied = occupied_investigators(state);
     let refused = refused_investigators(state, config, now);
-    config
-        .investigators()
-        .keys()
+    names
         .filter(|name| {
             !occupied.contains(*name)
                 && !refused.contains(name)
@@ -128,18 +150,6 @@ pub fn free_for_request(
         })
         .cloned()
         .collect()
-}
-
-/// The investigators of `config` that may take a security check for the team `asked_by`: those free for a request by
-/// the rules of [`free_for_request`], and the free `security_only` investigators too.
-#[must_use]
-pub fn free_for_security_check(
-    _state: &crate::state::State,
-    _config: &crate::config::Config,
-    _now: Timestamp,
-    _asked_by: &crate::ids::TeamId,
-) -> BTreeSet<InvestigatorName> {
-    BTreeSet::new()
 }
 
 /// The newest run controls provider cooldown, regardless of which task used the investigator.
