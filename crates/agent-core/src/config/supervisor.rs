@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Minutes, Sandbox, SandboxMode};
 pub use crate::ids::SupervisorName;
@@ -157,33 +157,81 @@ impl TryFrom<String> for ChecksPermission {
 }
 
 /// One supervisor of `[supervisors.NAME]`: the keys of an investigator plus its permissions and checks policy.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupervisorConfig {
     /// The CLI, model, arguments, account, limits and sandbox shared with `[investigators.NAME]`.
-    #[serde(flatten)]
     pub investigator: InvestigatorConfig,
     /// Commands the supervisor may use; empty means read-only.
-    #[serde(default)]
     pub permissions: Vec<Permission>,
     /// Whether the supervisor may answer checks questions that only change tests.
-    #[serde(default)]
     pub checks: ChecksPermission,
     /// Minutes a round may stay idle with an agent as its owner before the supervisor is woken about it.
-    #[serde(default = "default_stall_minutes")]
     pub stall_minutes: Minutes,
     /// Most model runs of this supervisor started in one hour; further wake-ups wait for the next hour.
-    #[serde(default = "default_runs_per_hour")]
     pub runs_per_hour: NonZeroU32,
     /// Minutes one model run of this supervisor may last before it is stopped.
-    #[serde(default = "default_run_minutes")]
     pub run_minutes: Minutes,
     /// Files of the human's documents directory listed for this supervisor.
-    #[serde(default)]
     pub documents: Vec<crate::repo_path::RepoPath>,
     /// Whether the supervisor may ask the host helper to restart a daemon that stays silent.
-    #[serde(skip)]
     pub revive: bool,
+}
+
+/// The keys of a `[supervisors.NAME]` table as the file has them, before `revive` is separated from the command
+/// permissions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSupervisorConfig {
+    /// The keys shared with `[investigators.NAME]`.
+    #[serde(flatten)]
+    investigator: InvestigatorConfig,
+    /// The permission names as written in the file; `revive` is the one that is not a daemon command.
+    #[serde(default)]
+    permissions: Vec<String>,
+    /// Whether the supervisor may answer checks questions that only change tests.
+    #[serde(default)]
+    checks: ChecksPermission,
+    /// Minutes a round may stay idle with an agent as its owner before the supervisor is woken about it.
+    #[serde(default = "default_stall_minutes")]
+    stall_minutes: Minutes,
+    /// Most model runs of this supervisor started in one hour.
+    #[serde(default = "default_runs_per_hour")]
+    runs_per_hour: NonZeroU32,
+    /// Minutes one model run of this supervisor may last before it is stopped.
+    #[serde(default = "default_run_minutes")]
+    run_minutes: Minutes,
+    /// Files of the human's documents directory listed for this supervisor.
+    #[serde(default)]
+    documents: Vec<crate::repo_path::RepoPath>,
+}
+
+impl<'de> Deserialize<'de> for SupervisorConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawSupervisorConfig::deserialize(deserializer)?;
+        let mut permissions = Vec::with_capacity(raw.permissions.len());
+        let mut revive = false;
+        for name in raw.permissions {
+            if name == "revive" {
+                revive = true;
+            } else {
+                let permission = name.parse::<Permission>().map_err(serde::de::Error::custom)?;
+                permissions.push(permission);
+            }
+        }
+        Ok(Self {
+            investigator: raw.investigator,
+            permissions,
+            checks: raw.checks,
+            stall_minutes: raw.stall_minutes,
+            runs_per_hour: raw.runs_per_hour,
+            run_minutes: raw.run_minutes,
+            documents: raw.documents,
+            revive,
+        })
+    }
 }
 
 impl SupervisorConfig {
