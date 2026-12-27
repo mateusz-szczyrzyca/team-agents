@@ -121,8 +121,10 @@ mod worker_seconds_tests;
 mod worker_steps;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -142,13 +144,13 @@ use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
 use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
-use agent_core::log::LogEvent;
+use agent_core::log::{HistoryRow, LogEvent};
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::task_list::ShareId;
 
 use agent_core::protocol::{
-    AcceptanceSummary, Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply,
-    RoundDetail, RoundTask, Target, TeamSummary, mark_runs_elsewhere,
+    AcceptanceSummary, Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, HistoryRequest,
+    PlanStepSummary, Reply, RoundDetail, RoundTask, Target, TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
@@ -160,7 +162,7 @@ use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberStat
 use agent_runtime::clock::SharedClock;
 use agent_runtime::disk::GIBIBYTE;
 use agent_runtime::harness_prompts::HarnessPrompts;
-use agent_runtime::history::{History, Reader, Scoped, log_decision};
+use agent_runtime::history::{History, LogFilter, LogWindow, Reader, Scoped, log_decision};
 use agent_runtime::notify::Notification;
 use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
@@ -4846,9 +4848,17 @@ impl Owner {
 
     /// Answers one message of a connection.
     ///
+    /// The future is boxed so that the state of this large handler, which includes the request it was given, does not
+    /// inline into the owner loop and the tests that await it.
+    fn handle(&mut self, message: Message) -> Pin<Box<dyn Future<Output = Result<(), OwnerError>> + Send + '_>> {
+        Box::pin(self.handle_message(message))
+    }
+
+    /// Carries out one message of a connection; [`Self::handle`] boxes its future.
+    ///
     /// # Errors
     /// [`OwnerError`] when a request changes the state and it cannot be saved.
-    async fn handle(&mut self, message: Message) -> Result<(), OwnerError> {
+    async fn handle_message(&mut self, message: Message) -> Result<(), OwnerError> {
         let span = owner_request_span();
         async move {
             match message {
@@ -4894,6 +4904,7 @@ impl Owner {
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
                         Command::Notify(request) => self.notify_command(request, decided_by)?,
+                        Command::History(request) => self.history_request(request).await,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -4967,6 +4978,38 @@ impl Owner {
                 summary
             })
             .collect()
+    }
+
+    /// Answers a history query from the history file, read-only, with the rows the query selects.
+    async fn history_request(&self, request: HistoryRequest) -> Result<Reply, Failure> {
+        let path = self.parts.store.home().history_file();
+        let filter = LogFilter::from(&request.query);
+        let window = LogWindow::from(request.query.window);
+        let read = tokio::task::spawn_blocking(move || {
+            Reader::open(&path).and_then(|reader| reader.log_rows(&filter, window))
+        })
+        .await;
+        let rows = match read {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(error)) => {
+                return Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!(
+                        "cannot read the history: {}",
+                        agent_runtime::process::error_chain(&error)
+                    ),
+                });
+            }
+            Err(error) => {
+                return Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!("the history read failed: {error}"),
+                });
+            }
+        };
+        Ok(Reply::History {
+            rows: rows.iter().map(HistoryRow::from).collect(),
+        })
     }
 
     /// The answer to a request.

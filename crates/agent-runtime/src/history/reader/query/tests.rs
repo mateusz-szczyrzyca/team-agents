@@ -78,6 +78,7 @@ fn every_row_filter_and_pair_uses_an_index_with_a_hundred_thousand_steps() {
                 since: first.since.or(second.since),
                 until: first.until.or(second.until),
                 grep: first.grep.clone().or_else(|| second.grep.clone()),
+                supervisor: first.supervisor.clone().or_else(|| second.supervisor.clone()),
             };
             for window in [LogWindow::Newest(100), LogWindow::After { id: 1, limit: 100 }] {
                 let (sql, values) = log_query(&filter, window);
