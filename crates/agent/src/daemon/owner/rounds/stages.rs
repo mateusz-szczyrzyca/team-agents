@@ -341,26 +341,43 @@ impl Owner {
             .find_map(|(pr, merged)| (merged == *commit).then_some(pr))
     }
 
-    /// The merge commit recorded by the history for each pull request of `team`.
+    /// The merge commit recorded by the team's durable receipts or the history for each pull request of `team`.
+    ///
+    /// A receipt's commit must differ from its merged head: a receipt that reports the head itself adds no merge
+    /// commit of its own, so legacy history and two-parent fallbacks still decide that case.
     fn merged_pull_commits(&self, team: &TeamId) -> HashMap<PrNumber, CommitId> {
+        let mut commits = HashMap::new();
         let records =
             Reader::open(&self.parts.store.home().history_file()).and_then(|reader| reader.team_records(team));
-        let records = match records {
-            Ok(records) => records,
+        match records {
+            Ok(records) => {
+                for row in records {
+                    if let Record::Event(event) = row.record
+                        && let HistoryEvent::PullMerged {
+                            pr,
+                            commit: Some(commit),
+                        } = event.event
+                    {
+                        commits.insert(pr, commit);
+                    }
+                }
+            }
             Err(error) => {
                 tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, error = %error, "the history of merged items cannot be read; their merge commits are looked for in the base branch");
-                return HashMap::new();
             }
-        };
-        let mut commits = HashMap::new();
-        for row in records {
-            if let Record::Event(event) = row.record
-                && let HistoryEvent::PullMerged {
-                    pr,
-                    commit: Some(commit),
-                } = event.event
-            {
-                commits.insert(pr, commit);
+        }
+        if let Some(found) = self.parts.state.team(team) {
+            let receipts = found
+                .rounds()
+                .iter()
+                .filter_map(|round| round.merge_receipt().cloned())
+                .chain(found.items().iter().filter_map(|item| item.phase().merge_receipt()));
+            for receipt in receipts {
+                if let Some(commit) = receipt.commit
+                    && commit != receipt.head
+                {
+                    commits.insert(receipt.pr.number, commit);
+                }
             }
         }
         commits
