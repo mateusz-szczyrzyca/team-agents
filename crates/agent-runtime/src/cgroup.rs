@@ -166,6 +166,18 @@ pub enum CgroupBaseError {
         #[source]
         source: CgroupParseError,
     },
+    /// The cgroup base path is not a directory.
+    #[error("cgroup base {path:?} is not a directory")]
+    NotADirectory {
+        /// Path that was not a directory.
+        path: PathBuf,
+    },
+    /// The cgroup base has no `cgroup.controllers` file, so it is not a cgroup v2 directory.
+    #[error("cgroup base {path:?} is not a cgroup v2 directory: no cgroup.controllers file")]
+    MissingControllersFile {
+        /// Path of the missing file.
+        path: PathBuf,
+    },
 }
 
 /// Why [`CgroupTree::create_run`] failed.
@@ -400,6 +412,30 @@ pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result
     }
 }
 
+/// Checks that `base` is a cgroup v2 directory: a directory with a `cgroup.controllers` file.
+///
+/// # Errors
+/// [`CgroupBaseError::NotADirectory`] if `base` is not a directory,
+/// [`CgroupBaseError::MissingControllersFile`] if `base/cgroup.controllers` is missing,
+/// [`CgroupBaseError::Read`] if the path cannot be inspected.
+pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
+    let read = |path: &Path, source| CgroupBaseError::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    if !fs::metadata(base).map_err(|source| read(base, source))?.is_dir() {
+        return Err(CgroupBaseError::NotADirectory {
+            path: base.to_path_buf(),
+        });
+    }
+    let controllers = base.join("cgroup.controllers");
+    match fs::metadata(&controllers) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(read(&controllers, source)),
+        _ => Err(CgroupBaseError::MissingControllersFile { path: controllers }),
+    }
+}
+
 /// Sets up the daemon's cgroup v2 tree under `base` using production poll bounds.
 ///
 /// When cleaning up populated leftover run cgroups, this blocks the calling thread in `std::thread::sleep` for up to
@@ -407,6 +443,18 @@ pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result
 /// `tokio::task::spawn_blocking`.
 #[must_use]
 pub fn setup_tree(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome {
+    if limits.is_empty() {
+        return SetupOutcome::NotApplied(SetupError::NoLimits);
+    }
+    setup_tree_for_containment(base, self_pid, limits)
+}
+
+/// Sets up a cgroup v2 tree for containment when `limits` may be empty.
+///
+/// Unlike [`setup_tree`], empty limits are accepted: the tree still isolates each run in its own cgroup, without
+/// writing limit files, so all descendants can be killed when a run ends.
+#[must_use]
+pub fn setup_tree_for_containment(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome {
     setup_tree_with_fs(base, self_pid, limits, DEFAULT_UNPOPULATED_POLLS, &mut RealCgroupFs)
 }
 
@@ -513,9 +561,6 @@ fn try_setup_tree(
     max_polls: usize,
     ops: &mut impl CgroupFs,
 ) -> Result<CgroupTree, SetupError> {
-    if limits.is_empty() {
-        return Err(SetupError::NoLimits);
-    }
     let procs_path = base.join("cgroup.procs");
     let procs_text = fs::read_to_string(&procs_path).map_err(|source| SetupError::Read {
         path: procs_path.clone(),

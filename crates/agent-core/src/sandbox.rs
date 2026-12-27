@@ -18,7 +18,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
-use crate::ids::AgentName;
+use crate::ids::{AgentName, SupervisorName};
 use crate::kinds::CliKind;
 
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
@@ -944,6 +944,70 @@ fn normalize_lexical(path: &Path) -> PathBuf {
         PathBuf::from("/")
     } else {
         out
+    }
+}
+
+/// Whether a supervisor model run may be granted `path`: never secrets or a path overlapping `AGENTS_HOME`, except the listed readable entries and its own `supervisors/NAME`.
+fn grant_allowed(path: &Path, home: &Path, agents_home: &Path, supervisor: &SupervisorName, writable: bool) -> bool {
+    let norm = normalize_lexical(path);
+    let home = normalize_lexical(home);
+    let agents_home = normalize_lexical(agents_home);
+    let denied = norm == Path::new("/")
+        || HOME_SECRET_DIRS.iter().any(|rel| overlaps(&norm, &home.join(rel)))
+        || ABSOLUTE_SECRET_DIRS
+            .iter()
+            .any(|secret| overlaps(&norm, Path::new(*secret)))
+        || (writable && overlaps(&norm, &agents_home));
+    if denied || !overlaps(&norm, &agents_home) {
+        return !denied;
+    }
+    let entries = "agents.toml,tasks,records,notifications,rules,worktrees,supervision/documents";
+    entries
+        .split(',')
+        .map(|rel| agents_home.join(rel))
+        .chain([agents_home.join("supervisors").join(supervisor.as_str())])
+        .any(|entry| norm.starts_with(entry))
+}
+
+/// Full Landlock sandbox rules for one supervisor model run.
+#[must_use]
+pub fn supervisor_rules(
+    writable: &[AbsolutePath],
+    readable: &[AbsolutePath],
+    connectable: &[AbsolutePath],
+    home: &Path,
+    agents_home: &Path,
+    supervisor: &SupervisorName,
+) -> SandboxRules {
+    let (mut writes, mut reads, mut sockets) = (PathList::default(), PathList::default(), PathList::default());
+    writable
+        .iter()
+        .map(AbsolutePath::as_path)
+        .chain(TERMINAL_DEVICES.iter().map(Path::new))
+        .filter(|path| grant_allowed(path, home, agents_home, supervisor, true))
+        .for_each(|path| writes.push_trusted(path));
+    SYSTEM_DIRECTORIES
+        .iter()
+        .map(Path::new)
+        .chain(readable.iter().map(AbsolutePath::as_path))
+        .filter(|path| grant_allowed(path, home, agents_home, supervisor, false))
+        .for_each(|path| reads.push_trusted(path));
+    for socket in connectable {
+        sockets.push_trusted(socket.as_path());
+    }
+    SandboxRules {
+        version: SANDBOX_RULES_VERSION,
+        executable: None,
+        writable_no_remove: Vec::new(),
+        writable: writes.into_vec(),
+        readable: Some(reads.into_vec()),
+        scopes: vec![
+            SandboxScope::Signals,
+            SandboxScope::AbstractSockets,
+            SandboxScope::UnixPaths,
+        ],
+        connectable: sockets.into_vec(),
+        teammate_readable: Vec::new(),
     }
 }
 

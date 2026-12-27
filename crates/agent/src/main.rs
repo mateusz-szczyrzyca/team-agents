@@ -1172,7 +1172,8 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
 /// Carries out `agent supervise` on the home of the environment.
 fn execute_supervise(environment: &Environment, args: &supervise::SuperviseArgs) -> Result<(), CommandError> {
     let home = environment.home()?;
-    supervise::execute(&home, args).map_err(|error| CommandError::Supervise(Box::new(error)))
+    let prompts_dir = environment.prompts_dir(&home, None)?;
+    supervise::execute(&home, &prompts_dir, args).map_err(|error| CommandError::Supervise(Box::new(error)))
 }
 
 /// Carries out `agent restart-check` on the daemon's socket.

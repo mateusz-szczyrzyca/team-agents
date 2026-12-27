@@ -9,6 +9,17 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.468.0 · agent-core 0.398.0 · agent-runtime 0.310.0 — 27.12.2026 — PR #1222
+
+### New features
+- [agent] [agent-core] [agent-runtime] A supervisor's model runs in the full sandbox with the team-agents skills, your documents and its own notes and decision log.
+
+### Enhancements
+- [agent] [agent-runtime] `agent supervise --cgroup-base DIR` selects the cgroup v2 base of its model runs; a base without `cgroup.controllers` is refused.
+
+### Configuration
+- [agent] [agent-runtime] changed: `[limits] run_memory_max_mib`, `[limits] run_cpu_percent` and `[limits] run_tasks_max` (default `0`) — they now also bound each supervisor model run, and `agent supervise` refuses to start when its cgroup base or tree cannot be set up.
+
 ## agent 0.467.0 · agent-core 0.397.0 · agent-runtime 0.309.0 — 27.12.2026 — PR #1214
 
 ### New features
