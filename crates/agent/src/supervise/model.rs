@@ -118,7 +118,7 @@ impl SandboxedModelRun {
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
         let cfg = &self.config;
-        prepare_work_dir(&cfg.layout, events)?;
+        let (_wake_path, documents) = prepare_work_dir_staged(&cfg.layout, events)?;
         let run_dir = cli_home(cfg).join(".run");
         match fs::symlink_metadata(&run_dir) {
             Ok(meta) if meta.file_type().is_dir() => {}
@@ -187,6 +187,18 @@ impl SandboxedModelRun {
             }
         };
         guard.group = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
+        if let Err(source) = documents.save_state() {
+            if let Err(error) = guard.finish().await {
+                tracing::warn!(error = %error, "cannot finish supervisor model cgroup after document state failure");
+            }
+            if let Err(error) = child.start_kill() {
+                tracing::warn!(error = %error, "cannot kill supervisor model process after document state failure");
+            }
+            if let Err(error) = child.wait().await {
+                tracing::warn!(error = %error, "cannot reap supervisor model process after document state failure");
+            }
+            return Err(source);
+        }
         let outcome = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
             Ok(result) => result
                 .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
@@ -353,9 +365,15 @@ pub(crate) enum ModelError {
     },
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
+///
+/// Returns the wake file path and the document state to save once the CLI has started.
+///
 /// # Errors
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
-pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
+fn prepare_work_dir_staged(
+    layout: &RunLayout,
+    events: &[WakeEvent],
+) -> Result<(PathBuf, super::documents::RenderedDocuments), ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
     ensure_real_dir(&layout.work_dir, "create work dir")?;
     ensure_temp_dir(&layout.work_dir)?;
@@ -375,6 +393,12 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     let documents = super::documents::render_documents(layout)?;
     let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents.text);
     write_regular_file(&wake_path, &body, "write wake.md")?;
+    Ok((wake_path, documents))
+}
+/// Test helper that prepares the working directory and saves the document state as a successful launch would.
+#[cfg(test)]
+pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
+    let (wake_path, documents) = prepare_work_dir_staged(layout, events)?;
     documents.save_state()?;
     Ok(wake_path)
 }
