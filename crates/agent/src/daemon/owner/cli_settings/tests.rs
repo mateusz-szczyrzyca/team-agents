@@ -84,8 +84,8 @@ async fn pooled_settings_notice_retains_requesting_team_after_dispatch_state_dis
     reporter.notify(&job, &files).await.unwrap();
 
     let delivered = receiver.try_recv().unwrap();
-    assert_eq!(delivered.team, team_id(0));
-    assert_eq!(delivered.task, job.task);
+    assert_eq!(delivered.subject.team(), Some(&team_id(0)));
+    assert_eq!(delivered.subject.task(), Some(&job.task));
     assert!(delivered.notification.body().contains("worker-1"));
     assert!(delivered.notification.body().contains(files[0].to_str().unwrap()));
     assert!(matches!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
@@ -162,7 +162,7 @@ async fn git_refusal_replacing_settings_failure_sends_its_own_failure_notice() {
         TaskStatus::Failed
     );
     let delivery = receiver.try_recv().expect("git refusal must have its own notice");
-    assert_eq!(delivery.task, job.task);
+    assert_eq!(delivery.subject.task(), Some(&job.task));
     assert!(
         delivery
             .notification

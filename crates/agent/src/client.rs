@@ -139,7 +139,12 @@ impl Connection {
 
     /// Connects using a captured environment, including when protocol negotiation reconnects.
     async fn connect_with_run(socket: &Path, run: RunEnvironment) -> Result<Self, ClientError> {
-        let stream = match timeout(CONNECT_TIMEOUT, UnixStream::connect(socket)).await {
+        use std::borrow::Cow;
+        let socket = match &run.supervisor {
+            Some(supervisor) => Cow::Owned(credentials::supervisor_socket_path(supervisor)),
+            None => Cow::Borrowed(socket),
+        };
+        let stream = match timeout(CONNECT_TIMEOUT, UnixStream::connect(&socket)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(source))
                 if matches!(
@@ -148,20 +153,20 @@ impl Connection {
                 ) =>
             {
                 return Err(ClientError::NotRunning {
-                    socket: socket.to_path_buf(),
+                    socket: socket.into_owned(),
                     source,
                 });
             }
             Ok(Err(source)) => {
                 return Err(ClientError::Connect {
-                    socket: socket.to_path_buf(),
+                    socket: socket.into_owned(),
                     source,
                 });
             }
             // The elapsed time carries nothing but the fact; the error names how long it was waited.
             Err(_elapsed) => {
                 return Err(ClientError::ConnectTimeout {
-                    socket: socket.to_path_buf(),
+                    socket: socket.into_owned(),
                     waited: CONNECT_TIMEOUT,
                 });
             }
@@ -175,7 +180,7 @@ impl Connection {
             split: None,
             daemon_versions: None,
             resources: Vec::new(),
-            socket: socket.to_owned(),
+            socket: socket.into_owned(),
             format: None,
             resume_format: None,
         })

@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, RateLimit, check_notification};
+use agent_core::hostctl::{
+    HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit, check_notification,
+};
 use agent_core::log::LogEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
@@ -44,10 +46,6 @@ const LOG_FILE: &str = "hostctl.log";
 const INVALID_VERB: &str = "invalid";
 /// The requester written for a line that is not a request.
 const NO_REQUESTER: &str = "-";
-/// The most notifications the service admits in an hour; the ones after it are refused until the hour has passed.
-const NOTIFY_PER_HOUR: usize = 30;
-/// The period that [`NOTIFY_PER_HOUR`] counts in.
-const HOUR: Duration = Duration::from_secs(3600);
 /// The most notices of refused restarts in an hour; a refused restart can be asked for at any rate.
 const RESTART_REFUSAL_NOTICES_PER_HOUR: usize = 30;
 /// The most notices of restarts that ran in an hour, apart from the refusals so that these cannot use it up.

@@ -60,6 +60,7 @@ fn command_index(command: &Command) -> usize {
         Command::ResourceRun(_) => 17,
         Command::WorkerRequests(_) => 18,
         Command::Unhold(_) => 19,
+        Command::Notify(_) => 20,
     }
 }
 
@@ -562,6 +563,7 @@ fn rule_of(command: &Command) -> Rule {
         Command::Swap(_) => Rule::Needs(Permission::Swap),
         Command::Add(_) => Rule::Needs(Permission::Add),
         Command::Accept(_) => Rule::Needs(Permission::Accept),
+        Command::Notify(_) => Rule::Needs(Permission::Notify),
     }
 }
 

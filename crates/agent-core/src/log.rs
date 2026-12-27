@@ -457,6 +457,9 @@ pub enum LogEvent {
     /// A caller waited for a shared resource's lock longer than its `wait_minutes` and was refused. Fields:
     /// `resource`, `task`, `wait_minutes`.
     ResourceWaitRefused,
+    /// A supervisor's request arrived on `supervisor.sock`, or one was refused there. Fields: `command`,
+    /// `outcome`, and `name` when the request carried a configured supervisor's credential.
+    SupervisorRequested,
 }
 
 impl Keyword for LogEvent {
@@ -629,7 +632,8 @@ impl LogEvent {
             | Self::TaskWaitForFreeAgent
             | Self::ShiftNoFreeAgent
             | Self::SandboxApplied
-            | Self::RunLimitsApplied => LogLevel::Info,
+            | Self::RunLimitsApplied
+            | Self::SupervisorRequested => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }

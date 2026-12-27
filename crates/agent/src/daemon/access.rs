@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use agent_core::config::Permission;
 use agent_core::decide::control::{
-    Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize, permit_supervisor,
+    Authority, Listener, LiveRun, LiveSupervisor, Refusal, SupervisorRequestOutcome, TokenRequirement, authorize,
+    permit_supervisor,
 };
 use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
@@ -70,10 +71,21 @@ impl AccessGate {
                 token: &access.token,
             })
             .collect();
-        let decision = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors)
-            .and_then(|authority| self.permit(authority, request));
+        let authorized = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors);
+        // Keep the name the credential proved before the permission check turns the authority into a refusal, so a
+        // refused request is still attributed to its supervisor in the history.
+        let carried_name = if let Ok(Authority::Supervisor { name }) = &authorized {
+            Some(name.clone())
+        } else {
+            None
+        };
+        let decision = authorized.and_then(|authority| self.permit(authority, request));
         if let Err(refusal) = &decision {
             log_refusal(listener, request, refusal);
+        }
+        if listener == Listener::Supervisor {
+            // Audit every request on the supervisors' socket, refused ones too; the credential is never written.
+            log_supervisor_request(request, &decision, carried_name.as_ref());
         }
         decision
     }
@@ -180,6 +192,27 @@ fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
             "a request was refused by the control authorization"
         ),
     }
+}
+
+/// Records one request on the supervisors' socket: `served`, or its refusal kind. `carried_name` is the
+/// configured supervisor whose token the request carried, also when the permissions refused it.
+fn log_supervisor_request(
+    request: &Request,
+    decision: &Result<Authority, Refusal>,
+    carried_name: Option<&SupervisorName>,
+) {
+    let outcome = match decision {
+        Ok(_) => SupervisorRequestOutcome::Served,
+        Err(refusal) => refusal.supervisor_request_outcome(),
+    }
+    .as_str();
+    tracing::info!(
+        event = LogEvent::SupervisorRequested.as_str(),
+        command = %request.command.name(),
+        outcome = outcome,
+        name = carried_name.map(tracing::field::display),
+        "a supervisor's request reached the daemon"
+    );
 }
 
 /// The name of a listener for the log.

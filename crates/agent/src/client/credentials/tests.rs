@@ -23,6 +23,7 @@ async fn credentials_follow_complete_run_variables_and_canonical_home_identity()
         task: Some(task(1).to_string().into()),
         token: Some("run-secret".into()),
         home: Some(home.clone()),
+        supervisor: None,
     };
     for (name, run, expected) in [
         ("complete", complete.clone(), Client::Run { task: task(1) }),
@@ -89,6 +90,7 @@ async fn own_run_does_not_read_an_unreadable_owner_token() {
         task: Some(task(1).to_string().into()),
         token: Some("run-secret".into()),
         home: Some(dir.path().to_owned()),
+        supervisor: None,
     };
     assert_eq!(
         select(dir.path(), &run, Client::Cli).await.unwrap(),
@@ -121,6 +123,7 @@ async fn unresolved_home_and_invalid_matching_run_identity_are_reported_without_
         task: Some(task(1).to_string().into()),
         token: Some("secret-do-not-print".into()),
         home: Some(dir.path().to_owned()),
+        supervisor: None,
     };
     let missing = dir.path().join("missing");
     let error = select(&missing, &run, Client::Cli).await.unwrap_err();
@@ -198,4 +201,77 @@ async fn owner_token_at_the_exact_byte_limit_is_preserved_in_full() {
             .unwrap(),
         (Client::Cli, Some(ControlToken::new(token)))
     );
+}
+
+#[tokio::test]
+async fn credentials_of_a_supervisor_come_from_its_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let supervisor = dir.path().join("supervisors").join("alpha");
+    tokio::fs::create_dir_all(&supervisor).await.unwrap();
+    tokio::fs::write(supervisor.join("token"), "supervisor-secret")
+        .await
+        .unwrap();
+    // A task's credential beside the supervisor's directory is not answered; the supervisor trades on its own.
+    tokio::fs::write(dir.path().join("control.token"), "owner-secret")
+        .await
+        .unwrap();
+    let run = RunEnvironment {
+        supervisor: Some(supervisor),
+        ..RunEnvironment::default()
+    };
+    assert_eq!(
+        select(dir.path(), &run, Client::Cli).await.unwrap(),
+        (Client::Cli, Some(ControlToken::new("supervisor-secret".to_owned())))
+    );
+}
+
+#[tokio::test]
+async fn a_supervisor_directory_without_its_token_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let supervisor = dir.path().join("supervisors").join("alpha");
+    tokio::fs::create_dir_all(&supervisor).await.unwrap();
+    let run = RunEnvironment {
+        supervisor: Some(supervisor.clone()),
+        ..RunEnvironment::default()
+    };
+    let error = select(dir.path(), &run, Client::Cli).await.unwrap_err();
+    assert!(
+        matches!(error, CredentialError::Supervisor { dir: ref found, .. } if *found == supervisor),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_supervisor_token_that_exceeds_the_limit_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let supervisor = dir.path().join("supervisors").join("alpha");
+    tokio::fs::create_dir_all(&supervisor).await.unwrap();
+    tokio::fs::write(supervisor.join("token"), "a".repeat(4097))
+        .await
+        .unwrap();
+    let run = RunEnvironment {
+        supervisor: Some(supervisor.clone()),
+        ..RunEnvironment::default()
+    };
+    let error = select(dir.path(), &run, Client::Cli).await.unwrap_err();
+    assert!(
+        matches!(&error, CredentialError::Supervisor { dir: found, source }
+            if *found == supervisor && source.kind() == io::ErrorKind::InvalidData),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_supervisor_socket_lies_beside_the_supervisors_directory() {
+    let home = std::path::Path::new("/agents-home");
+    let socket = home.join("supervisor-socket").join("supervisor.sock");
+    assert_eq!(supervisor_socket_path(&home.join("supervisors").join("alpha")), socket);
+}
+
+#[test]
+fn a_supervisor_directory_with_fewer_than_two_parents_keeps_the_socket_beside_it() {
+    for directory in [Path::new("alpha"), Path::new("/alpha"), Path::new("")] {
+        let expected = directory.join("supervisor-socket").join("supervisor.sock");
+        assert_eq!(supervisor_socket_path(directory), expected, "{directory:?}");
+    }
 }

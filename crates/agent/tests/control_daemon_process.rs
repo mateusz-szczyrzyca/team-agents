@@ -16,6 +16,7 @@ mod control_daemon_process {
     use std::time::{Duration, Instant};
 
     use agent_core::config::AbsolutePath;
+    use agent_core::protocol::NotifyRequest;
     use agent_core::protocol::{
         Client, Command as ProtocolCommand, ControlToken, FailureKind, Frame, Outcome, Request, RequestId, Response,
         StatusRequest, WorkerRequestsRequest,
@@ -1458,5 +1459,493 @@ mod control_daemon_process {
         );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// Reads the history's daemon log rows after the daemon has ended.
+    fn daemon_log_rows(home: &Home) -> Vec<agent_core::log::LogEntry> {
+        agent_runtime::history::Reader::open(&home.history_file())
+            .expect("the daemon wrote history.db")
+            .daemon_logs()
+            .expect("read daemon_logs")
+    }
+
+    /// The rows of one event, in the order they were recorded.
+    fn rows_of_event(
+        rows: &[agent_core::log::LogEntry],
+        event: agent_core::log::LogEvent,
+    ) -> Vec<&agent_core::log::LogEntry> {
+        rows.iter().filter(|row| row.event() == event).collect()
+    }
+
+    /// Runs the `agent` command line as a supervisor: `AGENT_SUPERVISOR_DIR` names `home`'s supervisor `name`.
+    fn supervisor_agent(home: &Home, name: &str) -> std::process::Command {
+        let mut command = agent();
+        command.env("AGENTS_HOME", home.root());
+        command.env("AGENT_SUPERVISOR_DIR", supervisor_dir(home, name));
+        command
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN");
+        command
+    }
+
+    /// The directory the supervisor `name` reads its credential from.
+    fn supervisor_dir(home: &Home, name: &str) -> PathBuf {
+        home.root().join("supervisors").join(name)
+    }
+
+    #[test]
+    fn the_cli_in_a_supervisor_uses_its_socket() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+
+        let status = supervisor_agent(&home, "alpha").arg("status").output().unwrap();
+        assert!(
+            status.status.success(),
+            "the supervisor's client makes `agent status`: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let text = String::from_utf8_lossy(&status.stdout);
+        assert!(
+            !text.contains("nothing listens"),
+            "the supervisor's client found a socket: {text}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let rows = daemon_log_rows(&home);
+        let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
+        let served: Vec<_> = requested
+            .iter()
+            .filter(|row| row.fields().get("name").and_then(|name| name.as_str()) == Some("alpha"))
+            .collect();
+        assert!(
+            served.iter().any(
+                |row| row.fields().get("command").and_then(|c| c.as_str()) == Some("status")
+                    && row.fields().get("outcome").and_then(|o| o.as_str()) == Some("served")
+            ),
+            "the CLI's request under AGENT_SUPERVISOR_DIR was served on supervisor.sock as alpha: {requested:?}"
+        );
+        assert!(
+            !served.iter().any(
+                |row| row.fields().get("command").and_then(|c| c.as_str()) == Some("status")
+                    && row.fields().get("outcome").and_then(|o| o.as_str()) != Some("served")
+            ),
+            "the supervisor's status was served, not refused: {requested:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_supervisor_directory_uses_the_owner_socket() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        eventually("the control socket", || home.socket_file().exists());
+
+        let status = agent()
+            .arg("status")
+            .env("AGENTS_HOME", home.root())
+            .env("AGENT_SUPERVISOR_DIR", "")
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "an empty AGENT_SUPERVISOR_DIR is not a supervisor: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let rows = daemon_log_rows(&home);
+        assert!(
+            rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested).is_empty(),
+            "the command did not use supervisor.sock: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_supervisor_notice_names_the_supervisor() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+
+        let mut request = Request::new(
+            RequestId(7),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "Unblocked the round".to_owned(),
+                text: "The round waits for nothing now.".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let response = send_request(&socket, &request);
+        assert!(
+            matches!(response.result, Outcome::Ok { .. }),
+            "a supervisor with the notify permission is served: {}",
+            match &response.result {
+                Outcome::Error { error } => error.message.clone(),
+                Outcome::Ok { .. } => String::new(),
+            }
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let notifications: Vec<_> = std::fs::read_dir(home.root().join("notifications"))
+            .expect("the daemon files notifications")
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text: Vec<_> = notifications
+            .iter()
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert!(
+            text.iter().any(|file| file.starts_with("Unblocked the round\n")),
+            "the notification's title is its first line: {text:?}"
+        );
+        assert!(
+            text.iter().any(|file| file.contains("From: supervisor alpha")),
+            "the notification names the supervisor it came from: {text:?}"
+        );
+    }
+
+    fn outcome_of(row: &agent_core::log::LogEntry) -> &str {
+        row.fields()
+            .get("outcome")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+    }
+
+    #[test]
+    fn every_supervisor_request_is_in_the_history_refused_ones_too() {
+        let (_dir, home) = supervisor_home(&["alpha", "beta"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let beta = supervisor_token(&home, "beta");
+
+        let mut refused = Request::new(
+            RequestId(1),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "t".to_owned(),
+                text: "x".to_owned(),
+            }),
+        );
+        refused.token = Some(ControlToken::new(beta));
+        let served = send_request(&socket, &status_request(2, Client::Cli, Some(&alpha)));
+        let refused_answer = send_request(&socket, &refused);
+        let no_token = send_request(&socket, &status_request(3, Client::Cli, None));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "the request of a configured supervisor is served: {served:?}"
+        );
+        assert!(
+            matches!(
+                refusal_message(&refused_answer),
+                message if message.contains("notify")
+            ),
+            "the unpermitted notify of beta is refused: the answer was an error"
+        );
+        assert!(
+            matches!(no_token.result, Outcome::Error { .. }),
+            "a request without a token is refused: {no_token:?}"
+        );
+
+        let rows = daemon_log_rows(&home);
+        let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
+        assert!(
+            requested.len() == 3,
+            "the three supervisor requests are in the history: {requested:?}"
+        );
+        assert!(
+            requested.iter().any(|row| outcome_of(row) == "served"
+                && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
+                && row.fields().get("command").and_then(|value| value.as_str()) == Some("status")),
+            "the served request is in the history with its name and command: {requested:?}"
+        );
+        assert!(
+            requested.iter().any(
+                |row| row.fields().get("name").and_then(|value| value.as_str()) == Some("beta")
+                    && row.fields().get("command").and_then(|value| value.as_str()) == Some("notify")
+                    && outcome_of(row) == "refused_permission"
+            ),
+            "the refused notify of a supervisor is in the history under its name: {requested:?}"
+        );
+        assert!(
+            requested.iter().any(|row| row.fields().get("name").is_none()
+                && row.fields().get("command").and_then(|value| value.as_str()) == Some("status")
+                && outcome_of(row).contains("refused")),
+            "the request without a token is in the history without a name: {requested:?}"
+        );
+    }
+
+    #[test]
+    fn every_supervisor_request_without_a_token_is_audited_as_refused_without_a_token() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+
+        let answer = send_request(&socket, &status_request(1, Client::Cli, None));
+        assert!(
+            matches!(answer.result, Outcome::Error { .. }),
+            "a request without a token is refused: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let rows = daemon_log_rows(&home);
+        let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
+        assert_eq!(requested.len(), 1, "one supervisor request is audited: {requested:?}");
+        let row = &requested[0];
+        assert_eq!(outcome_of(row), "refused_without_a_token");
+        assert!(row.fields().get("name").is_none(), "no supervisor is named: {row:?}");
+        assert_eq!(
+            row.fields().get("command").and_then(|value| value.as_str()),
+            Some("status")
+        );
+    }
+
+    #[test]
+    fn a_supervisor_notice_outside_the_bounds_is_refused() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+
+        let mut request = Request::new(
+            RequestId(5),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "t".repeat(121),
+                text: "The round waits for nothing now.".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let answer = send_request(&socket, &request);
+        assert!(
+            matches!(answer.result, Outcome::Error { .. }),
+            "the notice that is too long is refused: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_notice_outside_the_bounds_is_invalid_and_files_nothing() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+
+        let mut request = Request::new(
+            RequestId(8),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "t".repeat(121),
+                text: "ok".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let answer = send_request(&socket, &request);
+        match answer.result {
+            Outcome::Error { error } => assert_eq!(error.kind, FailureKind::Invalid, "{error:?}"),
+            other @ Outcome::Ok { .. } => panic!("expected an invalid failure: {other:?}"),
+        }
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let entries = match std::fs::read_dir(home.root().join("notifications")) {
+            Ok(entries) => entries.collect::<Result<Vec<_>, _>>().unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("cannot read notifications: {error}"),
+        };
+        assert!(
+            entries.is_empty(),
+            "a refused notice files no notification: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn a_supervisor_notice_accepts_a_unicode_title_at_the_bound() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+        let title = "é".repeat(120);
+
+        let mut request = Request::new(
+            RequestId(6),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: title.clone(),
+                text: "ok".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let answer = send_request(&socket, &request);
+        assert!(
+            matches!(answer.result, Outcome::Ok { .. }),
+            "hostctl's 120-character title bound includes non-ASCII text: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let notifications: Vec<_> = std::fs::read_dir(home.root().join("notifications"))
+            .expect("the daemon files notifications")
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text: Vec<_> = notifications
+            .iter()
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert!(
+            text.iter().any(|file| file.starts_with(&format!("{title}\n"))),
+            "the whole title is the notification's first line: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_supervisor_notice_is_rate_limited_per_supervisor() {
+        let (_dir, home) = supervisor_home(&["alpha", "beta"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        let configured = base
+            .replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            )
+            .replace(
+                "[supervisors.beta]\ncli = \"claude\"",
+                "[supervisors.beta]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            );
+        std::fs::write(home.config_file(), configured).unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let beta = supervisor_token(&home, "beta");
+
+        let notify = |id: u64, token: &str, title: &str| {
+            let mut request = Request::new(
+                RequestId(id),
+                Client::Cli,
+                ProtocolCommand::Notify(NotifyRequest {
+                    title: title.to_owned(),
+                    text: "ok".to_owned(),
+                }),
+            );
+            request.token = Some(ControlToken::new(token.to_owned()));
+            request
+        };
+
+        for n in 0..30u64 {
+            let answer = send_request(&socket, &notify(100 + n, &alpha, &format!("alpha notice {n}")));
+            assert!(
+                matches!(
+                    answer.result,
+                    Outcome::Ok {
+                        reply: agent_core::protocol::Reply::Notified { .. }
+                    }
+                ),
+                "notice {n} of alpha is admitted: {answer:?}"
+            );
+        }
+        let refused = send_request(&socket, &notify(200, &alpha, "alpha notice 30"));
+        match refused.result {
+            Outcome::Error { error } => {
+                assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
+                assert!(
+                    error.message.contains("notifications an hour"),
+                    "the refusal names the hourly limit: {error:?}"
+                );
+            }
+            other @ Outcome::Ok { .. } => panic!("the 31st notice of alpha in the hour is refused: {other:?}"),
+        }
+        let beta_answer = send_request(&socket, &notify(201, &beta, "beta notice 0"));
+        assert!(
+            matches!(
+                beta_answer.result,
+                Outcome::Ok {
+                    reply: agent_core::protocol::Reply::Notified { .. }
+                }
+            ),
+            "the limit of alpha does not limit beta: {beta_answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let notifications: Vec<_> = std::fs::read_dir(home.root().join("notifications"))
+            .expect("the daemon files notifications")
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(
+            notifications.len(),
+            31,
+            "thirty of alpha and one of beta are filed: {notifications:?}"
+        );
+        assert!(
+            notifications.iter().any(|file| file.starts_with("alpha notice 29\n")),
+            "the 30th notice is filed: {notifications:?}"
+        );
+        assert!(
+            notifications.iter().any(|file| file.starts_with("beta notice 0\n")),
+            "the notice of beta is filed: {notifications:?}"
+        );
+        assert!(
+            !notifications.iter().any(|file| file.starts_with("alpha notice 30\n")),
+            "the refused 31st notice files nothing: {notifications:?}"
+        );
     }
 }
