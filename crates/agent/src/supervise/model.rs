@@ -190,6 +190,14 @@ pub(crate) enum ModelError {
         /// Configured run duration limit.
         limit: Duration,
     },
+    /// The CLI account lacks a variable that moves its state out of the default directory.
+    #[error("the supervisor CLI needs {variable} in its account environment; otherwise it writes {directory:?}")]
+    MissingCliState {
+        /// Variable the account must set.
+        variable: &'static str,
+        /// Default directory the CLI would write without the variable.
+        directory: PathBuf,
+    },
 }
 
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/`

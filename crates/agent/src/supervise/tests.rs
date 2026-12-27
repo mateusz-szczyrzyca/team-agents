@@ -30,6 +30,148 @@ fn claude_account_env(dir: &Path) -> std::collections::BTreeMap<agent_core::conf
         .collect()
 }
 
+/// A team summary with one open round per id.
+fn team_with_open_rounds(rounds: &[&str]) -> agent_core::protocol::TeamSummary {
+    let rounds: Vec<_> = rounds
+        .iter()
+        .map(|id| serde_json::json!({"id": id, "opened_at": "2026-12-27T00:00:00Z", "state": {"status": "open"}}))
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "id": "team-20261226-223629-74zz",
+        "repo": "team-agents",
+        "created_at": "2026-12-27T00:00:00Z",
+        "merge": "autopilot",
+        "items": {"pending": 0, "in_progress": 0, "in_review": 0, "approved": 0, "done": 0},
+        "members": [],
+        "rounds": rounds,
+    }))
+    .expect("team summary")
+}
+
+/// A round detail with `waiting` as its wait line.
+fn round_detail(round: &str, waiting: Option<&str>) -> agent_core::protocol::RoundDetail {
+    serde_json::from_value(serde_json::json!({
+        "team": "team-20261226-223629-74zz",
+        "round": {"id": round, "opened_at": "2026-12-27T00:00:00Z", "state": {"status": "open"}},
+        "tasks": [],
+        "waiting": waiting,
+    }))
+    .expect("round detail")
+}
+
+/// Serves a supervisor socket answering subscribe, status and show; returns its task.
+fn serve_rounds(
+    socket: &Path,
+    teams: Vec<agent_core::protocol::TeamSummary>,
+    waits: Vec<(&str, &str)>,
+) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).expect("bind fake socket");
+    let waits: Vec<(String, String)> = waits
+        .into_iter()
+        .map(|(round, wait)| (round.to_owned(), wait.to_owned()))
+        .collect();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let teams = teams.clone();
+            let waits = waits.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(request) = serde_json::from_str::<Request>(&line) else {
+                        return;
+                    };
+                    let reply = match request.command {
+                        Command::Subscribe(_) => Reply::Subscribed { teams: vec![] },
+                        Command::Status(_) => Reply::Teams { teams: teams.clone() },
+                        Command::Show(show) => {
+                            let agent_core::protocol::Target::Round(id) = show.target else {
+                                return;
+                            };
+                            let waiting = waits
+                                .iter()
+                                .find(|(round, _)| round == id.as_str())
+                                .map(|(_, wait)| wait.as_str());
+                            Reply::Round {
+                                round: Box::new(round_detail(id.as_str(), waiting)),
+                            }
+                        }
+                        _ => return,
+                    };
+                    send_frame(&mut write, &Frame::Response(Response::ok(request.id, reply))).await;
+                }
+            });
+        }
+    })
+}
+
+/// A run config with a Claude CLI account, a fake sandbox wrapper and the given fake CLI script.
+#[expect(clippy::too_many_lines, reason = "fixture setup for supervisor model run tests")]
+fn sandboxed_config(
+    dir: &Path,
+    cli: agent_core::kinds::CliKind,
+    account_env: std::collections::BTreeMap<agent_core::config::EnvName, String>,
+    cli_script: &str,
+    run_timeout: std::time::Duration,
+) -> super::model::SandboxedRunConfig {
+    let work_dir = dir.join("state/work");
+    let skills_dir = dir.join("repo/skills");
+    let documents_dir = dir.join("supervision/documents");
+    let supervisor_dir = dir.join("supervisors/alpha");
+    let prompts_dir = dir.join("prompts");
+    let bin_dir = dir.join("bin");
+    for path in [
+        skills_dir.clone(),
+        documents_dir.clone(),
+        supervisor_dir.clone(),
+        prompts_dir.join("supervisor"),
+        bin_dir.clone(),
+    ] {
+        std::fs::create_dir_all(&path).expect("create test dir");
+    }
+    std::fs::write(
+        prompts_dir.join("supervisor/wake.md"),
+        "Supervisor {{supervisor}}\n{{events}}\n",
+    )
+    .expect("write wake prompt");
+    let fake_cli = bin_dir.join("fake-cli");
+    write_executable(&fake_cli, cli_script);
+    let rules_capture = dir.join("captured-rules.json");
+    let fake_agent = bin_dir.join("fake-agent");
+    write_executable(
+        &fake_agent,
+        &format!(
+            "#!/bin/sh\nset -eu\n[ \"$1\" = sandbox-exec ] && [ \"$2\" = --rules ] && [ \"$4\" = -- ]\ncp \"$3\" {}\nshift 4\nexec \"$@\"\n",
+            rules_capture.display()
+        ),
+    );
+    let config = super::model::SandboxedRunConfig {
+        name: "alpha".parse().expect("supervisor name"),
+        cli,
+        program: fake_cli.to_string_lossy().into_owned().parse().expect("program"),
+        model: None,
+        extra_args: agent_core::config::CliArgs::default(),
+        context: None,
+        output: None,
+        account_env,
+        layout: super::model::RunLayout {
+            work_dir,
+            skills_dir,
+            documents_dir,
+        },
+        supervisor_dir,
+        prompts_dir,
+        readable_mounts: vec![bin_dir.clone()],
+        connectable_sockets: Vec::new(),
+        agent_bin: fake_agent,
+        run_timeout,
+    };
+    config
+}
+
 /// Writes one frame as a JSON line.
 async fn send_frame(write: &mut (impl AsyncWriteExt + Unpin), frame: &Frame) {
     let line = serde_json::to_string(frame).expect("a frame encodes");
@@ -488,6 +630,14 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     let rules_text = std::fs::read_to_string(&rules_capture).expect("sandbox-exec rules written");
     let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
     assert!(parsed.readable().is_some(), "supervisor run must use full sandbox mode");
+    assert!(
+        parsed
+            .readable()
+            .is_some_and(|readable| readable
+                .iter()
+                .any(|p| Some(p.as_path()) == prompts_dir.parent())),
+        "the repository clone must be readable"
+    );
     let cli_out = std::fs::read_to_string(&cli_capture).expect("fake CLI must have run");
     assert!(
         cli_out.contains(&format!("DIR={}", home_root.join("supervisors/alpha").display())),
@@ -1183,4 +1333,270 @@ fn parse_wait_line_distinguishes_harness_and_agent_owners() {
     );
     assert_eq!(super::socket::parse_wait_line("nothing: this is a defect"), None);
     assert_eq!(super::socket::parse_wait_line("a fix, owed by the lead"), None);
+}
+
+#[test]
+fn parse_wait_line_reads_the_rfc3339_form_the_daemon_writes() {
+    use agent_core::supervise::RoundOwner;
+
+    let expected: Timestamp = "2026-11-21T00:07:09Z".parse().expect("timestamp");
+    assert_eq!(
+        super::socket::parse_wait_line("a fix, owed by the lead since 2026-11-21T00:07:09Z"),
+        Some((RoundOwner::Agent, expected))
+    );
+    assert_eq!(
+        super::socket::parse_wait_line("a fix, owed by the lead since 2026-11-21T00:07:09Z, after a run"),
+        Some((RoundOwner::Agent, expected))
+    );
+    assert_eq!(
+        super::socket::parse_wait_line(
+            "the queued run of its task to start, owed by the harness since 2026-11-21T00:07:09Z"
+        ),
+        Some((RoundOwner::Harness, expected))
+    );
+}
+
+#[tokio::test]
+async fn open_round_waits_returns_the_daemons_waiting_lines() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let round = "round-20261226-223629-aaaa";
+    let wait = "a fix, owed by the lead since 2026-11-21T00:07:09Z";
+    let daemon = serve_rounds(
+        &socket,
+        vec![team_with_open_rounds(&[round])],
+        vec![(round, wait)],
+    );
+
+    let waits = SupervisorLink::open_round_waits(&socket, ControlToken::new("token-alpha".to_owned()))
+        .await
+        .expect("open rounds are read");
+
+    daemon.abort();
+    assert_eq!(waits, vec![(round.parse().expect("round id"), wait.to_owned())]);
+}
+
+#[tokio::test]
+async fn open_round_waits_refuses_an_unexpected_status_reply() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&socket).expect("bind fake socket");
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("request line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        let unexpected = Frame::Response(Response::ok(request.id, Reply::Applied { tasks: vec![] }));
+        send_frame(&mut write, &unexpected).await;
+    });
+
+    let error = SupervisorLink::open_round_waits(&socket, ControlToken::new("token-alpha".to_owned()))
+        .await
+        .err()
+        .expect("an unexpected reply must be refused");
+
+    daemon.await.expect("fake daemon ends");
+    assert!(matches!(error, LinkError::Refused(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn poll_stalls_counts_new_agent_stalls_and_skips_harness_rounds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let agent_round = "round-20261226-223629-aaaa";
+    let harness_round = "round-20261226-223629-bbbb";
+    let agent_wait = "a fix, owed by the lead since 2026-11-21T00:07:09Z";
+    let harness_wait =
+        "the queued run of its task to start, owed by the harness since 2026-11-21T00:07:09Z";
+    let daemon = serve_rounds(
+        &socket,
+        vec![team_with_open_rounds(&[agent_round, harness_round])],
+        vec![(agent_round, agent_wait), (harness_round, harness_wait)],
+    );
+    let token = ControlToken::new("token-alpha".to_owned());
+    let since: Timestamp = "2026-11-21T00:07:09Z".parse().expect("timestamp");
+    let now: Timestamp = "2026-11-21T00:47:09Z".parse().expect("timestamp");
+    let mut reported = std::collections::BTreeSet::new();
+
+    let first = super::run::poll_stalls(
+        &socket,
+        &token,
+        std::time::Duration::from_mins(30),
+        &mut reported,
+        now.as_utc(),
+    )
+    .await;
+    let second = super::run::poll_stalls(
+        &socket,
+        &token,
+        std::time::Duration::from_mins(30),
+        &mut reported,
+        now.as_utc(),
+    )
+    .await;
+
+    daemon.abort();
+    assert_eq!(first, 1);
+    assert_eq!(second, 0);
+    assert_eq!(
+        reported,
+        std::collections::BTreeSet::from([(agent_round.parse().expect("round id"), since)])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_agent_round_wakes_the_supervisor_once_and_a_harness_round_never() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let round = "round-20261226-223629-aaaa";
+    let wait = "a fix, owed by the lead since 2020-01-01T00:00:00Z";
+    let daemon = serve_rounds(
+        &socket,
+        vec![team_with_open_rounds(&[round])],
+        vec![(round, wait)],
+    );
+    let runner = Arc::new(RecordingRunner::default());
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = socket.clone();
+    let looping = super::run::supervise_with_stall(
+        sources,
+        limits(),
+        Some(std::time::Duration::from_mins(30)),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(300), looping).await else {
+        panic!("the loop goes on while the daemon stays open");
+    };
+    daemon.abort();
+    assert_eq!(
+        runner.runs.lock().expect("the runs lock").clone(),
+        vec![vec![WakeEvent::Stall]]
+    );
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let wait = "the queued run of its task to start, owed by the harness since 2020-01-01T00:00:00Z";
+    let daemon = serve_rounds(
+        &socket,
+        vec![team_with_open_rounds(&[round])],
+        vec![(round, wait)],
+    );
+    let runner = Arc::new(RecordingRunner::default());
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = socket;
+    let looping = super::run::supervise_with_stall(
+        sources,
+        limits(),
+        Some(std::time::Duration::from_mins(30)),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(300), looping).await else {
+        panic!("the loop goes on while the daemon stays open");
+    };
+    daemon.abort();
+    assert!(runner.runs.lock().expect("the runs lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_timed_out_run_leaves_no_child_process_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let marker = dir.path().join("alive.txt");
+    let account_env = claude_account_env(&dir.path().join("account"));
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        account_env,
+        &format!(
+            "#!/bin/sh\nset -eu\n(sleep 1; printf alive > {}) &\nwait\n",
+            marker.display()
+        ),
+        std::time::Duration::from_millis(150),
+    );
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a run past its limit is stopped");
+    assert!(
+        matches!(error, super::model::ModelError::TimedOut { .. }),
+        "expected TimedOut, got {error:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+    assert!(!marker.exists(), "a child started by the CLI must not outlive the run");
+}
+
+#[tokio::test]
+async fn the_run_grants_the_fixed_cli_state_and_a_private_temp_dir() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let capture = dir.path().join("tmpdir.txt");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Gemini,
+        std::collections::BTreeMap::new(),
+        &format!("#!/bin/sh\nset -eu\nprintf '%s' \"$TMPDIR\" > {}\n", capture.display()),
+        std::time::Duration::from_secs(30),
+    );
+    let rules_capture = dir.path().join("captured-rules.json");
+    let expected_temp = config.layout.work_dir.join("tmp");
+    let expected_gemini = dir.path().join("state/.gemini");
+
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("gemini run succeeds");
+
+    let rules_text = std::fs::read_to_string(rules_capture).expect("rules captured");
+    let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
+    assert!(
+        parsed.writable().iter().any(|p| p.as_path() == expected_gemini.as_path()),
+        "gemini fixed state must be writable: {:?}",
+        parsed.writable()
+    );
+    assert!(
+        parsed.cli_state().iter().any(|p| p.as_path() == expected_gemini.as_path()),
+        "gemini fixed state must be the run's cli_state: {:?}",
+        parsed.cli_state()
+    );
+    assert!(
+        parsed.writable().iter().any(|p| p.as_path() == expected_temp.as_path()),
+        "private temp dir must be writable: {:?}",
+        parsed.writable()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&capture).expect("TMPDIR captured"),
+        expected_temp.display().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_run_without_the_cli_state_variable_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        std::collections::BTreeMap::new(),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    let expected = dir.path().join("state/.claude");
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a CLI without its state variable must be refused");
+
+    assert!(
+        matches!(
+            error,
+            super::model::ModelError::MissingCliState { variable: "CLAUDE_CONFIG_DIR", ref directory } if *directory == expected
+        ),
+        "expected MissingCliState for CLAUDE_CONFIG_DIR in {expected:?}, got {error:?}"
+    );
 }

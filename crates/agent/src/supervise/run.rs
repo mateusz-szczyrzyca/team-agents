@@ -344,7 +344,7 @@ pub(crate) struct Sources {
     pub(crate) notifications: PathBuf,
 }
 /// Polls `Status`/`Show` over `supervisor.sock` and returns how many newly stalled non-harness rounds were found.
-async fn poll_stalls(
+pub(super) async fn poll_stalls(
     socket: &Path,
     token: &ControlToken,
     stall_after: Duration,
