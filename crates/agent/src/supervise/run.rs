@@ -9,6 +9,10 @@ use agent_core::protocol::{ControlToken, EventKind};
 use agent_core::supervise::{Limits, Step, Supervision, WakeEvent};
 
 /// Why the loop ended with an error.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the command that runs the loop is wired in step 3.5")
+)]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoopError {
     /// The loop could not connect to the daemon, subscribe or read the events.
@@ -20,10 +24,21 @@ pub(crate) enum LoopError {
 }
 
 /// Why one model run failed.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the command that runs the loop is wired in step 3.5")
+)]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunFailure {
     /// The model run could not be started or ended with an error.
     #[error("the supervisor's model run failed: {reason}")]
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the failure is built only by the model run of step 3.4, not by the tests"
+        )
+    )]
     Failed {
         /// What went wrong, for the human.
         reason: String,
@@ -31,6 +46,10 @@ pub(crate) enum RunFailure {
 }
 
 /// One model run of a supervisor, started with the events that woke it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the command that runs the loop is wired in step 3.5")
+)]
 pub(crate) trait ModelRun: Send + Sync + 'static {
     /// Runs the model once with `events`, and returns when the run ends.
     ///
@@ -40,6 +59,10 @@ pub(crate) trait ModelRun: Send + Sync + 'static {
 }
 
 /// The wake-up of a daemon event, or `None` when the event wakes no supervisor.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the command that runs the loop is wired in step 3.5")
+)]
 #[must_use]
 pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
     match kind {
@@ -60,6 +83,10 @@ pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the command that runs the loop is wired in step 3.5")
+)]
 /// Follows the daemon's events from `socket` and runs the model for each wake-up within `limits`, until the daemon
 /// closes the connection; a run in progress is waited for.
 ///
