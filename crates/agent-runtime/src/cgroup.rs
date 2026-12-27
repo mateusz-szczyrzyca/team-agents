@@ -412,6 +412,29 @@ pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result
     }
 }
 
+/// Checks that `base` is a cgroup v2 directory: a directory with a `cgroup.controllers` file.
+///
+/// # Errors
+/// [`CgroupBaseError::NotADirectory`] if `base` is not a directory,
+/// [`CgroupBaseError::MissingControllersFile`] if `base/cgroup.controllers` is missing,
+/// [`CgroupBaseError::Read`] if the path cannot be inspected.
+pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
+    match fs::metadata(base) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(CgroupBaseError::NotADirectory { path: base.to_path_buf() }),
+        Err(source) => return Err(CgroupBaseError::Read { path: base.to_path_buf(), source }),
+    }
+    let controllers = base.join("cgroup.controllers");
+    match fs::metadata(&controllers) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(CgroupBaseError::MissingControllersFile { path: controllers }),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            Err(CgroupBaseError::MissingControllersFile { path: controllers })
+        }
+        Err(source) => Err(CgroupBaseError::Read { path: controllers, source }),
+    }
+}
+
 /// Sets up the daemon's cgroup v2 tree under `base` using production poll bounds.
 ///
 /// When cleaning up populated leftover run cgroups, this blocks the calling thread in `std::thread::sleep` for up to

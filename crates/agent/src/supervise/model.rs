@@ -100,7 +100,9 @@ impl SandboxedModelRun {
         let created = tokio::task::spawn_blocking(move || tree.create_run(&task, &run))
             .await
             .map_err(ModelError::CgroupTask)?;
-        created.map(Some).map_err(ModelError::CgroupCreate)
+        let run = created.map_err(ModelError::CgroupCreate)?;
+        ensure_cgroup_procs(&run)?;
+        Ok(Some(run))
     }
     /// Executes one sandboxed model run for `events`.
     /// # Errors
@@ -335,6 +337,20 @@ pub(crate) enum ModelError {
         /// Default directory the CLI would write without the variable.
         directory: PathBuf,
     },
+}
+/// Ensures the run cgroup has `cgroup.procs` for `sandbox-exec` to join; cgroupfs creates it with the directory.
+fn ensure_cgroup_procs(cgroup: &RunCgroup) -> Result<(), ModelError> {
+    let path = cgroup.path().join("cgroup.procs");
+    match fs::metadata(&path) {
+        Ok(_) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map(|_| ())
+            .map_err(|source| ModelError::Io("create cgroup.procs", path, source)),
+        Err(source) => Err(ModelError::Io("inspect cgroup.procs", path, source)),
+    }
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
 /// # Errors

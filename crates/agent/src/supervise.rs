@@ -12,7 +12,9 @@ use std::{
 };
 
 use agent_core::config::SupervisorName;
-use agent_runtime::cgroup::{CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment};
+use agent_runtime::cgroup::{
+    CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment, validate_cgroup_base,
+};
 use agent_runtime::{control_tokens::SUPERVISORS_DIR, settings::Settings, store::Home};
 
 use crate::commands::hostctl::{HostctlError, read_config};
@@ -89,7 +91,11 @@ pub(crate) fn execute_with_agent(
     args: &SuperviseArgs,
     agent_bin: PathBuf,
 ) -> Result<(), SuperviseError> {
-    execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, daemon_cgroup_base())
+    let cgroup_base = match &args.cgroup_base {
+        Some(base) => validate_cgroup_base(base).map(|()| base.clone()),
+        None => daemon_cgroup_base(),
+    };
+    execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, cgroup_base)
 }
 
 /// Runs the supervisor named in `args` with the given cgroup base result, refusing to start when no cgroup tree can be set up.
