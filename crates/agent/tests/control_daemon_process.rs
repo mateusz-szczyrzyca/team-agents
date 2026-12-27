@@ -2799,16 +2799,27 @@ mod control_daemon_process {
             event: Some(agent_core::log::LogEvent::SupervisorRequested),
             ..agent_runtime::history::LogFilter::default()
         };
-        eventually("the audited status request", || {
+        let audit_rows = || {
             agent_runtime::history::Reader::open(&home.history_file())
                 .ok()
                 .and_then(|reader| {
                     reader
-                        .log_rows(&filter, agent_runtime::history::LogWindow::Newest(10))
+                        .log_rows(&filter, agent_runtime::history::LogWindow::Newest(1000))
                         .ok()
                 })
-                .is_some_and(|rows| !rows.is_empty())
-        });
+                .unwrap_or_default()
+        };
+        let own_requests = || {
+            audit_rows()
+                .iter()
+                .filter(|row| {
+                    row.fields().get("command").and_then(|value| value.as_str()) == Some("history")
+                        && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
+                        && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
+                })
+                .count()
+        };
+        eventually("the audited status request", || !audit_rows().is_empty());
         let empty = tempfile::tempdir().expect("a temporary directory");
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
         let mut follow = supervisor_agent(&home, "alpha");
@@ -2820,7 +2831,25 @@ mod control_daemon_process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = follow.spawn().expect("the follow starts");
-        std::thread::sleep(Duration::from_millis(2500));
+        let deadline = Instant::now() + PATIENCE;
+        while own_requests() < 2 {
+            if let Some(status) = child.try_wait().expect("the follow status is checked") {
+                let output = child.wait_with_output().expect("the follow output is read");
+                panic!(
+                    "the follow exited before its second poll ({status:?}): {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the follow's second poll"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            child.try_wait().expect("the follow status is checked").is_none(),
+            "the follow is still running after its second poll"
+        );
         child.kill().expect("the follow is stopped");
         let output = child.wait_with_output().expect("the follow ends");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2830,22 +2859,8 @@ mod control_daemon_process {
         );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
-        let rows = agent_runtime::history::Reader::open(&home.history_file())
-            .expect("the history opens")
-            .log_rows(&filter, agent_runtime::history::LogWindow::Newest(1000))
-            .expect("the supervisor rows are read");
-        let own_requests = rows
-            .iter()
-            .filter(|row| {
-                row.fields().get("command").and_then(|value| value.as_str()) == Some("history")
-                    && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
-                    && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
-            })
-            .count();
-        assert!(own_requests >= 1, "the follow's requests are audited");
-        assert!(
-            own_requests <= 8,
-            "the follow polls slowly: {own_requests} history requests"
-        );
+        let requests = own_requests();
+        assert!(requests >= 2, "the follow polls again: {requests} history requests");
+        assert!(requests <= 8, "the follow polls slowly: {requests} history requests");
     }
 }
