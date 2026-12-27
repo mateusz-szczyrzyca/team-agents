@@ -3161,6 +3161,27 @@ fn a_heading_late_in_the_document_is_found() {
 }
 
 #[test]
+fn a_heading_past_the_search_bound_is_not_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let beyond = format!("{}# Beyond Search Bound\n", "\n".repeat(4 * 1024 * 1024 + 10));
+    std::fs::write(documents_dir.join("endless.md"), beyond).expect("endless document");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+
+    let wake_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("prepare the run");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/endless.md");
+    assert!(
+        line.contains("(no heading)"),
+        "a heading past the search bound must not be listed: {line}"
+    );
+}
+
+#[test]
 fn a_failed_preparation_keeps_the_changed_mark() {
     let dir = tempfile::tempdir().expect("temp dir");
     let work_dir = dir.path().join("state/work");
