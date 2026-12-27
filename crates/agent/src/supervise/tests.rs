@@ -2137,6 +2137,51 @@ async fn the_run_joins_a_cgroup_with_the_configured_limits_and_kills_it_on_compl
 }
 
 #[tokio::test]
+async fn a_run_does_not_create_a_missing_cgroup_procs_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let tree = fake_cgroup_tree(
+        &base,
+        RunLimits {
+            memory_max_mib: 64,
+            cpu_percent: 0,
+            tasks_max: 32,
+        },
+    );
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let marker = dir.path().join("cli-started");
+    let fake_agent = dir.path().join("bin/missing-procs-agent");
+    std::fs::create_dir_all(dir.path().join("bin")).expect("create bin dir");
+    write_executable(
+        &fake_agent,
+        &format!(
+            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\n[ -f \"$cg/cgroup.procs\" ] || exit 3\nprintf '%s\\n' \"$cg\" > {}\nprintf 'populated 0\\n' > \"$cg/cgroup.events\"\nexec \"$@\"\n",
+            cgroup_capture.display()
+        ),
+    );
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        &format!("#!/bin/sh\nset -eu\n: > {}\nexit 0\n", marker.display()),
+        std::time::Duration::from_secs(30),
+    );
+    config.agent_bin = fake_agent;
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .with_cgroup_tree(Some(tree))
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a base that is not cgroupfs has no cgroup.procs, so the join fails");
+
+    assert!(
+        matches!(&error, super::model::ModelError::Exited(status) if status.code() == Some(3)),
+        "expected the fake join to fail with exit 3, got {error:?}"
+    );
+    assert!(!marker.exists(), "the CLI must not start when the cgroup join fails");
+}
+
+#[tokio::test]
 async fn a_timed_out_run_kills_its_cgroup() {
     let dir = tempfile::tempdir().expect("temp dir");
     let base = dir.path().join("cg");
