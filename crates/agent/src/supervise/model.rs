@@ -16,8 +16,8 @@ use rand::SeedableRng;
 use rand::rngs::{StdRng, SysError, SysRng};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io;
-use std::os::unix::fs::symlink;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
@@ -140,10 +140,9 @@ impl SandboxedModelRun {
         write_sandbox_rules(cfg, &run_dir, &rules_path)?;
         for file in &spec.files {
             if let Some(p) = file.path.as_path().parent() {
-                fs::create_dir_all(p).map_err(|s| ModelError::Io("create dir", p.to_path_buf(), s))?;
+                ensure_real_dir(p, "create run file dir")?;
             }
-            fs::write(file.path.as_path(), &file.content)
-                .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
+            write_regular_file(file.path.as_path(), &file.content, "write run file")?;
         }
         let mut guard = RunGuard {
             cgroup: self.create_cgroup(&mut rng).await?,
@@ -345,6 +344,7 @@ pub(crate) enum ModelError {
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
 pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
+    ensure_real_dir(&layout.work_dir, "create work dir")?;
     ensure_temp_dir(&layout.work_dir)?;
     for rel in ["skills", ".claude/skills", ".agents/skills"] {
         replace_symlink(&layout.work_dir.join(rel), &layout.skills_dir)?;
@@ -360,28 +360,57 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     }
     let wake_path = layout.work_dir.join("wake.md");
     let body = format!("# Wake events\n\n{}", render_event_lines(events));
-    fs::write(&wake_path, body).map_err(|s| ModelError::Io("write wake.md", wake_path.clone(), s))?;
+    write_regular_file(&wake_path, &body, "write wake.md")?;
     Ok(wake_path)
 }
-fn ensure_temp_dir(work_dir: &Path) -> Result<(), ModelError> {
-    let tmp = work_dir.join("tmp");
-    match fs::create_dir(&tmp) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => match fs::symlink_metadata(&tmp) {
-            Ok(meta) if meta.file_type().is_dir() => Ok(()),
-            Ok(_) => Err(ModelError::Io(
-                "create temp dir",
-                tmp,
-                io::Error::new(io::ErrorKind::AlreadyExists, "not a real directory"),
-            )),
-            Err(err) => Err(ModelError::Io("inspect temp dir", tmp, err)),
-        },
-        Err(err) => Err(ModelError::Io("create temp dir", tmp, err)),
+/// Ensures `path` is a real directory, refusing a symlink or other non-directory entry.
+fn ensure_real_dir(path: &Path, action: &'static str) -> Result<(), ModelError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(ModelError::Io(
+            action,
+            path.to_path_buf(),
+            io::Error::new(io::ErrorKind::AlreadyExists, "not a real directory"),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(path).map_err(|s| ModelError::Io(action, path.to_path_buf(), s))
+        }
+        Err(err) => Err(ModelError::Io(action, path.to_path_buf(), err)),
     }
+}
+/// Writes `content` to `path` without following a symlink and refuses a non-regular entry.
+fn write_regular_file(path: &Path, content: &str, action: &'static str) -> Result<(), ModelError> {
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+        .bits()
+        .cast_signed();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(|s| ModelError::Io(action, path.to_path_buf(), s))?;
+    let meta = file
+        .metadata()
+        .map_err(|s| ModelError::Io(action, path.to_path_buf(), s))?;
+    if !meta.is_file() {
+        return Err(ModelError::Io(
+            action,
+            path.to_path_buf(),
+            io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
+        ));
+    }
+    file.write_all(content.as_bytes())
+        .map_err(|s| ModelError::Io(action, path.to_path_buf(), s))?;
+    file.flush().map_err(|s| ModelError::Io(action, path.to_path_buf(), s))
+}
+/// Ensures `work_dir/tmp` is a real directory, refusing a symlink a previous model run could have left there.
+fn ensure_temp_dir(work_dir: &Path) -> Result<(), ModelError> {
+    ensure_real_dir(&work_dir.join("tmp"), "create temp dir")
 }
 fn replace_symlink(link: &Path, target: &Path) -> Result<(), ModelError> {
     if let Some(parent) = link.parent() {
-        fs::create_dir_all(parent).map_err(|s| ModelError::Io("create link parent", parent.to_path_buf(), s))?;
+        ensure_real_dir(parent, "create link parent")?;
     }
     let err = |s| ModelError::Io("link", link.to_path_buf(), s);
     match fs::symlink_metadata(link) {
@@ -437,7 +466,7 @@ fn write_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path, path: &Path)
         );
     }
     let rules_json = serde_json::to_string_pretty(&document).map_err(ModelError::SerializeRules)?;
-    fs::write(path, rules_json).map_err(|s| ModelError::Io("write rules", path.to_path_buf(), s))
+    write_regular_file(path, &rules_json, "write rules")
 }
 fn build_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path) -> Result<SandboxRules, ModelError> {
     if let Some((variable, directory)) = missing_cli_state(config.cli, &config.account_env, cli_home(config)) {
