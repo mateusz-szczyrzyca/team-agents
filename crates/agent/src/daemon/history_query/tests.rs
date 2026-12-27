@@ -804,6 +804,144 @@ fn seed_prompt_rows(path: &std::path::Path, count: u32, prompt_bytes: usize) {
     db.write_logs(&logs).expect("the rows are written");
 }
 
+fn seed_prompt_runs_with_rows(path: &std::path::Path, count: u32, prompt_bytes: usize, rows: &[(u32, String)]) {
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    let mut records = vec![Record::Team(Box::new(TeamStart {
+        team: team(),
+        at: at(0),
+        repo: "example".to_owned(),
+        base_branch: "main".parse().expect("a literal branch is valid"),
+        merge: agent_core::state::MergeMode::NoMerge,
+        task_list: String::new(),
+        plan: Vec::new(),
+    }))];
+    let prompt = "p".repeat(prompt_bytes);
+    for number in 1..=count {
+        records.push(Record::Run(Box::new(RunStart {
+            run: run(number),
+            team: team(),
+            task: task(),
+            at: at(number),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round()],
+            why: RunWhy::FirstRun,
+            prompt: prompt.clone(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })));
+    }
+    db.write(&records).expect("the runs are written");
+    let logs: Vec<LogRecord> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, (number, message))| LogRecord {
+            at: at(10 + u32::try_from(index).expect("the row index fits")),
+            module: "test".to_owned(),
+            event: LogEvent::TaskStatusChanged,
+            team: Some(LogTeamScope::new(team(), [round()])),
+            task: Some(LogTaskScope::new(task(), Some(run(*number)))),
+            message: message.clone(),
+            fields: BTreeMap::new(),
+            cut: Cut::default(),
+        })
+        .collect();
+    db.write_logs(&logs).expect("the rows are written");
+}
+
+#[test]
+fn interleaved_row_only_runs_advance_until_no_continuation_remains() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let message = "m".repeat(1_000_000);
+    seed_prompt_runs_with_rows(
+        &path,
+        2,
+        900_000,
+        &[(1, message.clone()), (2, message.clone()), (1, message)],
+    );
+    let mut after = None;
+    let mut served = Vec::new();
+    let mut pages = 0;
+    loop {
+        let reply = read(
+            &path,
+            &HistoryQuery {
+                task: Some(task()),
+                steps: None,
+                after: after.clone(),
+                window: agent_core::protocol::HistoryWindow::Newest { limit: 3 },
+                ..HistoryQuery::default()
+            },
+        )
+        .expect("the page reads");
+        let (runs, next) = match reply {
+            Reply::History { runs, continuation, .. } => (runs, continuation),
+            other => panic!("a history reply: {other:?}"),
+        };
+        served.extend(runs.into_iter().map(|run| run.start.run));
+        pages += 1;
+        match next {
+            Some(run) => after = Some(run),
+            None => break,
+        }
+        assert!(pages < 5, "the continuation advances within a few pages: {after:?}");
+    }
+    assert!(served.contains(&run(1)), "run 1 is served: {served:?}");
+    assert!(served.contains(&run(2)), "run 2 is served: {served:?}");
+}
+
+#[test]
+fn row_only_runs_resume_monotonically_across_interleaved_waves() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let rows: Vec<(u32, String)> = [1, 2, 3, 4, 5, 2, 4, 1, 3, 5]
+        .into_iter()
+        .map(|number| (number, format!("row of run {number}")))
+        .collect();
+    seed_prompt_runs_with_rows(&path, 5, 900_000, &rows);
+    let mut after = None;
+    let mut served = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        let reply = read(
+            &path,
+            &HistoryQuery {
+                task: Some(task()),
+                steps: None,
+                after: after.clone(),
+                window: agent_core::protocol::HistoryWindow::Newest { limit: 10 },
+                ..HistoryQuery::default()
+            },
+        )
+        .expect("the page reads");
+        let (runs, next) = match reply {
+            Reply::History { runs, continuation, .. } => (runs, continuation),
+            other => panic!("a history reply: {other:?}"),
+        };
+        served.extend(runs.into_iter().map(|run| run.start.run));
+        pages += 1;
+        match next {
+            Some(run) => {
+                assert_ne!(Some(&run), after.as_ref(), "the continuation advances at run {run}");
+                after = Some(run);
+            }
+            None => break,
+        }
+        assert!(pages < 6, "the pages reach the end within the run count: {after:?}");
+    }
+    assert_eq!(served.len(), 5, "every run is served: {served:?}");
+    assert!(pages <= 3, "the rows do not restart earlier runs: {pages} pages");
+}
+
 #[test]
 fn row_only_runs_stay_within_the_answer_budget_and_continue() {
     let dir = tempfile::tempdir().expect("a temporary directory");
