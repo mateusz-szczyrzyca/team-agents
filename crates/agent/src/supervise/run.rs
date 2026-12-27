@@ -49,6 +49,9 @@ const REVIVED_TEXT: &str =
     "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper.";
 /// The text of the notice when the restart request through the host helper did not succeed.
 const REVIVE_FAILED_TEXT: &str = "The daemon did not answer for two more minutes; the supervisor asked the host helper to restart it, and the request did not succeed.";
+/// The text of the notice when the supervisor has no `revive` permission to restart the silent daemon.
+const NOT_REVIVED_TEXT: &str =
+    "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it.";
 /// Why the loop ended with an error.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoopError {
@@ -508,7 +511,7 @@ async fn watch_dead_daemon<H: Host>(host: Arc<H>, revive: Revive) {
                 REVIVE_FAILED_TEXT
             }
         },
-        Revive::Denied => return,
+        Revive::Denied => NOT_REVIVED_TEXT,
     };
     match host.notify(DAEMON_SILENT_TITLE, text).await {
         Ok(ExitCode::SUCCESS) => {}
