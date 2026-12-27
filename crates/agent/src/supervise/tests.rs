@@ -3116,8 +3116,14 @@ fn an_unreadable_document_is_named_not_fatal() {
         super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("an unreadable document is not fatal");
     let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
     let line = wake_line(&wake, "documents/secret.md");
-    assert!(line.contains("unreadable"), "an unreadable document must be named: {line}");
-    assert!(!line.contains("missing"), "an unreadable document is not missing: {line}");
+    assert!(
+        line.contains("unreadable"),
+        "an unreadable document must be named: {line}"
+    );
+    assert!(
+        !line.contains("missing"),
+        "an unreadable document is not missing: {line}"
+    );
     super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second run stays non-fatal");
     assert_eq!(warnings.count(), 1, "an unreadable document must be logged once");
 }
