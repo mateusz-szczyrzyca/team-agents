@@ -98,7 +98,7 @@ mod snapshots;
 mod solo_split;
 mod split;
 mod stage_output;
-mod start;
+pub(crate) mod start;
 #[cfg(test)]
 mod stop_log;
 mod swap;

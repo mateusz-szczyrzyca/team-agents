@@ -539,14 +539,13 @@ A value of `0` is refused when the configuration is read.
 `AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, an open
 round idle past `stall_minutes` with an owner other than the harness (polled via `status`/`show`), a daemon that has
 not answered for two minutes, and every hour. Events that arrive during a run wait for the next one, and at most
-`runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice through
-`agent hostctl notify` (the socket of `FILE`).
+`runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice through `agent hostctl notify` (the socket of `FILE`).
 
 On each wake-up, the configured CLI (`cli`, `model`, `account`) starts through `agent sandbox-exec` in `full` Landlock
 mode with `AGENT_SUPERVISOR_DIR` set to `AGENTS_HOME/supervisors/NAME`, inside a `work/` directory of the state volume
-holding symlinks to `skills/` (also under `.claude/skills/` and `.agents/skills/`) and `documents/`, persistent
-`notes.md` and `decisions.md`, and `wake.md` for that run's events, prompted from `prompts/supervisor/wake.md`. A run
-that lasts past `run_minutes` is stopped.
+holding symlinks to `skills/` (also under `.claude/skills/` and `.agents/skills/`) and `documents/`, persistent `notes.md`
+and `decisions.md`, and `wake.md` for that run's events, prompted from `prompts/supervisor/wake.md`. A run that lasts
+past `run_minutes` is stopped, as are the processes it started. The repository clone is readable for its docs and `git log`.
 
 The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
 `team-agents-supervisor.volume`): copy it once per supervisor, as described in its header.

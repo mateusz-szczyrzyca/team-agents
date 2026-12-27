@@ -1,6 +1,14 @@
-//! Sandboxed model execution for `agent supervise`: prepares the working directory, builds full Landlock rules,
-//! invokes the configured CLI through `agent sandbox-exec`, and enforces `run_minutes`.
-
+//! Sandboxed model execution for `agent supervise`: prepares the working directory, builds full Landlock rules, invokes the configured CLI through `agent sandbox-exec`, and enforces `run_minutes`.
+use crate::daemon::owner::start::new_session_id;
+use crate::environment::SUPERVISOR_DIR_VARIABLE;
+use agent_core::cli::{BuildRunError, RunMode, RunRequest};
+use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
+use agent_core::kinds::CliKind;
+use agent_core::prompt::{PromptError, SupervisorPrompt, Variables, VariablesError};
+use agent_core::sandbox::{SandboxRules, cli_fixed_state, cli_granted_paths, missing_cli_state, supervisor_rules};
+use agent_core::supervise::WakeEvent;
+use rand::SeedableRng;
+use rand::rngs::{StdRng, SysError, SysRng};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -8,20 +16,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
-
-use agent_core::cli::{BuildRunError, RunMode, RunRequest, SessionId};
-use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
-use agent_core::kinds::CliKind;
-use agent_core::prompt::{PromptError, SupervisorPrompt, Variables, VariablesError};
-use agent_core::sandbox::{SandboxRules, cli_granted_paths, supervisor_rules};
-use agent_core::supervise::WakeEvent;
-use rand::TryRng;
-use rand::rngs::{SysError, SysRng};
 use tokio::process::Command;
-
-/// Environment variable set on every supervisor model run, naming the directory of its token.
-pub(crate) const SUPERVISOR_DIR_ENV: &str = "AGENT_SUPERVISOR_DIR";
-
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
 #[expect(clippy::struct_field_names, reason = "directory fields name the mounts they hold")]
@@ -80,7 +75,6 @@ impl SandboxedModelRun {
         Self { config }
     }
     /// Executes one sandboxed model run for `events`.
-    ///
     /// # Errors
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
@@ -88,12 +82,13 @@ impl SandboxedModelRun {
         prepare_work_dir(&cfg.layout, events)?;
         let run_dir = cfg.layout.work_dir.join(".run");
         fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
+        let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(ModelError::Random)?;
         let request = RunRequest {
             program: cfg.program.clone(),
             model: cfg.model.clone(),
             extra_args: cfg.extra_args.clone(),
             mode: RunMode::New {
-                session_id: new_session_id()?,
+                session_id: new_session_id(&mut rng).map_err(ModelError::SessionId)?,
             },
             prompt: render_wake_prompt(&cfg.prompts_dir, &cfg.name, events)?,
             working_dir: to_abs(&cfg.layout.work_dir)?,
@@ -113,9 +108,25 @@ impl SandboxedModelRun {
                 .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
         }
         let rules_path = run_dir.join("sandbox-rules.json");
-        let rules_json =
-            serde_json::to_string_pretty(&build_sandbox_rules(cfg)?).map_err(ModelError::SerializeRules)?;
+        let mut document = serde_json::to_value(build_sandbox_rules(cfg)?).map_err(ModelError::SerializeRules)?;
+        let cli_state = cli_fixed_state(cfg.cli, cli_home(cfg))
+            .iter()
+            .map(|path| to_abs(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(map) = document.as_object_mut() else {
+            return Err(ModelError::SerializeRules(serde_json::Error::io(io::Error::other(
+                "rules document is not an object",
+            ))));
+        };
+        if !cli_state.is_empty() {
+            map.insert(
+                "cli_state".to_owned(),
+                serde_json::to_value(cli_state).map_err(ModelError::SerializeRules)?,
+            );
+        }
+        let rules_json = serde_json::to_string_pretty(&document).map_err(ModelError::SerializeRules)?;
         fs::write(&rules_path, rules_json).map_err(|s| ModelError::Io("write rules", rules_path.clone(), s))?;
+        let temp_dir = cfg.layout.work_dir.join("tmp");
         let mut child = Command::new(&cfg.agent_bin)
             .args(["sandbox-exec", "--rules"])
             .arg(&rules_path)
@@ -123,16 +134,30 @@ impl SandboxedModelRun {
             .arg(spec.program.as_path())
             .args(&spec.args)
             .current_dir(&cfg.layout.work_dir)
-            .env(SUPERVISOR_DIR_ENV, &cfg.supervisor_dir)
+            .env(SUPERVISOR_DIR_VARIABLE, &cfg.supervisor_dir)
+            .env("TMPDIR", &temp_dir)
+            .env("TMP", &temp_dir)
+            .env("TEMP", &temp_dir)
             .envs(cfg.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .map_err(|s| ModelError::Io("spawn sandbox-exec", cfg.agent_bin.clone(), s))?;
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw);
         let status = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
             Ok(result) => result.map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))?,
             Err(_elapsed) => {
-                if let Err(e) = child.kill().await
+                if let Some(group) = group {
+                    if let Err(source) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+                        && source != rustix::io::Errno::SRCH
+                    {
+                        tracing::warn!(error = %source, "cannot kill timed-out supervisor model process group");
+                    }
+                } else if let Err(e) = child.kill().await
                     && e.kind() != io::ErrorKind::InvalidInput
                 {
                     tracing::warn!(error = %e, "cannot kill timed-out supervisor model process");
@@ -199,10 +224,7 @@ pub(crate) enum ModelError {
         directory: PathBuf,
     },
 }
-
-/// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/`
-/// and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
-///
+/// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
 /// # Errors
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
 pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
@@ -224,7 +246,6 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     fs::write(&wake_path, body).map_err(|s| ModelError::Io("write wake.md", wake_path.clone(), s))?;
     Ok(wake_path)
 }
-/// Replaces any existing symlink at `link` with a symlink pointing to `target`, creating parent directories first.
 fn replace_symlink(link: &Path, target: &Path) -> Result<(), ModelError> {
     if let Some(parent) = link.parent() {
         fs::create_dir_all(parent).map_err(|s| ModelError::Io("create link parent", parent.to_path_buf(), s))?;
@@ -238,7 +259,6 @@ fn replace_symlink(link: &Path, target: &Path) -> Result<(), ModelError> {
     }
     symlink(target, link).map_err(err)
 }
-/// Renders one bullet line per wake event for `wake.md` and the wake prompt.
 fn render_event_lines(events: &[WakeEvent]) -> String {
     events
         .iter()
@@ -252,7 +272,6 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
         })
         .collect()
 }
-/// Reads and renders `prompts/supervisor/wake.md` for `name` and `events`.
 fn render_wake_prompt(prompts_dir: &Path, name: &SupervisorName, events: &[WakeEvent]) -> Result<String, ModelError> {
     let spec = SupervisorPrompt::Wake.spec();
     let path = prompts_dir.join(spec.path());
@@ -263,53 +282,48 @@ fn render_wake_prompt(prompts_dir: &Path, name: &SupervisorName, events: &[WakeE
         .map_err(ModelError::PromptVariable)?;
     spec.render(&template, &values).map_err(ModelError::RenderPrompt)
 }
-/// Builds the full Landlock sandbox rules for `config`.
+fn cli_home(config: &SandboxedRunConfig) -> &Path {
+    config.layout.work_dir.parent().unwrap_or(&config.layout.work_dir)
+}
 fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, ModelError> {
-    let mut writable = vec![to_abs(&config.layout.work_dir)?];
-    for (_, path) in cli_granted_paths(config.cli, &config.account_env) {
-        writable.push(to_abs(&path)?);
+    if let Some((variable, directory)) = missing_cli_state(config.cli, &config.account_env, cli_home(config)) {
+        return Err(ModelError::MissingCliState { variable, directory });
+    }
+    let mut writable = Vec::new();
+    let cli_dirs = cli_granted_paths(config.cli, &config.account_env)
+        .into_iter()
+        .map(|(_, path)| path)
+        .chain(cli_fixed_state(config.cli, cli_home(config)));
+    for dir in [config.layout.work_dir.clone(), config.layout.work_dir.join("tmp")]
+        .into_iter()
+        .chain(cli_dirs)
+    {
+        fs::create_dir_all(&dir).map_err(|s| ModelError::Io("create writable dir", dir.clone(), s))?;
+        writable.push(to_abs(&dir)?);
     }
     let mut readable = vec![
         to_abs(&config.layout.skills_dir)?,
         to_abs(&config.layout.documents_dir)?,
         to_abs(&config.supervisor_dir)?,
     ];
-    for path in &config.readable_mounts {
+    let bins = [config.agent_bin.as_path(), config.program.as_path()];
+    let extra = config.readable_mounts.iter().map(PathBuf::as_path).chain(
+        bins.into_iter()
+            .filter_map(|bin| bin.parent().filter(|p| p.is_absolute())),
+    );
+    for path in extra {
         readable.push(to_abs(path)?);
     }
-    for bin in [config.agent_bin.as_path(), config.program.as_path()] {
-        if let Some(parent) = bin.parent().filter(|p| p.is_absolute()) {
-            readable.push(to_abs(parent)?);
-        }
-    }
-    let connectable: Vec<_> = config
+    let connectable = config
         .connectable_sockets
         .iter()
         .map(|p| to_abs(p))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(supervisor_rules(&writable, &readable, &connectable))
 }
-/// Converts a filesystem path into a validated [`AbsolutePath`].
 fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
     let text = path
         .to_str()
         .ok_or_else(|| ModelError::NonUtf8Path(path.to_path_buf()))?;
     AbsolutePath::try_from(text.to_owned()).map_err(|s| ModelError::InvalidPath(path.to_path_buf(), s))
-}
-/// Generates a fresh RFC 4122 version-4 UUID as a [`SessionId`].
-fn new_session_id() -> Result<SessionId, ModelError> {
-    let mut bytes = [0_u8; 16];
-    SysRng.try_fill_bytes(&mut bytes).map_err(ModelError::Random)?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let bits = u128::from_be_bytes(bytes);
-    SessionId::try_from(format!(
-        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        bits >> 96,
-        (bits >> 80) & 0xffff,
-        (bits >> 64) & 0xffff,
-        (bits >> 48) & 0xffff,
-        bits & 0xffff_ffff_ffff
-    ))
-    .map_err(ModelError::SessionId)
 }

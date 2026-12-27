@@ -28,6 +28,8 @@ use crate::commands::hostctl::{HostctlError, notify};
 
 /// How often the loop polls new notifications, checks a held-back queue, and probes or retries the daemon link.
 const POLL_EVERY: Duration = Duration::from_secs(30);
+/// How often open rounds are polled for stalls; coarser than [`POLL_EVERY`] because each poll opens a socket request.
+const STALL_POLL_EVERY: Duration = Duration::from_mins(2);
 /// The period of the hourly tick that wakes the supervisor even when nothing else happened.
 const TICK_EVERY: Duration = Duration::from_mins(60);
 /// How long the daemon may stay unresponsive before the supervisor is woken about it (once per outage).
@@ -68,7 +70,7 @@ pub(crate) enum LoopError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunFailure {
     /// The model run is not built yet: kept for unit tests of the stub runner.
-    #[error("the supervisor's model run is not implemented yet: it comes with item 1.2")]
+    #[error("the supervisor's model run is not implemented")]
     #[cfg_attr(not(test), expect(dead_code, reason = "tested directly in supervise::tests"))]
     NotImplemented,
     /// Preparing, launching, or waiting for the sandboxed model run failed.
@@ -362,11 +364,7 @@ pub(super) async fn poll_stalls(
         .filter_map(|(round, line)| {
             let (owner, since) = parse_wait_line(&line)?;
             let elapsed = now - since.as_utc();
-            let idle = if elapsed.is_positive() {
-                elapsed.unsigned_abs()
-            } else {
-                Duration::ZERO
-            };
+            let idle = Duration::try_from(elapsed).unwrap_or_default();
             stall(idle, owner, stall_after).map(|_| (round, since))
         })
         .collect();
@@ -375,10 +373,7 @@ pub(super) async fn poll_stalls(
     fresh
 }
 /// Runs the supervisor until an error: daemon events, notifications, the hourly tick and a held-back queue wake it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "tests call supervise; command calls supervise_with_stall")
-)]
+#[cfg_attr(not(test), expect(dead_code, reason = "used in tests"))]
 pub(crate) async fn supervise<R: ModelRun, N: Notify>(
     sources: Sources,
     limits: Limits,
@@ -403,6 +398,7 @@ pub(crate) async fn supervise_with_stall<R: ModelRun, N: Notify>(
     let outcome = async {
         let mut notices = NoticeWatch::start(sources.notifications).await?;
         let mut poll = tokio::time::interval(POLL_EVERY);
+        let mut stall_poll = tokio::time::interval_at(Instant::now() + STALL_POLL_EVERY, STALL_POLL_EVERY);
         let mut tick = tokio::time::interval_at(Instant::now() + TICK_EVERY, TICK_EVERY);
         loop {
             tokio::select! {
@@ -414,12 +410,14 @@ pub(crate) async fn supervise_with_stall<R: ModelRun, N: Notify>(
                 _ = tick.tick() => wakeups.offer(WakeEvent::Tick).await?,
                 _ = poll.tick() => {
                     for _ in 0..notices.new_files().await? { wakeups.offer(WakeEvent::Notice).await?; }
+                    let step = wakeups.supervision.poll(wakeups.clock.elapsed());
+                    wakeups.dispatch(step).await?;
+                },
+                _ = stall_poll.tick(), if stall_after.is_some() => {
                     if let Some(after) = stall_after {
                         let count = poll_stalls(&stall_socket, &stall_token, after, &mut reported_stalls, time::UtcDateTime::now()).await;
                         for _ in 0..count { wakeups.offer(WakeEvent::Stall).await?; }
                     }
-                    let step = wakeups.supervision.poll(wakeups.clock.elapsed());
-                    wakeups.dispatch(step).await?;
                 }
             }
         }

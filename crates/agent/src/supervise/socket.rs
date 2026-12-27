@@ -73,9 +73,8 @@ pub(crate) enum LinkError {
 #[must_use]
 pub(crate) fn parse_wait_line(line: &str) -> Option<(RoundOwner, Timestamp)> {
     let (_, after_owed) = line.split_once(", owed by ")?;
-    let (owner_text, after_since) = after_owed.split_once(" since ")?;
-    let (date, hm) = after_since.get(..16)?.split_once(' ')?;
-    let ts: Timestamp = format!("{date}T{hm}:00Z").parse().ok()?;
+    let (owner_text, raw) = after_owed.split_once(" since ")?;
+    let ts: Timestamp = raw.split([',', ' ']).next()?.parse().ok()?;
     let owner = if owner_text == WaitOwner::Harness.text() {
         RoundOwner::Harness
     } else {
@@ -129,7 +128,7 @@ impl SupervisorLink {
         let (Reply::Teams { teams } | Reply::Overview { teams, .. }) =
             link.request(Command::Status(StatusRequest { target: None })).await?
         else {
-            return Ok(Vec::new());
+            return Err(LinkError::Refused("unexpected reply to status".to_owned()));
         };
         let mut waits = Vec::new();
         for round in teams
@@ -141,9 +140,10 @@ impl SupervisorLink {
             let req = Command::Show(ShowRequest {
                 target: Target::Round(id.clone()),
             });
-            if let Reply::Round { round: detail } = link.request(req).await?
-                && let Some(waiting) = detail.waiting
-            {
+            let Reply::Round { round: detail } = link.request(req).await? else {
+                return Err(LinkError::Refused("unexpected reply to show".to_owned()));
+            };
+            if let Some(waiting) = detail.waiting {
                 waits.push((id, waiting));
             }
         }

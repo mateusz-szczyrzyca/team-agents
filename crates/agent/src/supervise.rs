@@ -28,7 +28,7 @@ pub(crate) struct SuperviseArgs {
     /// The supervisor to run: its `[supervisors.NAME]` table and its token under `AGENTS_HOME/supervisors/NAME`.
     #[arg(long, value_name = "NAME")]
     name: String,
-    /// The `hostctl.toml` file whose socket carries the one notice to the human when the hourly limit holds the queue.
+    /// The `hostctl.toml` file; its directory is the state volume, whose `work/` holds the supervisor's files and is the CLI home.
     #[arg(long, value_name = "FILE")]
     hostctl: PathBuf,
 }
@@ -93,13 +93,13 @@ pub(crate) fn execute_with_agent(
     }
     .join("work");
     let supervisor_dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
-    let skills_dir = prompts_dir
-        .parent()
-        .map(|p| p.join("skills"))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| home.root().join("skills"));
+    let skills_dir = prompts_dir.parent().map(|p| p.join("skills")).filter(|p| p.is_dir()).unwrap_or_else(|| {
+        let fallback = home.root().join("skills");
+        tracing::warn!(path = %fallback.display(), "the repository clone has no skills directory; skill links point to the fallback");
+        fallback
+    });
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
-    readable_mounts.push(prompts_dir.to_path_buf());
+    readable_mounts.push(prompts_dir.parent().unwrap_or(prompts_dir).to_path_buf());
     let inv = &sup.investigator;
     let account_env = inv
         .account
