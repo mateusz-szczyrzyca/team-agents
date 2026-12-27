@@ -1654,10 +1654,11 @@ mod control_daemon_process {
         );
         assert!(
             requested.iter().any(
-                |row| row.fields().get("name").and_then(|value| value.as_str()) != Some("beta")
+                |row| row.fields().get("name").and_then(|value| value.as_str()) == Some("beta")
                     && row.fields().get("command").and_then(|value| value.as_str()) == Some("notify")
+                    && outcome_of(row) == "refused_permission"
             ),
-            "the refused notify of a supervisor is in the history: {requested:?}"
+            "the refused notify of a supervisor is in the history under its name: {requested:?}"
         );
         assert!(
             requested.iter().any(|row| row.fields().get("name").is_none()
