@@ -11,9 +11,12 @@ use agent_core::sandbox::{
 };
 use agent_core::supervise::WakeEvent;
 use agent_runtime::cgroup::{CgroupTree, CreateRunError, FinishRunError, RunCgroup};
+use agent_runtime::cli::adapter_for;
 use agent_runtime::clock::SystemClock;
 use rand::SeedableRng;
 use rand::rngs::{StdRng, SysError, SysRng};
+use rustix::fs::OFlags;
+use rustix::process::Pid;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -91,6 +94,7 @@ impl SandboxedModelRun {
         self.cgroup_tree = tree;
         self
     }
+    /// Creates this run's cgroup when a tree is configured.
     async fn create_cgroup(&self, rng: &mut StdRng) -> Result<Option<RunCgroup>, ModelError> {
         let Some(tree) = &self.cgroup_tree else {
             return Ok(None);
@@ -133,9 +137,7 @@ impl SandboxedModelRun {
             context: cfg.context,
             output: cfg.output,
         };
-        let spec = agent_runtime::cli::adapter_for(cfg.cli)
-            .build_run(&request)
-            .map_err(ModelError::BuildRun)?;
+        let spec = adapter_for(cfg.cli).build_run(&request).map_err(ModelError::BuildRun)?;
         let rules_path = run_dir.join("sandbox-rules.json");
         write_sandbox_rules(cfg, &run_dir, &rules_path)?;
         for file in &spec.files {
@@ -179,11 +181,7 @@ impl SandboxedModelRun {
                 return Err(ModelError::Io("spawn sandbox-exec", cfg.agent_bin.clone(), source));
             }
         };
-        let group = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
-        guard.group = group;
+        guard.group = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
         let outcome = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
             Ok(result) => result
                 .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
@@ -202,6 +200,7 @@ impl SandboxedModelRun {
         }
     }
 }
+/// Kills the timed-out run's process group and cgroup before reaping the child and returning [`ModelError::TimedOut`].
 async fn stop_timed_out(child: &mut tokio::process::Child, guard: RunGuard, limit: Duration) -> ModelError {
     let finished = guard.finish().await;
     if let Err(e) = child.start_kill() {
@@ -223,6 +222,7 @@ struct RunGuard {
     group: Option<rustix::process::Pid>,
 }
 impl RunGuard {
+    /// Kills the CLI's process group, logging a failure other than the group already being gone.
     fn kill_group(&self) {
         let Some(group) = self.group else {
             return;
@@ -233,6 +233,7 @@ impl RunGuard {
             tracing::warn!(error = %source, "cannot kill supervisor model process group");
         }
     }
+    /// Kills the process group and cgroup, waits for the cgroup to empty and removes it.
     async fn finish(mut self) -> Result<(), ModelError> {
         self.kill_group();
         let Some(cgroup) = self.cgroup.take() else {
@@ -365,44 +366,30 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
 }
 /// Ensures `path` is a real directory, refusing a symlink or other non-directory entry.
 fn ensure_real_dir(path: &Path, action: &'static str) -> Result<(), ModelError> {
+    let err = |s| ModelError::Io(action, path.to_path_buf(), s);
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => Ok(()),
-        Ok(_) => Err(ModelError::Io(
-            action,
-            path.to_path_buf(),
-            io::Error::new(io::ErrorKind::AlreadyExists, "not a real directory"),
-        )),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(path).map_err(|s| ModelError::Io(action, path.to_path_buf(), s))
-        }
-        Err(err) => Err(ModelError::Io(action, path.to_path_buf(), err)),
+        Ok(_) => Err(err(io::Error::other("not a real directory"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(path).map_err(err),
+        Err(e) => Err(err(e)),
     }
 }
 /// Writes `content` to `path` without following a symlink and refuses a non-regular entry.
 fn write_regular_file(path: &Path, content: &str, action: &'static str) -> Result<(), ModelError> {
-    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-        .bits()
-        .cast_signed();
+    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
+    let err = |s| ModelError::Io(action, path.to_path_buf(), s);
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .custom_flags(flags)
         .open(path)
-        .map_err(|s| ModelError::Io(action, path.to_path_buf(), s))?;
-    let meta = file
-        .metadata()
-        .map_err(|s| ModelError::Io(action, path.to_path_buf(), s))?;
-    if !meta.is_file() {
-        return Err(ModelError::Io(
-            action,
-            path.to_path_buf(),
-            io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
-        ));
+        .map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err(err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")));
     }
-    file.write_all(content.as_bytes())
-        .map_err(|s| ModelError::Io(action, path.to_path_buf(), s))?;
-    file.flush().map_err(|s| ModelError::Io(action, path.to_path_buf(), s))
+    file.write_all(content.as_bytes()).map_err(err)?;
+    file.flush().map_err(err)
 }
 /// Ensures `work_dir/tmp` is a real directory, refusing a symlink a previous model run could have left there.
 fn ensure_temp_dir(work_dir: &Path) -> Result<(), ModelError> {
@@ -456,7 +443,7 @@ fn write_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path, path: &Path)
         .collect::<Result<Vec<_>, _>>()?;
     let Some(map) = document.as_object_mut() else {
         return Err(ModelError::SerializeRules(serde_json::Error::io(io::Error::other(
-            "rules document is not an object",
+            "rules",
         ))));
     };
     if !cli_state.is_empty() {

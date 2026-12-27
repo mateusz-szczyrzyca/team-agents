@@ -24,8 +24,7 @@ RunInit=true
 Network=slirp4netns
 # Same UID mapping as the daemon, so the mounted files keep their owner.
 UserNS=keep-id
-# Each model run gets its own cgroup for containment and the [limits] run_* bounds: a private cgroup namespace and a
-# writable /sys/fs/cgroup, as in the daemon's unit.
+# Each model run gets its own cgroup for containment and the [limits] run_* bounds, as in the daemon's unit.
 PodmanArgs=--cgroupns=private
 Unmask=/sys/fs/cgroup
 # Change AGENTS_HOME to the home that holds agents.toml and the state, here and in every Volume= line below.
