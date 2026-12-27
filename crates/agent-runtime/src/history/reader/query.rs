@@ -1,7 +1,8 @@
 //! Bounded, intersecting queries over the daemon log.
 
-use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
+use agent_core::ids::{AgentName, RoundId, RunId, SupervisorName, TaskId, TeamId};
 use agent_core::log::{LogEntry, LogEvent, LogLevel};
+use agent_core::protocol::HistoryQuery;
 use agent_core::state::Timestamp;
 
 use rusqlite::{params_from_iter, types::Value};
@@ -59,6 +60,10 @@ impl Selection {
         if let Some(at) = filter.until {
             selection.add(&format!("({TIME_KEY}) <= ?"), time_key(at));
         }
+        if let Some(supervisor) = &filter.supervisor {
+            selection.add("l.event = ?", LogEvent::SupervisorRequested.to_string());
+            selection.add("json_extract(l.fields, '$.name') = ?", supervisor.to_string());
+        }
         selection
     }
 }
@@ -86,6 +91,26 @@ pub struct LogFilter {
     pub since: Option<Timestamp>,
     /// Inclusive upper timestamp bound.
     pub until: Option<Timestamp>,
+    /// Only the supervisor requests whose credential carried this supervisor's name.
+    pub supervisor: Option<SupervisorName>,
+}
+
+impl From<&HistoryQuery> for LogFilter {
+    fn from(query: &HistoryQuery) -> Self {
+        Self {
+            grep: query.grep.clone(),
+            team: query.team.clone(),
+            round: query.round.clone(),
+            task: query.task.clone(),
+            run: query.run.clone(),
+            agent: query.agent.clone(),
+            level: query.level,
+            event: query.event,
+            since: query.since,
+            until: query.until,
+            supervisor: query.supervisor.clone(),
+        }
+    }
 }
 
 /// A bounded window in insertion order.
@@ -188,6 +213,7 @@ fn log_query(filter: &LogFilter, window: LogWindow) -> (String, Vec<Value>) {
         && filter.agent.is_none()
         && filter.level.is_none()
         && filter.event.is_none()
+        && filter.supervisor.is_none()
     {
         " INDEXED BY daemon_logs_by_time"
     } else {

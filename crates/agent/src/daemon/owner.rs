@@ -140,6 +140,7 @@ use agent_core::decide::outcome::{AfterTurnLimit, after_turn_limit, consecutive_
 use agent_core::decide::replacement::ReplacementMode;
 use agent_core::decide::slot::{Going, Queued, busy_run, limit_for, runs_going};
 use agent_core::decide::visible::RunPermit;
+use agent_core::history::RunStart;
 use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
 use agent_core::hostctl::RateLimit;
 use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
@@ -149,10 +150,13 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::task_list::ShareId;
 
+use crate::commands::log::follow::Feed;
+use crate::commands::log::steps::{covered_runs, run_steps};
 use agent_core::protocol::{
     AcceptanceSummary, Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply,
     RoundDetail, RoundTask, Target, TeamSummary, mark_runs_elsewhere,
 };
+use agent_core::protocol::{HistoryRequest, HistoryRun, HistoryUsage, HistoryWindow};
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
     BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
@@ -164,6 +168,7 @@ use agent_runtime::clock::SharedClock;
 use agent_runtime::disk::GIBIBYTE;
 use agent_runtime::harness_prompts::HarnessPrompts;
 use agent_runtime::history::{History, Reader, Scoped, log_decision};
+use agent_runtime::history::{LogFilter, LogWindow, ReadError};
 use agent_runtime::notify::Notification;
 use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
@@ -4863,7 +4868,7 @@ impl Owner {
     /// [`OwnerError`] when a request changes the state and it cannot be saved.
     async fn handle(&mut self, message: Message) -> Result<(), OwnerError> {
         let span = owner_request_span();
-        async move {
+        Box::pin(async move {
             match message {
                 Message::Request {
                     client,
@@ -4907,6 +4912,7 @@ impl Owner {
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
                         Command::Notify(request) => self.notify_command(request, decided_by)?,
+                        Command::History(request) => Box::pin(self.history_request(request)).await,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -4957,7 +4963,7 @@ impl Owner {
                 }
             }
             Ok(())
-        }
+        })
         .instrument(span)
         .await
     }
@@ -4980,6 +4986,80 @@ impl Owner {
                 summary
             })
             .collect()
+    }
+
+    /// Answers a history query read-only from the history file, within the row and encoded-answer bounds.
+    async fn history_request(&self, request: HistoryRequest) -> Result<Reply, Failure> {
+        let (limit, window) = match request.query.window {
+            HistoryWindow::Newest { limit } => (limit, LogWindow::Newest(limit)),
+            HistoryWindow::After { id, limit } => (limit, LogWindow::After { id, limit }),
+        };
+        if limit > MAX_HISTORY_ROWS {
+            let message = format!("a history page carries at most {MAX_HISTORY_ROWS} rows, not {limit}");
+            return Err(history_failure(FailureKind::Invalid, message));
+        }
+        let filter = LogFilter::from(&request.query);
+        let path = self.parts.store.home().history_file();
+        let read = tokio::task::spawn_blocking(move || {
+            let reader = Reader::open(&path)?;
+            let rows = reader.log_rows(&filter, window)?;
+            let mut runs: BTreeMap<RunId, HistoryRun> = BTreeMap::new();
+            let mut timed = Vec::new();
+            if filter.level.is_none() && filter.event.is_none() && filter.supervisor.is_none() {
+                for found in covered_runs(&reader, &filter)? {
+                    let start = found.start.value.clone();
+                    timed.extend(
+                        run_steps(&reader, &start)?
+                            .into_iter()
+                            .filter(|step| Feed::wanted(&filter, step)),
+                    );
+                    runs.insert(start.run.clone(), history_run(start, true, found.end.is_some()));
+                }
+            }
+            timed.sort_by_key(|step| (step.at, step.step.run.clone(), step.step.number));
+            for row in &rows {
+                if let Some(run) = row.run()
+                    && !runs.contains_key(run)
+                    && let Some(found) = reader.run(run)?
+                {
+                    runs.insert(run.clone(), history_run(found.start.value, false, found.end.is_some()));
+                }
+            }
+            let usage = reader
+                .run_usages(&runs.keys().cloned().collect::<Vec<_>>())?
+                .into_iter()
+                .map(|(run, usage)| {
+                    let usage = HistoryUsage {
+                        first_context: usage.first_context,
+                        last_context: usage.last_context,
+                        tokens_written: usage.tokens_written,
+                        cost_usd_bits: usage.cost_usd.map(f64::to_bits),
+                    };
+                    (run, usage)
+                })
+                .collect();
+            Ok::<_, ReadError>(Reply::History {
+                rows: rows.iter().map(agent_core::log::HistoryRow::from).collect(),
+                steps: timed.into_iter().map(|timed| timed.step).collect(),
+                runs: runs.into_values().collect(),
+                usage,
+            })
+        })
+        .await;
+        let reply = read
+            .map_err(|error| format!("the history read failed: {error}"))
+            .and_then(|result| result.map_err(|error| format!("cannot read the history: {}", error_chain(&error))))
+            .map_err(|message| history_failure(FailureKind::Internal, message))?;
+        let encoded = serde_json::to_vec(&reply)
+            .map_err(|source| history_failure(FailureKind::Internal, format!("cannot encode history: {source}")))?;
+        if encoded.len() > MAX_HISTORY_ANSWER_BYTES {
+            let message = format!(
+                "history answer {} bytes exceeds {MAX_HISTORY_ANSWER_BYTES}; narrow the query or lower -n",
+                encoded.len()
+            );
+            return Err(history_failure(FailureKind::Invalid, message));
+        }
+        Ok(reply)
     }
 
     /// The answer to a request.
@@ -5045,10 +5125,10 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a notification is filed by the owner, not answered from the state".to_owned(),
             }),
-            Command::History(_) => Err(Failure {
-                kind: FailureKind::Internal,
-                message: "a history query is not answered from the state".to_owned(),
-            }),
+            Command::History(_) => Err(history_failure(
+                FailureKind::Internal,
+                "a history query is not answered from the state",
+            )),
             Command::RestartCheck => Ok(self.restart_check()),
         }
     }
@@ -6180,3 +6260,22 @@ fn question_watcher() -> (Option<Watcher>, Option<Saves>) {
 mod records_tests;
 #[cfg(test)]
 mod rules_tests;
+
+/// The most rows one history answer or follow page may carry.
+const MAX_HISTORY_ROWS: u32 = 1000;
+
+/// The most bytes one encoded history answer may take.
+const MAX_HISTORY_ANSWER_BYTES: usize = 4 << 20;
+
+/// A failure of a history query.
+fn history_failure(kind: FailureKind, message: impl Into<String>) -> Failure {
+    Failure {
+        kind,
+        message: message.into(),
+    }
+}
+
+/// One run of a history answer.
+fn history_run(start: RunStart, covered: bool, ended: bool) -> HistoryRun {
+    HistoryRun { start, covered, ended }
+}
