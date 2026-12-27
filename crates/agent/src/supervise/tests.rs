@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_core::supervise::{Limits, WakeEvent};
 
@@ -530,6 +531,71 @@ async fn a_merged_round_wakes_the_supervisor() {
 
     let runs = runner.runs.lock().expect("the runs lock").clone();
     assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
+}
+
+/// A host helper whose daemon never answers, counting status, restart and notify calls.
+#[derive(Default)]
+struct SilentDaemonHost {
+    /// How many times the loop asked the host helper for the daemon's status.
+    status_calls: AtomicUsize,
+    /// How many times the loop asked the host helper to restart the daemon.
+    restarts: AtomicUsize,
+    /// The notices the loop sent to the human.
+    notices: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl super::run::Host for SilentDaemonHost {
+    fn notify(
+        &self,
+        title: &str,
+        text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.notices
+            .lock()
+            .expect("the notices lock")
+            .push((title.to_owned(), text.to_owned()));
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+
+    fn status(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.status_calls.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(std::process::ExitCode::FAILURE))
+    }
+
+    fn restart(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.restarts.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_daemon_is_revived_with_revive() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(SilentDaemonHost::default());
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        runner,
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.status_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.restarts.load(Ordering::SeqCst), 1);
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].0.contains("daemon"), "{notices:?}");
 }
 
 #[tokio::test(start_paused = true)]

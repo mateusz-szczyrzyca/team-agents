@@ -90,6 +90,23 @@ impl ModelRun for NotImplementedRun {
         std::future::ready(Err(RunFailure::NotImplemented))
     }
 }
+/// Whether a supervisor may ask the host helper to restart a daemon that stays silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Revive {
+    /// The supervisor has the `revive` permission and may restart the daemon.
+    Allowed,
+    /// The supervisor has no `revive` permission: it may only tell the human.
+    Denied,
+}
+/// The host side of the supervisor: the notification, status and restart verbs of `agent hostctl`.
+pub(crate) trait Host: Send + Sync + 'static {
+    /// Sends `title` and `text` to the human; success means the notice was filed.
+    fn notify(&self, title: &str, text: &str) -> impl Future<Output = Result<ExitCode, HostctlError>> + Send;
+    /// Asks the host helper for the daemon's status; success means the daemon answered.
+    fn status(&self) -> impl Future<Output = Result<ExitCode, HostctlError>> + Send;
+    /// Asks the host helper to restart the daemon's units.
+    fn restart(&self) -> impl Future<Output = Result<ExitCode, HostctlError>> + Send;
+}
 /// Tells the human, through the host side of the supervisor, that the hourly limit holds the queue back.
 pub(crate) trait Notify: Send + Sync + 'static {
     /// Sends `title` and `text` to the human; success means the notice was filed.
@@ -439,4 +456,20 @@ pub(crate) async fn supervise_with_stall<R: ModelRun, N: Notify>(
 /// Observes a finished reader task, returning [`LoopError::ReaderJoin`] if it panicked.
 pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), LoopError> {
     reader.await.map_err(LoopError::ReaderJoin)
+}
+
+/// Runs the supervisor with a host helper that can restart a silent daemon when `revive` allows it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into agent supervise in the GREEN commit")
+)]
+pub(crate) async fn supervise_with_host<R: ModelRun, H: Host>(
+    _sources: Sources,
+    _limits: Limits,
+    _stall_after: Option<Duration>,
+    _runner: Arc<R>,
+    _host: Arc<H>,
+    _revive: Revive,
+) -> Result<(), LoopError> {
+    std::future::pending().await
 }
