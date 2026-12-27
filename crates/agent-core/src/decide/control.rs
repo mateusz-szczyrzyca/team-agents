@@ -192,10 +192,10 @@ impl Refusal {
     #[must_use]
     pub const fn supervisor_request_outcome(&self) -> SupervisorRequestOutcome {
         match self {
-            Self::InvalidOwnerToken => SupervisorRequestOutcome::Refused,
-            Self::RunOnlyOwnGate { .. } => SupervisorRequestOutcome::Refused,
+            Self::InvalidOwnerToken | Self::RunOnlyOwnGate { .. } | Self::SupervisorTokenOnControl { .. } => {
+                SupervisorRequestOutcome::Refused
+            }
             Self::NotASupervisor => SupervisorRequestOutcome::RefusedWithoutAToken,
-            Self::SupervisorTokenOnControl { .. } => SupervisorRequestOutcome::Refused,
             Self::HumanOnly { .. } => SupervisorRequestOutcome::RefusedHumanOnly,
             Self::NotPermitted { .. } => SupervisorRequestOutcome::RefusedPermission,
         }
