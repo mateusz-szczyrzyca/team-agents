@@ -541,9 +541,9 @@ cli = "claude"
     let config = Config::from_toml_str(&text).expect("valid supervisors configuration");
     let name: SupervisorName = "alpha".parse().expect("supervisor name");
     let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
-    assert_eq!(supervisor.stall_minutes, 30);
-    assert_eq!(supervisor.runs_per_hour, 6);
-    assert_eq!(supervisor.run_minutes, 20);
+    assert_eq!(supervisor.stall_minutes.whole_minutes(), 30);
+    assert_eq!(supervisor.runs_per_hour.get(), 6);
+    assert_eq!(supervisor.run_minutes.whole_minutes(), 20);
 }
 
 #[test]
@@ -558,6 +558,6 @@ cli = "claude"
         );
 
         let error = Config::from_toml_str(&text).expect_err("a wake limit of zero must be refused");
-        assert!(error.to_string().contains(key), "{key}: {error}");
+        assert!(matches!(error, ConfigError::Parse(_)), "{key}: {error}");
     }
 }
