@@ -7,14 +7,23 @@ use std::{
     io,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    process::ExitStatus,
     time::Duration,
 };
 
 use agent_core::{
-    config::{CliArgs, EnvName, ModelName, Program, SupervisorName},
+    cli::{BuildRunError, RunMode, RunRequest, SessionId},
+    config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName},
     kinds::CliKind,
+    prompt::{PromptError, SupervisorPrompt, Variables, VariablesError},
+    sandbox::{cli_granted_paths, supervisor_rules},
     supervise::WakeEvent,
 };
+use rand::{
+    TryRng,
+    rngs::{SysError, SysRng},
+};
+use tokio::process::Command;
 
 /// Environment variable set on every supervisor model run, naming the directory of its token.
 #[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
@@ -23,6 +32,14 @@ pub(crate) const SUPERVISOR_DIR_ENV: &str = "AGENT_SUPERVISOR_DIR";
 const WAKE_FILE: &str = "wake.md";
 /// The persistent supervisor files kept across runs.
 const PERSISTENT_FILES: [&str; 2] = ["notes.md", "decisions.md"];
+/// Subdirectory of the working directory that holds per-run CLI configuration and sandbox rules.
+const RUN_DIR: &str = ".run";
+/// Name of the serialized Landlock rules file written for each run.
+const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
+/// Length of a canonical hyphenated UUID string.
+const UUID_LEN: usize = 36;
+/// Hex-digit indices before which UUID hyphens are inserted.
+const UUID_DASHES: [usize; 4] = [8, 12, 16, 20];
 
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
@@ -69,6 +86,7 @@ pub(crate) struct SandboxedRunConfig {
     /// Path to the `agent` executable used to invoke `agent sandbox-exec`.
     pub(crate) agent_bin: PathBuf,
     /// Maximum duration of one model run (`run_minutes`).
+    #[expect(dead_code, reason = "enforced in step 3.2")]
     pub(crate) run_timeout: Duration,
 }
 
@@ -91,11 +109,67 @@ impl SandboxedModelRun {
     /// Executes one sandboxed model run for `events`.
     ///
     /// # Errors
-    /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or enforcing the timeout
-    /// fails.
+    /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     #[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
-    pub(crate) async fn run_once(&self, _events: &[WakeEvent]) -> Result<(), ModelError> {
-        let _ = &self.config;
+    pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
+        prepare_work_dir(&self.config.layout, events)?;
+        let run_dir = self.config.layout.work_dir.join(RUN_DIR);
+        create_dir(&run_dir)?;
+        let prompt = render_wake_prompt(&self.config.prompts_dir, &self.config.name, events)?;
+        let request = RunRequest {
+            program: self.config.program.clone(),
+            model: self.config.model.clone(),
+            extra_args: self.config.extra_args.clone(),
+            mode: RunMode::New {
+                session_id: new_session_id()?,
+            },
+            prompt,
+            working_dir: to_absolute_path(&self.config.layout.work_dir)?,
+            run_dir: to_absolute_path(&run_dir)?,
+            mcp_servers: BTreeMap::new(),
+            context: self.config.context,
+            output: self.config.output,
+        };
+        let spec = agent_runtime::cli::adapter_for(self.config.cli)
+            .build_run(&request)
+            .map_err(ModelError::BuildRun)?;
+        for file in &spec.files {
+            if let Some(parent) = file.path.as_path().parent() {
+                create_dir(parent)?;
+            }
+            fs::write(file.path.as_path(), &file.content).map_err(|source| ModelError::Write {
+                path: file.path.as_path().to_path_buf(),
+                source,
+            })?;
+        }
+        let rules = build_sandbox_rules(&self.config)?;
+        let rules_path = run_dir.join(SANDBOX_RULES_FILE);
+        let rules_json = serde_json::to_string_pretty(&rules).map_err(ModelError::SerializeRules)?;
+        fs::write(&rules_path, rules_json).map_err(|source| ModelError::Write {
+            path: rules_path.clone(),
+            source,
+        })?;
+
+        let mut cmd = Command::new(&self.config.agent_bin);
+        cmd.args(["sandbox-exec", "--rules"])
+            .arg(&rules_path)
+            .arg("--")
+            .arg(spec.program.as_path())
+            .args(&spec.args)
+            .current_dir(&self.config.layout.work_dir)
+            .env(SUPERVISOR_DIR_ENV, &self.config.supervisor_dir)
+            .env("HOME", &self.config.layout.work_dir)
+            .envs(self.config.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|source| ModelError::Spawn {
+            program: self.config.agent_bin.clone(),
+            source,
+        })?;
+        let status = child.wait().await.map_err(ModelError::Wait)?;
+        if !status.success() {
+            return Err(ModelError::Exited { status });
+        }
         Ok(())
     }
 }
@@ -129,6 +203,57 @@ pub(crate) enum ModelError {
         path: PathBuf,
         /// Operating system failure.
         source: io::Error,
+    },
+    /// The supervisor's wake prompt template could not be read.
+    #[error("cannot read supervisor wake prompt {path:?}")]
+    ReadPrompt {
+        /// Prompt template path.
+        path: PathBuf,
+        /// Operating system failure.
+        source: io::Error,
+    },
+    /// A variable for the wake prompt could not be prepared.
+    #[error("invalid supervisor wake prompt variable")]
+    PromptVariable(#[source] VariablesError),
+    /// The wake prompt template failed to render.
+    #[error("cannot render supervisor wake prompt")]
+    RenderPrompt(#[source] PromptError),
+    /// A path could not be represented as a validated absolute path.
+    #[error("invalid absolute path {path:?}")]
+    InvalidPath {
+        /// Offending path.
+        path: PathBuf,
+        /// Validation failure.
+        source: InvalidValue,
+    },
+    /// The generated session ID failed validation.
+    #[error("invalid generated session id")]
+    SessionId(#[source] InvalidValue),
+    /// The OS random source failed while generating a session ID.
+    #[error("cannot generate random session id")]
+    Random(#[source] SysError),
+    /// The CLI adapter could not construct the run specification.
+    #[error("cannot build supervisor CLI invocation")]
+    BuildRun(#[source] BuildRunError),
+    /// The Landlock sandbox rules could not be serialized to JSON.
+    #[error("cannot serialize supervisor sandbox rules")]
+    SerializeRules(#[source] serde_json::Error),
+    /// Spawning `agent sandbox-exec` failed.
+    #[error("cannot spawn supervisor sandbox wrapper {program:?}")]
+    Spawn {
+        /// Wrapper executable path.
+        program: PathBuf,
+        /// Operating system failure.
+        source: io::Error,
+    },
+    /// Waiting for the sandboxed model run process failed.
+    #[error("cannot wait for supervisor model process")]
+    Wait(#[source] io::Error),
+    /// The sandboxed model run exited with a non-zero status.
+    #[error("supervisor model run exited with {status}")]
+    Exited {
+        /// Process exit status.
+        status: ExitStatus,
     },
 }
 
@@ -213,7 +338,12 @@ fn ensure_file(path: &Path) -> Result<(), ModelError> {
 
 /// Renders the wake events of one run as Markdown for `wake.md`.
 fn render_wake_file(events: &[WakeEvent]) -> String {
-    let mut out = String::from("# Wake events\n\n");
+    format!("# Wake events\n\n{}", render_event_lines(events))
+}
+
+/// Renders one bullet line per wake event for `wake.md` and the wake prompt.
+fn render_event_lines(events: &[WakeEvent]) -> String {
+    let mut out = String::new();
     for event in events {
         out.push_str("- ");
         out.push_str(event_label(*event));
@@ -232,4 +362,78 @@ const fn event_label(event: WakeEvent) -> &'static str {
         WakeEvent::DaemonSilent => "daemon_silent",
         WakeEvent::Tick => "tick",
     }
+}
+
+/// Reads and renders `prompts/supervisor/wake.md` for `name` and `events`.
+fn render_wake_prompt(prompts_dir: &Path, name: &SupervisorName, events: &[WakeEvent]) -> Result<String, ModelError> {
+    let spec = SupervisorPrompt::Wake.spec();
+    let path = prompts_dir.join(spec.path());
+    let template = fs::read_to_string(&path).map_err(|source| ModelError::ReadPrompt { path, source })?;
+    let values = Variables::new()
+        .with("supervisor", name.as_str())
+        .and_then(|v| v.with("events", render_event_lines(events)))
+        .map_err(ModelError::PromptVariable)?;
+    spec.render(&template, &values).map_err(ModelError::RenderPrompt)
+}
+
+/// Builds the full Landlock sandbox rules for `config`.
+fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<agent_core::sandbox::SandboxRules, ModelError> {
+    let mut writable = vec![to_absolute_path(&config.layout.work_dir)?];
+    for (_, path) in cli_granted_paths(config.cli, &config.account_env) {
+        writable.push(to_absolute_path(&path)?);
+    }
+    let mut readable = vec![
+        to_absolute_path(&config.layout.skills_dir)?,
+        to_absolute_path(&config.layout.documents_dir)?,
+        to_absolute_path(&config.supervisor_dir)?,
+    ];
+    for path in &config.readable_mounts {
+        readable.push(to_absolute_path(path)?);
+    }
+    if let Some(parent) = config.agent_bin.parent().filter(|p| p.is_absolute()) {
+        readable.push(to_absolute_path(parent)?);
+    }
+    let program_path = config.program.as_path();
+    if let Some(parent) = program_path.parent().filter(|p| p.is_absolute()) {
+        readable.push(to_absolute_path(parent)?);
+    }
+    let connectable = config
+        .connectable_sockets
+        .iter()
+        .map(|p| to_absolute_path(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(supervisor_rules(&writable, &readable, &connectable))
+}
+
+/// Converts a filesystem path into a validated [`AbsolutePath`].
+fn to_absolute_path(path: &Path) -> Result<AbsolutePath, ModelError> {
+    let text = path.to_str().ok_or_else(|| ModelError::InvalidPath {
+        path: path.to_path_buf(),
+        source: InvalidValue {
+            what: "path",
+            value: path.display().to_string(),
+            rule: agent_core::config::ValueRule::Empty,
+        },
+    })?;
+    AbsolutePath::try_from(text.to_owned()).map_err(|source| ModelError::InvalidPath {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Generates a fresh RFC 4122 version-4 UUID as a [`SessionId`].
+fn new_session_id() -> Result<SessionId, ModelError> {
+    let mut bytes = [0_u8; 16];
+    SysRng.try_fill_bytes(&mut bytes).map_err(ModelError::Random)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    let mut text = String::with_capacity(UUID_LEN);
+    for (index, digit) in hex.chars().enumerate() {
+        if UUID_DASHES.contains(&index) {
+            text.push('-');
+        }
+        text.push(digit);
+    }
+    SessionId::try_from(text).map_err(ModelError::SessionId)
 }

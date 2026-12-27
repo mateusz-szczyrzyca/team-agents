@@ -950,18 +950,40 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 /// Full Landlock sandbox rules for one supervisor model run.
 #[must_use]
 pub fn supervisor_rules(
-    _writable: &[AbsolutePath],
-    _readable: &[AbsolutePath],
-    _connectable: &[AbsolutePath],
+    writable: &[AbsolutePath],
+    readable: &[AbsolutePath],
+    connectable: &[AbsolutePath],
 ) -> SandboxRules {
+    let mut writes = PathList::default();
+    for path in writable {
+        writes.push_trusted(path.as_path());
+    }
+    for dev in TERMINAL_DEVICES {
+        writes.push_trusted(Path::new(dev));
+    }
+    let mut reads = PathList::default();
+    for dir in SYSTEM_DIRECTORIES {
+        reads.push_trusted(Path::new(dir));
+    }
+    for path in readable {
+        reads.push_trusted(path.as_path());
+    }
+    let mut sockets = PathList::default();
+    for socket in connectable {
+        sockets.push_trusted(socket.as_path());
+    }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         executable: None,
         writable_no_remove: Vec::new(),
-        writable: Vec::new(),
-        readable: None,
-        scopes: Vec::new(),
-        connectable: Vec::new(),
+        writable: writes.into_vec(),
+        readable: Some(reads.into_vec()),
+        scopes: vec![
+            SandboxScope::Signals,
+            SandboxScope::AbstractSockets,
+            SandboxScope::UnixPaths,
+        ],
+        connectable: sockets.into_vec(),
         teammate_readable: Vec::new(),
     }
 }
