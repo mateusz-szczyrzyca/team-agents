@@ -211,9 +211,36 @@ impl<R: ModelRun, N: Notify> Wakeups<R, N> {
         self.dispatch(step).await
     }
 
-    /// Aborts any in-flight model run task when the loop exits.
-    fn abort(&mut self) {
+    /// Aborts and joins any in-flight model run task when the loop exits.
+    async fn shutdown(&mut self) {
         if let Some(handle) = self.running.take() {
+            handle.abort();
+            if let Err(err) = handle.await
+                && !err.is_cancelled()
+            {
+                tracing::warn!(error = %err, "the model run task failed during shutdown");
+            }
+        }
+    }
+}
+
+impl<R: ModelRun, N: Notify> Drop for Wakeups<R, N> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.running.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Aborts a spawned task if its owner future is dropped before joining it.
+struct AbortOnDrop<T>(
+    /// The owned task handle until taken for explicit joining.
+    Option<JoinHandle<T>>,
+);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
             handle.abort();
         }
     }
@@ -385,7 +412,7 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
     notifier: Arc<N>,
 ) -> Result<(), LoopError> {
     let (sender, mut receiver) = mpsc::channel(FEED_CAPACITY);
-    let reader = tokio::spawn(feed(sources.socket, sources.token, sender));
+    let mut reader = AbortOnDrop(Some(tokio::spawn(feed(sources.socket, sources.token, sender))));
     let mut wakeups = Wakeups::new(limits, runner, notifier);
     let outcome = async {
         let mut notices = NoticeWatch::start(sources.notifications).await?;
@@ -396,7 +423,7 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
                 done = wakeups.next_finished() => done?,
                 item = receiver.recv() => match item {
                     Some(wake) => wakeups.offer(wake).await?,
-                    None => return Ok(()),
+                    None => break,
                 },
                 _ = tick.tick() => wakeups.offer(WakeEvent::Tick).await?,
                 _ = poll.tick() => {
@@ -408,15 +435,26 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
                 }
             }
         }
+        Ok(())
     }
     .await;
-    wakeups.abort();
-    reader.abort();
+    wakeups.shutdown().await;
+    if let Some(handle) = reader.0.take() {
+        if outcome.is_err() {
+            handle.abort();
+            if let Err(err) = join_reader(handle).await
+                && !matches!(&err, LoopError::ReaderJoin(join) if join.is_cancelled())
+            {
+                tracing::warn!(error = %err, "the daemon reader task failed during shutdown");
+            }
+        } else {
+            join_reader(handle).await?;
+        }
+    }
     outcome
 }
 
 /// Observes a finished reader task, returning [`LoopError::ReaderJoin`] if it panicked.
 pub(super) async fn join_reader(reader: JoinHandle<()>) -> Result<(), LoopError> {
-    drop(reader);
-    Ok(())
+    reader.await.map_err(LoopError::ReaderJoin)
 }
