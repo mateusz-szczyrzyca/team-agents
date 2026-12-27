@@ -529,3 +529,77 @@ async fn events_during_a_pending_run_are_batched_into_the_next_run() {
         vec![vec![WakeEvent::Question], vec![WakeEvent::Merge, WakeEvent::Question]]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unresponsive_subscribe_wakes_the_supervisor_as_daemon_silent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let daemon = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise(
+        sources,
+        limits(),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+    daemon.abort();
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon ignores subscribe");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_daemon_after_subscribe_wakes_the_supervisor() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        let mut held = Vec::new();
+        while let Ok((conn, _)) = listener.accept().await {
+            held.push(conn);
+        }
+    });
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise(
+        sources,
+        limits(),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+    daemon.abort();
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon stays silent after subscribe");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+}
