@@ -2600,6 +2600,87 @@ fn configured_repository_clones_are_readable_without_agents_home() {
 }
 
 #[test]
+fn the_run_reads_the_configured_clones_skills_under_both_names() {
+    use std::io::{BufRead, BufReader as StdBufReader, Write};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, prompts_dir, mut args, _marker) = supervisor_run_fixture(dir.path());
+    std::fs::write(dir.path().join("agents-rs/supervisors/alpha/token"), "token-alpha\n").expect("write token");
+    let agents_toml = std::fs::read_to_string(dir.path().join("agents-rs/agents.toml")).expect("read agents.toml");
+    std::fs::write(
+        dir.path().join("agents-rs/agents.toml"),
+        format!(
+            "{agents_toml}\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\ngate_timeout_minutes = 1\n"
+        ),
+    )
+    .expect("write agents.toml");
+    let clone = dir.path().join("projects/team-agents");
+    let skills = clone.join("skills/team-agents-supervise");
+    std::fs::create_dir_all(&skills).expect("create clone skills");
+    std::fs::write(skills.join("SKILL.md"), "# Clone skill\n").expect("write clone skill");
+    let report = dir.path().join("state/work/report.txt");
+    write_executable(
+        &dir.path().join("fake-claude"),
+        &format!(
+            "#!/bin/sh\nprintf 'CLAUDE=%s\\n' \"$(cat .claude/skills/team-agents-supervise/SKILL.md 2>/dev/null || printf MISSING)\" > {report:?}\nprintf 'AGENTS=%s\\n' \"$(cat .agents/skills/team-agents-supervise/SKILL.md 2>/dev/null || printf MISSING)\" >> {report:?}\nprintf 'SKILLS=%s\\n' \"$(cat skills/team-agents-supervise/SKILL.md 2>/dev/null || printf MISSING)\" >> {report:?}\nexit 7\n",
+        ),
+    );
+    let capture = dir.path().join("rules.json");
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let fake_agent = bin_dir.join("fake-agent");
+    write_executable(
+        &fake_agent,
+        &format!(
+            "#!/bin/sh\nset -eu\ncg=\"\"\nrules=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) rules=\"$2\"; shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\nif [ -n \"$cg\" ]; then : > \"$cg/cgroup.procs\"; printf 'populated 0\\n' > \"$cg/cgroup.events\"; fi\ncp \"$rules\" {}\nexec \"$@\"\n",
+            capture.display()
+        ),
+    );
+    args.cgroup_base = Some(fake_cgroup_base(dir.path()));
+    let socket = home.supervisor_socket_file();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind socket");
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut writer = stream.try_clone().expect("clone stream");
+        let mut line = String::new();
+        StdBufReader::new(stream).read_line(&mut line).expect("read subscribe");
+        let request: Request = serde_json::from_str(&line).expect("parse subscribe");
+        let subscribed = Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }));
+        for frame in [subscribed, question_frame()] {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            writeln!(writer, "{encoded}").expect("write frame");
+        }
+    });
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, fake_agent)
+        .expect_err("fake CLI exits 7 after reading its skills");
+    daemon.join().expect("fake daemon thread");
+
+    assert!(
+        matches!(
+            error,
+            super::SuperviseError::Loop(super::run::LoopError::Run(super::run::RunFailure::Model(
+                super::model::ModelError::Exited(_)
+            )))
+        ),
+        "expected sandboxed fake CLI exit, got {error:?}"
+    );
+    let report = std::fs::read_to_string(&report).expect("fake CLI wrote its report");
+    for name in ["CLAUDE", "AGENTS", "SKILLS"] {
+        assert!(
+            report.contains(&format!("{name}=# Clone skill")),
+            "the run must read the configured clone's skill as {name}: {report:?}"
+        );
+    }
+    let rules_text = std::fs::read_to_string(&capture).expect("rules captured");
+    let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
+    let readable = parsed.readable().expect("supervisor runs must use full sandbox mode");
+    assert!(
+        readable.iter().any(|p| p.as_path() == clone.join("skills").as_path()),
+        "the configured clone's skills directory must be readable: {readable:?}"
+    );
+}
+
+#[test]
 fn a_prompt_dir_inside_agents_home_does_not_grant_agents_home() {
     use std::io::{BufRead, BufReader as StdBufReader, Write};
 
