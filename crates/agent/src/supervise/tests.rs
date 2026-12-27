@@ -3060,6 +3060,7 @@ fn a_missing_document_is_logged_once() {
     std::fs::create_dir_all(&skills_dir).expect("skills dir");
     std::fs::create_dir_all(&documents_dir).expect("documents dir");
     let layout = document_layout(work_dir, skills_dir, documents_dir, &["alpha-duties.md"], Vec::new());
+    agent_runtime::history::ensure_scoped_callsites();
     let warnings = WarningCount::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
     super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("first missing run");
@@ -3078,6 +3079,7 @@ fn a_non_regular_document_is_named_not_fatal() {
     std::fs::create_dir_all(&skills_dir).expect("skills dir");
     std::fs::create_dir_all(documents_dir.join("sub")).expect("document directory");
     let layout = document_layout(work_dir, skills_dir, documents_dir, &["sub"], Vec::new());
+    agent_runtime::history::ensure_scoped_callsites();
     let warnings = WarningCount::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
 
@@ -3106,6 +3108,7 @@ fn an_unreadable_document_is_named_not_fatal() {
     std::fs::write(&secret, "# Secret\n").expect("write secret");
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod secret");
     let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+    agent_runtime::history::ensure_scoped_callsites();
     let warnings = WarningCount::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
 
