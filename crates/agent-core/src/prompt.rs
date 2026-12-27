@@ -35,6 +35,7 @@ mod checks;
 mod guard;
 mod harness;
 mod questions;
+mod supervisor;
 mod team;
 
 pub use autopilot::AutopilotPrompt;
@@ -42,6 +43,7 @@ pub use checks::ChecksPrompt;
 pub use guard::GuardPrompt;
 pub use harness::HarnessPrompt;
 pub use questions::QuestionsPrompt;
+pub use supervisor::SupervisorPrompt;
 pub use team::TeamPrompt;
 
 /// The directory of the prompts, in the repository and in an installation; every path of the catalog is relative
