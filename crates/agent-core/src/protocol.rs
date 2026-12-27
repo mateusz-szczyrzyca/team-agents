@@ -1096,6 +1096,7 @@ mod tests {
                 runs: vec![],
                 steps: vec![],
                 usage: BTreeMap::new(),
+                continuation: None,
             },
         ));
         for format in [

@@ -101,6 +101,7 @@ fn read_reply(
         steps,
         runs: runs.into_values().collect(),
         usage,
+        continuation: None,
     })
 }
 

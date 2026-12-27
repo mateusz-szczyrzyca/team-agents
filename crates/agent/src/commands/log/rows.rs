@@ -316,17 +316,18 @@ impl RowArgs {
             };
             let reply =
                 runtime.block_on(connection.request(Client::Cli, Command::History(HistoryRequest { query })))?;
-            let (rows, runs, steps, usage) = match reply {
+            let (rows, runs, steps, usage, continuation) = match reply {
                 Reply::History {
                     rows,
                     runs,
                     steps,
                     usage,
-                } => (rows, runs, steps, usage),
+                    continuation,
+                } => (rows, runs, steps, usage, continuation),
                 other => return Err(LogError::UnexpectedReply(kind_of(&other))),
             };
             let rows = rows.into_iter().map(LogEntry::try_new).collect::<Result<Vec<_>, _>>()?;
-            Ok::<_, LogError>((rows, runs, steps, usage))
+            Ok::<_, LogError>((rows, runs, steps, usage, continuation))
         };
         let mut cursor = 0;
         let mut step_cursors = BTreeMap::new();
@@ -343,7 +344,7 @@ impl RowArgs {
                         Some(id) => HistoryWindow::Before { id, limit: ask },
                         None => HistoryWindow::Newest { limit: ask },
                     };
-                    let (mut page, page_runs, _, page_usage) = request(window, None)?;
+                    let (mut page, page_runs, _, page_usage, _) = request(window, None)?;
                     runs.extend(page_runs);
                     usage.extend(page_usage);
                     let got = u32::try_from(page.len()).unwrap_or(PAGE_ROWS);
@@ -361,7 +362,7 @@ impl RowArgs {
                 runtime.block_on(tokio::time::sleep(DAEMON_FOLLOW_PAUSE));
                 let mut rows = Vec::new();
                 loop {
-                    let (mut page, page_runs, _, page_usage) = request(
+                    let (mut page, page_runs, _, page_usage, _) = request(
                         HistoryWindow::After {
                             id: cursor,
                             limit: PAGE_ROWS,
@@ -382,7 +383,7 @@ impl RowArgs {
             let mut steps = Vec::new();
             if want_steps && (self.follow || limit > 0) {
                 loop {
-                    let (_, page_runs, batch, page_usage) =
+                    let (_, page_runs, batch, page_usage, _) =
                         request(HistoryWindow::Newest { limit: 0 }, Some(step_cursors.clone()))?;
                     runs.extend(page_runs);
                     usage.extend(page_usage);

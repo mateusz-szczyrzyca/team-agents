@@ -373,6 +373,9 @@ pub enum Reply {
         steps: Vec<Step>,
         /// What each run's stream told of its context and cost.
         usage: std::collections::BTreeMap<RunId, HistoryUsage>,
+        /// The first covered run not consumed by this answer, for the next page; absent when the scope is done.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuation: Option<RunId>,
     },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
     /// restart cuts nothing.
