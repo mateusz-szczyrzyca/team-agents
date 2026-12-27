@@ -6,9 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use agent_core::cli::ActivityEvent;
-use agent_core::history::{
-    AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, Step, TeamStart,
-};
+use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, Step, TeamStart};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
@@ -16,9 +14,7 @@ use agent_core::protocol::{Failure, FailureKind, HistoryQuery, Reply};
 use agent_core::state::Timestamp;
 use agent_runtime::history::{HistoryDb, Store};
 
-use super::{
-    Cancel, HistoryWork, MAX_HISTORY_RUNS, MAX_HISTORY_STEPS, MAX_HISTORY_WORK, failure, read_reply,
-};
+use super::{Cancel, HistoryWork, MAX_HISTORY_RUNS, MAX_HISTORY_STEPS, MAX_HISTORY_WORK, failure, read_reply};
 
 fn at(second: u32) -> Timestamp {
     let total = 12 * 3600 + 50 * 60 + second;
@@ -176,11 +172,24 @@ async fn history_work_bounds_blocking_jobs_and_keeps_their_permits_after_cancel(
         drop(task.await);
     }
     assert!(
-        matches!(refused, Err(Failure { kind: FailureKind::Refused, .. })),
+        matches!(
+            refused,
+            Err(Failure {
+                kind: FailureKind::Refused,
+                ..
+            })
+        ),
         "the work above the bound is refused: {refused:?}"
     );
-    assert!(cancelled.iter().any(|value| *value), "the aborted job is cancelled: {cancelled:?}");
-    assert_eq!(eventually_ok(&work).await, 1, "the permits return after the blocking jobs finish");
+    assert!(
+        cancelled.iter().any(|value| *value),
+        "the aborted job is cancelled: {cancelled:?}"
+    );
+    assert_eq!(
+        eventually_ok(&work).await,
+        1,
+        "the permits return after the blocking jobs finish"
+    );
 }
 
 #[tokio::test]
@@ -202,7 +211,12 @@ async fn history_work_stops_a_blocking_job_at_its_time_budget() {
         }),
     )
     .await
-    .unwrap_or_else(|_| Err(failure(FailureKind::Internal, "the job did not stop at its execution budget")));
+    .unwrap_or_else(|_| {
+        Err(failure(
+            FailureKind::Internal,
+            "the job did not stop at its execution budget",
+        ))
+    });
     {
         let (lock, wake) = &*gate;
         *lock.lock().expect("the gate opens") = true;
@@ -210,7 +224,13 @@ async fn history_work_stops_a_blocking_job_at_its_time_budget() {
     }
     let cancelled = done_rx.recv().await.expect("the job sees the release");
     assert!(
-        matches!(result, Err(Failure { kind: FailureKind::Refused, .. })),
+        matches!(
+            result,
+            Err(Failure {
+                kind: FailureKind::Refused,
+                ..
+            })
+        ),
         "the job is stopped at its budget: {result:?}"
     );
     assert!(cancelled, "the timed out job is cancelled");
@@ -235,7 +255,10 @@ fn a_small_scoped_query_keeps_its_rows_runs_steps_and_usage() {
     };
     assert_eq!(rows.len(), 1);
     assert_eq!(runs.len(), 2);
-    assert!(runs.iter().all(|run| run.covered == agent_core::protocol::Coverage::Covered));
+    assert!(
+        runs.iter()
+            .all(|run| run.covered == agent_core::protocol::Coverage::Covered)
+    );
     assert_eq!(steps.len(), 2);
     assert!(usage.is_empty());
     assert_eq!(continuation, None);
@@ -272,9 +295,7 @@ fn a_run_page_is_bounded_and_returns_the_first_run_of_the_next_page() {
     };
     let second = read(&path, &second_query).expect("the second page reads");
     let (runs, continuation) = match second {
-        Reply::History {
-            runs, continuation, ..
-        } => (runs, continuation),
+        Reply::History { runs, continuation, .. } => (runs, continuation),
         other => panic!("a history reply: {other:?}"),
     };
     assert_eq!(
@@ -310,9 +331,7 @@ fn lowering_the_row_limit_or_supplying_step_cursors_keeps_the_run_page_bounded()
     ] {
         let reply = read(&path, &query).expect("the page reads");
         let (runs, continuation) = match reply {
-            Reply::History {
-                runs, continuation, ..
-            } => (runs, continuation),
+            Reply::History { runs, continuation, .. } => (runs, continuation),
             other => panic!("a history reply: {other:?}"),
         };
         assert!(
@@ -412,7 +431,13 @@ fn a_cancelled_read_stops_before_touching_the_history() {
     cancel.cancel();
     let result = read_reply(&path, &step_query(Some(BTreeMap::new())), &cancel);
     assert!(
-        matches!(result, Err(Failure { kind: FailureKind::Refused, .. })),
+        matches!(
+            result,
+            Err(Failure {
+                kind: FailureKind::Refused,
+                ..
+            })
+        ),
         "a cancelled read is refused: {result:?}"
     );
 }
