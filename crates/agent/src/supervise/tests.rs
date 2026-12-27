@@ -53,6 +53,17 @@ fn fake_cgroup_tree(base: &Path, limits: RunLimits) -> Arc<CgroupTree> {
     }
 }
 
+/// Creates a fake cgroup v2 base that the containment setup accepts on a plain filesystem.
+fn fake_cgroup_base(dir: &Path) -> PathBuf {
+    let base = dir.join("fake-cgroup");
+    std::fs::create_dir_all(base.join("daemon")).expect("create fake cgroup daemon dir");
+    std::fs::write(base.join("cgroup.procs"), "1\n").expect("write cgroup.procs");
+    std::fs::write(base.join("cgroup.controllers"), "memory cpu pids\n").expect("write cgroup.controllers");
+    std::fs::write(base.join("cgroup.subtree_control"), "").expect("write cgroup.subtree_control");
+    std::fs::write(base.join("daemon/cgroup.procs"), "").expect("write daemon cgroup.procs");
+    base
+}
+
 /// Writes a fake `agent sandbox-exec` that records the `--cgroup` directory, prepares fake `cgroup.events`, and execs.
 fn cgroup_fake_agent(dir: &Path, capture: &Path) -> PathBuf {
     let path = dir.join("fake-cgroup-agent");
@@ -129,6 +140,7 @@ fn supervisor_run_fixture(dir: &Path) -> (agent_runtime::store::Home, PathBuf, s
     let args = super::SuperviseArgs {
         name: "alpha".to_owned(),
         hostctl: hostctl_path,
+        cgroup_base: None,
     };
     (home, prompts_dir, args, marker)
 }
@@ -714,6 +726,7 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     let args = super::SuperviseArgs {
         name: "alpha".to_owned(),
         hostctl: hostctl_path,
+        cgroup_base: None,
     };
     let error = super::execute_with_agent(&home, &prompts_dir, &args, fake_agent)
         .expect_err("fake CLI exits 7 after proving sandboxed execution");
@@ -2032,6 +2045,107 @@ fn a_missing_cgroup_base_refuses_the_supervisor_run() {
         "message names the quadlet fix: {message:?}"
     );
     assert!(!marker.exists(), "the model run must not start without a cgroup");
+}
+
+#[test]
+fn a_cgroup_base_without_controllers_refuses_the_supervisor_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, prompts_dir, mut args, marker) = supervisor_run_fixture(dir.path());
+    let base = dir.path().join("not-a-cgroup");
+    std::fs::create_dir_all(&base).expect("create base dir");
+    args.cgroup_base = Some(base);
+
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, dir.path().join("unused-agent"))
+        .expect_err("a base without cgroup.controllers must be refused");
+    assert!(
+        matches!(&error, super::SuperviseError::CgroupBase(CgroupBaseError::MissingControllersFile { path }) if path.ends_with("cgroup.controllers")),
+        "expected MissingControllersFile, got {error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("cgroup base"), "message names the cause: {message:?}");
+    assert!(
+        message.contains("writable /sys/fs/cgroup"),
+        "message names the fix: {message:?}"
+    );
+    assert!(!marker.exists(), "the model run must not start without a cgroup");
+
+    let file = dir.path().join("not-a-dir");
+    std::fs::write(&file, "file").expect("write file");
+    args.cgroup_base = Some(file);
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, dir.path().join("unused-agent"))
+        .expect_err("a base that is not a directory must be refused");
+    assert!(
+        matches!(&error, super::SuperviseError::CgroupBase(CgroupBaseError::NotADirectory { .. })),
+        "expected NotADirectory, got {error:?}"
+    );
+    assert!(!marker.exists(), "the model run must not start without a cgroup");
+}
+
+#[test]
+fn an_explicit_cgroup_base_is_used_for_the_run_cgroup() {
+    use std::io::{BufRead, BufReader as StdBufReader, Write};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, prompts_dir, mut args, _marker) = supervisor_run_fixture(dir.path());
+    write_executable(&dir.path().join("fake-claude"), "#!/bin/sh\nexit 7\n");
+    let base = fake_cgroup_base(dir.path());
+    let capture = dir.path().join("cgroup.txt");
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let fake_agent = bin_dir.join("fake-agent");
+    write_executable(
+        &fake_agent,
+        &format!(
+            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\n[ -f \"$cg/cgroup.procs\" ] || exit 3\nprintf '%s\\n' \"$cg\" > {}\nprintf 'populated 0\\n' > \"$cg/cgroup.events\"\nexec \"$@\"\n",
+            capture.display()
+        ),
+    );
+    args.cgroup_base = Some(base.clone());
+
+    let socket = home.supervisor_socket_file();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind socket");
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut writer = stream.try_clone().expect("clone stream");
+        let mut line = String::new();
+        StdBufReader::new(stream).read_line(&mut line).expect("read subscribe");
+        let Ok(request) = serde_json::from_str::<Request>(&line) else {
+            return;
+        };
+        let subscribed = Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }));
+        for frame in [subscribed, question_frame()] {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            writeln!(writer, "{encoded}").expect("write frame");
+        }
+    });
+
+    let error = super::execute_with_agent(&home, &prompts_dir, &args, fake_agent)
+        .expect_err("fake CLI exits 7 after proving the cgroup join");
+    match std::os::unix::net::UnixStream::connect(&socket) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
+        Err(error) => panic!("cannot unblock fake daemon: {error}"),
+    }
+    daemon.join().expect("fake daemon thread");
+
+    assert!(
+        matches!(
+            error,
+            super::SuperviseError::Loop(super::run::LoopError::Run(super::run::RunFailure::Model(
+                super::model::ModelError::Exited(_)
+            )))
+        ),
+        "expected sandboxed fake CLI exit after joining the cgroup, got {error:?}"
+    );
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert!(
+        cg.starts_with(base.join("runs")),
+        "the explicit base must hold the run cgroup: {cg:?}"
+    );
 }
 
 #[test]

@@ -166,6 +166,18 @@ pub enum CgroupBaseError {
         #[source]
         source: CgroupParseError,
     },
+    /// The cgroup base path is not a directory.
+    #[error("cgroup base {path:?} is not a directory")]
+    NotADirectory {
+        /// Path that was not a directory.
+        path: PathBuf,
+    },
+    /// The cgroup base has no `cgroup.controllers` file, so it is not a cgroup v2 directory.
+    #[error("cgroup base {path:?} is not a cgroup v2 directory: no cgroup.controllers file")]
+    MissingControllersFile {
+        /// Path of the missing file.
+        path: PathBuf,
+    },
 }
 
 /// Why [`CgroupTree::create_run`] failed.

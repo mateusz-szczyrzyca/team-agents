@@ -32,6 +32,9 @@ pub(crate) struct SuperviseArgs {
     /// The `hostctl.toml` file; its directory is the state volume, whose `work/` holds the supervisor's files and is the CLI home.
     #[arg(long, value_name = "FILE")]
     hostctl: PathBuf,
+    /// Override the cgroup v2 base directory of the model runs (default: the directory of `/proc/self/cgroup` under `/sys/fs/cgroup`).
+    #[arg(long, value_name = "DIR")]
+    cgroup_base: Option<PathBuf>,
 }
 /// Why `agent supervise` could not run the supervisor.
 #[derive(Debug, thiserror::Error)]
