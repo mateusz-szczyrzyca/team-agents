@@ -19,6 +19,8 @@ const MAX_DOCUMENT_BYTES: u64 = 256 * 1024;
 const HASH_LIMIT_BYTES: usize = 256 * 1024;
 /// Longest line searched for a Markdown heading; longer lines are not headings.
 const MAX_HEADING_LINE_BYTES: usize = 64 * 1024;
+/// Bytes of a document searched for its first Markdown heading; later headings are not read.
+const MAX_HEADING_SEARCH_BYTES: usize = 4 * 1024 * 1024;
 /// FNV-1a offset basis of the 64-bit content hash.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 /// FNV-1a prime of the 64-bit content hash.
@@ -302,10 +304,15 @@ fn read_document(base: &Path, relative: &str) -> DocumentRead {
     let mut heading = None;
     let mut line = Vec::new();
     let mut line_overflow = false;
+    let mut scanned = 0_usize;
+    let mut reached_eof = false;
     let mut buffer = [0_u8; 8192];
     loop {
         let read = match file.read(&mut buffer) {
-            Ok(0) => break,
+            Ok(0) => {
+                reached_eof = true;
+                break;
+            }
             Ok(read) => read,
             Err(source) if source.kind() == io::ErrorKind::Interrupted => continue,
             Err(source) => return DocumentRead::Unreadable(source),
@@ -321,8 +328,9 @@ fn read_document(base: &Path, relative: &str) -> DocumentRead {
             }
             hashed = hashed.saturating_add(take);
         }
-        if heading.is_none() {
-            for byte in chunk {
+        if heading.is_none() && scanned < MAX_HEADING_SEARCH_BYTES {
+            let remaining = MAX_HEADING_SEARCH_BYTES.saturating_sub(scanned);
+            for byte in chunk.iter().take(remaining) {
                 if *byte == b'\n' {
                     if !line_overflow && let Some(found) = heading_in_line(&line) {
                         heading = Some(found);
@@ -337,11 +345,12 @@ fn read_document(base: &Path, relative: &str) -> DocumentRead {
                 }
             }
         }
-        if heading.is_some() && hashed >= HASH_LIMIT_BYTES {
+        scanned = scanned.saturating_add(chunk.len());
+        if hashed >= HASH_LIMIT_BYTES && (heading.is_some() || scanned >= MAX_HEADING_SEARCH_BYTES) {
             break;
         }
     }
-    if heading.is_none() && !line_overflow {
+    if heading.is_none() && reached_eof && !line_overflow {
         heading = heading_in_line(&line);
     }
     for byte in size.to_le_bytes() {
