@@ -2543,7 +2543,7 @@ async fn removal_prefers_cached_origin_base_and_falls_back_to_local_base() {
             git(dir.path(), &["update-ref", "refs/remotes/origin/main", &commit]);
             git(dir.path(), &["reset", "--hard", &base]);
         }
-        assert!(git(dir.path(), &["remote"]).trim().is_empty());
+        assert_eq!(git(dir.path(), &["remote"]).trim(), "");
         let state = squash_merged_state(Some((&head, &commit)));
         save_state(&daemon, &state);
         let (mut owner, _sinks) = daemon.bare_owner().await;
