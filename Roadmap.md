@@ -80,6 +80,20 @@ the bug fixes, report to the human — without becoming a hole:
 - the harness checks that list with `agent run`'s own rules before review (`agent run --check -f FILE` too);
 - after the merge you are asked (`a`, `run: <agents>`, `b`), and on approval the list starts as a new team.
 
+## Changing a running team's task list
+
+- task file: `task-edit-running-task-list.md` (3 items in 2 features, ~1,150 lines with the +50 %; owner 27.12);
+- `agent edit <team> -f FILE` (`--check` to preview) changes only items no work has touched; the header, `Allow:`,
+  the brief, `## Acceptance` and every started item stay as they are;
+- a supervisor permission `edit`; a coordinator proposes with `EDIT: task-list`, approved by an answer (`a` / `b <reason>`).
+
+## Board items that are watched and rated
+
+- task file: `task-board-deadlines-and-ratings.md` (3 items in 2 features, ~1,000 lines with the +50 %; owner 27.12);
+- claims of a member that stopped, failed, was replaced or left go back to the board (live: two claims open for 32 and
+  40 days, seven items reserved for members who left);
+- `[limits] board_claim_minutes`: one reminder, then back to the board; the poster rates a result with `board_feedback`.
+
 ## A supervisor reads every history view through the daemon
 
 - after supervisor task 3; no task file yet;
