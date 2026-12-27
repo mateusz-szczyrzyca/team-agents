@@ -222,7 +222,13 @@ async fn a_cycling_row_continuation_reports_the_run_it_repeated() {
         if call >= 3 {
             return Answer::Close;
         }
-        let next = if call == 0 { first.clone() } else if call == 1 { second.clone() } else { first.clone() };
+        let next = if call == 0 {
+            first.clone()
+        } else if call == 1 {
+            second.clone()
+        } else {
+            first.clone()
+        };
         let reply = match &request.command {
             Command::History(request) if request.query.steps.is_none() => Reply::History {
                 rows: Vec::new(),
@@ -370,6 +376,12 @@ async fn a_row_continuation_keeps_the_first_rows_and_pins_their_window() {
     );
     assert_eq!(second.query.after, Some(cut), "the continuation resumes at the cut run");
     let text = String::from_utf8(result.1).expect("the output is UTF-8");
-    assert!(text.contains("\"first\"") && text.contains("\"last\""), "the first rows print: {text}");
-    assert!(!text.contains("shifted"), "the continuation rows do not replace the first rows: {text}");
+    assert!(
+        text.contains("\"first\"") && text.contains("\"last\""),
+        "the first rows print: {text}"
+    );
+    assert!(
+        !text.contains("shifted"),
+        "the continuation rows do not replace the first rows: {text}"
+    );
 }
