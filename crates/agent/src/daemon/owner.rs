@@ -5788,9 +5788,11 @@ impl Owner {
     fn notify(&self, at: Timestamp, located: &Located, task: &TaskId, notification: Notification) {
         let delivery = Delivery {
             at,
-            team: Some(located.team.clone()),
             rounds: self.rounds_of_tasks(std::slice::from_ref(task)),
-            task: Some(task.clone()),
+            subject: super::notifier::DeliverySubject::Task {
+                team: located.team.clone(),
+                task: task.clone(),
+            },
             notification,
         };
         if let Err(error) = self.parts.notices.try_send(delivery) {

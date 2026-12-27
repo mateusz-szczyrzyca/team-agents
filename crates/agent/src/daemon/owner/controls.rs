@@ -901,9 +901,8 @@ impl Owner {
         let at = Timestamp::now(&self.parts.clock)?;
         let delivery = crate::daemon::notifier::Delivery {
             at,
-            team: None,
             rounds: Vec::new(),
-            task: None,
+            subject: crate::daemon::notifier::DeliverySubject::Supervisor,
             notification,
         };
         if let Err(error) = self.parts.notices.try_send(delivery) {

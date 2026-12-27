@@ -12,17 +12,47 @@ use agent_runtime::process::error_chain;
 /// How many notifications may wait for delivery; more are dropped and logged.
 pub(super) const QUEUE: usize = 256;
 
+/// The subject of a notification: one complete task scope or a supervisor's report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DeliverySubject {
+    /// A notification about a task, linked to its team and task in history.
+    Task {
+        /// The team of the task.
+        team: TeamId,
+        /// The task it is about.
+        task: TaskId,
+    },
+    /// A supervisor's report: it names no team or task and is not linked in history.
+    Supervisor,
+}
+
+impl DeliverySubject {
+    /// The team of the task the notification is about, or `None` for a supervisor's report.
+    pub(super) fn team(&self) -> Option<&TeamId> {
+        match self {
+            Self::Task { team, .. } => Some(team),
+            Self::Supervisor => None,
+        }
+    }
+
+    /// The task the notification is about, or `None` for a supervisor's report.
+    pub(super) fn task(&self) -> Option<&TaskId> {
+        match self {
+            Self::Task { task, .. } => Some(task),
+            Self::Supervisor => None,
+        }
+    }
+}
+
 /// A notification to deliver.
 #[derive(Debug)]
 pub(super) struct Delivery {
     /// When it happened.
     pub(super) at: Timestamp,
-    /// The team of the task; none when the notification names no team, such as a supervisor's report.
-    pub(super) team: Option<TeamId>,
     /// The rounds the task works for: the history links the notification to them.
     pub(super) rounds: Vec<RoundId>,
-    /// The task it is about; none when the notification is about no task.
-    pub(super) task: Option<TaskId>,
+    /// What the notification is about.
+    pub(super) subject: DeliverySubject,
     /// What to tell.
     pub(super) notification: Notification,
 }
@@ -42,13 +72,13 @@ pub(super) async fn run(mut queue: mpsc::Receiver<Delivery>, notifier: Notifier,
         // A notification about a team carries the team, its rounds and its task into the log and the history; a
         // supervisor's report names no team, so the file itself is the whole record of it.
         let team = delivery
-            .team
-            .as_ref()
+            .subject
+            .team()
             .map(std::string::ToString::to_string)
             .unwrap_or_default();
         let task = delivery
-            .task
-            .as_ref()
+            .subject
+            .task()
             .map(std::string::ToString::to_string)
             .unwrap_or_default();
         let delivery_span = tracing::error_span!(
@@ -66,8 +96,8 @@ pub(super) async fn run(mut queue: mpsc::Receiver<Delivery>, notifier: Notifier,
                     file = %file.display(),
                     "notification written"
                 );
-                if let (Some(team), Some(task)) = (&delivery.team, &delivery.task) {
-                    history.record(Record::Event(Box::new(EventRecord {
+                match &delivery.subject {
+                    DeliverySubject::Task { team, task } => history.record(Record::Event(Box::new(EventRecord {
                         at: delivery.at,
                         team: team.clone(),
                         rounds: delivery.rounds.clone(),
@@ -76,7 +106,8 @@ pub(super) async fn run(mut queue: mpsc::Receiver<Delivery>, notifier: Notifier,
                             title: delivery.notification.title().to_owned(),
                             body: delivery.notification.body().to_owned(),
                         },
-                    })));
+                    }))),
+                    DeliverySubject::Supervisor => {}
                 }
             }
             Err(error) => {

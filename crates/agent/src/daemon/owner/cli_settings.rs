@@ -19,7 +19,7 @@ use agent_runtime::run::RunJob;
 use tokio::sync::mpsc;
 
 use super::super::notice::{NoticeContext, NoticeKind, TaskWords, TaskWordsError, layout_notification};
-use super::super::notifier::Delivery;
+use super::super::notifier::{Delivery, DeliverySubject};
 use super::{Owner, error_chain};
 
 /// Whether run settlement still owes the human a generic failure notice.
@@ -176,9 +176,11 @@ impl Reporter {
         let notification = if let Some(team) = &self.team {
             match self.notices.try_send(Delivery {
                 at,
-                team: Some(team.clone()),
                 rounds: self.rounds.clone(),
-                task: Some(job.task.clone()),
+                subject: DeliverySubject::Task {
+                    team: team.clone(),
+                    task: job.task.clone(),
+                },
                 notification,
             }) {
                 Ok(()) => return Ok(()),
