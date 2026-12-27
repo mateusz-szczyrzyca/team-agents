@@ -1470,10 +1470,10 @@ mod control_daemon_process {
     }
 
     /// The rows of one event, in the order they were recorded.
-    fn rows_of_event<'a>(
-        rows: &'a [agent_core::log::LogEntry],
+    fn rows_of_event(
+        rows: &[agent_core::log::LogEntry],
         event: agent_core::log::LogEvent,
-    ) -> Vec<&'a agent_core::log::LogEntry> {
+    ) -> Vec<&agent_core::log::LogEntry> {
         rows.iter().filter(|row| row.event() == event).collect()
     }
 
@@ -1569,7 +1569,7 @@ mod control_daemon_process {
             "a supervisor with the notify permission is served: {}",
             match &response.result {
                 Outcome::Error { error } => error.message.clone(),
-                _ => String::new(),
+                Outcome::Ok { .. } => String::new(),
             }
         );
 
@@ -1591,6 +1591,13 @@ mod control_daemon_process {
             text.iter().any(|file| file.contains("From: supervisor alpha")),
             "the notification names the supervisor it came from: {text:?}"
         );
+    }
+
+    fn outcome_of(row: &agent_core::log::LogEntry) -> &str {
+        row.fields()
+            .get("outcome")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
     }
 
     #[test]
@@ -1635,12 +1642,6 @@ mod control_daemon_process {
 
         let rows = daemon_log_rows(&home);
         let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
-        fn outcome_of(row: &agent_core::log::LogEntry) -> &str {
-            row.fields()
-                .get("outcome")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-        }
         assert!(
             requested.len() == 3,
             "the three supervisor requests are in the history: {requested:?}"
