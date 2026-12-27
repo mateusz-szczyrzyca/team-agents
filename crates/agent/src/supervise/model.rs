@@ -28,7 +28,6 @@ use std::time::Duration;
 use tokio::process::Command;
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_field_names, reason = "directory fields name the mounts they hold")]
 pub(crate) struct RunLayout {
     /// Working directory inside the state volume (holds `notes.md`, `decisions.md`, `wake.md` and links).
     pub(crate) work_dir: PathBuf,
