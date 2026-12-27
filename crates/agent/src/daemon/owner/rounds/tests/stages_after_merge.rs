@@ -2491,16 +2491,7 @@ async fn a_restart_check_whose_lead_worktree_was_removed_does_not_fail_the_lead(
 async fn after_merge_checks_recover_from_a_squash_receipt_without_history() {
     let mut rig = autopilot_rig().await;
     let lead = stop_while_after_merge_check_runs(&mut rig, "squash-started").await;
-    let main = rig.remote_tip("main");
-    let tree = super::rig::git(&rig.repo, &["rev-parse", &format!("{main}^{{tree}}")]);
-    let squash = super::rig::git(
-        &rig.repo,
-        &["commit-tree", &tree, "-p", &main, "-m", "Squashed work (#1)"],
-    );
-    super::rig::git(
-        &rig.repo,
-        &["push", "-q", "origin", &format!("{squash}:refs/heads/main")],
-    );
+    let squash = add_ordinary_commit(&rig, "Squashed work (#1)");
     let state_path = rig.home.state_file();
     let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     let team = &mut state["teams"][0];
