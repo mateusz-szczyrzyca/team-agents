@@ -493,8 +493,9 @@ fn build_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path) -> Result<Sa
         &writable,
         &readable,
         &connectable,
+        cli_home(config),
         &config.agents_home,
-        config.name.as_str(),
+        &config.name,
     ))
 }
 fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {

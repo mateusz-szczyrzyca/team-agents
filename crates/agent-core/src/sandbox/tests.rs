@@ -7,7 +7,7 @@ use std::str::FromStr;
 use crate::sandbox::{cli_socket_dir, cli_socket_root, cli_socket_root_in};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
-use crate::ids::AgentName;
+use crate::ids::{AgentName, SupervisorName};
 use crate::kinds::CliKind;
 use crate::sandbox::{
     AgentSandboxConfig, RunEnvironment, SANDBOX_RULES_VERSION, SandboxRules, SandboxScope, TaskPlaces, TeammatePlaces,
@@ -1640,7 +1640,8 @@ fn supervisor_rules_refuse_grants_overlapping_agents_home_and_secrets() {
         abs("/home/dev/.ssh"),
         abs("/run/secrets"),
     ];
-    let rules = supervisor_rules(&writable, &readable, &[], agents_home, "alpha");
+    let name: SupervisorName = "alpha".parse().expect("valid supervisor name");
+    let rules = supervisor_rules(&writable, &readable, &[], Path::new("/home/dev"), agents_home, &name);
     let reads = rules.readable().expect("full rules");
     for allowed in [
         "/usr/local/share/team-agents/prompts",
@@ -1679,6 +1680,37 @@ fn supervisor_rules_refuse_grants_overlapping_agents_home_and_secrets() {
         assert!(
             !contains_path(writes, denied),
             "{denied} must not be writable: {writes:?}"
+        );
+    }
+}
+
+#[test]
+fn supervisor_rules_check_home_secret_dirs_when_agents_home_is_outside_home() {
+    let home = Path::new("/home/dev");
+    let agents_home = Path::new("/var/lib/team-agents");
+    let readable = vec![
+        abs("/home/dev/projects/x"),
+        abs("/var/lib/team-agents/tasks"),
+        abs("/home/dev/.ssh"),
+        abs("/home/dev/.gnupg"),
+        abs("/home/dev/.config"),
+        abs("/home/dev/.config/gh"),
+    ];
+    let name: SupervisorName = "alpha".parse().expect("valid supervisor name");
+    let rules = supervisor_rules(&[], &readable, &[], home, agents_home, &name);
+    let reads = rules.readable().expect("full rules");
+    for allowed in ["/home/dev/projects/x", "/var/lib/team-agents/tasks"] {
+        assert!(contains_path(reads, allowed), "{allowed} must be readable: {reads:?}");
+    }
+    for denied in [
+        "/home/dev/.ssh",
+        "/home/dev/.gnupg",
+        "/home/dev/.config",
+        "/home/dev/.config/gh",
+    ] {
+        assert!(
+            !contains_path(reads, denied),
+            "{denied} must not be readable: {reads:?}"
         );
     }
 }

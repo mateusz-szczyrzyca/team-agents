@@ -18,7 +18,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
-use crate::ids::AgentName;
+use crate::ids::{AgentName, SupervisorName};
 use crate::kinds::CliKind;
 
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
@@ -948,7 +948,13 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 /// Whether a supervisor model run may be granted `path`: never secrets or a path overlapping `AGENTS_HOME`, except the listed readable entries and its own `supervisors/NAME`.
-fn supervisor_grant_allowed(path: &Path, agents_home: &Path, supervisor: &str, writable: bool) -> bool {
+fn supervisor_grant_allowed(
+    path: &Path,
+    _home: &Path,
+    agents_home: &Path,
+    supervisor: &SupervisorName,
+    writable: bool,
+) -> bool {
     let norm = normalize_lexical(path);
     let agents_home = normalize_lexical(agents_home);
     let home = normalize_lexical(agents_home.parent().unwrap_or(&agents_home));
@@ -965,7 +971,7 @@ fn supervisor_grant_allowed(path: &Path, agents_home: &Path, supervisor: &str, w
     entries
         .split(',')
         .map(|rel| agents_home.join(rel))
-        .chain([agents_home.join("supervisors").join(supervisor)])
+        .chain([agents_home.join("supervisors").join(supervisor.as_str())])
         .any(|entry| norm.starts_with(entry))
 }
 
@@ -975,21 +981,22 @@ pub fn supervisor_rules(
     writable: &[AbsolutePath],
     readable: &[AbsolutePath],
     connectable: &[AbsolutePath],
+    home: &Path,
     agents_home: &Path,
-    supervisor: &str,
+    supervisor: &SupervisorName,
 ) -> SandboxRules {
     let (mut writes, mut reads, mut sockets) = (PathList::default(), PathList::default(), PathList::default());
     writable
         .iter()
         .map(AbsolutePath::as_path)
         .chain(TERMINAL_DEVICES.iter().map(Path::new))
-        .filter(|path| supervisor_grant_allowed(path, agents_home, supervisor, true))
+        .filter(|path| supervisor_grant_allowed(path, home, agents_home, supervisor, true))
         .for_each(|path| writes.push_trusted(path));
     SYSTEM_DIRECTORIES
         .iter()
         .map(Path::new)
         .chain(readable.iter().map(AbsolutePath::as_path))
-        .filter(|path| supervisor_grant_allowed(path, agents_home, supervisor, false))
+        .filter(|path| supervisor_grant_allowed(path, home, agents_home, supervisor, false))
         .for_each(|path| reads.push_trusted(path));
     for socket in connectable {
         sockets.push_trusted(socket.as_path());
