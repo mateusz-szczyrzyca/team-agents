@@ -182,15 +182,15 @@ impl SupervisorConfig {
     #[must_use]
     pub fn wake_limits(&self) -> crate::supervise::Limits {
         crate::supervise::Limits {
-            runs_per_hour: NonZeroU32::MIN,
-            run_length: std::time::Duration::ZERO,
+            runs_per_hour: self.runs_per_hour,
+            run_length: self.run_minutes.as_duration(),
         }
     }
 
     /// How long a round may stay idle with an agent as its owner before the supervisor is woken about it.
     #[must_use]
     pub fn stall_after(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
+        self.stall_minutes.as_duration()
     }
 }
 
