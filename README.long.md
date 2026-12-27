@@ -545,7 +545,7 @@ On each wake-up, the configured CLI (`cli`, `model`, `account`) starts through `
 mode with `AGENT_SUPERVISOR_DIR` set to `AGENTS_HOME/supervisors/NAME`, inside a `work/` directory of the state volume
 holding symlinks to `skills/` (also under `.claude/skills/` and `.agents/skills/`) and `documents/`, persistent `notes.md`
 and `decisions.md`, and `wake.md` for that run's events, prompted from `prompts/supervisor/wake.md`. A run that lasts
-past `run_minutes` is stopped, as are the processes it started. Each run has its own cgroup (with `[limits] run_*` applied when set), and all its descendants are killed when it ends, times out or is cancelled. The repository clone is readable for its docs and `git log`.
+past `run_minutes` is stopped, as are the processes it started. Each run gets its own cgroup when the cgroup tree can be set up (with `[limits] run_*` applied when set), and its process group and cgroup are killed when it ends, times out or is cancelled; if the tree cannot be set up and all run limits are `0`, it logs a warning and runs without a cgroup. The repository clone is readable for its docs and `git log`.
 
 The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
 `team-agents-supervisor.volume`): copy it once per supervisor, as described in its header.
