@@ -2087,6 +2087,7 @@ fn an_explicit_cgroup_base_is_used_for_the_run_cgroup() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let (home, prompts_dir, mut args, _marker) = supervisor_run_fixture(dir.path());
+    std::fs::write(dir.path().join("agents-rs/supervisors/alpha/token"), "token-alpha\n").expect("write token");
     write_executable(&dir.path().join("fake-claude"), "#!/bin/sh\nexit 7\n");
     let base = fake_cgroup_base(dir.path());
     let capture = dir.path().join("cgroup.txt");
