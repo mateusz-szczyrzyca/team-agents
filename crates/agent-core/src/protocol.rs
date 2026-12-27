@@ -1041,6 +1041,30 @@ mod tests {
     }
 
     #[test]
+    fn history_usage_keeps_its_named_fields_on_the_wire() {
+        use crate::cli::RunUsage;
+
+        let usage = RunUsage {
+            first_context: Some(10),
+            last_context: Some(20),
+            tokens_written: Some(30),
+            cost_usd: Some(0.5),
+        };
+        let wire = serde_json::to_value(HistoryUsage::from(usage)).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "first_context": 10,
+                "last_context": 20,
+                "tokens_written": 30,
+                "cost_usd_bits": 0.5_f64.to_bits(),
+            })
+        );
+        let back: HistoryUsage = serde_json::from_value(wire).unwrap();
+        assert_eq!(RunUsage::from(back), usage);
+    }
+
+    #[test]
     fn history_rows_keep_their_structured_fields_in_every_format() {
         use std::collections::BTreeMap;
         use std::num::NonZeroU64;
