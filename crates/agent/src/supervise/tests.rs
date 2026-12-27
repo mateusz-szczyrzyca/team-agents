@@ -1561,7 +1561,8 @@ async fn the_run_grants_the_fixed_cli_state_and_a_private_temp_dir() {
         std::time::Duration::from_secs(30),
     );
     let rules_capture = dir.path().join("captured-rules.json");
-    let expected_temp = config.layout.work_dir.join("tmp");
+    let work_dir = config.layout.work_dir.clone();
+    let expected_temp = work_dir.join("tmp");
     let expected_gemini = dir.path().join("state/.gemini");
 
     super::model::SandboxedModelRun::new(config)
@@ -1588,8 +1589,13 @@ async fn the_run_grants_the_fixed_cli_state_and_a_private_temp_dir() {
         parsed.cli_state()
     );
     assert!(
-        parsed.writable().iter().any(|p| p.as_path() == expected_temp.as_path()),
-        "private temp dir must be writable: {:?}",
+        parsed.writable().iter().any(|p| p.as_path() == work_dir.as_path()),
+        "the work directory must be writable, covering its tmp child: {:?}",
+        parsed.writable()
+    );
+    assert!(
+        parsed.writable().iter().all(|p| p.as_path() != expected_temp.as_path()),
+        "the tmp child must not be granted separately: {:?}",
         parsed.writable()
     );
     assert_eq!(
