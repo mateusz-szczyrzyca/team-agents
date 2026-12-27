@@ -955,11 +955,21 @@ pub fn supervisor_rules(
     connectable: &[AbsolutePath],
 ) -> SandboxRules {
     let (mut writes, mut reads, mut sockets) = (PathList::default(), PathList::default(), PathList::default());
-    writable.iter().for_each(|p| writes.push_trusted(p.as_path()));
-    TERMINAL_DEVICES.iter().for_each(|d| writes.push_trusted(Path::new(d)));
-    SYSTEM_DIRECTORIES.iter().for_each(|d| reads.push_trusted(Path::new(d)));
-    readable.iter().for_each(|p| reads.push_trusted(p.as_path()));
-    connectable.iter().for_each(|s| sockets.push_trusted(s.as_path()));
+    for path in writable {
+        writes.push_trusted(path.as_path());
+    }
+    for dev in TERMINAL_DEVICES {
+        writes.push_trusted(Path::new(dev));
+    }
+    for dir in SYSTEM_DIRECTORIES {
+        reads.push_trusted(Path::new(dir));
+    }
+    for path in readable {
+        reads.push_trusted(path.as_path());
+    }
+    for socket in connectable {
+        sockets.push_trusted(socket.as_path());
+    }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         executable: None,

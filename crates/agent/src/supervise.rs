@@ -87,11 +87,12 @@ pub(crate) fn execute_with_agent(
         .get(&name)
         .ok_or_else(|| SuperviseError::Unknown(args.name.clone()))?;
     let hostctl = read_config(&args.hostctl).map_err(|e| SuperviseError::Hostctl(args.hostctl.clone(), Box::new(e)))?;
-    let state_dir = match args.hostctl.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(dir) => dir.to_path_buf(),
-        None => std::env::current_dir().map_err(|e| SuperviseError::Path("working directory", e))?,
+    let work_dir = match args.hostctl.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(dir) => dir.join("work"),
+        None => std::env::current_dir()
+            .map_err(|e| SuperviseError::Path("working directory", e))?
+            .join("work"),
     };
-    let work_dir = state_dir.join("work");
     let supervisor_dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
     let skills_dir = prompts_dir
         .parent()
@@ -100,13 +101,13 @@ pub(crate) fn execute_with_agent(
         .unwrap_or_else(|| home.root().join("skills"));
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     readable_mounts.push(prompts_dir.to_path_buf());
-    let account_env = sup
-        .investigator
+    let inv = &sup.investigator;
+    let account_env = inv
         .account
         .as_ref()
-        .and_then(|acc| config.accounts().get(acc))
-        .map(|acc| {
-            acc.env()
+        .and_then(|a| config.accounts().get(a))
+        .map(|a| {
+            a.env()
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_str().to_owned()))
                 .collect()
@@ -114,12 +115,12 @@ pub(crate) fn execute_with_agent(
         .unwrap_or_default();
     let runner = Arc::new(SandboxedModelRun::new(SandboxedRunConfig {
         name,
-        cli: sup.investigator.cli,
-        program: config.binaries().program(sup.investigator.cli).clone(),
-        model: sup.investigator.model.clone(),
-        extra_args: sup.investigator.args.clone(),
-        context: sup.investigator.context,
-        output: sup.investigator.output,
+        cli: inv.cli,
+        program: config.binaries().program(inv.cli).clone(),
+        model: inv.model.clone(),
+        extra_args: inv.args.clone(),
+        context: inv.context,
+        output: inv.output,
         account_env,
         layout: RunLayout {
             work_dir,

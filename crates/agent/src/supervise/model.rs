@@ -1,15 +1,13 @@
 //! Sandboxed model execution for `agent supervise`: prepares the working directory, builds full Landlock rules,
 //! invokes the configured CLI through `agent sandbox-exec`, and enforces `run_minutes`.
 
-use std::{
-    collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io,
-    os::unix::fs::symlink,
-    path::{Path, PathBuf},
-    process::ExitStatus,
-    time::Duration,
-};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::Duration;
 
 use agent_core::cli::{BuildRunError, RunMode, RunRequest, SessionId};
 use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
@@ -17,10 +15,8 @@ use agent_core::kinds::CliKind;
 use agent_core::prompt::{PromptError, SupervisorPrompt, Variables, VariablesError};
 use agent_core::sandbox::{SandboxRules, cli_granted_paths, supervisor_rules};
 use agent_core::supervise::WakeEvent;
-use rand::{
-    TryRng,
-    rngs::{SysError, SysRng},
-};
+use rand::TryRng;
+use rand::rngs::{SysError, SysRng};
 use tokio::process::Command;
 
 /// Environment variable set on every supervisor model run, naming the directory of its token.
@@ -36,6 +32,7 @@ const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
 
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_field_names, reason = "directory fields name the mounts they hold")]
 pub(crate) struct RunLayout {
     /// Working directory inside the state volume (holds `notes.md`, `decisions.md`, `wake.md` and links).
     pub(crate) work_dir: PathBuf,
@@ -220,10 +217,10 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     }
     for name in PERSISTENT_FILES {
         let path = layout.work_dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(s) => return Err(ModelError::Io("create persistent file", path, s)),
+        if let Err(err) = OpenOptions::new().write(true).create_new(true).open(&path)
+            && err.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(ModelError::Io("create persistent file", path, err));
         }
     }
     let wake_path = layout.work_dir.join(WAKE_FILE);
@@ -281,18 +278,19 @@ fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, Mode
         to_abs(&config.layout.documents_dir)?,
         to_abs(&config.supervisor_dir)?,
     ];
-    for path in config.readable_mounts.iter().map(PathBuf::as_path).chain(
-        [config.agent_bin.as_path(), config.program.as_path()]
-            .into_iter()
-            .filter_map(|b| b.parent().filter(|p| p.is_absolute())),
-    ) {
+    for path in &config.readable_mounts {
         readable.push(to_abs(path)?);
     }
-    let connectable = config
+    for bin in [config.agent_bin.as_path(), config.program.as_path()] {
+        if let Some(parent) = bin.parent().filter(|p| p.is_absolute()) {
+            readable.push(to_abs(parent)?);
+        }
+    }
+    let connectable: Vec<_> = config
         .connectable_sockets
         .iter()
         .map(|p| to_abs(p))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<_, _>>()?;
     Ok(supervisor_rules(&writable, &readable, &connectable))
 }
 /// Converts a filesystem path into a validated [`AbsolutePath`].
@@ -304,17 +302,18 @@ fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
 }
 /// Generates a fresh RFC 4122 version-4 UUID as a [`SessionId`].
 fn new_session_id() -> Result<SessionId, ModelError> {
-    let mut b = [0_u8; 16];
-    SysRng.try_fill_bytes(&mut b).map_err(ModelError::Random)?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let v = u128::from_be_bytes(b);
-    let (a, c, d, e, f) = (
-        v >> 96,
-        (v >> 80) & 0xffff,
-        (v >> 64) & 0xffff,
-        (v >> 48) & 0xffff,
-        v & 0xffff_ffff_ffff,
+    let mut bytes = [0_u8; 16];
+    SysRng.try_fill_bytes(&mut bytes).map_err(ModelError::Random)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let bits = u128::from_be_bytes(bytes);
+    let text = format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        bits >> 96,
+        (bits >> 80) & 0xffff,
+        (bits >> 64) & 0xffff,
+        (bits >> 48) & 0xffff,
+        bits & 0xffff_ffff_ffff
     );
-    SessionId::try_from(format!("{a:08x}-{c:04x}-{d:04x}-{e:04x}-{f:012x}")).map_err(ModelError::SessionId)
+    SessionId::try_from(text).map_err(ModelError::SessionId)
 }
