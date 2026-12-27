@@ -475,6 +475,13 @@ fn permissions_round_trip_through_their_names() {
 }
 
 #[test]
+fn notify_permission_round_trips_through_its_name() {
+    let parsed: Permission = "notify".parse().expect("valid permission name");
+    assert_eq!(parsed, Permission::Notify);
+    assert_eq!(parsed.as_str(), "notify");
+}
+
+#[test]
 fn checks_permissions_round_trip_through_their_names() {
     let cases = [
         (ChecksPermission::None, "none"),
