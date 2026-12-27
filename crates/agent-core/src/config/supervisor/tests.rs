@@ -643,7 +643,9 @@ fn a_supervisor_document_must_stay_in_the_documents_directory() {
 
         let error = Config::from_toml_str(&text).expect_err("a document outside the directory must be refused");
 
-        assert!(matches!(error, ConfigError::Parse(_)), "{bad}: {error:?}");
-        assert!(error.to_string().contains(bad), "{bad}: {error}");
+        let ConfigError::Parse(parse) = &error else {
+            panic!("{bad}: expected a parse error, got {error:?}");
+        };
+        assert!(parse.message().contains(bad), "{bad}: {error}");
     }
 }

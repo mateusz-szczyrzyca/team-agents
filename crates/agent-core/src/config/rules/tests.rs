@@ -1881,8 +1881,10 @@ gate = ["true"]
     for bad in ["../secret.md", "/etc/passwd", "docs/../secret.md"] {
         let invalid = format!("{base}supervisor_documents = [{bad:?}]\n");
         let error = Config::from_toml_str(&invalid).expect_err("escaping document path must be refused");
-        assert!(matches!(error, ConfigError::Parse(_)), "{bad}: {error:?}");
-        assert!(error.to_string().contains(bad), "{bad}: {error}");
+        let ConfigError::Parse(parse) = &error else {
+            panic!("{bad}: expected a parse error, got {error:?}");
+        };
+        assert!(parse.message().contains(bad), "{bad}: {error}");
     }
 }
 
