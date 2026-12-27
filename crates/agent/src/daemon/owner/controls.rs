@@ -5,10 +5,13 @@
 //! before it answers, so a client that has its answer sees the status it asked for. What was reached is recorded where a
 //! person looks: the event, the activity log of each task, with the client that did it.
 
+use std::time::Instant;
+
 use agent_core::cli::ActivityEvent;
 use agent_core::decide::control::DecidedBy;
 use agent_core::history::CheckpointCause;
 use agent_core::history::HistoryEvent;
+use agent_core::hostctl::{HOUR, NOTIFY_PER_HOUR};
 use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
@@ -872,10 +875,10 @@ impl Owner {
         decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let agent_core::protocol::NotifyRequest { title, text } = request;
-        let from = match decided_by {
-            DecidedBy::Supervisor { name } => format!("supervisor {name}"),
-            DecidedBy::Human => "the human".to_owned(),
-            DecidedBy::Run { task } => format!("the run of task {task}"),
+        let (from, supervisor) = match decided_by {
+            DecidedBy::Supervisor { name } => (format!("supervisor {name}"), Some(name)),
+            DecidedBy::Human => ("the human".to_owned(), None),
+            DecidedBy::Run { task } => (format!("the run of task {task}"), None),
         };
         // The bounds are the ones `agent hostctl notify` checks: a title of at most 120 characters, 8 KiB of text.
         let notification = match agent_core::hostctl::check_notification(&title, &text)
@@ -892,6 +895,29 @@ impl Owner {
                 }));
             }
         };
+        if let Some(name) = supervisor {
+            // A supervisor's notice keeps the daemon's own task notifications room in the queue, as it keeps
+            // `agent hostctl notify`'s hourly bound.
+            if self.parts.notices.capacity() <= crate::daemon::notifier::SUPERVISOR_RESERVED {
+                return Ok(Err(Failure {
+                    kind: FailureKind::Refused,
+                    message: "refused: the notification queue is full; ask again later".to_owned(),
+                }));
+            }
+            let limit = self
+                .supervisor_notices
+                .by_name
+                .entry(name)
+                .or_insert_with(|| agent_core::hostctl::RateLimit::new(NOTIFY_PER_HOUR, HOUR));
+            if !limit.admit(Instant::now()) {
+                return Ok(Err(Failure {
+                    kind: FailureKind::Refused,
+                    message: format!(
+                        "refused: {NOTIFY_PER_HOUR} notifications an hour is the most for a supervisor; ask again when the hour has passed"
+                    ),
+                }));
+            }
+        }
         let at = Timestamp::now(&self.parts.clock)?;
         let delivery = crate::daemon::notifier::Delivery {
             at,

@@ -12,6 +12,10 @@ use agent_runtime::process::error_chain;
 /// How many notifications may wait for delivery; more are dropped and logged.
 pub(super) const QUEUE: usize = 256;
 
+/// How many slots of the queue the daemon's own task notifications keep: a supervisor's notice is refused rather than
+/// let the queue fall to this many free slots, so supervisor notices can never cause a task notification to be dropped.
+pub(super) const SUPERVISOR_RESERVED: usize = 32;
+
 /// The subject of a notification: one complete task scope or a supervisor's report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DeliverySubject {
