@@ -800,3 +800,71 @@ async fn a_limit_notice_after_a_run_is_not_cancelled_by_a_timer_tick() {
 
     assert_eq!(*notifier.sent.lock().expect("the notices lock"), 1);
 }
+
+#[test]
+fn the_run_sees_the_skills_under_both_names() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    let work_dir = dir.path().join("state");
+    std::fs::create_dir_all(skills_dir.join("team-agents-supervise")).expect("skills dir");
+    std::fs::write(skills_dir.join("team-agents-supervise/SKILL.md"), "# Supervise skill\n").expect("skill file");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    std::fs::write(documents_dir.join("goals.md"), "# Goals\n").expect("goals file");
+
+    let layout = super::model::RunLayout {
+        work_dir: work_dir.clone(),
+        skills_dir,
+        documents_dir,
+    };
+
+    let wake =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Question, WakeEvent::Merge]).expect("prepare first run");
+    assert_eq!(wake, work_dir.join("wake.md"));
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join(".claude/skills/team-agents-supervise/SKILL.md")).expect("claude skill"),
+        "# Supervise skill\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join(".agents/skills/team-agents-supervise/SKILL.md")).expect("agents skill"),
+        "# Supervise skill\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join("skills/team-agents-supervise/SKILL.md")).expect("skills dir"),
+        "# Supervise skill\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join("documents/goals.md")).expect("documents dir"),
+        "# Goals\n"
+    );
+    assert!(work_dir.join("notes.md").is_file(), "notes.md must be created");
+    assert!(work_dir.join("decisions.md").is_file(), "decisions.md must be created");
+    let wake_text = std::fs::read_to_string(&wake).expect("read wake.md");
+    assert!(
+        wake_text.contains("question"),
+        "wake.md must list question: {wake_text:?}"
+    );
+    assert!(wake_text.contains("merge"), "wake.md must list merge: {wake_text:?}");
+
+    std::fs::write(work_dir.join("notes.md"), "kept note\n").expect("write notes");
+    std::fs::write(work_dir.join("decisions.md"), "kept decision\n").expect("write decisions");
+
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("prepare second run");
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join("notes.md")).expect("read kept notes"),
+        "kept note\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join("decisions.md")).expect("read kept decisions"),
+        "kept decision\n"
+    );
+    let second_wake = std::fs::read_to_string(&wake).expect("read second wake.md");
+    assert!(
+        second_wake.contains("tick"),
+        "second wake.md must list tick: {second_wake:?}"
+    );
+    assert!(
+        !second_wake.contains("question"),
+        "second wake.md must replace previous events"
+    );
+}

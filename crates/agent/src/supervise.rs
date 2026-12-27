@@ -1,5 +1,6 @@
 //! `agent supervise --name NAME`: runs a configured supervisor loop on `supervisor.sock`.
 
+mod model;
 mod run;
 mod socket;
 #[cfg(test)]
