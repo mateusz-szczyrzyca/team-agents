@@ -1840,6 +1840,53 @@ devices = [\"/dev/ttyACM4\"]
 }
 
 #[test]
+fn a_repo_rules_file_lists_supervisor_documents() {
+    let configs = Config::for_repos(
+        BASE,
+        &rules(&[(
+            "a",
+            "[repo]\nsupervisor_documents = [\"Roadmap.md\", \"docs/goals.md\"]\n",
+        )]),
+    )
+    .expect("rules with supervisor documents are valid");
+
+    let repo = configs.global().repo(&repo_name("a")).expect("repository a");
+    assert_eq!(
+        repo.supervisor_documents
+            .iter()
+            .map(RepoPath::as_str)
+            .collect::<Vec<_>>(),
+        ["Roadmap.md", "docs/goals.md"]
+    );
+}
+
+#[test]
+fn agents_toml_lists_repository_supervisor_documents_and_refuses_escaping_paths() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+"#;
+    let valid = format!("{base}supervisor_documents = [\"Roadmap.md\"]\n");
+    let config = Config::from_toml_str(&valid).expect("valid repository supervisor documents");
+    let repo = config.repo(&repo_name("a")).expect("repository a");
+    assert_eq!(
+        repo.supervisor_documents
+            .iter()
+            .map(RepoPath::as_str)
+            .collect::<Vec<_>>(),
+        ["Roadmap.md"]
+    );
+
+    for bad in ["../secret.md", "/etc/passwd", "docs/../secret.md"] {
+        let invalid = format!("{base}supervisor_documents = [{bad:?}]\n");
+        let error = Config::from_toml_str(&invalid).expect_err("escaping document path must be refused");
+        assert!(matches!(error, ConfigError::Parse(_)), "{bad}: {error:?}");
+        assert!(error.to_string().contains(bad), "{bad}: {error}");
+    }
+}
+
+#[test]
 fn security_confinement_keys_are_refused_as_machine_wide_in_project_rules() {
     for (key, value) in [("level", "\"strict\""), ("reader_programs", "[\"git\"]")] {
         let text = format!("[security]\n{key} = {value}\n");

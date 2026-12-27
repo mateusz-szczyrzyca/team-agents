@@ -604,3 +604,46 @@ stall_minutes = 45
     assert_eq!(limits.run_length, std::time::Duration::from_mins(15));
     assert_eq!(supervisor.stall_after(), std::time::Duration::from_mins(45));
 }
+
+#[test]
+fn a_supervisor_lists_its_documents_from_the_shared_directory() {
+    let text = format!(
+        "{BASE}\n[supervisors.alpha]\ncli = \"claude\"\ndocuments = [\"alpha-duties.md\", \"docs/notes.md\"]\n"
+    );
+
+    let config = Config::from_toml_str(&text).expect("valid supervisor documents");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+
+    assert_eq!(
+        supervisor
+            .documents
+            .iter()
+            .map(|path| path.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha-duties.md", "docs/notes.md"]
+    );
+}
+
+#[test]
+fn a_supervisor_documents_default_to_empty() {
+    let text = format!("{BASE}\n[supervisors.alpha]\ncli = \"claude\"\n");
+
+    let config = Config::from_toml_str(&text).expect("valid supervisor configuration");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+
+    assert_eq!(supervisor.documents, Vec::new());
+}
+
+#[test]
+fn a_supervisor_document_must_stay_in_the_documents_directory() {
+    for bad in ["../secret.md", "/etc/passwd", "a/../b.md", "./notes.md"] {
+        let text = format!("{BASE}\n[supervisors.alpha]\ncli = \"claude\"\ndocuments = [{bad:?}]\n");
+
+        let error = Config::from_toml_str(&text).expect_err("a document outside the directory must be refused");
+
+        assert!(matches!(error, ConfigError::Parse(_)), "{bad}: {error:?}");
+        assert!(error.to_string().contains(bad), "{bad}: {error}");
+    }
+}
