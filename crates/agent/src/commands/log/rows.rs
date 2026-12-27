@@ -324,7 +324,7 @@ impl RowArgs {
         loop {
             let mut runs = Vec::new();
             if !initial {
-                runtime.block_on(tokio::time::sleep(DAEMON_FOLLOW_PAUSE));
+                runtime.block_on(async { tokio::time::sleep(DAEMON_FOLLOW_PAUSE).await });
             }
             let mut rows = Vec::new();
             while !initial || remaining > 0 {
