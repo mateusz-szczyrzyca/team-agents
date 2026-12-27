@@ -670,6 +670,19 @@ async fn the_after_merge_checks_fall_back_to_the_exact_merge_commit_of_the_pull_
     let merge = add_merge_commit(&rig, "Merge pull request #1 from octo/one");
     add_ordinary_commit(&rig, "Mention #1 in passing");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let head = rig.home.root().join("fallback-head");
     let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
     rig.write_rules(&after_merge_rules("head", &script));
@@ -690,6 +703,19 @@ async fn a_longer_pull_request_number_is_not_the_merge_commit_of_pull_request_on
     add_merge_commit(&rig, "Merge pull request #10 from octo/ten");
     add_merge_commit(&rig, "Merge pull request #100 from octo/hundred");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let counter = rig.home.root().join("collide-runs");
     let quick = format!("echo run >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("slow", &quick)]));
@@ -717,6 +743,19 @@ async fn pull_request_12_is_not_taken_for_the_newer_pull_request_123_after_a_res
     add_merge_commit(&rig, "Merge pull request #123 from octo/hundred-twenty-three");
     let merge = add_merge_commit(&rig, "Merge pull request #12 from octo/twelve");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let head = rig.home.root().join("pr12-head");
     let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
     rig.write_rules(&after_merge_rules("head", &script));
@@ -738,6 +777,19 @@ async fn an_ordinary_commit_mentioning_the_pull_request_is_not_its_merge_commit_
     add_ordinary_commit(&rig, "Merge pull request #1 from octo/one");
     add_ordinary_commit(&rig, "Unrelated change");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let counter = rig.home.root().join("ordinary-runs");
     let quick = format!("echo run >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("slow", &quick)]));
@@ -762,6 +814,19 @@ async fn two_merge_commits_for_the_same_pull_request_are_ambiguous_and_skipped_a
     add_merge_commit(&rig, "Merge pull request #1 from octo/one");
     add_merge_commit(&rig, "Merge pull request #1 from octo/two");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let counter = rig.home.root().join("ambiguous-runs");
     let quick = format!("echo run >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("slow", &quick)]));
