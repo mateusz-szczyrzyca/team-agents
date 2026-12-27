@@ -950,14 +950,14 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 /// Whether a supervisor model run may be granted `path`: never secrets or a path overlapping `AGENTS_HOME`, except the listed readable entries and its own `supervisors/NAME`.
 fn supervisor_grant_allowed(
     path: &Path,
-    _home: &Path,
+    home: &Path,
     agents_home: &Path,
     supervisor: &SupervisorName,
     writable: bool,
 ) -> bool {
     let norm = normalize_lexical(path);
+    let home = normalize_lexical(home);
     let agents_home = normalize_lexical(agents_home);
-    let home = normalize_lexical(agents_home.parent().unwrap_or(&agents_home));
     let denied = norm == Path::new("/")
         || HOME_SECRET_DIRS.iter().any(|rel| overlaps(&norm, &home.join(rel)))
         || ABSOLUTE_SECRET_DIRS

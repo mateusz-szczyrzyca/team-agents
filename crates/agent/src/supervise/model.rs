@@ -489,11 +489,14 @@ fn build_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path) -> Result<Sa
         .iter()
         .map(|p| to_abs(p))
         .collect::<Result<Vec<_>, _>>()?;
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map_or_else(|| cli_home(config).to_path_buf(), PathBuf::from);
     Ok(supervisor_rules(
         &writable,
         &readable,
         &connectable,
-        cli_home(config),
+        &home,
         &config.agents_home,
         &config.name,
     ))
