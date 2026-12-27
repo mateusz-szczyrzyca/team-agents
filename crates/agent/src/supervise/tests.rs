@@ -2,9 +2,12 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::path::PathBuf;
 
+use agent_core::cgroup::RunLimits;
 use agent_core::protocol::{Command, ControlToken, Event, EventKind, Frame, Reply, Request, Response};
 use agent_core::state::Timestamp;
+use agent_runtime::cgroup::{CgroupTree, SetupOutcome, setup_tree};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
@@ -31,6 +34,35 @@ fn claude_account_env(dir: &Path) -> std::collections::BTreeMap<agent_core::conf
     )]
     .into_iter()
     .collect()
+}
+
+/// A fake cgroup tree in `base` with `limits`, like the daemon's per-run tree.
+fn fake_cgroup_tree(base: &Path, limits: RunLimits) -> Arc<CgroupTree> {
+    let pid = std::process::id();
+    std::fs::create_dir_all(base.join("daemon")).expect("mkdir daemon");
+    std::fs::create_dir_all(base.join("runs")).expect("mkdir runs");
+    std::fs::write(base.join("cgroup.procs"), format!("{pid}\n")).expect("write procs");
+    std::fs::write(base.join("cgroup.controllers"), "memory cpu pids\n").expect("write controllers");
+    std::fs::write(base.join("cgroup.subtree_control"), "").expect("write subtree");
+    std::fs::write(base.join("daemon/cgroup.procs"), "").expect("write daemon procs");
+    std::fs::write(base.join("runs/cgroup.subtree_control"), "").expect("write runs subtree");
+    match setup_tree(base, pid, limits) {
+        SetupOutcome::Applied(tree) => Arc::new(tree),
+        SetupOutcome::NotApplied(error) => panic!("expected applied fake cgroup tree, got {error}"),
+    }
+}
+
+/// Writes a fake `agent sandbox-exec` that records the `--cgroup` directory, prepares fake `cgroup.events`, and execs.
+fn cgroup_fake_agent(dir: &Path, capture: &Path) -> PathBuf {
+    let path = dir.join("fake-cgroup-agent");
+    write_executable(
+        &path,
+        &format!(
+            "#!/bin/sh\nset -eu\ncg=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --cgroup) cg=\"$2\"; shift 2 ;;\n    --rules) shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\nprintf '%s\\n' \"$cg\" > {}\nif [ -n \"$cg\" ]; then printf 'populated 0\\n' > \"$cg/cgroup.events\"; fi\nexec \"$@\"\n",
+            capture.display()
+        ),
+    );
+    path
 }
 
 /// A team summary with one open round per id.
@@ -1589,5 +1621,191 @@ async fn a_run_without_the_cli_state_variable_is_refused() {
             super::model::ModelError::MissingCliState { variable: "CLAUDE_CONFIG_DIR", ref directory } if *directory == expected
         ),
         "expected MissingCliState for CLAUDE_CONFIG_DIR in {expected:?}, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_run_sets_home_to_the_state_volume() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let capture = dir.path().join("home.txt");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        &format!("#!/bin/sh\nset -eu\nprintf '%s' \"$HOME\" > {}\n", capture.display()),
+        std::time::Duration::from_secs(30),
+    );
+    let expected = dir.path().join("state");
+
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("the run succeeds");
+
+    assert_eq!(
+        std::fs::read_to_string(&capture).expect("HOME captured"),
+        expected.display().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_symlinked_tmp_directory_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket_dir = dir.path().join("supervisor-socket");
+    std::fs::create_dir_all(&socket_dir).expect("create socket dir");
+    std::fs::write(socket_dir.join("supervisor.sock"), "socket").expect("write socket");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    std::fs::create_dir_all(&config.layout.work_dir).expect("create work dir");
+    let tmp = config.layout.work_dir.join("tmp");
+    std::os::unix::fs::symlink(&socket_dir, &tmp).expect("link tmp to the socket dir");
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a symlinked tmp directory must be refused");
+
+    assert!(
+        matches!(&error, super::model::ModelError::Io(_, path, _) if *path == tmp),
+        "expected a temp-dir error for {tmp:?}, got {error:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(socket_dir.join("supervisor.sock")).expect("socket unchanged"),
+        "socket"
+    );
+}
+
+#[tokio::test]
+async fn the_run_joins_a_cgroup_with_the_configured_limits_and_kills_it_on_completion() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let limits = RunLimits {
+        memory_max_mib: 64,
+        cpu_percent: 50,
+        tasks_max: 32,
+    };
+    let tree = fake_cgroup_tree(&base, limits);
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
+
+    super::model::SandboxedModelRun::new(config)
+        .with_cgroup_tree(Some(tree))
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("the run succeeds");
+
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&cgroup_capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert!(cg.starts_with(base.join("runs")), "unexpected cgroup path {cg:?}");
+    assert_eq!(
+        std::fs::read_to_string(cg.join("memory.max")).expect("memory.max"),
+        "67108864\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cpu.max")).expect("cpu.max"),
+        "50000 100000\n"
+    );
+    assert_eq!(std::fs::read_to_string(cg.join("pids.max")).expect("pids.max"), "32\n");
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
+        "1\n"
+    );
+}
+
+#[tokio::test]
+async fn a_timed_out_run_kills_its_cgroup() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let tree = fake_cgroup_tree(
+        &base,
+        RunLimits {
+            memory_max_mib: 64,
+            cpu_percent: 0,
+            tasks_max: 32,
+        },
+    );
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nset -eu\nsleep 5\n",
+        std::time::Duration::from_millis(150),
+    );
+    config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .with_cgroup_tree(Some(tree))
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a run past its limit is stopped");
+
+    assert!(
+        matches!(error, super::model::ModelError::TimedOut { .. }),
+        "expected TimedOut, got {error:?}"
+    );
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&cgroup_capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
+        "1\n"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_run_kills_its_cgroup() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let tree = fake_cgroup_tree(
+        &base,
+        RunLimits {
+            memory_max_mib: 64,
+            cpu_percent: 0,
+            tasks_max: 32,
+        },
+    );
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nset -eu\nsleep 5\n",
+        std::time::Duration::from_secs(30),
+    );
+    config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
+    let runner = super::model::SandboxedModelRun::new(config).with_cgroup_tree(Some(tree));
+
+    let timed = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        runner.run_once(&[WakeEvent::Tick]),
+    )
+    .await;
+    assert!(timed.is_err(), "the sleeping run is cancelled by the timeout");
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&cgroup_capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
+        "1\n"
     );
 }

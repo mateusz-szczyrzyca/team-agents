@@ -74,6 +74,11 @@ impl SandboxedModelRun {
     pub(crate) const fn new(config: SandboxedRunConfig) -> Self {
         Self { config }
     }
+    /// Sets the cgroup tree used for the runs; `None` runs without one.
+    #[must_use]
+    pub(crate) fn with_cgroup_tree(self, _tree: Option<std::sync::Arc<agent_runtime::cgroup::CgroupTree>>) -> Self {
+        self
+    }
     /// Executes one sandboxed model run for `events`.
     /// # Errors
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
