@@ -179,11 +179,17 @@ impl SandboxedModelRun {
                 .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
                 .and_then(|status| status.success().then_some(()).ok_or(ModelError::Exited(status))),
             Err(_elapsed) => {
-                guard.kill_group();
+                let finished = guard.finish().await;
+                if let Err(e) = child.start_kill() {
+                    tracing::warn!(error = %e, "cannot kill timed-out supervisor model process");
+                }
                 if let Err(e) = child.wait().await {
                     tracing::warn!(error = %e, "cannot reap timed-out supervisor model process");
                 }
-                Err(ModelError::TimedOut { limit: cfg.run_timeout })
+                if let Err(cleanup) = finished {
+                    tracing::warn!(error = %cleanup, "cannot finish supervisor model cgroup after a timed-out run");
+                }
+                return Err(ModelError::TimedOut { limit: cfg.run_timeout });
             }
         };
         let finished = guard.finish().await;
