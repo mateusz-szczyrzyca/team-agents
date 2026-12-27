@@ -2,11 +2,18 @@
 
 
 
+use std::path::Path;
+
 use agent_core::protocol::{Command, ControlToken, Event, EventKind, Frame, Reply, Request, Response};
 use agent_core::state::Timestamp;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
+use std::sync::Arc;
+
+use agent_core::supervise::{Limits, WakeEvent};
+
+use super::run::{ModelRun, RunFailure, wake_loop};
 use super::socket::{LinkError, SupervisorLink, read_token};
 
 /// Writes one frame as a JSON line.
@@ -70,3 +77,91 @@ async fn connect_to_a_missing_socket_is_a_connect_error() {
     assert!(matches!(error, LinkError::Connect { .. }), "{error}");
 }
 
+
+/// A runner that records the events of each run it is started with.
+#[derive(Default)]
+struct RecordingRunner {
+    /// The events of each run, oldest first.
+    runs: std::sync::Mutex<Vec<Vec<WakeEvent>>>,
+}
+
+impl ModelRun for RecordingRunner {
+    async fn run(&self, events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+        self.runs.lock().expect("the runs lock").push(events);
+        Ok(())
+    }
+}
+
+/// Serves one subscription on `socket`: it answers the subscribe request, sends `frames` and closes the connection.
+fn serve_subscription(socket: &Path, frames: Vec<Frame>) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).expect("bind the fake socket");
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read).lines().next_line().await.expect("read").expect("a request line");
+        let request: Request = serde_json::from_str(&line).expect("a request");
+        send_frame(&mut write, &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }))).await;
+        for frame in &frames {
+            send_frame(&mut write, frame).await;
+        }
+    })
+}
+
+/// An event frame that is not a wake-up.
+fn team_started_frame() -> Frame {
+    let team = "team-20261226-223629-74zz".parse().expect("a team id");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    Frame::Event(Event::new(at, EventKind::TeamStarted { team }))
+}
+
+/// Limits of six runs an hour, each of twenty minutes.
+fn limits() -> Limits {
+    Limits {
+        runs_per_hour: std::num::NonZeroU32::new(6).expect("six"),
+        run_length: std::time::Duration::from_secs(20 * 60),
+    }
+}
+
+#[tokio::test]
+async fn a_question_starts_a_run_with_the_question() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&socket, vec![question_frame()]);
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(&socket, ControlToken::new("token-alpha".to_owned()), limits(), runner.clone())
+        .await
+        .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::Question]]);
+}
+
+#[tokio::test]
+async fn an_event_that_wakes_nobody_starts_no_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&socket, vec![team_started_frame()]);
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(&socket, ControlToken::new("token-alpha".to_owned()), limits(), runner.clone())
+        .await
+        .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    assert!(runner.runs.lock().expect("the runs lock").is_empty());
+}
+
+/// A question frame, as the daemon sends it when a questions file is opened.
+fn question_frame() -> Frame {
+    let team = "team-20261226-223629-74zz".parse().expect("a team id");
+    let task = "task-20261226-223629-1t4c".parse().expect("a task id");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    let kind = EventKind::QuestionAsked {
+        team,
+        task,
+        number: std::num::NonZeroU32::MIN,
+    };
+    Frame::Event(Event::new(at, kind))
+}
