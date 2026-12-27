@@ -251,7 +251,24 @@ pub(crate) async fn wake_loop<R: ModelRun>(
     Ok(())
 }
 
-/// Keeps a subscription to the daemon open, retrying every [`POLL_EVERY`] and reporting [`SILENT_AFTER`] once per outage.
+/// Records an unanswered daemon check and sends [`WakeEvent::DaemonSilent`] once after [`SILENT_AFTER`].
+/// Returns `false` when the receiver closed.
+async fn record_outage(
+    down_since: &mut Option<Instant>,
+    silent_sent: &mut bool,
+    events: &mpsc::Sender<WakeEvent>,
+) -> bool {
+    let since = *down_since.get_or_insert_with(Instant::now);
+    if !*silent_sent && since.elapsed() >= SILENT_AFTER {
+        if events.send(WakeEvent::DaemonSilent).await.is_err() {
+            return false;
+        }
+        *silent_sent = true;
+    }
+    true
+}
+
+/// Keeps a subscription to the daemon open, probing every [`POLL_EVERY`] and reporting [`SILENT_AFTER`] once per outage.
 async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<WakeEvent>) {
     let mut down_since: Option<Instant> = None;
     let mut silent_sent = false;
@@ -260,32 +277,45 @@ async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<WakeEve
             Ok(mut link) => {
                 down_since = None;
                 silent_sent = false;
+                let mut probe = tokio::time::interval_at(Instant::now() + POLL_EVERY, POLL_EVERY);
                 loop {
-                    match link.next_event().await {
-                        Ok(Some(event)) => {
-                            if let Some(wake) = wake_of(&event.event)
-                                && events.send(wake).await.is_err()
-                            {
-                                return;
+                    tokio::select! {
+                        next = link.next_event() => match next {
+                            Ok(Some(event)) => {
+                                down_since = None;
+                                silent_sent = false;
+                                if let Some(wake) = wake_of(&event.event)
+                                    && events.send(wake).await.is_err()
+                                {
+                                    return;
+                                }
                             }
-                        }
-                        Ok(None) => break,
-                        Err(error) => {
-                            tracing::warn!(error = %error, "the daemon closed the supervisor's subscription with an error");
-                            break;
-                        }
+                            Ok(None) => break,
+                            Err(error) => {
+                                tracing::warn!(error = %error, "the daemon closed the supervisor's subscription with an error");
+                                break;
+                            }
+                        },
+                        _ = probe.tick() => match SupervisorLink::probe(&socket, token.clone()).await {
+                            Ok(()) => {
+                                down_since = None;
+                                silent_sent = false;
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %error, "the supervisor's liveness probe failed");
+                                if !record_outage(&mut down_since, &mut silent_sent, &events).await {
+                                    return;
+                                }
+                            }
+                        },
                     }
                 }
             }
             Err(error) => tracing::warn!(error = %error, "the daemon's events are not followed; retrying"),
         }
         // The connection is down from here on: an outage starts when a link ends, however it ended.
-        let since = *down_since.get_or_insert_with(Instant::now);
-        if !silent_sent && since.elapsed() >= SILENT_AFTER {
-            if events.send(WakeEvent::DaemonSilent).await.is_err() {
-                return;
-            }
-            silent_sent = true;
+        if !record_outage(&mut down_since, &mut silent_sent, &events).await {
+            return;
         }
         tokio::time::sleep(POLL_EVERY).await;
     }
