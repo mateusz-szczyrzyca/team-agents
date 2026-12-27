@@ -112,6 +112,13 @@ impl Supervision {
         self.dispatch(now)
     }
 
+    /// The earliest time a held-back queue may start, when the hourly limit holds it back; `None` when no event waits
+    /// or the limit does not hold it. A time at or before the caller's clock means a poll now starts the queue.
+    #[must_use]
+    pub fn next_start(&self) -> Option<Duration> {
+        None
+    }
+
     /// Whether the run in progress has lasted `run_length` at `now`, so the loop must stop it.
     #[must_use]
     pub fn run_expired(&self, now: Duration) -> bool {

@@ -167,3 +167,36 @@ fn a_start_exactly_an_hour_old_no_longer_counts() {
 
     assert_eq!(at_one_hour, Step::Start(vec![WakeEvent::Tick]));
 }
+
+#[test]
+fn a_held_back_queue_reports_when_its_first_run_may_start() {
+    let mut supervision = Supervision::new(limits(2, 20));
+    assert_eq!(
+        supervision.offer(minutes(0), WakeEvent::Question),
+        Step::Start(vec![WakeEvent::Question])
+    );
+    assert_eq!(supervision.finish(minutes(1)), Step::Wait);
+    assert_eq!(
+        supervision.offer(minutes(10), WakeEvent::Question),
+        Step::Start(vec![WakeEvent::Question])
+    );
+    assert_eq!(supervision.finish(minutes(11)), Step::Wait);
+    assert_eq!(
+        supervision.offer(minutes(12), WakeEvent::Notice),
+        Step::Limited { notify: true }
+    );
+
+    // The two starts are at minutes 0 and 10: the first one leaves the hour at minute 60.
+    assert_eq!(supervision.next_start(), Some(minutes(60)));
+}
+
+#[test]
+fn nothing_is_reported_as_next_start_when_no_event_waits() {
+    let mut supervision = Supervision::new(limits(1, 20));
+    assert_eq!(
+        supervision.offer(minutes(0), WakeEvent::Question),
+        Step::Start(vec![WakeEvent::Question])
+    );
+
+    assert_eq!(supervision.next_start(), None);
+}
