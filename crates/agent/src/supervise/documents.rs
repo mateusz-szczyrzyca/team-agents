@@ -63,17 +63,15 @@ struct DocumentInfo {
     size: u64,
 }
 
-/// The result of opening and reading one listed document.
+/// Why a listed document could not be read.
 #[derive(Debug)]
-enum DocumentRead {
+enum DocumentProblem {
     /// The document does not exist.
     Missing,
     /// The document is a directory, a symlink or another non-regular file.
     NotRegular,
     /// The document exists but cannot be read.
     Unreadable(io::Error),
-    /// The document was read.
-    Found(DocumentInfo),
 }
 
 /// Content hashes and problem documents remembered between runs.
@@ -120,7 +118,7 @@ pub(crate) fn render_documents(layout: &RunLayout) -> Result<RenderedDocuments, 
     let mut lines = Vec::with_capacity(entries.len());
     for entry in &entries {
         let problem = match read_document(&entry.base, &entry.relative) {
-            DocumentRead::Found(info) => {
+            Ok(info) => {
                 let changed = previous.hashes.get(&entry.key) != Some(&info.hash);
                 let mut line = format!("- `{}` — {} — {} bytes", entry.display, info.heading, info.size);
                 if info.size > MAX_DOCUMENT_BYTES {
@@ -133,9 +131,9 @@ pub(crate) fn render_documents(layout: &RunLayout) -> Result<RenderedDocuments, 
                 state.hashes.insert(entry.key.clone(), info.hash);
                 continue;
             }
-            DocumentRead::Missing => ("missing", None),
-            DocumentRead::NotRegular => ("not a regular file", None),
-            DocumentRead::Unreadable(source) => ("unreadable", Some(source)),
+            Err(DocumentProblem::Missing) => ("missing", None),
+            Err(DocumentProblem::NotRegular) => ("not a regular file", None),
+            Err(DocumentProblem::Unreadable(source)) => ("unreadable", Some(source)),
         };
         log_problem_once(&previous, entry, problem.0, problem.1.as_ref());
         state.missing.insert(entry.key.clone());
@@ -145,10 +143,8 @@ pub(crate) fn render_documents(layout: &RunLayout) -> Result<RenderedDocuments, 
     if lines.is_empty() {
         text.push_str("No documents.\n");
     } else {
-        for line in lines {
-            text.push_str(&line);
-            text.push('\n');
-        }
+        text.push_str(&lines.join("\n"));
+        text.push('\n');
     }
     Ok(RenderedDocuments {
         text,
@@ -233,22 +229,22 @@ fn list_shared_documents(directory: &Path) -> Result<Vec<String>, ModelError> {
 }
 
 /// Classifies an error from opening a document path.
-fn open_error(errno: Errno) -> DocumentRead {
+fn open_error(errno: Errno) -> DocumentProblem {
     match errno {
-        Errno::NOENT => DocumentRead::Missing,
-        Errno::LOOP | Errno::NOTDIR | Errno::ISDIR => DocumentRead::NotRegular,
-        _ => DocumentRead::Unreadable(io::Error::from(errno)),
+        Errno::NOENT => DocumentProblem::Missing,
+        Errno::LOOP | Errno::NOTDIR | Errno::ISDIR => DocumentProblem::NotRegular,
+        _ => DocumentProblem::Unreadable(io::Error::from(errno)),
     }
 }
 
 /// Opens `relative` inside `base` without following any symbolic link.
-fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentRead> {
+fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentProblem> {
     let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut directory = open(base, directory_flags, Mode::empty()).map_err(open_error)?;
     let mut components = Path::new(relative).components().peekable();
     while let Some(component) = components.next() {
         let Component::Normal(name) = component else {
-            return Err(DocumentRead::NotRegular);
+            return Err(DocumentProblem::NotRegular);
         };
         if components.peek().is_some() {
             directory =
@@ -260,21 +256,15 @@ fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentRead> {
                 .map_err(open_error);
         }
     }
-    Err(DocumentRead::NotRegular)
+    Err(DocumentProblem::NotRegular)
 }
 
 /// Reads one document's size, first heading and content hash without leaving its source directory.
-fn read_document(base: &Path, relative: &str) -> DocumentRead {
-    let mut file = match open_confined(base, relative) {
-        Ok(file) => file,
-        Err(read) => return read,
-    };
-    let metadata = match file.metadata() {
-        Ok(metadata) => metadata,
-        Err(source) => return DocumentRead::Unreadable(source),
-    };
+fn read_document(base: &Path, relative: &str) -> Result<DocumentInfo, DocumentProblem> {
+    let mut file = open_confined(base, relative)?;
+    let metadata = file.metadata().map_err(DocumentProblem::Unreadable)?;
     if !metadata.file_type().is_file() {
-        return DocumentRead::NotRegular;
+        return Err(DocumentProblem::NotRegular);
     }
     let size = metadata.len();
     let mut hash = FNV_OFFSET;
@@ -293,10 +283,10 @@ fn read_document(base: &Path, relative: &str) -> DocumentRead {
             }
             Ok(read) => read,
             Err(source) if source.kind() == io::ErrorKind::Interrupted => continue,
-            Err(source) => return DocumentRead::Unreadable(source),
+            Err(source) => return Err(DocumentProblem::Unreadable(source)),
         };
         let Some(chunk) = buffer.get(..read) else {
-            return DocumentRead::Unreadable(io::Error::other("invalid read size"));
+            return Err(DocumentProblem::Unreadable(io::Error::other("invalid read size")));
         };
         if hashed < HASH_LIMIT_BYTES {
             let take = HASH_LIMIT_BYTES.saturating_sub(hashed).min(chunk.len());
@@ -335,7 +325,7 @@ fn read_document(base: &Path, relative: &str) -> DocumentRead {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(FNV_PRIME);
     }
-    DocumentRead::Found(DocumentInfo {
+    Ok(DocumentInfo {
         hash: format!("{hash:016x}"),
         heading: heading.unwrap_or_else(|| "(no heading)".to_owned()),
         size,
