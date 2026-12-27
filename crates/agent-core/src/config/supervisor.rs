@@ -179,7 +179,7 @@ pub struct SupervisorConfig {
     #[serde(default = "default_run_minutes")]
     pub run_minutes: Minutes,
     /// Files of the human's documents directory listed for this supervisor.
-    #[serde(skip)]
+    #[serde(default)]
     pub documents: Vec<crate::repo_path::RepoPath>,
 }
 

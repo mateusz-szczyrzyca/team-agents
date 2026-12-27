@@ -650,7 +650,7 @@ struct RawRepoConfig {
     #[serde(default)]
     stages: Stages,
     /// See [`RepoConfig::supervisor_documents`].
-    #[serde(skip)]
+    #[serde(default)]
     supervisor_documents: Vec<RepoPath>,
 }
 
