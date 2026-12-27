@@ -116,7 +116,15 @@ impl Supervision {
     /// or the limit does not hold it. A time at or before the caller's clock means a poll now starts the queue.
     #[must_use]
     pub fn next_start(&self) -> Option<Duration> {
-        None
+        // A limit above `usize::MAX` cannot be reached by any count of starts, so it holds no queue back.
+        let limit = usize::try_from(self.limits.runs_per_hour.get()).ok()?;
+        if self.run_started.is_some() || self.queue.is_empty() {
+            return None;
+        }
+        // Fewer starts than the limit: nothing holds the queue back. Otherwise the start at this index is the last
+        // one the limit counts; once it is an hour old, the queue may start.
+        let index = self.starts.len().checked_sub(limit)?;
+        self.starts.get(index)?.checked_add(HOUR)
     }
 
     /// Whether the run in progress has lasted `run_length` at `now`, so the loop must stop it.
