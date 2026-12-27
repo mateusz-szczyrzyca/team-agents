@@ -21,14 +21,8 @@ use tokio::process::Command;
 
 /// Environment variable set on every supervisor model run, naming the directory of its token.
 pub(crate) const SUPERVISOR_DIR_ENV: &str = "AGENT_SUPERVISOR_DIR";
-/// The file in the supervisor's working directory that holds this run's wake events.
-const WAKE_FILE: &str = "wake.md";
 /// The persistent supervisor files kept across runs.
 const PERSISTENT_FILES: [&str; 2] = ["notes.md", "decisions.md"];
-/// Subdirectory of the working directory holding per-run CLI configuration and sandbox rules.
-const RUN_DIR: &str = ".run";
-/// Name of the serialized Landlock rules file written for each run.
-const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
 
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
@@ -94,7 +88,7 @@ impl SandboxedModelRun {
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
         let cfg = &self.config;
         prepare_work_dir(&cfg.layout, events)?;
-        let run_dir = cfg.layout.work_dir.join(RUN_DIR);
+        let run_dir = cfg.layout.work_dir.join(".run");
         fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
         let request = RunRequest {
             program: cfg.program.clone(),
@@ -120,7 +114,7 @@ impl SandboxedModelRun {
             fs::write(file.path.as_path(), &file.content)
                 .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
         }
-        let rules_path = run_dir.join(SANDBOX_RULES_FILE);
+        let rules_path = run_dir.join("sandbox-rules.json");
         let rules_json =
             serde_json::to_string_pretty(&build_sandbox_rules(cfg)?).map_err(ModelError::SerializeRules)?;
         fs::write(&rules_path, rules_json).map_err(|s| ModelError::Io("write rules", rules_path.clone(), s))?;
@@ -207,14 +201,10 @@ pub(crate) enum ModelError {
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
 pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
-    for (rel, target) in [
-        ("skills", &layout.skills_dir),
-        (".claude/skills", &layout.skills_dir),
-        (".agents/skills", &layout.skills_dir),
-        ("documents", &layout.documents_dir),
-    ] {
-        replace_symlink(&layout.work_dir.join(rel), target)?;
+    for rel in ["skills", ".claude/skills", ".agents/skills"] {
+        replace_symlink(&layout.work_dir.join(rel), &layout.skills_dir)?;
     }
+    replace_symlink(&layout.work_dir.join("documents"), &layout.documents_dir)?;
     for name in PERSISTENT_FILES {
         let path = layout.work_dir.join(name);
         if let Err(err) = OpenOptions::new().write(true).create_new(true).open(&path)
@@ -223,7 +213,7 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
             return Err(ModelError::Io("create persistent file", path, err));
         }
     }
-    let wake_path = layout.work_dir.join(WAKE_FILE);
+    let wake_path = layout.work_dir.join("wake.md");
     let body = format!("# Wake events\n\n{}", render_event_lines(events));
     fs::write(&wake_path, body).map_err(|s| ModelError::Io("write wake.md", wake_path.clone(), s))?;
     Ok(wake_path)
@@ -307,13 +297,13 @@ fn new_session_id() -> Result<SessionId, ModelError> {
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let bits = u128::from_be_bytes(bytes);
-    let text = format!(
+    SessionId::try_from(format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
         bits >> 96,
         (bits >> 80) & 0xffff,
         (bits >> 64) & 0xffff,
         (bits >> 48) & 0xffff,
         bits & 0xffff_ffff_ffff
-    );
-    SessionId::try_from(text).map_err(ModelError::SessionId)
+    ))
+    .map_err(ModelError::SessionId)
 }
