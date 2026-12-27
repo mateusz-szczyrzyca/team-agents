@@ -1,5 +1,6 @@
 # team-agents-supervisor.volume — the state of the supervisor `alpha`: its notes, its decision log, the skill links
-# and the hashes of the documents it has read, and its CLI's login state. Copy and rename it with the container
+# and the hashes of the documents it has read. The CLI login is a mount of its own, in the container file.
+# Copy and rename it with the container
 # (team-agents-supervisor-NAME.volume) and reference that name in the container's Volume= line.
 
 [Volume]
