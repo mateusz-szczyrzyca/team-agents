@@ -1669,6 +1669,30 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn a_supervisor_request_without_a_token_is_audited_as_refused_without_a_token() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+
+        let answer = send_request(&socket, &status_request(1, Client::Cli, None));
+        assert!(
+            matches!(answer.result, Outcome::Error { .. }),
+            "a request without a token is refused: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let rows = daemon_log_rows(&home);
+        let requested = rows_of_event(&rows, agent_core::log::LogEvent::SupervisorRequested);
+        assert_eq!(requested.len(), 1, "one supervisor request is audited: {requested:?}");
+        let row = &requested[0];
+        assert_eq!(outcome_of(row), "refused_without_a_token");
+        assert!(row.fields().get("name").is_none(), "no supervisor is named: {row:?}");
+        assert_eq!(row.fields().get("command").and_then(|value| value.as_str()), Some("status"));
+    }
+
+    #[test]
     fn a_supervisor_notice_outside_the_bounds_is_refused() {
         let (_dir, home) = supervisor_home(&["alpha"]);
         let base = std::fs::read_to_string(home.config_file()).unwrap();
