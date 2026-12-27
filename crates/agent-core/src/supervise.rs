@@ -67,7 +67,7 @@ pub enum Step {
 pub struct Supervision {
     /// The limits this supervisor was configured with.
     limits: Limits,
-    /// Events that arrived and wait for a run to start, in arrival order.
+    /// Events that wait for a run to start, in arrival order, one per kind (a repeated kind is already waiting).
     queue: Vec<WakeEvent>,
     /// When the run in progress started, from the same origin as the clock the caller passes in; `None` when idle.
     run_started: Option<Duration>,
@@ -92,14 +92,18 @@ impl Supervision {
 
     /// Records an event at `now` and returns what the loop does with it.
     pub fn offer(&mut self, now: Duration, event: WakeEvent) -> Step {
-        self.queue.push(event);
+        // One entry per kind: a model run reads the whole state, so a second Tick or Stall adds nothing. This also
+        // keeps the queue at most as long as there are kinds of event.
+        if !self.queue.contains(&event) {
+            self.queue.push(event);
+        }
         self.dispatch(now)
     }
 
     /// Asks at `now` whether the queue may start now, without a new event: the loop calls it on its tick, so a queue
     /// held back by the hourly limit starts when a slot frees.
-    pub fn poll(&mut self, _now: Duration) -> Step {
-        Step::Wait
+    pub fn poll(&mut self, now: Duration) -> Step {
+        self.dispatch(now)
     }
 
     /// Records that the run in progress ended at `now`; returns the step for the events that waited for it.
