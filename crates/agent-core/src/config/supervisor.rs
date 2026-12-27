@@ -36,10 +36,10 @@ pub enum Permission {
     Add,
     /// Accept a finding or answer.
     Accept,
-    /// Start a run.
-    Run,
     /// File a notification that the daemon delivers to the human.
     Notify,
+    /// Start a run.
+    Run,
 }
 
 impl Permission {
@@ -61,17 +61,15 @@ impl Permission {
             Self::Swap => "swap",
             Self::Add => "add",
             Self::Accept => "accept",
-            Self::Run => "run",
             Self::Notify => "notify",
+            Self::Run => "run",
         }
     }
 
-    /// The names the unknown-permission message lists, separated by `, `; `notify` is omitted so the message
-    /// stays as it was for existing configurations.
+    /// The names of every permission, separated by `, `.
     fn expected_names() -> String {
         Self::ALL
             .iter()
-            .filter(|permission| !matches!(permission, Self::Notify))
             .map(|permission| permission.as_str())
             .collect::<Vec<_>>()
             .join(", ")
