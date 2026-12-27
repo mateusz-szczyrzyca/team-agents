@@ -85,7 +85,7 @@ struct DocumentState {
     missing: BTreeSet<String>,
 }
 
-/// The rendered document section of `wake.md` and the state to save once the CLI has started.
+/// The rendered document section of `wake.md` and the state to save once the run completes successfully.
 #[derive(Debug)]
 pub(crate) struct RenderedDocuments {
     /// Markdown section listing the documents.
@@ -97,7 +97,7 @@ pub(crate) struct RenderedDocuments {
 }
 
 impl RenderedDocuments {
-    /// Writes the document hash state once the model CLI has started.
+    /// Writes the document hash state once the run has completed successfully.
     ///
     /// # Errors
     /// [`ModelError`] when the state file cannot be serialized or replaced.
@@ -106,7 +106,7 @@ impl RenderedDocuments {
     }
 }
 
-/// Renders the document section of `wake.md` and computes the state to save once it is written.
+/// Renders the document section of `wake.md` and computes the state to save once the run completes successfully.
 ///
 /// # Errors
 /// [`ModelError`] when the documents directory or the stored hash state cannot be read.

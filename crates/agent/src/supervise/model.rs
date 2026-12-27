@@ -187,15 +187,6 @@ impl SandboxedModelRun {
             }
         };
         guard.group = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
-        if let Err(source) = documents.save_state() {
-            if let Err(error) = guard.finish().await {
-                tracing::warn!(error = %error, "cannot finish supervisor model cgroup after document state failure");
-            }
-            if let Err(error) = child.kill().await {
-                tracing::warn!(error = %error, "cannot kill supervisor model process after document state failure");
-            }
-            return Err(source);
-        }
         let outcome = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
             Ok(result) => result
                 .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
@@ -208,7 +199,10 @@ impl SandboxedModelRun {
                 Err(original)
             }
             (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Ok(())) => {
+                documents.save_state()?;
+                Ok(())
+            }
         }
     }
 }
@@ -363,7 +357,7 @@ pub(crate) enum ModelError {
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
 ///
-/// Returns the wake file path and the document state to save once the CLI has started.
+/// Returns the wake file path and the document state to save once the run completes successfully.
 ///
 /// # Errors
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
@@ -392,7 +386,7 @@ fn prepare_work_dir_staged(
     write_regular_file(&wake_path, &body, "write wake.md")?;
     Ok((wake_path, documents))
 }
-/// Test helper that prepares the working directory and saves the document state as a successful launch would.
+/// Test helper that prepares the working directory and saves the document state as a successful run would.
 #[cfg(test)]
 pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
     let (wake_path, documents) = prepare_work_dir_staged(layout, events)?;
