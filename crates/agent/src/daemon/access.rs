@@ -74,9 +74,10 @@ impl AccessGate {
         let authorized = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors);
         // Keep the name the credential proved before the permission check turns the authority into a refusal, so a
         // refused request is still attributed to its supervisor in the history.
-        let carried_name = match &authorized {
-            Ok(Authority::Supervisor { name }) => Some(name.clone()),
-            Ok(_) | Err(_) => None,
+        let carried_name = if let Ok(Authority::Supervisor { name }) = &authorized {
+            Some(name.clone())
+        } else {
+            None
         };
         let decision = authorized.and_then(|authority| self.permit(authority, request));
         if let Err(refusal) = &decision {
