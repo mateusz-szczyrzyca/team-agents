@@ -87,10 +87,11 @@ pub(crate) fn execute_with_agent(
         .get(&name)
         .ok_or_else(|| SuperviseError::Unknown(args.name.clone()))?;
     let hostctl = read_config(&args.hostctl).map_err(|e| SuperviseError::Hostctl(args.hostctl.clone(), Box::new(e)))?;
-    let work_dir = match args.hostctl.parent().filter(|p| !p.as_os_str().is_empty()) {
+    let state_dir = match args.hostctl.parent().filter(|p| !p.as_os_str().is_empty()) {
         Some(dir) => dir.to_path_buf(),
         None => std::env::current_dir().map_err(|e| SuperviseError::Path("working directory", e))?,
     };
+    let work_dir = state_dir.join("work");
     let supervisor_dir = home.root().join(SUPERVISORS_DIR).join(name.as_str());
     let skills_dir = prompts_dir
         .parent()

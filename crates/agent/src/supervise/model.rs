@@ -137,7 +137,6 @@ impl SandboxedModelRun {
             .args(&spec.args)
             .current_dir(&self.config.layout.work_dir)
             .env(SUPERVISOR_DIR_ENV, &self.config.supervisor_dir)
-            .env("HOME", &self.config.layout.work_dir)
             .envs(self.config.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .kill_on_drop(true)
