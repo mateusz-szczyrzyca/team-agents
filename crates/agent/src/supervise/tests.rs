@@ -460,3 +460,72 @@ async fn an_item_marked_done_wakes_the_supervisor_as_a_merge() {
     let runs = runner.runs.lock().expect("the runs lock").clone();
     assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn events_during_a_pending_run_are_batched_into_the_next_run() {
+    struct SlowRunner {
+        runs: std::sync::Mutex<Vec<Vec<WakeEvent>>>,
+    }
+    impl ModelRun for SlowRunner {
+        async fn run(&self, events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+            self.runs.lock().expect("the runs lock").push(events);
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    let merge = Frame::Event(Event::new(
+        at,
+        EventKind::RoundClosed {
+            team: "team-20261226-223629-74zz".parse().expect("team id"),
+            item: None,
+            round: "round-20261226-223629-aaaa".parse().expect("round id"),
+            how: agent_core::state::RoundEnd::Merged,
+        },
+    ));
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        for frame in [question_frame(), merge, question_frame()] {
+            send_frame(&mut write, &frame).await;
+        }
+        std::future::pending::<()>().await;
+    });
+
+    let runner = Arc::new(SlowRunner {
+        runs: std::sync::Mutex::new(Vec::new()),
+    });
+    let looping = super::run::supervise(
+        sources,
+        limits(),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(150), looping).await else {
+        panic!("the loop goes on while the fake daemon stays open");
+    };
+    daemon.abort();
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(
+        runs,
+        vec![vec![WakeEvent::Question], vec![WakeEvent::Merge, WakeEvent::Question]]
+    );
+}
