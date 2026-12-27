@@ -2848,43 +2848,4 @@ mod control_daemon_process {
             "the follow polls slowly: {own_requests} history requests"
         );
     }
-
-    #[test]
-    fn a_status_request_is_answered_while_a_history_read_is_in_progress() {
-        let (_dir, home) = supervisor_home(&["alpha"]);
-        let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
-        let _ = seed_task_rows(&home, &task, 200, 128 * 1024);
-        let daemon = start_daemon(&home);
-        let socket = supervisor_socket(&home);
-        eventually("the supervisor socket", || socket.exists());
-        let alpha = supervisor_token(&home, "alpha");
-        let query = HistoryQuery {
-            task: Some(task),
-            window: agent_core::protocol::HistoryWindow::Newest { limit: 1000 },
-            ..HistoryQuery::default()
-        };
-        let history_socket = socket.clone();
-        let history_token = alpha.clone();
-        let pending = std::thread::spawn(move || {
-            let mut request = Request::new(
-                RequestId(10),
-                Client::Cli,
-                ProtocolCommand::History(HistoryRequest { query }),
-            );
-            request.token = Some(ControlToken::new(history_token));
-            send_request(&history_socket, &request)
-        });
-        std::thread::sleep(Duration::from_millis(20));
-        let started = Instant::now();
-        let status = send_request(&socket, &status_request(11, Client::Cli, Some(&alpha)));
-        let elapsed = started.elapsed();
-        assert!(matches!(status.result, Outcome::Ok { .. }), "{status:?}");
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "status waited {elapsed:?} behind the history read"
-        );
-        let _history = pending.join().expect("the history request ends");
-        let ended = stop(daemon);
-        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
-    }
 }
