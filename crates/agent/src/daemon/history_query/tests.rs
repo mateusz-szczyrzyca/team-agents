@@ -103,6 +103,55 @@ fn seed_runs(path: &std::path::Path, count: u32, steps_per_run: u32) -> Vec<Reco
     records
 }
 
+fn seed_prompt_runs(path: &std::path::Path, count: u32, prompt_bytes: usize) {
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    let mut records = vec![Record::Team(Box::new(TeamStart {
+        team: team(),
+        at: at(0),
+        repo: "example".to_owned(),
+        base_branch: "main".parse().expect("a literal branch is valid"),
+        merge: agent_core::state::MergeMode::NoMerge,
+        task_list: String::new(),
+        plan: Vec::new(),
+    }))];
+    let prompt = "p".repeat(prompt_bytes);
+    for number in 1..=count {
+        records.push(Record::Run(Box::new(RunStart {
+            run: run(number),
+            team: team(),
+            task: task(),
+            at: at(number),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round()],
+            why: RunWhy::FirstRun,
+            prompt: prompt.clone(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })));
+    }
+    db.write(&records).expect("the runs are written");
+    db.write_logs(&[LogRecord {
+        at: at(count + 1),
+        module: "test".to_owned(),
+        event: LogEvent::TaskStatusChanged,
+        team: Some(LogTeamScope::new(team(), [round()])),
+        task: Some(LogTaskScope::new(task(), Some(run(1)))),
+        message: "ordinary row".to_owned(),
+        fields: BTreeMap::new(),
+        cut: Cut::default(),
+    }])
+    .expect("the row is written");
+}
+
 fn step_query(steps: Option<BTreeMap<RunId, u32>>) -> HistoryQuery {
     HistoryQuery {
         task: Some(task()),
@@ -475,4 +524,89 @@ fn a_history_answer_over_its_byte_budget_is_refused_while_it_is_built() {
         }
         Ok(_) => panic!("five megabyte rows cannot fit the answer budget"),
     }
+}
+
+#[test]
+fn large_run_metadata_pages_within_the_answer_budget_and_continues() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let total = 6;
+    seed_prompt_runs(&path, total, 900_000);
+    let first = read(
+        &path,
+        &HistoryQuery {
+            window: agent_core::protocol::HistoryWindow::Newest { limit: 0 },
+            ..step_query(Some(BTreeMap::new()))
+        },
+    )
+    .expect("the bounded page reads");
+    let (runs, continuation) = match first {
+        Reply::History { runs, continuation, .. } => (runs, continuation),
+        other => panic!("a history reply: {other:?}"),
+    };
+    let loaded = u32::try_from(runs.len()).expect("the count fits");
+    assert!(
+        loaded >= 1 && loaded < total,
+        "the page stops at the byte budget: {loaded} runs"
+    );
+    assert!(
+        runs.iter()
+            .all(|run| run.covered == agent_core::protocol::Coverage::Covered)
+    );
+    assert_eq!(runs.last().map(|run| run.start.run.clone()), Some(run(loaded)));
+    assert_eq!(
+        continuation,
+        Some(run(loaded + 1)),
+        "the page continues at the first unloaded run"
+    );
+    let encoded: usize = runs
+        .iter()
+        .map(|run| serde_json::to_string(run).expect("a run encodes").len())
+        .sum();
+    assert!(encoded < 4 << 20, "the loaded metadata stays within the answer budget");
+    let mut cursors = BTreeMap::new();
+    for number in 1..=total {
+        cursors.insert(run(number), u32::MAX);
+    }
+    for query in [
+        HistoryQuery {
+            window: agent_core::protocol::HistoryWindow::Newest { limit: 1 },
+            ..step_query(Some(cursors.clone()))
+        },
+        step_query(Some(cursors)),
+    ] {
+        let reply = read(&path, &query).expect("the bounded page reads");
+        let (runs, continuation) = match reply {
+            Reply::History { runs, continuation, .. } => (runs, continuation),
+            other => panic!("a history reply: {other:?}"),
+        };
+        assert!(runs.len() < total as usize, "{query:?} loaded {} runs", runs.len());
+        assert!(continuation.is_some(), "{query:?} names the next page");
+    }
+}
+
+#[test]
+fn a_bad_run_beyond_the_metadata_budget_is_not_decoded() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    seed_prompt_runs(&path, 6, 900_000);
+    let connection = rusqlite::Connection::open(&path).expect("the history opens");
+    connection
+        .execute("UPDATE runs SET at = 'not-a-time' WHERE run = ?1", [run(6).to_string()])
+        .expect("the last run is made invalid");
+    drop(connection);
+    let reply = read(
+        &path,
+        &HistoryQuery {
+            window: agent_core::protocol::HistoryWindow::Newest { limit: 0 },
+            ..step_query(Some(BTreeMap::new()))
+        },
+    )
+    .expect("only the budgeted page is decoded");
+    let (runs, continuation) = match reply {
+        Reply::History { runs, continuation, .. } => (runs, continuation),
+        other => panic!("a history reply: {other:?}"),
+    };
+    assert!(runs.len() < 6, "the page does not load the whole scope");
+    assert!(continuation.is_some(), "the page names the next run");
 }
