@@ -661,3 +661,78 @@ async fn a_panicking_reader_task_surfaces_reader_join_error() {
         .expect_err("a panicking reader must return an error");
     assert!(matches!(error, super::run::LoopError::ReaderJoin(_)), "{error:?}");
 }
+
+#[tokio::test]
+async fn read_token_accepts_4096_bytes_and_refuses_4097_bytes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let exact = "a".repeat(4096);
+    std::fs::write(dir.path().join("token"), &exact).expect("write 4096-byte token");
+    let token = read_token(dir.path()).await.expect("4096-byte token is accepted");
+    assert_eq!(token, ControlToken::new(exact));
+
+    let too_long = "a".repeat(4097);
+    let path = dir.path().join("token");
+    std::fs::write(&path, &too_long).expect("write 4097-byte token");
+    let error = read_token(dir.path())
+        .await
+        .expect_err("4097-byte token must be refused");
+    assert!(
+        matches!(&error, LinkError::Token(p, _) if *p == path),
+        "expected LinkError::Token for {path:?}, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscribe_reports_decode_refused_unexpected_and_closed_replies() {
+    use agent_core::protocol::{Failure, FailureKind};
+
+    async fn run_reply(reply_line: Option<String>) -> LinkError {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let socket = dir.path().join("supervisor.sock");
+        let listener = UnixListener::bind(&socket).expect("bind socket");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let (read, mut write) = stream.into_split();
+            let _line = BufReader::new(read)
+                .lines()
+                .next_line()
+                .await
+                .expect("read request")
+                .expect("request line");
+            if let Some(line) = reply_line {
+                write.write_all(line.as_bytes()).await.expect("write reply");
+            }
+        });
+        let error = SupervisorLink::open(&socket, ControlToken::new("token-alpha".to_owned()))
+            .await
+            .err()
+            .expect("subscribe must fail");
+        server.await.expect("server ends");
+        error
+    }
+
+    let decode_err = run_reply(Some("not-json\n".to_owned())).await;
+    assert!(matches!(decode_err, LinkError::Decode(_)), "{decode_err:?}");
+
+    let refused = Frame::Response(Response::error(
+        agent_core::protocol::RequestId(1),
+        Failure {
+            kind: FailureKind::NotFound,
+            message: "denied".to_owned(),
+        },
+    ));
+    let refused_line = format!("{}\n", serde_json::to_string(&refused).expect("encode"));
+    let refused_err = run_reply(Some(refused_line)).await;
+    assert!(matches!(refused_err, LinkError::Refused(_)), "{refused_err:?}");
+
+    let unexpected = Frame::Response(Response::ok(
+        agent_core::protocol::RequestId(1),
+        Reply::Teams { teams: vec![] },
+    ));
+    let unexpected_line = format!("{}\n", serde_json::to_string(&unexpected).expect("encode"));
+    let unexpected_err = run_reply(Some(unexpected_line)).await;
+    assert!(matches!(unexpected_err, LinkError::Refused(_)), "{unexpected_err:?}");
+
+    let closed_err = run_reply(None).await;
+    assert!(matches!(closed_err, LinkError::Closed), "{closed_err:?}");
+}
