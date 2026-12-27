@@ -74,7 +74,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 3 | the supervisor runner `agent supervise` | next, once its baselines are checked against today's `main` |
+| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits, is in main (PR #1210); the client on `supervisor.sock` with `notify` (2.1) is being fixed after a security finding |
 | 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
