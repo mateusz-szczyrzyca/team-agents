@@ -160,7 +160,7 @@ One row for each run: what the owner decided when it made the run ready. Its pro
 | `tier` | TEXT | `normal`, `worker` or `investigator` |
 | `cli` | TEXT | `claude`, `codex`, `gemini` or `opencode` |
 | `model` | TEXT | the model, `NULL` for the CLI's default |
-| `role` | TEXT | the role of the task: `solo`, `coordinator`, `member`, `worker` or `reviewer` |
+| `role` | TEXT | the role of the task: `solo`, `coordinator`, `member`, `worker`, `reviewer`, `investigator` or `security` |
 | `why` | TEXT | why it starts; see "Why a run starts" |
 | `why_item`, `why_asked_by`, `why_pass`, `why_pr` | TEXT, TEXT, INTEGER, INTEGER | the details of `why`; `NULL` where the reason has none |
 | `prompt` | TEXT | the whole prompt |
@@ -676,6 +676,9 @@ round links, search entries and cursors, including histories written with schema
 
 Migration `33` admits the `investigator` run role and preserves existing runs, related records,
 log IDs, round links, search entries and cursors.
+
+Migration `101` admits the `security` run role, the run of a security checker, and preserves existing runs and the
+records that refer to them. Before it, every run of a security checker was refused and counted as lost (#1211).
 
 Migration `35` admits `investigation_started`, `investigation_answered`, `investigation_kind_unknown`, `investigation_requeued` and
 `investigation_failed` with their daemon emitters. It preserves existing log IDs, round links, search entries and cursors.
