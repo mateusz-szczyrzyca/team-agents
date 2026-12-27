@@ -170,8 +170,6 @@ fn log_problem_once(previous: &DocumentState, entry: &DocumentEntry, label: &str
     }
     if let Some(source) = source {
         tracing::warn!(document = %entry.display, reason = label, error = %source, "supervisor document cannot be read");
-    } else if label == "missing" {
-        tracing::warn!(document = %entry.display, "supervisor document is missing");
     } else {
         tracing::warn!(document = %entry.display, reason = label, "supervisor document cannot be read");
     }
@@ -248,14 +246,21 @@ fn list_shared_documents(directory: &Path) -> Result<Vec<String>, ModelError> {
     Ok(names)
 }
 
+/// Classifies an error from opening a document path.
+fn open_error(errno: Errno) -> DocumentRead {
+    match errno {
+        Errno::NOENT => DocumentRead::Missing,
+        Errno::LOOP | Errno::NOTDIR | Errno::ISDIR => DocumentRead::NotRegular,
+        _ => DocumentRead::Unreadable(io::Error::from(errno)),
+    }
+}
+
 /// Opens `relative` inside `base` without following any symbolic link.
 fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentRead> {
     let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut directory = match open(base, directory_flags, Mode::empty()) {
         Ok(directory) => directory,
-        Err(errno) if errno == Errno::NOENT => return Err(DocumentRead::Missing),
-        Err(errno) if errno == Errno::NOTDIR || errno == Errno::LOOP => return Err(DocumentRead::NotRegular),
-        Err(errno) => return Err(DocumentRead::Unreadable(io::Error::from(errno))),
+        Err(errno) => return Err(open_error(errno)),
     };
     let mut components = Path::new(relative).components().peekable();
     while let Some(component) = components.next() {
@@ -265,21 +270,13 @@ fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentRead> {
         if components.peek().is_some() {
             directory = match openat(&directory, name, directory_flags | OFlags::NOFOLLOW, Mode::empty()) {
                 Ok(next) => next,
-                Err(errno) if errno == Errno::NOENT => return Err(DocumentRead::Missing),
-                Err(errno) if errno == Errno::NOTDIR || errno == Errno::LOOP => {
-                    return Err(DocumentRead::NotRegular);
-                }
-                Err(errno) => return Err(DocumentRead::Unreadable(io::Error::from(errno))),
+                Err(errno) => return Err(open_error(errno)),
             };
         } else {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
             return match openat(&directory, name, flags, Mode::empty()) {
                 Ok(fd) => Ok(File::from(fd)),
-                Err(errno) if errno == Errno::NOENT => Err(DocumentRead::Missing),
-                Err(errno) if errno == Errno::LOOP || errno == Errno::NOTDIR || errno == Errno::ISDIR => {
-                    Err(DocumentRead::NotRegular)
-                }
-                Err(errno) => Err(DocumentRead::Unreadable(io::Error::from(errno))),
+                Err(errno) => Err(open_error(errno)),
             };
         }
     }
