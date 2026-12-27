@@ -1930,7 +1930,11 @@ mod control_daemon_process {
             .expect("the daemon files notifications")
             .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect();
-        assert_eq!(notifications.len(), 31, "thirty of alpha and one of beta are filed: {notifications:?}");
+        assert_eq!(
+            notifications.len(),
+            31,
+            "thirty of alpha and one of beta are filed: {notifications:?}"
+        );
         assert!(
             notifications.iter().any(|file| file.starts_with("alpha notice 29\n")),
             "the 30th notice is filed: {notifications:?}"

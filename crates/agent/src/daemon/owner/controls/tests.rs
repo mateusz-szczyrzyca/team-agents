@@ -2110,9 +2110,9 @@ async fn a_run_authority_stop_through_dispatch_records_the_decider() {
 
 #[tokio::test]
 async fn a_supervisor_notice_cannot_take_the_slots_reserved_for_task_notifications() {
+    use crate::daemon::notifier;
     use agent_core::decide::control::DecidedBy;
     use agent_core::protocol::NotifyRequest;
-    use crate::daemon::notifier;
 
     let daemon = Daemon::new(&solo_state(), Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
