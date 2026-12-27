@@ -158,6 +158,37 @@ pub enum Refusal {
     },
 }
 
+/// How a request on the supervisors' socket ended, as the daemon's audit history records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorRequestOutcome {
+    /// The request passed authorization and permissions and reached the dispatch.
+    Served,
+    /// The request did not carry a configured supervisor's token.
+    RefusedWithoutAToken,
+    /// The supervisor may not send the command: its permission is missing, or no supervisor may send it.
+    RefusedPermission,
+    /// The command asks for a decision only the human may make.
+    RefusedHumanOnly,
+    /// The control authorization refused the request for another reason.
+    Refused,
+}
+
+impl SupervisorRequestOutcome {
+    /// The stable `outcome` field of the `supervisor_requested` audit line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        ""
+    }
+}
+
+impl Refusal {
+    /// The audit outcome of this refusal on the supervisors' socket.
+    #[must_use]
+    pub const fn supervisor_request_outcome(&self) -> SupervisorRequestOutcome {
+        SupervisorRequestOutcome::Served
+    }
+}
+
 /// The end of the [`Refusal::NotPermitted`] message: the permission the command needs, or that no supervisor may send it.
 fn permission_clause(permission: Option<&Permission>) -> String {
     match permission {
