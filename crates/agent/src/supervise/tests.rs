@@ -2707,6 +2707,8 @@ fn a_prompt_dir_inside_agents_home_does_not_grant_agents_home() {
     std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
     let report = dir.path().join("state/work/report.txt");
     let real_agent = agent_binary();
+    // build_sandbox_rules grants each binary's parent directory as readable; the temp root is an ancestor
+    // of AGENTS_HOME, which supervisor_rules refuses, so the fake CLI and wrapper live in a sibling bin/.
     let bin_dir = dir.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("create bin dir");
     let fake_cli = bin_dir.join("fake-claude");
