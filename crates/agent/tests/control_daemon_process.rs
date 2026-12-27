@@ -1494,6 +1494,33 @@ mod control_daemon_process {
         home.root().join("supervisors").join(name)
     }
 
+    /// Runs `agent log` directly against `home`'s history file, with the times in UTC.
+    fn log_from_file(home: &Home, args: &[&str]) -> Output {
+        let mut command = agent();
+        command
+            .env("AGENTS_HOME", home.root())
+            .env("TZ", "UTC0")
+            .env_remove("AGENT_SUPERVISOR_DIR")
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .arg("log")
+            .args(args);
+        command.output().unwrap()
+    }
+
+    /// Runs `agent log` as the supervisor `name` with `empty_home` as its home: it has no `history.db`, as in the
+    /// supervisor's container, while the supervisor's directory and socket belong to `home`.
+    fn log_as_supervisor(home: &Home, name: &str, empty_home: &Path, args: &[&str]) -> Output {
+        let mut command = supervisor_agent(home, name);
+        command
+            .env("AGENTS_HOME", empty_home)
+            .env("TZ", "UTC0")
+            .arg("log")
+            .args(args);
+        command.output().unwrap()
+    }
+
     #[test]
     fn the_cli_in_a_supervisor_uses_its_socket() {
         let (_dir, home) = supervisor_home(&["alpha"]);
@@ -1698,6 +1725,99 @@ mod control_daemon_process {
         assert!(
             matches!(answer.result, Outcome::Error { .. }),
             "the notice that is too long is refused: {answer:?}"
+        );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn the_log_through_the_daemon_matches_the_log_of_the_file() {
+        use agent_core::log::LogEvent;
+        use agent_runtime::history::{LogFilter, LogWindow, Reader};
+
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let served = send_request(&socket, &status_request(1, Client::Cli, Some(&alpha)));
+        assert!(
+            matches!(served.result, Outcome::Ok { .. }),
+            "the supervisor's status is served: {served:?}"
+        );
+        let anonymous = send_request(&socket, &status_request(2, Client::Cli, None));
+        assert!(
+            matches!(anonymous.result, Outcome::Error { .. }),
+            "a request without a token is refused: {anonymous:?}"
+        );
+        let filter = LogFilter {
+            event: Some(LogEvent::SupervisorRequested),
+            ..LogFilter::default()
+        };
+        eventually("the supervisor requests in the history", || {
+            Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| reader.log_rows(&filter, LogWindow::Newest(100)).ok())
+                .is_some_and(|rows| rows.len() >= 2)
+        });
+        let rows = Reader::open(&home.history_file())
+            .unwrap()
+            .log_rows(&filter, LogWindow::Newest(100))
+            .unwrap();
+        // The logs of the daemon are audited too, after this moment; `--until` keeps the comparison to the requests
+        // recorded before it, so the two logs see the same rows.
+        let until = rows
+            .iter()
+            .map(agent_core::log::LogEntry::at)
+            .max()
+            .unwrap()
+            .to_string();
+        let empty = tempfile::tempdir().unwrap();
+        let empty_home = empty.path().canonicalize().unwrap();
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["--json", "--utc", "--until", &until, "-n", "100"],
+            vec!["--json", "--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
+            vec![
+                "--json", "--utc", "--until", &until, "-n", "100", "--event", "supervisor_requested", "--level", "info",
+                "--grep", "reached", "--supervisor", "alpha",
+            ],
+            vec!["--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
+            vec!["--json", "--utc", "--until", &until, "-n", "1", "--supervisor", "alpha"],
+        ];
+        for args in &cases {
+            let direct = log_from_file(&home, args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "the direct log succeeds for {args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "the log through the daemon succeeds for {args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "the log through the daemon matches the log of the file for {args:?}"
+            );
+        }
+        let filtered = log_as_supervisor(
+            &home,
+            "alpha",
+            &empty_home,
+            &["--json", "--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
+        );
+        let filtered = String::from_utf8(filtered.stdout).unwrap();
+        assert!(!filtered.is_empty(), "--supervisor alpha shows alpha's rows");
+        assert!(filtered.contains("\"name\":\"alpha\""), "{filtered}");
+        assert!(
+            !filtered.contains("refused_without_a_token"),
+            "--supervisor alpha leaves out requests that carried no name: {filtered}"
         );
 
         let ended = stop(daemon);
