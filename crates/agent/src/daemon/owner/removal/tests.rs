@@ -2468,14 +2468,7 @@ async fn a_squash_merged_worktree_head_bundles_nothing() {
     git(dir.path(), &["branch", "-D", first_branch.as_str()]);
     git(
         dir.path(),
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "--detach",
-            first_dir.to_str().unwrap(),
-            &head,
-        ],
+        &["worktree", "add", "-q", "--detach", first_dir.to_str().unwrap(), &head],
     );
     agent_runtime::git::identity::capture(&daemon.home, &first_dir).unwrap();
     let state = squash_merged_state(Some((&head, &commit)));
@@ -2613,8 +2606,7 @@ async fn an_unrelated_merge_receipt_does_not_prove_a_branch_merged() {
     let scratch = pair_state();
     let daemon = Daemon::new(&scratch, None);
     let dir = checkout();
-    let (first_branch, _second_branch, first_dir, _second_dir) =
-        team_worktrees(&daemon, dir.path(), &scratch);
+    let (first_branch, _second_branch, first_dir, _second_dir) = team_worktrees(&daemon, dir.path(), &scratch);
     std::fs::write(first_dir.join("work.txt"), "unrelated work\n").unwrap();
     git(&first_dir, &["add", "work.txt"]);
     git(&first_dir, &["commit", "-q", "-m", "unrelated work"]);

@@ -2493,8 +2493,14 @@ async fn after_merge_checks_recover_from_a_squash_receipt_without_history() {
     let lead = stop_while_after_merge_check_runs(&mut rig, "squash-started").await;
     let main = rig.remote_tip("main");
     let tree = super::rig::git(&rig.repo, &["rev-parse", &format!("{main}^{{tree}}")]);
-    let squash = super::rig::git(&rig.repo, &["commit-tree", &tree, "-p", &main, "-m", "Squashed work (#1)"]);
-    super::rig::git(&rig.repo, &["push", "-q", "origin", &format!("{squash}:refs/heads/main")]);
+    let squash = super::rig::git(
+        &rig.repo,
+        &["commit-tree", &tree, "-p", &main, "-m", "Squashed work (#1)"],
+    );
+    super::rig::git(
+        &rig.repo,
+        &["push", "-q", "origin", &format!("{squash}:refs/heads/main")],
+    );
     let state_path = rig.home.state_file();
     let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     let team = &mut state["teams"][0];
@@ -2508,7 +2514,10 @@ async fn after_merge_checks_recover_from_a_squash_receipt_without_history() {
     assert!(completion["merged_head"].is_string(), "{completion}");
     completion["merge_commit"] = json!(squash);
     for round in team["rounds"].as_array_mut().unwrap() {
-        if round.get("merge_receipt").is_some_and(|receipt| receipt["pr"]["number"] == 1) {
+        if round
+            .get("merge_receipt")
+            .is_some_and(|receipt| receipt["pr"]["number"] == 1)
+        {
             round["merge_receipt"]["commit"] = json!(squash);
         }
     }
