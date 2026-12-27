@@ -910,6 +910,14 @@ falls back to ancestry; commits after the merged head remain unpublished work. C
 retains the named-item and first-parent safeguards; a branch at an untouched base fork point is not inferred
 as carried work. Git cherry equivalence remains available for individually equivalent commits.
 
+Removal uses the same predicate for every branch tip and worktree HEAD, comparing against the cached
+`origin/<base>` when present and otherwise the local base branch, without a network call. Unproven work and
+commits after the merged head are bundled; when all work is proven merged the removal notice says
+`Bundle: none (all work is merged into the base branch)`. After-merge check recovery after a restart takes
+the merge commit from the same team's recorded merge receipt before the history and two-parent base-merge
+fallbacks, so a recorded squash merge recovers without a GitHub lookup while old records without receipts
+keep the legacy fallbacks.
+
 An accepted delivery claim is optional durable round metadata naming another round's PR in the same team or an external merged PR for a split part.
 The daemon binds a claim to the coordinator run's round references, checks the clean member checkout against
 fresh base and published PR commits (or verifies an external merged PR for a split part), and refuses unverifiable claims before publication. Accepted claims are

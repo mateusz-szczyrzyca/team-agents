@@ -1,7 +1,12 @@
 //! Idle removal with a temporary home and the daemon's fake dependencies.
 use super::super::fixture::{Daemon, pair_state};
-use crate::fixtures::{at, repo, task, team_id};
+use crate::fixtures::{at, member, normal, repo, task, team_id};
+use agent_core::ids::{BranchName, ItemId, RoundId};
 use agent_core::protocol::{Client, RemoveRequest};
+use agent_core::state::{
+    Crew, ItemPhase, Member, MergeMode, PrNumber, PullRequest, RoundEnd, State, TaskListText, TaskRef, Team,
+    TeamMembers,
+};
 use agent_core::status::TaskStatus;
 
 /// Idle fixtures have no run queued for the scheduler.
@@ -1502,4 +1507,149 @@ async fn pending_acceptance_on_an_unfinished_team_still_removes_it_as_idle() {
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.state().teams().len(), 0);
     assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
+}
+
+/// The standard output of git, trimmed, with the fixture date.
+fn git_output(path: &std::path::Path, seconds: u32, args: &[&str]) -> String {
+    let result = std::process::Command::new("git")
+        .current_dir(path)
+        .env("GIT_AUTHOR_DATE", at(seconds).to_string())
+        .env("GIT_COMMITTER_DATE", at(seconds).to_string())
+        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8(result.stderr).unwrap());
+    String::from_utf8(result.stdout).unwrap().trim().to_owned()
+}
+
+/// A one-item team whose item and completed round carry the squash receipt.
+fn squash_merged_state(head: &str, commit: &str) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("1. Squash work\n[ ] 1.1 The item\n    Do it.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let item: ItemId = "1.1".parse().unwrap();
+    let round: RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    let branch: BranchName = "agents/claude-1/item-1-1".parse().unwrap();
+    let pr = PullRequest {
+        number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        branch: branch.clone(),
+        opened_at: at(10),
+    };
+    team.open_round(round.clone(), Some(item), at(1)).unwrap();
+    {
+        let mut handle = team.item_mut(item).unwrap();
+        handle
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch,
+            })
+            .unwrap();
+        handle
+            .advance(ItemPhase::InReview {
+                pr: pr.clone(),
+                reviews: Vec::new(),
+            })
+            .unwrap();
+        handle.complete_merged_by_human(&pr, at(20)).unwrap();
+        handle
+            .record_merge(&head.parse().unwrap(), Some(&commit.parse().unwrap()))
+            .unwrap();
+    }
+    team.close_round(&round, at(21), RoundEnd::Merged).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+/// The branch of the member of `task_number` in `state`.
+fn branch_of(state: &State, task_number: u32) -> BranchName {
+    let TaskRef { team, member, .. } = state.find_task(&task(task_number)).unwrap();
+    super::super::start::work_branch(team, member).unwrap()
+}
+
+#[tokio::test]
+async fn removing_a_squash_merged_team_bundles_nothing() {
+    let scratch = idle_pair_state();
+    let daemon = Daemon::new(&scratch, None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 0, &["init", "-q", "-b", "main"]);
+    git(repository.path(), 0, &["commit", "--allow-empty", "-qm", "Base work"]);
+    let first_branch = branch_of(&scratch, 1);
+    let second_branch = branch_of(&scratch, 2);
+    let first_dir = daemon.home.worktree_dir(&repo(), &task(1));
+    let second_dir = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(first_dir.parent().unwrap()).unwrap();
+    git(
+        repository.path(),
+        0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            first_branch.as_str(),
+            first_dir.to_str().unwrap(),
+            "main",
+        ],
+    );
+    git(
+        repository.path(),
+        0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            second_branch.as_str(),
+            second_dir.to_str().unwrap(),
+            "main",
+        ],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &first_dir).unwrap();
+    agent_runtime::git::identity::capture(&daemon.home, &second_dir).unwrap();
+    std::fs::write(first_dir.join("work.txt"), "squashed\n").unwrap();
+    git(&first_dir, 0, &["add", "work.txt"]);
+    git(&first_dir, 0, &["commit", "-q", "-m", "squashed work"]);
+    let head = git_output(&first_dir, 0, &["rev-parse", "HEAD"]);
+    git(repository.path(), 0, &["merge", "--squash", first_branch.as_str()]);
+    git(repository.path(), 0, &["commit", "-q", "-m", "Squashed work (#1)"]);
+    let commit = git_output(repository.path(), 0, &["rev-parse", "HEAD"]);
+    for number in [1, 2] {
+        let dir = daemon.home.task_dir(&task(number));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("run.log"), "a run\n").unwrap();
+    }
+    let state = sleeping(squash_merged_state(&head, &commit));
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
+    for number in [1, 2] {
+        assert!(!daemon.home.worktree_dir(&repo(), &task(number)).exists());
+    }
+    let notices = daemon.notifications();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Bundle: none"), "{notices:?}");
+    assert!(
+        notices[0].contains("all work is merged into the base branch"),
+        "{notices:?}"
+    );
 }

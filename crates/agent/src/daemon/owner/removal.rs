@@ -16,7 +16,7 @@ use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, FailureKind, Removal, RemoveRequest, Reply, Target};
 use agent_core::state::{CommitId, ItemPhase, StopCause, Team, WakeDelivery};
 use agent_runtime::disk::directory_size;
-use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, StatusEntry, TreeState};
+use agent_runtime::git::{CommitIdentity, DeleteMode, Git, GitError, RemoveMode, Revision, StatusEntry, TreeState};
 use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
@@ -143,13 +143,24 @@ fn is_untracked(entry: &StatusEntry) -> bool {
     entry.index == '?' && entry.worktree == '?'
 }
 
+/// The base branch of a removal: the cached `origin/<base>` when it exists locally, otherwise the local branch.
+/// Removal never contacts the remote, so it keeps working offline.
+async fn removal_base(git: &Git, base: &BranchName) -> Result<Revision, Failure> {
+    match git.rev_parse(&Revision::RemoteBranch(base.clone())).await {
+        Ok(_) => Ok(Revision::RemoteBranch(base.clone())),
+        Err(GitError::UnknownRevision { .. }) => Ok(Revision::Branch(base.clone())),
+        Err(error) => Err(internal("cannot read the cached base branch", &error)),
+    }
+}
+
 /// Reads tracked changes and HEAD commits of Git worktrees, skipping plain directories.
-/// HEAD commits absent from the base are kept even when a team branch also holds them.
+/// HEAD commits not proven merged by ancestry or a same-team recorded merge are kept even when a team branch also holds them.
 async fn inspect_worktrees(
     owner: &Owner,
     worktrees: &[(TaskId, AbsolutePath)],
     git: &Git,
-    base: &BranchName,
+    base: &Revision,
+    team: &Team,
     agent: &AgentName,
 ) -> Result<(Vec<AbsolutePath>, Vec<(TaskId, CommitId)>), Failure> {
     let mut dirty = Vec::new();
@@ -174,11 +185,11 @@ async fn inspect_worktrees(
             .rev_parse(&Revision::Head)
             .await
             .map_err(|error| internal("cannot read the HEAD of a worktree", &error))?;
-        let in_base = git
-            .is_ancestor(&Revision::Commit(head.clone()), &Revision::Branch(base.clone()))
+        let merged = git
+            .is_merged(&Revision::Commit(head.clone()), base, team)
             .await
             .map_err(|error| internal("cannot compare a HEAD with the base branch", &error))?;
-        if !in_base {
+        if !merged {
             heads.push((task.clone(), head));
         }
     }
@@ -635,7 +646,7 @@ impl Owner {
     pub(super) async fn removal_notice(&mut self, removal: &Removal, reason: &str) {
         let rendered = (|| -> Result<String, Failure> {
             let bundle = removal.bundle.as_ref().map_or_else(
-                || "none (all commits are in the base branch)".to_owned(),
+                || "none (all work is merged into the base branch)".to_owned(),
                 |path| path.as_path().display().to_string(),
             );
             let values = Variables::new()
@@ -718,6 +729,7 @@ impl Owner {
         let mut heads = Vec::new();
         if let Some(checkout) = &checkout {
             let git = self.git_at(checkout, &agent);
+            let base = removal_base(&git, &base).await?;
             // A branch of the team is one whose name carries one of its task IDs, also a branch the state no longer names
             // (a split part's, say): it is bundled and deleted like the others.
             let listed = git
@@ -741,15 +753,16 @@ impl Owner {
                     continue;
                 };
                 existing.push(branch.clone());
-                let in_base = git
-                    .is_ancestor(&Revision::Commit(tip), &Revision::Branch(base.clone()))
+                let merged = git
+                    .is_merged(&Revision::Commit(tip), &base, team)
                     .await
                     .map_err(|error| internal("cannot compare a branch with the base branch", &error))?;
-                if !in_base {
+                if !merged {
                     bundled.push(branch.clone());
                 }
             }
-            let (inspected_dirty, inspected_heads) = inspect_worktrees(self, &worktrees, &git, &base, &agent).await?;
+            let (inspected_dirty, inspected_heads) =
+                inspect_worktrees(self, &worktrees, &git, &base, team, &agent).await?;
             dirty = inspected_dirty;
             heads = inspected_heads;
         }

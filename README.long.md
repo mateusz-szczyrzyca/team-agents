@@ -1284,7 +1284,9 @@ each check is in `tasks/<lead>/stage-<n>.log` (`<n>` counts from 1 for each task
 recorded in `records/<lead>/stages.json` with its stage, its name, the commit it judged, its outcome (`passed`,
 `failed` or `timed_out`), its exit code (absent when the check timed out), the file with its output and the time it
 finished; a check that has a record at the same commit is not run again, and a daemon restart re-queues the checks of
-a merge in the last 24 hours that lack a record. Every recorded check is also logged as the event
+a merge in the last 24 hours that lack a record. On a restart the merge commit comes from the team's recorded merge
+receipt first, so a squash merge with a recorded receipt is recovered without the history or a GitHub lookup; old
+records without a receipt keep the history and two-parent base-merge fallbacks. Every recorded check is also logged as the event
 `stage_check_finished` (`info` when it passed, `warn` otherwise) with the team, the task, its stage, its name, the
 commit it judged, its outcome, its exit code and its log file, so `agent log` and the history show it. A failed or
 timed-out check is told to the human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
@@ -2693,7 +2695,13 @@ finishes before the freed bytes are measured. Plain document or artwork director
 including teams whose worktrees are all plain directories. Their freed bytes are included in the result.
 
 Before deletion, unmerged local branches and worktree HEAD commits go into `AGENTS_HOME/removed/<team>.bundle`.
-The command verifies the bundle and reports its path; restore a branch with
+A branch or worktree HEAD counts as merged when it is an ancestor of the base branch or when it equals or precedes
+a recorded merged head of a pull request of the same team whose merge commit is still in the base; a squash-merged
+branch therefore needs no bundle once its work is in the base, while commits added after the merged head are
+bundled. Removal compares against the cached `origin/<base>` branch when it exists locally and otherwise the local
+`<base>` branch, without contacting the remote. When nothing is bundled, the notification says
+`Bundle: none (all work is merged into the base branch)`. Old states without merge evidence are judged by ancestry
+alone. The command verifies the bundle and reports its path; restore a branch with
 `git fetch /path/to/removed/<team>.bundle refs/heads/<branch>:refs/heads/recovered-work`.
 Detached HEADs are available as `refs/agent-removed/<task>` in that bundle. A failure to create or verify the
 bundle prevents deletion. Every worktree with uncommitted tracked changes is named in the output; the bundle
