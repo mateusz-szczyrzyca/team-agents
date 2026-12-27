@@ -343,6 +343,15 @@ pub(crate) enum ModelError {
     /// The private run directory exists but is not a real directory.
     #[error("the supervisor run directory {0:?} is not a real directory")]
     RunDirNotDirectory(PathBuf),
+    /// The document hash state file could not be parsed or serialized.
+    #[error("cannot handle supervisor document state {path:?}")]
+    DocumentState {
+        /// Path of the state file.
+        path: PathBuf,
+        /// JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
 /// # Errors
