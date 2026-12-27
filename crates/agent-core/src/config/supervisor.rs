@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use serde::Deserialize;
 
-use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Sandbox, SandboxMode};
+use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Minutes, Sandbox, SandboxMode};
 pub use crate::ids::SupervisorName;
 use crate::ids::{AgentName, InvestigatorName};
 
@@ -167,37 +168,37 @@ pub struct SupervisorConfig {
     pub checks: ChecksPermission,
     /// Minutes a round may stay idle with an agent as its owner before the supervisor is woken about it.
     #[serde(default = "default_stall_minutes")]
-    pub stall_minutes: u32,
+    pub stall_minutes: Minutes,
     /// Most model runs of this supervisor started in one hour; further wake-ups wait for the next hour.
     #[serde(default = "default_runs_per_hour")]
-    pub runs_per_hour: u32,
+    pub runs_per_hour: NonZeroU32,
     /// Minutes one model run of this supervisor may last before it is stopped.
     #[serde(default = "default_run_minutes")]
-    pub run_minutes: u32,
+    pub run_minutes: Minutes,
 }
 
 /// The `stall_minutes` of a supervisor that does not set it: half an hour without an agent's progress.
-const DEFAULT_STALL_MINUTES: u32 = 30;
+const DEFAULT_STALL_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
 
 /// The `runs_per_hour` of a supervisor that does not set it.
-const DEFAULT_RUNS_PER_HOUR: u32 = 6;
+const DEFAULT_RUNS_PER_HOUR: NonZeroU32 = NonZeroU32::new(6).unwrap();
 
 /// The `run_minutes` of a supervisor that does not set it: a model run is stopped after twenty minutes.
-const DEFAULT_RUN_MINUTES: u32 = 20;
+const DEFAULT_RUN_MINUTES: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
 /// The serde default of `stall_minutes`.
-const fn default_stall_minutes() -> u32 {
-    DEFAULT_STALL_MINUTES
+fn default_stall_minutes() -> Minutes {
+    Minutes::literal(DEFAULT_STALL_MINUTES)
 }
 
 /// The serde default of `runs_per_hour`.
-const fn default_runs_per_hour() -> u32 {
+const fn default_runs_per_hour() -> NonZeroU32 {
     DEFAULT_RUNS_PER_HOUR
 }
 
 /// The serde default of `run_minutes`.
-const fn default_run_minutes() -> u32 {
-    DEFAULT_RUN_MINUTES
+fn default_run_minutes() -> Minutes {
+    Minutes::literal(DEFAULT_RUN_MINUTES)
 }
 
 /// Checks the `[supervisors.NAME]` tables against the rest of the configuration.
@@ -237,21 +238,6 @@ pub(super) fn check(
             key: "[sandbox] mode".to_owned(),
             mode: sandbox.mode(),
         });
-    }
-    for (name, supervisor) in supervisors {
-        let limits = [
-            ("stall_minutes", supervisor.stall_minutes),
-            ("runs_per_hour", supervisor.runs_per_hour),
-            ("run_minutes", supervisor.run_minutes),
-        ];
-        for (key, value) in limits {
-            if value == 0 {
-                return Err(ConfigError::SupervisorWakeLimitZero {
-                    name: name.to_string(),
-                    key,
-                });
-            }
-        }
     }
     for (name, agent) in agents {
         if let Some(mode) = agent.sandbox

@@ -209,15 +209,6 @@ pub enum ConfigError {
         /// The agent, investigator or supervisor that sets the key.
         name: String,
     },
-    /// A wake limit of `[supervisors.NAME]` (`stall_minutes`, `runs_per_hour`, `run_minutes`) is `0`, so the supervisor
-    /// would never be woken, or never run.
-    #[error("[supervisors.{name}] `{key}` is 0: it must be at least 1")]
-    SupervisorWakeLimitZero {
-        /// The supervisor whose key is 0.
-        name: String,
-        /// The key that is 0.
-        key: &'static str,
-    },
     /// An agent's, investigator's or supervisor's `output` is `0`, so the CLI would be told that the model writes nothing.
     #[error("{} of {name}: `output` is 0 tokens: what a model writes is above 0", key.section())]
     AgentOutputZero {
@@ -457,7 +448,6 @@ impl ConfigError {
             | Self::ReviewersUnavailable { .. }
             | Self::ContextPercentAbove { .. }
             | Self::AgentContextZero { .. }
-            | Self::SupervisorWakeLimitZero { .. }
             | Self::AgentOutputZero { .. }
             | Self::AgentOutputAboveContext { .. }
             | Self::InvalidCapability { .. }
