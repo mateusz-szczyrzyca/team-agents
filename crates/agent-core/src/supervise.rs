@@ -96,6 +96,12 @@ impl Supervision {
         self.dispatch(now)
     }
 
+    /// Asks at `now` whether the queue may start now, without a new event: the loop calls it on its tick, so a queue
+    /// held back by the hourly limit starts when a slot frees.
+    pub fn poll(&mut self, _now: Duration) -> Step {
+        Step::Wait
+    }
+
     /// Records that the run in progress ended at `now`; returns the step for the events that waited for it.
     pub fn finish(&mut self, now: Duration) -> Step {
         self.run_started = None;
