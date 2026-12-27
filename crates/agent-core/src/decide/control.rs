@@ -177,7 +177,13 @@ impl SupervisorRequestOutcome {
     /// The stable `outcome` field of the `supervisor_requested` audit line.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Self::Served => "served",
+            Self::RefusedWithoutAToken => "refused_without_a_token",
+            Self::RefusedPermission => "refused_permission",
+            Self::RefusedHumanOnly => "refused_human_only",
+            Self::Refused => "refused",
+        }
     }
 }
 
@@ -185,7 +191,14 @@ impl Refusal {
     /// The audit outcome of this refusal on the supervisors' socket.
     #[must_use]
     pub const fn supervisor_request_outcome(&self) -> SupervisorRequestOutcome {
-        SupervisorRequestOutcome::Served
+        match self {
+            Self::InvalidOwnerToken => SupervisorRequestOutcome::Refused,
+            Self::RunOnlyOwnGate { .. } => SupervisorRequestOutcome::Refused,
+            Self::NotASupervisor => SupervisorRequestOutcome::RefusedWithoutAToken,
+            Self::SupervisorTokenOnControl { .. } => SupervisorRequestOutcome::Refused,
+            Self::HumanOnly { .. } => SupervisorRequestOutcome::RefusedHumanOnly,
+            Self::NotPermitted { .. } => SupervisorRequestOutcome::RefusedPermission,
+        }
     }
 }
 

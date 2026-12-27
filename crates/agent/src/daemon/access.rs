@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use agent_core::config::Permission;
 use agent_core::decide::control::{
-    Authority, Listener, LiveRun, LiveSupervisor, Refusal, TokenRequirement, authorize, permit_supervisor,
+    Authority, Listener, LiveRun, LiveSupervisor, Refusal, SupervisorRequestOutcome, TokenRequirement, authorize,
+    permit_supervisor,
 };
 use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
@@ -202,11 +203,10 @@ fn log_supervisor_request(
     carried_name: Option<&SupervisorName>,
 ) {
     let outcome = match decision {
-        Ok(_) => "served",
-        Err(Refusal::NotASupervisor) => "refused_without_a_token",
-        Err(Refusal::NotPermitted { .. }) => "refused_permission",
-        Err(_) => "refused",
-    };
+        Ok(_) => SupervisorRequestOutcome::Served,
+        Err(refusal) => refusal.supervisor_request_outcome(),
+    }
+    .as_str();
     let command = request.command.name();
     if let Some(name) = carried_name {
         tracing::info!(

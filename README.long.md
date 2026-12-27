@@ -509,7 +509,7 @@ its decider.
 
 Every request that reaches the daemon through `supervisor.sock` is audited, refused ones too, in the daemon's log
 as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`,
-`refused`), and `name` when a configured supervisor's token carried it — so `agent log` answers who asked the
+`refused_human_only`, `refused`), and `name` when a configured supervisor's token carried it — so `agent log` answers who asked the
 daemon for what as a supervisor. The credential itself is never in the log.
 
 A supervisor's container sets `AGENT_SUPERVISOR_DIR` in the environment of the `agent` command line it runs: the
