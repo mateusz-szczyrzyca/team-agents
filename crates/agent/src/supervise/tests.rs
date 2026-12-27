@@ -1839,7 +1839,7 @@ async fn a_model_planted_run_symlink_does_not_change_its_target() {
 
 #[tokio::test]
 async fn an_overlapping_grant_or_symlinked_private_run_dir_is_refused() {
-    for (overlapping, link_run_dir, expect_grant) in [(true, false, true), (true, true, true), (false, true, false)] {
+    for (overlapping, link_run_dir, expect_grant) in [(true, false, true), (true, true, false), (false, true, false)] {
         let dir = tempfile::tempdir().expect("temp dir");
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).expect("create outside");
