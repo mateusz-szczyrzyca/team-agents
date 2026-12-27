@@ -670,6 +670,19 @@ async fn the_after_merge_checks_fall_back_to_the_exact_merge_commit_of_the_pull_
     let merge = add_merge_commit(&rig, "Merge pull request #1 from octo/one");
     add_ordinary_commit(&rig, "Mention #1 in passing");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let head = rig.home.root().join("fallback-head");
     let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
     rig.write_rules(&after_merge_rules("head", &script));
@@ -690,6 +703,19 @@ async fn a_longer_pull_request_number_is_not_the_merge_commit_of_pull_request_on
     add_merge_commit(&rig, "Merge pull request #10 from octo/ten");
     add_merge_commit(&rig, "Merge pull request #100 from octo/hundred");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let counter = rig.home.root().join("collide-runs");
     let quick = format!("echo run >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("slow", &quick)]));
@@ -717,6 +743,19 @@ async fn pull_request_12_is_not_taken_for_the_newer_pull_request_123_after_a_res
     add_merge_commit(&rig, "Merge pull request #123 from octo/hundred-twenty-three");
     let merge = add_merge_commit(&rig, "Merge pull request #12 from octo/twelve");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let head = rig.home.root().join("pr12-head");
     let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
     rig.write_rules(&after_merge_rules("head", &script));
@@ -738,6 +777,19 @@ async fn an_ordinary_commit_mentioning_the_pull_request_is_not_its_merge_commit_
     add_ordinary_commit(&rig, "Merge pull request #1 from octo/one");
     add_ordinary_commit(&rig, "Unrelated change");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let counter = rig.home.root().join("ordinary-runs");
     let quick = format!("echo run >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("slow", &quick)]));
@@ -762,6 +814,19 @@ async fn two_merge_commits_for_the_same_pull_request_are_ambiguous_and_skipped_a
     add_merge_commit(&rig, "Merge pull request #1 from octo/one");
     add_merge_commit(&rig, "Merge pull request #1 from octo/two");
     remove_history(&rig);
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    for item in team["items"].as_array_mut().unwrap() {
+        if let Some(completion) = item.get_mut("phase").and_then(|phase| phase.get_mut("completion")) {
+            completion["merged_head"] = json!(null);
+            completion["merge_commit"] = json!(null);
+        }
+    }
+    for round in team["rounds"].as_array_mut().unwrap() {
+        round["merge_receipt"] = json!(null);
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let counter = rig.home.root().join("ambiguous-runs");
     let quick = format!("echo run >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("slow", &quick)]));
@@ -2485,4 +2550,123 @@ async fn a_restart_check_whose_lead_worktree_was_removed_does_not_fail_the_lead(
         "a removed worktree is no boundary refusal: {refusals:?}"
     );
     assert_eq!(rig.state().find_task(&lead).expect("the lead").member.status(), before);
+}
+
+#[tokio::test]
+async fn after_merge_checks_recover_from_a_squash_receipt_without_history() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "squash-started").await;
+    let squash = add_ordinary_commit(&rig, "Squashed work (#1)");
+    let state_path = rig.home.state_file();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let team = &mut state["teams"][0];
+    let completion = team["items"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|item| &mut item["phase"]["completion"])
+        .find(|completion| completion["how"] == "merged")
+        .expect("a merged item");
+    assert!(completion["merged_head"].is_string(), "{completion}");
+    completion["merge_commit"] = json!(squash);
+    for round in team["rounds"].as_array_mut().unwrap() {
+        if round
+            .get("merge_receipt")
+            .is_some_and(|receipt| receipt["pr"]["number"] == 1)
+        {
+            round["merge_receipt"]["commit"] = json!(squash);
+        }
+    }
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    remove_history(&rig);
+    let head = rig.home.root().join("squash-head");
+    let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
+    rig.write_rules(&after_merge_rules("head", &script));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let records_path = rig.home.stages_file(&lead);
+    let read_records = || {
+        std::fs::read(&records_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let skipped = || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|rows| {
+                rows.iter().any(|row| {
+                    row.event() == LogEvent::GitCallFailed
+                        && row.message().contains("no unambiguous merge commit is known")
+                })
+            })
+    };
+    rig.wait_for("the squash receipt recovery or a skip log", || {
+        !read_records().is_empty() || skipped()
+    })
+    .await;
+    let records = read_records();
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        records.len(),
+        1,
+        "a squash receipt must recover the after-merge check without history"
+    );
+    assert_eq!(records[0].commit.as_str(), squash);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), squash);
+}
+
+#[tokio::test]
+async fn after_merge_checks_recover_from_a_fast_forward_receipt_without_history() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "fast-forward-started").await;
+    let state_path = rig.home.state_file();
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let completion = state["teams"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["phase"]["completion"])
+        .find(|completion| completion["how"] == "merged")
+        .expect("a merged item");
+    let merged = completion["merged_head"].as_str().expect("a merged head").to_owned();
+    assert_eq!(completion["merge_commit"], json!(merged), "{completion}");
+    remove_history(&rig);
+    let head = rig.home.root().join("fast-forward-head");
+    let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
+    rig.write_rules(&after_merge_rules("head", &script));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let records_path = rig.home.stages_file(&lead);
+    let read_records = || {
+        std::fs::read(&records_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<StageCheckRecord>>(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let skipped = || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|rows| {
+                rows.iter().any(|row| {
+                    row.event() == LogEvent::GitCallFailed
+                        && row.message().contains("no unambiguous merge commit is known")
+                })
+            })
+    };
+    rig.wait_for("the fast-forward receipt recovery or a skip log", || {
+        !read_records().is_empty() || skipped()
+    })
+    .await;
+    let records = read_records();
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        records.len(),
+        1,
+        "a fast-forward receipt must recover the after-merge check without history"
+    );
+    assert_eq!(records[0].commit.as_str(), merged);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), merged);
 }

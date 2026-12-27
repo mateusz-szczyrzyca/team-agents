@@ -133,7 +133,7 @@ checkout, each with its own `timeout_minutes`; the first failed or timed-out che
 summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
 harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's
 sandbox; each check's output is in `tasks/<lead>/stage-<n>.log` and each finished check is recorded in
-`records/<lead>/stages.json`; every finished check is logged as `stage_check_finished`, a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record, and a failed or timed-out check is told to the human once while the merge stays as it
+`records/<lead>/stages.json`; every finished check is logged as `stage_check_finished`, a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record (taking the merge commit from the team's recorded merge receipt before the history and a two-parent base merge commit, so a squash merge needs no GitHub lookup), and a failed or timed-out check is told to the human once while the merge stays as it
 is. The `after_pr_published` checks run on each pushed tip, the merge waits for them at the approved tip, and a failed
 check sends the round to a fix pass with its log lines as the finding. At the fix-pass limit a failed check holds the merge
 and the human is asked a stage question in the lead's questions file (`a` allows the merge; any other answer refuses it, renewing the fix-pass limit once and sending the items back with the checks' output). Until it is answered, the merge waits, and the daemon logs `checks_decided` with `outcome = "stage_limit_held"` once for each task, stage and tip. The `before_pr_merged` checks run on the commit about to be merged — the gated head of a per-item team (the base merged into the branch, which is pushed and merged only once the checks passed on it) or the approved head of an integration team — and the merge waits until every check has a record at that commit. A failed or timed-out check stops the merge and sends the round back to a fix pass with the checks' output as the finding; at the fix-pass limit the stage question above is asked, and until it is answered the merge waits.
@@ -230,12 +230,15 @@ Configure that many outside each team.
 A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
 questions and allows what the agents may not decide themselves. It takes no task-list items and leads no team. The
 name is 1 to 40 bytes of `a-z`, `0-9` and `-`, starting with a letter; a supervisor name may not also be an agent or
-investigator name. The table has all keys of an investigator and two of its own:
+investigator name. The table has all keys of an investigator and these of its own:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `permissions` | array of permission names: `answer`, `stop`, `pause`, `unpause`, `resume`, `renew`, `say`, `remove`, `swap`, `add`, `accept`, `notify`, `run` | `[]` | the daemon commands this supervisor may ask for, each permission naming one command (`answer` → `answer`, `run` → `run`, `notify` → `notify`, …); `status`, `show` and `subscribe` are always allowed, `gate`, `restart_check` and `worker_requests` never; an empty list makes it read only; a refused command is answered with the permission it lacks and logged as `request_refused` |
 | `checks` | `"none"` or `"test_changes"` | `"none"` | a permission to answer the `[checks:v1]` questions of the precheck, not their automatic routing: `"test_changes"` lets the supervisor answer such a question only when every issue is a `TestChanged`, `"none"` forbids checks answers |
+| `stall_minutes` | integer, at least 1 | `30` | minutes a round may stay idle with an agent as its owner before the supervisor is woken about it; a round the harness works on is never a stall |
+| `runs_per_hour` | integer, at least 1 | `6` | most model runs of this supervisor started in one hour; further wake-ups wait for the next hour and the human is notified once |
+| `run_minutes` | integer, at least 1 | `20` | minutes one model run of this supervisor may last before it is stopped |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
 `[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting

@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use serde::Deserialize;
 
-use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Sandbox, SandboxMode};
+use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Minutes, Sandbox, SandboxMode};
 pub use crate::ids::SupervisorName;
 use crate::ids::{AgentName, InvestigatorName};
 
@@ -168,6 +169,52 @@ pub struct SupervisorConfig {
     /// Whether the supervisor may answer checks questions that only change tests.
     #[serde(default)]
     pub checks: ChecksPermission,
+    /// Minutes a round may stay idle with an agent as its owner before the supervisor is woken about it.
+    #[serde(default = "default_stall_minutes")]
+    pub stall_minutes: Minutes,
+    /// Most model runs of this supervisor started in one hour; further wake-ups wait for the next hour.
+    #[serde(default = "default_runs_per_hour")]
+    pub runs_per_hour: NonZeroU32,
+    /// Minutes one model run of this supervisor may last before it is stopped.
+    #[serde(default = "default_run_minutes")]
+    pub run_minutes: Minutes,
+}
+
+impl SupervisorConfig {
+    /// The wake-up limits of this supervisor for the loop of `agent supervise`.
+    #[must_use]
+    pub fn wake_limits(&self) -> crate::supervise::Limits {
+        crate::supervise::Limits {
+            runs_per_hour: self.runs_per_hour,
+            run_length: self.run_minutes.as_duration(),
+        }
+    }
+
+    /// How long a round may stay idle with an agent as its owner before the supervisor is woken about it.
+    #[must_use]
+    pub fn stall_after(&self) -> std::time::Duration {
+        self.stall_minutes.as_duration()
+    }
+}
+
+/// The `stall_minutes` of a supervisor that does not set it: half an hour without an agent's progress.
+const DEFAULT_STALL_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
+/// The `runs_per_hour` of a supervisor that does not set it.
+const DEFAULT_RUNS_PER_HOUR: NonZeroU32 = NonZeroU32::new(6).unwrap();
+/// The `run_minutes` of a supervisor that does not set it: a model run is stopped after twenty minutes.
+const DEFAULT_RUN_MINUTES: NonZeroU32 = NonZeroU32::new(20).unwrap();
+
+/// The serde default of `stall_minutes`.
+fn default_stall_minutes() -> Minutes {
+    Minutes::literal(DEFAULT_STALL_MINUTES)
+}
+/// The serde default of `runs_per_hour`.
+const fn default_runs_per_hour() -> NonZeroU32 {
+    DEFAULT_RUNS_PER_HOUR
+}
+/// The serde default of `run_minutes`.
+fn default_run_minutes() -> Minutes {
+    Minutes::literal(DEFAULT_RUN_MINUTES)
 }
 
 /// Checks the `[supervisors.NAME]` tables against the rest of the configuration.

@@ -21,8 +21,9 @@ per repository and finds merged work from the recorded merge instead of the git 
 - the `merge_method` key (`merge` by default, `squash`) is in main (PR #1200);
 - part 1.2a, which records the final head and merge commit of every merged item and round, is in main (PR #1202);
 - part 1.2b, where delivery and publication count a recorded squash merge as merged, is in main (PR #1209);
-- next: part 1.2c (removal and after-merge recovery read the record), then item 1.3; after them
-  `merge_method = "squash"` is set on the live installation.
+- part 1.2c, where removal and after-merge recovery read the record, is in main (PR #1215);
+- next: item 1.3 (the next item of a feature after a squash merge); after it `merge_method = "squash"` is set on the
+  live installation.
 
 ## Agent isolation, layers A–E
 
@@ -73,7 +74,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 3 | the supervisor runner `agent supervise` | next, once its baselines are checked against today's `main` |
+| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits, is in main (PR #1210); the client on `supervisor.sock` with `notify` (2.1) is being fixed after a security finding |
 | 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
