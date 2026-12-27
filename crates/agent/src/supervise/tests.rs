@@ -3234,6 +3234,41 @@ fn a_failed_preparation_keeps_the_changed_mark() {
     );
 }
 
+#[tokio::test]
+async fn a_failed_launch_keeps_the_changed_mark() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    std::fs::write(config.layout.documents_dir.join("goals.md"), "# Goals\nv1\n").expect("goals");
+    let wake_path = config.layout.work_dir.join("wake.md");
+    let mut failing = config.clone();
+    failing.agent_bin = dir.path().join("missing-agent");
+
+    let error = super::model::SandboxedModelRun::new(failing)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a missing agent binary must fail the launch");
+    assert!(
+        matches!(error, super::model::ModelError::Io("spawn sandbox-exec", _, _)),
+        "expected a spawn failure, got {error:?}"
+    );
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("retry launches");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/goals.md");
+    assert!(
+        line.contains("changed"),
+        "a failed launch must not consume the changed mark: {line}"
+    );
+}
+
 #[test]
 fn document_hash_state_errors_carry_the_path_and_cause() {
     let cases = [
