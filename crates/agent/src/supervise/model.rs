@@ -373,8 +373,9 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     }
     let wake_path = layout.work_dir.join("wake.md");
     let documents = super::documents::render_documents(layout)?;
-    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents);
+    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents.text);
     write_regular_file(&wake_path, &body, "write wake.md")?;
+    documents.save_state()?;
     Ok(wake_path)
 }
 /// Ensures `path` is a real directory, refusing a symlink or other non-directory entry.
