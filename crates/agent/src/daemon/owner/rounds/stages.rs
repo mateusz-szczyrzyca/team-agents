@@ -171,7 +171,12 @@ impl Owner {
                     }
                 };
                 let commit = match commits.get(&pull.number).cloned() {
-                    Some(commit) => Some(commit),
+                    Some(commit) => {
+                        if !self.ensure_commit_available(&lead, &commit).await {
+                            continue;
+                        }
+                        Some(commit)
+                    }
                     None => self.merge_commit_in_base(&lead, pull.number).await,
                 };
                 let Some(commit) = commit else {
@@ -334,33 +339,73 @@ impl Owner {
         Ok(())
     }
 
-    /// The pull request whose merge commit is `commit` in `team`, from the history's merged records.
+    /// The pull request whose merge commit is `commit` in `team`, from the team's durable merge receipts and history's
+    /// merged records.
     fn merged_pr_of_commit(&self, team: &TeamId, commit: &CommitId) -> Option<PrNumber> {
         self.merged_pull_commits(team)
             .into_iter()
             .find_map(|(pr, merged)| (merged == *commit).then_some(pr))
     }
 
-    /// The merge commit recorded by the history for each pull request of `team`.
+    /// Makes `commit` available in the repository checkout of `lead`, fetching it from origin when only the remote has
+    /// the object.
+    async fn ensure_commit_available(&self, lead: &Lead, commit: &CommitId) -> bool {
+        let Some(source) = self.checkout_of_repo(&lead.repo).await else {
+            tracing::warn!(event = LogEvent::GitCallFailed.as_str(), repo = %lead.repo, task = %lead.task, commit = %commit, "the merge commit of the pull request cannot be fetched: no repository checkout is known");
+            return false;
+        };
+        let identity = agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
+        let git = self.git_for_checkout(&source, identity);
+        match git.resolve_commit(commit.as_str()).await {
+            Ok(Some(_)) => true,
+            Ok(None) => match git.fetch_commit(commit).await {
+                Ok(()) => true,
+                Err(error) => {
+                    warn_git(lead, &error, "fetch merge commit");
+                    false
+                }
+            },
+            Err(error) => {
+                warn_git(lead, &error, "resolve merge commit");
+                false
+            }
+        }
+    }
+
+    /// The merge commit recorded by the team's durable merge receipts or the history for each pull request of `team`.
+    ///
+    /// Receipts are read first, so a durable receipt wins over the history's record for the same pull request.
     fn merged_pull_commits(&self, team: &TeamId) -> HashMap<PrNumber, CommitId> {
+        let mut commits = HashMap::new();
         let records =
             Reader::open(&self.parts.store.home().history_file()).and_then(|reader| reader.team_records(team));
-        let records = match records {
-            Ok(records) => records,
+        match records {
+            Ok(records) => {
+                for row in records {
+                    if let Record::Event(event) = row.record
+                        && let HistoryEvent::PullMerged {
+                            pr,
+                            commit: Some(commit),
+                        } = event.event
+                    {
+                        commits.insert(pr, commit);
+                    }
+                }
+            }
             Err(error) => {
                 tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, error = %error, "the history of merged items cannot be read; their merge commits are looked for in the base branch");
-                return HashMap::new();
             }
-        };
-        let mut commits = HashMap::new();
-        for row in records {
-            if let Record::Event(event) = row.record
-                && let HistoryEvent::PullMerged {
-                    pr,
-                    commit: Some(commit),
-                } = event.event
-            {
-                commits.insert(pr, commit);
+        }
+        if let Some(found) = self.parts.state.team(team) {
+            let receipts = found
+                .rounds()
+                .iter()
+                .filter_map(|round| round.merge_receipt().cloned())
+                .chain(found.items().iter().filter_map(|item| item.phase().merge_receipt()));
+            for receipt in receipts {
+                if let Some(commit) = receipt.commit {
+                    commits.insert(receipt.pr.number, commit);
+                }
             }
         }
         commits
