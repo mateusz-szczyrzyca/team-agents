@@ -12,7 +12,7 @@ use std::{
 };
 
 use agent_core::config::SupervisorName;
-use agent_runtime::cgroup::{SetupOutcome, daemon_cgroup_base, setup_tree_for_containment};
+use agent_runtime::cgroup::{CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment};
 use agent_runtime::{control_tokens::SUPERVISORS_DIR, settings::Settings, store::Home};
 
 use crate::commands::hostctl::{HostctlError, read_config};
@@ -82,6 +82,17 @@ pub(crate) fn execute_with_agent(
     args: &SuperviseArgs,
     agent_bin: PathBuf,
 ) -> Result<(), SuperviseError> {
+    execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, daemon_cgroup_base())
+}
+
+/// Runs the supervisor named in `args` with the given cgroup base result.
+fn execute_with_agent_and_cgroup_base(
+    home: &Home,
+    prompts_dir: &Path,
+    args: &SuperviseArgs,
+    agent_bin: PathBuf,
+    cgroup_base: Result<PathBuf, CgroupBaseError>,
+) -> Result<(), SuperviseError> {
     let config = Settings::load_home_config_sync(home)
         .map_err(SuperviseError::Config)?
         .ok_or_else(|| SuperviseError::NoConfig(args.name.clone()))?;
@@ -108,7 +119,7 @@ pub(crate) fn execute_with_agent(
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     readable_mounts.push(prompts_dir.parent().unwrap_or(prompts_dir).to_path_buf());
     let limits = config.limits().run_limits();
-    let cgroup_tree = match daemon_cgroup_base() {
+    let cgroup_tree = match cgroup_base {
         Ok(base) => match setup_tree_for_containment(&base, std::process::id(), limits) {
             SetupOutcome::Applied(tree) => Some(Arc::new(tree)),
             SetupOutcome::NotApplied(error) if limits.is_empty() => {
