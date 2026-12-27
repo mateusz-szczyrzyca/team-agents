@@ -87,7 +87,7 @@ struct DocumentState {
     missing: BTreeSet<String>,
 }
 
-/// The rendered document section of `wake.md` and the state to save after `wake.md` is written.
+/// The rendered document section of `wake.md` and the state to save once the CLI has started.
 #[derive(Debug)]
 pub(crate) struct RenderedDocuments {
     /// Markdown section listing the documents.
@@ -99,7 +99,7 @@ pub(crate) struct RenderedDocuments {
 }
 
 impl RenderedDocuments {
-    /// Writes the document hash state after `wake.md` was written successfully.
+    /// Writes the document hash state once the model CLI has started.
     ///
     /// # Errors
     /// [`ModelError`] when the state file cannot be serialized or replaced.
@@ -119,22 +119,7 @@ pub(crate) fn render_documents(layout: &RunLayout) -> Result<RenderedDocuments, 
     let mut state = DocumentState::default();
     let mut lines = Vec::with_capacity(entries.len());
     for entry in &entries {
-        match read_document(&entry.base, &entry.relative) {
-            DocumentRead::Missing => {
-                log_problem_once(&previous, entry, "missing", None);
-                state.missing.insert(entry.key.clone());
-                lines.push(format!("- `{}` — missing", entry.display));
-            }
-            DocumentRead::NotRegular => {
-                log_problem_once(&previous, entry, "not a regular file", None);
-                state.missing.insert(entry.key.clone());
-                lines.push(format!("- `{}` — not a regular file", entry.display));
-            }
-            DocumentRead::Unreadable(source) => {
-                log_problem_once(&previous, entry, "unreadable", Some(&source));
-                state.missing.insert(entry.key.clone());
-                lines.push(format!("- `{}` — unreadable", entry.display));
-            }
+        let problem = match read_document(&entry.base, &entry.relative) {
             DocumentRead::Found(info) => {
                 let changed = previous.hashes.get(&entry.key) != Some(&info.hash);
                 let mut line = format!("- `{}` — {} — {} bytes", entry.display, info.heading, info.size);
@@ -146,8 +131,15 @@ pub(crate) fn render_documents(layout: &RunLayout) -> Result<RenderedDocuments, 
                 }
                 lines.push(line);
                 state.hashes.insert(entry.key.clone(), info.hash);
+                continue;
             }
-        }
+            DocumentRead::Missing => ("missing", None),
+            DocumentRead::NotRegular => ("not a regular file", None),
+            DocumentRead::Unreadable(source) => ("unreadable", Some(source)),
+        };
+        log_problem_once(&previous, entry, problem.0, problem.1.as_ref());
+        state.missing.insert(entry.key.clone());
+        lines.push(format!("- `{}` — {}", entry.display, problem.0));
     }
     let mut text = String::from("## Documents\n\n");
     if lines.is_empty() {
@@ -181,42 +173,34 @@ fn log_problem_once(previous: &DocumentState, entry: &DocumentEntry, label: &str
 fn collect_entries(layout: &RunLayout) -> Result<Vec<DocumentEntry>, ModelError> {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
-    for name in list_shared_documents(&layout.documents_dir)? {
-        let display = format!("documents/{name}");
-        if seen.insert(display.clone()) {
+    let mut push = |key: String, display: String, base: PathBuf, relative: String| {
+        if seen.insert(key.clone()) {
             entries.push(DocumentEntry {
-                key: display.clone(),
+                key,
                 display,
-                base: layout.documents_dir.clone(),
-                relative: name,
+                base,
+                relative,
             });
         }
+    };
+    for name in list_shared_documents(&layout.documents_dir)? {
+        let display = format!("documents/{name}");
+        push(display.clone(), display, layout.documents_dir.clone(), name);
     }
     for relative in &layout.supervisor_documents {
         let display = format!("documents/{}", relative.as_str());
-        if seen.insert(display.clone()) {
-            entries.push(DocumentEntry {
-                key: display.clone(),
-                display,
-                base: layout.documents_dir.clone(),
-                relative: relative.as_str().to_owned(),
-            });
-        }
+        push(
+            display.clone(),
+            display,
+            layout.documents_dir.clone(),
+            relative.as_str().to_owned(),
+        );
     }
     for project in &layout.project_documents {
         for relative in &project.documents {
             let key = format!("repo:{}:{}", project.repo.as_str(), relative.as_str());
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            let path = project.clone_dir.join(relative.as_str());
-            let display = path.display().to_string();
-            entries.push(DocumentEntry {
-                key,
-                display,
-                base: project.clone_dir.clone(),
-                relative: relative.as_str().to_owned(),
-            });
+            let display = project.clone_dir.join(relative.as_str()).display().to_string();
+            push(key, display, project.clone_dir.clone(), relative.as_str().to_owned());
         }
     }
     Ok(entries)
@@ -260,26 +244,20 @@ fn open_error(errno: Errno) -> DocumentRead {
 /// Opens `relative` inside `base` without following any symbolic link.
 fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentRead> {
     let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let mut directory = match open(base, directory_flags, Mode::empty()) {
-        Ok(directory) => directory,
-        Err(errno) => return Err(open_error(errno)),
-    };
+    let mut directory = open(base, directory_flags, Mode::empty()).map_err(open_error)?;
     let mut components = Path::new(relative).components().peekable();
     while let Some(component) = components.next() {
         let Component::Normal(name) = component else {
             return Err(DocumentRead::NotRegular);
         };
         if components.peek().is_some() {
-            directory = match openat(&directory, name, directory_flags | OFlags::NOFOLLOW, Mode::empty()) {
-                Ok(next) => next,
-                Err(errno) => return Err(open_error(errno)),
-            };
+            directory =
+                openat(&directory, name, directory_flags | OFlags::NOFOLLOW, Mode::empty()).map_err(open_error)?;
         } else {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            return match openat(&directory, name, flags, Mode::empty()) {
-                Ok(fd) => Ok(File::from(fd)),
-                Err(errno) => Err(open_error(errno)),
-            };
+            return openat(&directory, name, flags, Mode::empty())
+                .map(File::from)
+                .map_err(open_error);
         }
     }
     Err(DocumentRead::NotRegular)
@@ -415,18 +393,15 @@ fn save_state(path: &Path, state: &DocumentState) -> Result<(), ModelError> {
         source,
     })?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(|source| ModelError::Io("create document hashes dir", parent.to_path_buf(), source))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|source| ModelError::Io("create document hashes file", path.to_path_buf(), source))?;
+    let err = |action: &'static str, source: io::Error| ModelError::Io(action, path.to_path_buf(), source);
+    fs::create_dir_all(parent).map_err(|s| err("create document hashes dir", s))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|s| err("create document hashes file", s))?;
     temporary
         .write_all(text.as_bytes())
-        .map_err(|source| ModelError::Io("write document hashes", path.to_path_buf(), source))?;
-    temporary
-        .flush()
-        .map_err(|source| ModelError::Io("flush document hashes", path.to_path_buf(), source))?;
+        .map_err(|s| err("write document hashes", s))?;
+    temporary.flush().map_err(|s| err("flush document hashes", s))?;
     temporary
         .persist(path)
-        .map_err(|error| ModelError::Io("replace document hashes", path.to_path_buf(), error.error))?;
+        .map_err(|e| err("replace document hashes", e.error))?;
     Ok(())
 }

@@ -191,11 +191,8 @@ impl SandboxedModelRun {
             if let Err(error) = guard.finish().await {
                 tracing::warn!(error = %error, "cannot finish supervisor model cgroup after document state failure");
             }
-            if let Err(error) = child.start_kill() {
+            if let Err(error) = child.kill().await {
                 tracing::warn!(error = %error, "cannot kill supervisor model process after document state failure");
-            }
-            if let Err(error) = child.wait().await {
-                tracing::warn!(error = %error, "cannot reap supervisor model process after document state failure");
             }
             return Err(source);
         }
