@@ -21,6 +21,7 @@ mod control_daemon_process {
         Client, Command as ProtocolCommand, ControlToken, FailureKind, Frame, Outcome, Request, RequestId, Response,
         StatusRequest, WorkerRequestsRequest,
     };
+    use agent_core::protocol::{HistoryQuery, HistoryRequest, Reply};
     use agent_runtime::store::Home;
     use rustix::process::{Pid, Signal};
 
@@ -1819,6 +1820,78 @@ mod control_daemon_process {
             !filtered.contains("refused_without_a_token"),
             "--supervisor alpha leaves out requests that carried no name: {filtered}"
         );
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_may_read_the_history() {
+        use agent_core::log::LogEvent;
+        use agent_runtime::history::{LogFilter, LogWindow, Reader};
+
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let alpha = supervisor_token(&home, "alpha");
+        let status = send_request(&socket, &status_request(1, Client::Cli, Some(&alpha)));
+        assert!(
+            matches!(status.result, Outcome::Ok { .. }),
+            "the supervisor's status is served: {status:?}"
+        );
+        let filter = LogFilter {
+            event: Some(LogEvent::SupervisorRequested),
+            ..LogFilter::default()
+        };
+        eventually("the supervisor request in the history", || {
+            Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| reader.log_rows(&filter, LogWindow::Newest(10)).ok())
+                .is_some_and(|rows| !rows.is_empty())
+        });
+
+        let query = HistoryQuery {
+            event: Some(LogEvent::SupervisorRequested),
+            supervisor: Some("alpha".parse().unwrap()),
+            ..HistoryQuery::newest(100)
+        };
+        let mut request = Request::new(
+            RequestId(7),
+            Client::Cli,
+            ProtocolCommand::History(HistoryRequest { query }),
+        );
+        request.token = Some(ControlToken::new(alpha.clone()));
+        let answer = send_request(&socket, &request);
+        let rows = match answer.result {
+            Outcome::Ok {
+                reply: Reply::History { rows },
+            } => rows,
+            other => panic!("a supervisor without permissions reads the history: {other:?}"),
+        };
+        assert!(!rows.is_empty(), "the supervisor's own request is in the history");
+        assert!(
+            rows.iter().all(|row| row.event == LogEvent::SupervisorRequested
+                && row.fields.get("name").and_then(|value| value.as_str()) == Some("alpha")),
+            "the rows are alpha's supervisor requests: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.fields.get("command").and_then(|value| value.as_str()) == Some("status")),
+            "the status request of alpha is among them: {rows:?}"
+        );
+        eventually("the history request audited", || {
+            Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| reader.log_rows(&filter, LogWindow::Newest(100)).ok())
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.fields().get("command").and_then(|value| value.as_str()) == Some("history")
+                            && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
+                            && row.fields().get("name").and_then(|value| value.as_str()) == Some("alpha")
+                    })
+                })
+        });
 
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
