@@ -3110,6 +3110,11 @@ rounds retain this evidence when an intermediate approved split part resets its 
 Old states without this evidence still load with unknown evidence. Keep a state backup for a downgrade:
 older binaries may reject the additional fields.
 
+During delivery and publication, a branch also counts as merged when its tip equals or precedes a recorded
+merged head of the same team and that PR's merge commit is still contained in the current base. Completed
+split rounds provide the same evidence. Older states or missing merge commits use ancestry alone; commits
+added after the merged head remain work to publish.
+
 A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
 lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
 closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification

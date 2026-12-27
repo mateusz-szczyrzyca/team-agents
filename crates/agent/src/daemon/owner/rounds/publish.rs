@@ -20,7 +20,9 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
 use agent_core::repo_path::PathPatterns;
-use agent_core::state::{CommitId, Completion, Findings, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
+use agent_core::state::{
+    CommitId, Completion, Findings, GateRecord, ItemPhase, MergeReceipt, PullRequest, RoundLife, Team, Timestamp,
+};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision, TreeState};
@@ -742,6 +744,35 @@ fn unchanged_accounted(team: &Team, fixing: &[ItemId]) -> bool {
     })
 }
 
+/// The most recently merged record of `team`, whether on a completed item or a durable split round.
+fn newest_merged_record(team: &Team) -> Option<(PullRequest, Option<MergeReceipt>)> {
+    let items = team.items().iter().filter_map(|item| match item.phase() {
+        ItemPhase::Done {
+            completion: Completion::Merged { pr, at, .. },
+        } => Some((*at, pr.clone(), item.phase().merge_receipt())),
+        ItemPhase::Pending
+        | ItemPhase::InProgress { .. }
+        | ItemPhase::InReview { .. }
+        | ItemPhase::Fixing { .. }
+        | ItemPhase::Approved { .. }
+        | ItemPhase::Done {
+            completion: Completion::Listed,
+        } => None,
+    });
+    let rounds = team.rounds().iter().filter_map(|round| {
+        let receipt = round.merge_receipt()?.clone();
+        let at = match round.life() {
+            RoundLife::Closed { at, .. } => *at,
+            RoundLife::Open => round.opened_at(),
+        };
+        Some((at, receipt.pr.clone(), Some(receipt)))
+    });
+    items
+        .chain(rounds)
+        .max_by_key(|(at, ..)| *at)
+        .map(|(_, pr, receipt)| (pr, receipt))
+}
+
 impl Owner {
     /// The tip of `branch`, the branch of an item in the worktree of `lead`, and whether the worktree has it out.
     ///
@@ -1038,33 +1069,13 @@ impl Owner {
             .state
             .team(team_id)
             .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-        let pr = team.newest_merged_pr().and_then(|number| {
-            team.items().iter().find_map(|item| match item.phase() {
-                ItemPhase::Done {
-                    completion: Completion::Merged { pr, .. },
-                } if pr.number == number => Some(pr.clone()),
-                ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Fixing { .. }
-                | ItemPhase::Approved { .. }
-                | ItemPhase::Done {
-                    completion: Completion::Listed | Completion::Merged { .. },
-                } => None,
-            })
-        });
         // The classifier puts an item in the base only when the team has a merged PR, so this is not expected.
-        let Some(pr) = pr else {
+        let Some((pr, receipt)) = newest_merged_record(team) else {
             tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base_refused",
                 team = %team_id, items = ?items, reason = "the team has no merged pull request",
                 "member work already carried by the base was not delivered");
             return Ok(());
         };
-        let receipt = team.items().iter().find_map(|item| {
-            item.phase()
-                .merge_receipt()
-                .filter(|receipt| receipt.pr.number == pr.number)
-        });
         for item in items {
             let mut team = self
                 .parts
@@ -1193,7 +1204,8 @@ impl Owner {
         comparison: (&Git, &Revision),
     ) -> Result<NoCommitSplit, PublishError> {
         let mut split = NoCommitSplit::default();
-        let has_merged_pr = team.newest_merged_pr().is_some();
+        let has_merged_pr =
+            team.newest_merged_pr().is_some() || team.rounds().iter().any(|round| round.merge_receipt().is_some());
         for joining in items {
             let progress = team.item(joining.item);
             let holder = progress
@@ -1215,18 +1227,20 @@ impl Owner {
             let working = team
                 .round_of(joining.item)
                 .is_some_and(agent_core::state::Round::is_open);
-            if done
-                && holder.is_some_and(|member| member.task() != &lead.task)
-                && has_merged_pr
-                && working
-                && comparison
-                    .0
-                    .cherry(comparison.1, &Revision::Branch(joining.branch.clone()))
-                    .await?
-                    .carried()
-            {
-                split.in_base.push(joining.clone());
-                continue;
+            if done && holder.is_some_and(|member| member.task() != &lead.task) && has_merged_pr && working {
+                let (git, base) = comparison;
+                let branch = Revision::Branch(joining.branch.clone());
+                let carried = if git.cherry(base, &branch).await?.carried() {
+                    true
+                } else {
+                    let tip = git.rev_parse(&branch).await?;
+                    git.is_merged(&Revision::Commit(tip.clone()), base, team).await?
+                        && !git.on_first_parent_line(base, &tip).await?
+                };
+                if carried {
+                    split.in_base.push(joining.clone());
+                    continue;
+                }
             }
             let destination = match holder {
                 Some(member) if member.task() != &lead.task && member.status() == TaskStatus::Waiting => {
@@ -1266,7 +1280,10 @@ impl Owner {
                 self.base_tip(&lead.repo, git, &base).await?
             };
             let base = Revision::Commit(commit);
-            let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
+            let team = self.parts.state.team(site.team).ok_or_else(|| OwnerError::LostTeam {
+                team: site.team.clone(),
+            })?;
+            let own_work = !git.is_merged(&Revision::Commit(tip.clone()), &base, team).await?;
             Ok((Some(base), own_work))
         } else {
             // The waiting decision uses ancestry only after the lead finishes.

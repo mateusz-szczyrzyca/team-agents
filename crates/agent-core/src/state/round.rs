@@ -284,6 +284,12 @@ impl Round {
 
     getter!("Whether the round is open, or when and how it was closed.", pub const fn life(&self) -> &RoundLife = &self.state);
 
+    /// The observed merge evidence retained after this round completed.
+    #[must_use]
+    pub const fn merge_receipt(&self) -> Option<&MergeReceipt> {
+        self.merge_receipt.as_ref()
+    }
+
     /// Whether the round goes on.
     #[must_use]
     pub const fn is_open(&self) -> bool {
