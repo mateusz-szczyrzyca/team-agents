@@ -1918,6 +1918,53 @@ async fn a_timed_out_run_kills_its_cgroup() {
 }
 
 #[tokio::test]
+async fn a_timed_out_child_in_another_process_group_is_stopped_promptly() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let tree = fake_cgroup_tree(
+        &base,
+        RunLimits {
+            memory_max_mib: 0,
+            cpu_percent: 0,
+            tasks_max: 32,
+        },
+    );
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/usr/bin/python3\nimport os, time\nos.setpgid(0, os.getpgid(os.getppid()))\ntime.sleep(5)\n",
+        std::time::Duration::from_millis(150),
+    );
+    config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
+    let runner = super::model::SandboxedModelRun::new(config).with_cgroup_tree(Some(tree));
+
+    let timed = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        runner.run_once(&[WakeEvent::Tick]),
+    )
+    .await;
+    let error = timed
+        .expect("a timed-out run must not wait for a child that left its process group")
+        .expect_err("a run past its limit is stopped");
+
+    assert!(
+        matches!(error, super::model::ModelError::TimedOut { .. }),
+        "expected TimedOut, got {error:?}"
+    );
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&cgroup_capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
+        "1\n"
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_run_kills_its_cgroup() {
     let dir = tempfile::tempdir().expect("temp dir");
     let base = dir.path().join("cg");
