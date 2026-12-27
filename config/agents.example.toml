@@ -57,12 +57,18 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 #   checks       optional: "none" or "test_changes" - a permission to answer the precheck's [checks:v1] questions,
 #                not their automatic routing: "test_changes" lets it answer only when every issue is a TestChanged,
 #                "none" forbids checks answers; the default is "none"
+#   stall_minutes  optional: minutes a round may stay idle with an agent as owner before it is woken about; default 30
+#   runs_per_hour   optional: most model runs started in one hour; default 6
+#   run_minutes     optional: minutes one model run may last before it is stopped; default 20
 # A supervisor requires [control] require_token = true and [sandbox] mode = "full".
 # [supervisors.sup-opus]
 # cli = "claude"
 # model = "opus"
 # permissions = []
 # checks = "none"
+# stall_minutes = 30
+# runs_per_hour = 6
+# run_minutes = 20
 
 # --- Accounts (optional) ------------------------------------------------------------------------------------------
 # An account is one subscription or key. A run of an agent with an account gets the account's variables in its

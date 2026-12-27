@@ -1,0 +1,802 @@
+//! Tests of the supervisor's connection to the daemon's supervisor socket, against a fake daemon on a temporary socket.
+
+use std::path::Path;
+
+use agent_core::protocol::{Command, ControlToken, Event, EventKind, Frame, Reply, Request, Response};
+use agent_core::state::Timestamp;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+
+use std::sync::Arc;
+
+use agent_core::supervise::{Limits, WakeEvent};
+
+use super::run::{ModelRun, RunFailure, wake_loop};
+use super::socket::{LinkError, SupervisorLink, read_token};
+
+/// Writes one frame as a JSON line.
+async fn send_frame(write: &mut (impl AsyncWriteExt + Unpin), frame: &Frame) {
+    let line = serde_json::to_string(frame).expect("a frame encodes");
+    write
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .expect("the fake daemon writes");
+}
+
+#[tokio::test]
+async fn subscribe_sends_the_token_and_reads_the_events() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&socket).expect("bind the fake socket");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("a request line");
+        let request: Request = serde_json::from_str(&line).expect("a request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        let question = EventKind::QuestionAsked {
+            team: "team-20261226-223629-74zz".parse().expect("a team id"),
+            task: "task-20261226-223629-1t4c".parse().expect("a task id"),
+            number: std::num::NonZeroU32::MIN,
+        };
+        let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+        send_frame(&mut write, &Frame::Event(Event::new(at, question))).await;
+        request
+    });
+
+    let mut link = SupervisorLink::connect(&socket, ControlToken::new("token-alpha".to_owned()))
+        .await
+        .expect("connect to the fake socket");
+    link.subscribe().await.expect("the subscription is accepted");
+    let event = link.next_event().await.expect("an event").expect("the event frame");
+
+    let request = server.await.expect("the fake daemon ends");
+    assert!(matches!(request.command, Command::Subscribe(_)));
+    assert_eq!(request.token, Some(ControlToken::new("token-alpha".to_owned())));
+    assert!(matches!(event.event, EventKind::QuestionAsked { .. }));
+}
+
+#[tokio::test]
+async fn read_token_returns_the_content_of_the_token_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("token"), "token-alpha\n").expect("write the token");
+
+    let token = read_token(dir.path()).await.expect("the token is read");
+
+    assert_eq!(token, ControlToken::new("token-alpha".to_owned()));
+}
+
+#[tokio::test]
+async fn connect_to_a_missing_socket_is_a_connect_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let error = SupervisorLink::connect(&dir.path().join("missing.sock"), ControlToken::new("t".to_owned()))
+        .await
+        .err()
+        .expect("no socket to connect to");
+
+    assert!(matches!(error, LinkError::Connect { .. }), "{error}");
+}
+
+/// A runner that records the events of each run it is started with.
+#[derive(Default)]
+struct RecordingRunner {
+    /// The events of each run, oldest first.
+    runs: std::sync::Mutex<Vec<Vec<WakeEvent>>>,
+}
+
+impl ModelRun for RecordingRunner {
+    fn run(&self, events: Vec<WakeEvent>) -> impl Future<Output = Result<(), RunFailure>> + Send {
+        self.runs.lock().expect("the runs lock").push(events);
+        std::future::ready(Ok(()))
+    }
+}
+
+/// Serves one subscription on `socket`: it answers the subscribe request, sends `frames` and closes the connection.
+fn serve_subscription(socket: &Path, frames: Vec<Frame>) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).expect("bind the fake socket");
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("a request line");
+        let request: Request = serde_json::from_str(&line).expect("a request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        for frame in &frames {
+            send_frame(&mut write, frame).await;
+        }
+    })
+}
+
+/// An event frame that is not a wake-up.
+fn team_started_frame() -> Frame {
+    let team = "team-20261226-223629-74zz".parse().expect("a team id");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    Frame::Event(Event::new(at, EventKind::TeamStarted { team }))
+}
+
+/// Limits of six runs an hour, each of twenty minutes.
+fn limits() -> Limits {
+    Limits {
+        runs_per_hour: std::num::NonZeroU32::new(6).expect("six"),
+        run_length: std::time::Duration::from_mins(20),
+    }
+}
+
+#[tokio::test]
+async fn a_question_starts_a_run_with_the_question() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&socket, vec![question_frame()]);
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        Arc::clone(&runner),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::Question]]);
+}
+
+#[tokio::test]
+async fn an_event_that_wakes_nobody_starts_no_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&socket, vec![team_started_frame()]);
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        Arc::clone(&runner),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    assert!(runner.runs.lock().expect("the runs lock").is_empty());
+}
+
+/// A question frame, as the daemon sends it when a questions file is opened.
+fn question_frame() -> Frame {
+    let team = "team-20261226-223629-74zz".parse().expect("a team id");
+    let task = "task-20261226-223629-1t4c".parse().expect("a task id");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    let kind = EventKind::QuestionAsked {
+        team,
+        task,
+        number: std::num::NonZeroU32::MIN,
+    };
+    Frame::Event(Event::new(at, kind))
+}
+
+/// A notifier that counts the notices it is asked to send.
+#[derive(Default)]
+struct CountingNotifier {
+    /// The number of notices sent.
+    sent: std::sync::Mutex<usize>,
+}
+
+impl super::run::Notify for CountingNotifier {
+    fn notify(
+        &self,
+        _title: &str,
+        _text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        *self.sent.lock().expect("the notices lock") += 1;
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+}
+
+/// The sources of a loop whose daemon does not listen: the socket of `dir` is not there.
+fn sources_without_daemon(dir: &Path) -> super::run::Sources {
+    super::run::Sources {
+        socket: dir.join("supervisor.sock"),
+        token: ControlToken::new("token-alpha".to_owned()),
+        notifications: dir.join("notifications"),
+    }
+}
+
+/// A round of the team that was merged.
+fn merged_frame() -> Frame {
+    let team = "team-20261226-223629-74zz".parse().expect("a team id");
+    let round = "round-20261226-223629-74zz".parse().expect("a round id");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    Frame::Event(Event::new(
+        at,
+        EventKind::RoundClosed {
+            team,
+            round,
+            item: None,
+            how: agent_core::state::RoundEnd::Merged,
+        },
+    ))
+}
+
+#[tokio::test]
+async fn a_merged_round_wakes_the_supervisor() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&socket, vec![merged_frame()]);
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        Arc::clone(&runner),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_daemon_wakes_the_supervisor_after_two_minutes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let runner = Arc::new(RecordingRunner::default());
+    let notifier = Arc::new(CountingNotifier::default());
+    let looping = super::run::supervise(
+        sources_without_daemon(dir.path()),
+        limits(),
+        Arc::clone(&runner),
+        notifier,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is silent");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_back_queue_tells_the_human_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let runner = Arc::new(RecordingRunner::default());
+    let notifier = Arc::new(CountingNotifier::default());
+    let one_run = Limits {
+        runs_per_hour: std::num::NonZeroU32::new(1).expect("one"),
+        run_length: std::time::Duration::from_mins(20),
+    };
+    let looping = super::run::supervise(
+        sources_without_daemon(dir.path()),
+        one_run,
+        Arc::clone(&runner),
+        Arc::clone(&notifier),
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(61), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on for the whole hour");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+    assert_eq!(*notifier.sent.lock().expect("the notices lock"), 1);
+}
+
+#[tokio::test]
+async fn a_new_notification_file_is_seen_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut watch = super::run::NoticeWatch::start(dir.path().to_path_buf())
+        .await
+        .expect("the directory can be watched");
+    std::fs::write(dir.path().join("notification-1.md"), "text").expect("write the notification");
+
+    assert_eq!(watch.new_files().await.expect("a scan"), 1);
+    assert_eq!(watch.new_files().await.expect("a scan"), 0);
+}
+
+#[tokio::test]
+async fn the_command_stops_at_its_first_wake_up_while_the_model_run_is_not_built() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let daemon = serve_subscription(&sources.socket, vec![question_frame()]);
+
+    let error = super::run::supervise(
+        sources,
+        limits(),
+        Arc::new(super::run::NotImplementedRun),
+        Arc::new(CountingNotifier::default()),
+    )
+    .await
+    .expect_err("the first wake-up cannot run");
+    daemon.await.expect("the fake daemon ends");
+
+    assert!(matches!(error, super::run::LoopError::Run(RunFailure::NotImplemented)));
+}
+
+#[test]
+fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
+    let unit_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/quadlet/team-agents-supervisor.container");
+    let unit = std::fs::read_to_string(&unit_path).expect("read the supervisor quadlet");
+    let volumes: Vec<&str> = unit.lines().filter(|line| line.starts_with("Volume=")).collect();
+    assert!(
+        volumes.contains(&"Volume=%h/agents-rs/agents.toml:%h/agents-rs/agents.toml:ro"),
+        "the supervisor quadlet must mount agents.toml read-only; got {volumes:?}"
+    );
+    for forbidden in ["secrets.toml", "control.token", "agent.sock", "history.db"] {
+        assert!(
+            volumes.iter().all(|line| !line.contains(forbidden)),
+            "the supervisor quadlet must not mount {forbidden}"
+        );
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home_root = dir.path().join("agents-rs");
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(home_root.join("rules")).expect("rules dir");
+    std::fs::create_dir_all(home_root.join("notifications")).expect("notifications dir");
+    std::fs::create_dir_all(home_root.join("supervisors/alpha")).expect("supervisor dir");
+    std::fs::create_dir_all(home_root.join("supervisor-socket")).expect("socket dir");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+
+    let agents_toml = "\
+[agents.normal]\n\
+cli = \"codex\"\n\
+[investigators.inv]\n\
+cli = \"claude\"\n\
+[tiers]\n\
+normal = [\"normal\"]\n\
+[control]\n\
+require_token = true\n\
+[sandbox]\n\
+mode = \"full\"\n\
+[supervisors.alpha]\n\
+cli = \"claude\"\n";
+    std::fs::write(home_root.join("agents.toml"), agents_toml).expect("write agents.toml");
+    std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
+
+    let hostctl_path = state_dir.join("hostctl.toml");
+    let hostctl_toml = format!(
+        "socket = {sock:?}\nagents_home = {home:?}\nunits = [\"team-agents-daemon.service\"]\n\
+         image = \"localhost/team-agents\"\nbuild = [\"true\"]\nnotify = [\"true\"]\n\
+         wait_minutes = 240\nrestarts_per_hour = 4\nallow_force = false\n",
+        sock = dir.path().join("hostctl.sock").to_string_lossy().into_owned(),
+        home = home_root.to_string_lossy().into_owned(),
+    );
+    std::fs::write(&hostctl_path, hostctl_toml).expect("write hostctl.toml");
+
+    let abs_home =
+        agent_core::config::AbsolutePath::try_from(home_root.to_string_lossy().into_owned()).expect("absolute home");
+    let home = agent_runtime::store::Home::new(&abs_home);
+    let listener = std::os::unix::net::UnixListener::bind(home.supervisor_socket_file()).expect("bind socket");
+    let daemon = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader as StdBufReader, Write};
+        let (stream, _) = listener.accept().expect("accept");
+        let mut writer = stream.try_clone().expect("clone stream");
+        let mut line = String::new();
+        StdBufReader::new(stream).read_line(&mut line).expect("read subscribe");
+        let request: Request = serde_json::from_str(&line).expect("parse subscribe");
+        assert_eq!(request.token, Some(ControlToken::new("token-alpha".to_owned())));
+        let subscribed = Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }));
+        for frame in [subscribed, question_frame()] {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            writeln!(writer, "{encoded}").expect("write frame");
+        }
+    });
+
+    let args = super::SuperviseArgs {
+        name: "alpha".to_owned(),
+        hostctl: hostctl_path,
+    };
+    let error = super::execute(&home, &args).expect_err("first wake-up stops at NotImplementedRun");
+    daemon.join().expect("fake daemon thread");
+
+    assert!(
+        matches!(
+            error,
+            super::SuperviseError::Loop(super::run::LoopError::Run(RunFailure::NotImplemented))
+        ),
+        "expected NotImplementedRun after subscribing, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_item_marked_done_wakes_the_supervisor_as_a_merge() {
+    use agent_core::status::ItemStatus;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    let make_item = |status| {
+        Frame::Event(Event::new(
+            at,
+            EventKind::ItemStatus {
+                team: "team-20261226-223629-74zz".parse().expect("team id"),
+                item: "1.1".parse().expect("item id"),
+                round: "round-20261226-223629-aaaa".parse().expect("round id"),
+                status,
+            },
+        ))
+    };
+    let daemon = serve_subscription(
+        &socket,
+        vec![make_item(ItemStatus::InReview), make_item(ItemStatus::Done)],
+    );
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        Arc::clone(&runner),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_during_a_pending_run_are_batched_into_the_next_run() {
+    struct SlowRunner {
+        runs: std::sync::Mutex<Vec<Vec<WakeEvent>>>,
+    }
+    impl ModelRun for SlowRunner {
+        async fn run(&self, events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+            self.runs.lock().expect("the runs lock").push(events);
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    let merge = Frame::Event(Event::new(
+        at,
+        EventKind::RoundClosed {
+            team: "team-20261226-223629-74zz".parse().expect("team id"),
+            item: None,
+            round: "round-20261226-223629-aaaa".parse().expect("round id"),
+            how: agent_core::state::RoundEnd::Merged,
+        },
+    ));
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        for frame in [question_frame(), merge, question_frame()] {
+            send_frame(&mut write, &frame).await;
+        }
+        std::future::pending::<()>().await;
+    });
+
+    let runner = Arc::new(SlowRunner {
+        runs: std::sync::Mutex::new(Vec::new()),
+    });
+    let looping = super::run::supervise(
+        sources,
+        limits(),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(150), looping).await else {
+        panic!("the loop goes on while the fake daemon stays open");
+    };
+    daemon.abort();
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(
+        runs,
+        vec![vec![WakeEvent::Question], vec![WakeEvent::Merge, WakeEvent::Question]]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unresponsive_subscribe_wakes_the_supervisor_as_daemon_silent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let daemon = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise(
+        sources,
+        limits(),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+    daemon.abort();
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon ignores subscribe");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_daemon_after_subscribe_wakes_the_supervisor() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        let mut held = Vec::new();
+        while let Ok((conn, _)) = listener.accept().await {
+            held.push(conn);
+        }
+    });
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise(
+        sources,
+        limits(),
+        Arc::clone(&runner),
+        Arc::new(CountingNotifier::default()),
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+    daemon.abort();
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon stays silent after subscribe");
+    };
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
+}
+
+#[tokio::test]
+async fn cancelling_supervise_shuts_down_the_reader_task() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let (subscribed_tx, subscribed_rx) = tokio::sync::oneshot::channel();
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let line = lines.next_line().await.expect("read").expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        subscribed_tx.send(()).expect("signal subscribed");
+        let next = lines.next_line().await;
+        assert!(
+            matches!(next, Ok(None)) || matches!(&next, Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset),
+            "expected peer close after reader shutdown, got {next:?}"
+        );
+        closed_tx.send(()).expect("signal closed");
+    });
+
+    let mut looping = Box::pin(super::run::supervise(
+        sources,
+        limits(),
+        Arc::new(RecordingRunner::default()),
+        Arc::new(CountingNotifier::default()),
+    ));
+    tokio::select! {
+        res = &mut looping => panic!("supervise ended unexpectedly: {res:?}"),
+        ready = subscribed_rx => ready.expect("daemon subscribed"),
+    }
+    drop(looping);
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), closed_rx)
+        .await
+        .expect("reader task must close the socket when supervise is cancelled")
+        .expect("daemon observed EOF");
+    daemon.await.expect("fake daemon ends");
+}
+
+#[tokio::test]
+async fn a_panicking_reader_task_surfaces_reader_join_error() {
+    let reader = tokio::spawn(async {
+        panic!("simulated reader panic");
+    });
+    let error = super::run::join_reader(reader)
+        .await
+        .expect_err("a panicking reader must return an error");
+    assert!(matches!(error, super::run::LoopError::ReaderJoin(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn read_token_accepts_4096_bytes_and_refuses_4097_bytes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let exact = "a".repeat(4096);
+    std::fs::write(dir.path().join("token"), &exact).expect("write 4096-byte token");
+    let token = read_token(dir.path()).await.expect("4096-byte token is accepted");
+    assert_eq!(token, ControlToken::new(exact));
+
+    let too_long = "a".repeat(4097);
+    let path = dir.path().join("token");
+    std::fs::write(&path, &too_long).expect("write 4097-byte token");
+    let error = read_token(dir.path())
+        .await
+        .expect_err("4097-byte token must be refused");
+    assert!(
+        matches!(&error, LinkError::Token(p, _) if *p == path),
+        "expected LinkError::Token for {path:?}, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscribe_reports_decode_refused_unexpected_and_closed_replies() {
+    use agent_core::protocol::{Failure, FailureKind};
+
+    async fn run_reply(reply_line: Option<String>) -> LinkError {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let socket = dir.path().join("supervisor.sock");
+        let listener = UnixListener::bind(&socket).expect("bind socket");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let (read, mut write) = stream.into_split();
+            let _line = BufReader::new(read)
+                .lines()
+                .next_line()
+                .await
+                .expect("read request")
+                .expect("request line");
+            if let Some(line) = reply_line {
+                write.write_all(line.as_bytes()).await.expect("write reply");
+            }
+        });
+        let error = SupervisorLink::open(&socket, ControlToken::new("token-alpha".to_owned()))
+            .await
+            .err()
+            .expect("subscribe must fail");
+        server.await.expect("server ends");
+        error
+    }
+
+    let decode_err = run_reply(Some("not-json\n".to_owned())).await;
+    assert!(matches!(decode_err, LinkError::Decode(_)), "{decode_err:?}");
+
+    let refused = Frame::Response(Response::error(
+        agent_core::protocol::RequestId(1),
+        Failure {
+            kind: FailureKind::NotFound,
+            message: "denied".to_owned(),
+        },
+    ));
+    let refused_line = format!("{}\n", serde_json::to_string(&refused).expect("encode"));
+    let refused_err = run_reply(Some(refused_line)).await;
+    assert!(matches!(refused_err, LinkError::Refused(_)), "{refused_err:?}");
+
+    let unexpected = Frame::Response(Response::ok(
+        agent_core::protocol::RequestId(1),
+        Reply::Teams { teams: vec![] },
+    ));
+    let unexpected_line = format!("{}\n", serde_json::to_string(&unexpected).expect("encode"));
+    let unexpected_err = run_reply(Some(unexpected_line)).await;
+    assert!(matches!(unexpected_err, LinkError::Refused(_)), "{unexpected_err:?}");
+
+    let closed_err = run_reply(None).await;
+    assert!(matches!(closed_err, LinkError::Closed), "{closed_err:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_notice_after_a_run_is_not_cancelled_by_a_timer_tick() {
+    struct ShortRunner;
+    impl ModelRun for ShortRunner {
+        async fn run(&self, _events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            Ok(())
+        }
+    }
+    #[derive(Default)]
+    struct SlowNotifier {
+        sent: std::sync::Mutex<u32>,
+    }
+    impl super::run::Notify for SlowNotifier {
+        async fn notify(
+            &self,
+            _title: &str,
+            _text: &str,
+        ) -> Result<std::process::ExitCode, crate::hostctl::HostctlError> {
+            tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            *self.sent.lock().expect("the notices lock") += 1;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        for frame in [question_frame(), question_frame()] {
+            send_frame(&mut write, &frame).await;
+        }
+        std::future::pending::<()>().await;
+    });
+
+    let one_run = Limits {
+        runs_per_hour: std::num::NonZeroU32::new(1).expect("one"),
+        run_length: std::time::Duration::from_mins(20),
+    };
+    let notifier = Arc::new(SlowNotifier::default());
+    let looping = super::run::supervise(sources, one_run, Arc::new(ShortRunner), Arc::clone(&notifier));
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(90), looping).await else {
+        panic!("the loop goes on while the fake daemon stays open");
+    };
+    daemon.abort();
+
+    assert_eq!(*notifier.sent.lock().expect("the notices lock"), 1);
+}

@@ -528,3 +528,70 @@ fn every_permission_variant_is_listed_in_all() {
         "a permission variant is missing from Permission::ALL"
     );
 }
+
+#[test]
+fn a_supervisor_reads_its_wake_limits_with_their_defaults() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+"#
+    );
+
+    let config = Config::from_toml_str(&text).expect("valid supervisors configuration");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+    assert_eq!(supervisor.stall_minutes.whole_minutes(), 30);
+    assert_eq!(supervisor.runs_per_hour.get(), 6);
+    assert_eq!(supervisor.run_minutes.whole_minutes(), 20);
+}
+
+#[test]
+fn a_supervisor_wake_limit_of_zero_is_refused() {
+    for key in ["stall_minutes", "runs_per_hour", "run_minutes"] {
+        let text = format!(
+            r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+{key} = 0
+"#
+        );
+
+        let error = Config::from_toml_str(&text).expect_err("a wake limit of zero must be refused");
+        let ConfigError::Parse(parse) = &error else {
+            panic!("{key}: a zero wake limit is a parse error, got {error:?}");
+        };
+        let span = parse.span().expect("the refused value has a position in the file");
+        assert_eq!(
+            text.get(span.clone()),
+            Some("0"),
+            "{key}: the position is the refused value"
+        );
+        assert!(
+            text.get(..span.start)
+                .is_some_and(|before| before.ends_with(&format!("{key} = "))),
+            "{key}: the refused value is the value of {key}"
+        );
+    }
+}
+
+#[test]
+fn a_supervisor_converts_its_wake_limits_for_the_loop() {
+    let text = format!(
+        r#"{BASE}
+[supervisors.alpha]
+cli = "claude"
+runs_per_hour = 4
+run_minutes = 15
+stall_minutes = 45
+"#
+    );
+
+    let config = Config::from_toml_str(&text).expect("valid supervisors configuration");
+    let name: SupervisorName = "alpha".parse().expect("supervisor name");
+    let supervisor = config.supervisors().get(&name).expect("alpha supervisor");
+    let limits = supervisor.wake_limits();
+    assert_eq!(limits.runs_per_hour, std::num::NonZeroU32::new(4).expect("four"));
+    assert_eq!(limits.run_length, std::time::Duration::from_mins(15));
+    assert_eq!(supervisor.stall_after(), std::time::Duration::from_mins(45));
+}

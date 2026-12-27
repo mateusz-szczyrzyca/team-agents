@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.466.0 · agent-core 0.396.0 — 27.12.2026 — PR #1210
+
+### New features
+- [agent] `agent supervise --name NAME --hostctl FILE` runs a configured supervisor: it wakes on questions, merged rounds, notification files, a silent daemon and every hour, and tells the human once when its hourly limit holds the queue back.
+
+### Configuration
+- [agent-core] new: `[supervisors.NAME] stall_minutes` (default `30`), `runs_per_hour` (default `6`) and `run_minutes` (default `20`), each at least 1 — when a supervisor is woken about an idle round, how many runs an hour it may make and how long one may last.
+
 ## agent 0.465.0 — 27.12.2026 — PR #1215
 
 ### Enhancements

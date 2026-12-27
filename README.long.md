@@ -519,6 +519,30 @@ allowed by that answer. The daemon prepares the notice before applying the answe
 notice body exceeds the notification limit, the question stays unanswered. The human can still answer it. Without
 configured supervisors, checks and human answers behave as before.
 
+### Supervisor wake-up limits
+
+Three keys of `[supervisors.NAME]` set when a supervisor is woken and how many model runs it may make. The command that
+uses them is `agent supervise --name NAME --hostctl FILE`.
+
+| Key | Default | Bounds | Meaning |
+|---|---|---|---|
+| `stall_minutes` | `30` | a whole number of minutes, at least `1` | a round idle this long, with an agent as its owner, wakes the supervisor |
+| `runs_per_hour` | `6` | at least `1` | most model runs started in one hour; further wake-ups wait for the next hour |
+| `run_minutes` | `20` | a whole number of minutes, at least `1` | a model run that lasts this long is stopped |
+
+A value of `0` is refused when the configuration is read.
+
+`agent supervise --name NAME --hostctl FILE` follows the daemon's events on `supervisor.sock` with the token of
+`AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, a daemon
+that has not answered for two minutes, and every hour. A round that is idle past `stall_minutes` is not yet a wake-up:
+its polling comes with item 1.2 of the supervisor task. Events that arrive during a run wait for the next one, and at
+most `runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice
+through `agent hostctl notify` (the socket of `FILE`). The model run itself is not built yet (part 1.2 of the supervisor
+task): until then the command stops at its first wake-up and says so.
+
+The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
+`team-agents-supervisor.volume`): copy it once per supervisor, as described in its header.
+
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
@@ -753,7 +777,7 @@ repository.
 
    ```sh
    mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
-   cp config/quadlet/*.container config/quadlet/*.volume ~/.config/containers/systemd/
+   cp config/quadlet/team-agents-daemon.container config/quadlet/team-agents-web.container config/quadlet/team-agents-{cargo,home,local}.volume ~/.config/containers/systemd/
    cp config/systemd/team-agents.target ~/.config/systemd/user/
    ```
 

@@ -92,6 +92,7 @@ pub mod stage_check_verdict;
 pub mod state;
 pub mod status;
 pub mod story;
+pub mod supervise;
 pub mod task_list;
 pub mod task_title;
 
