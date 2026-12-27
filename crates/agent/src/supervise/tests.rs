@@ -112,7 +112,6 @@ fn serve_rounds(
 }
 
 /// A run config with a Claude CLI account, a fake sandbox wrapper and the given fake CLI script.
-#[expect(clippy::too_many_lines, reason = "fixture setup for supervisor model run tests")]
 fn sandboxed_config(
     dir: &Path,
     cli: agent_core::kinds::CliKind,
@@ -151,7 +150,7 @@ fn sandboxed_config(
             rules_capture.display()
         ),
     );
-    let config = super::model::SandboxedRunConfig {
+    super::model::SandboxedRunConfig {
         name: "alpha".parse().expect("supervisor name"),
         cli,
         program: fake_cli.to_string_lossy().into_owned().parse().expect("program"),
@@ -171,8 +170,7 @@ fn sandboxed_config(
         connectable_sockets: Vec::new(),
         agent_bin: fake_agent,
         run_timeout,
-    };
-    config
+    }
 }
 
 /// Writes one frame as a JSON line.
@@ -1394,8 +1392,7 @@ async fn open_round_waits_refuses_an_unexpected_status_reply() {
 
     let error = SupervisorLink::open_round_waits(&socket, ControlToken::new("token-alpha".to_owned()))
         .await
-        .err()
-        .expect("an unexpected reply must be refused");
+        .expect_err("an unexpected reply must be refused");
 
     daemon.await.expect("fake daemon ends");
     assert!(matches!(error, LinkError::Refused(_)), "{error:?}");
