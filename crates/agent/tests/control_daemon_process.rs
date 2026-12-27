@@ -2555,6 +2555,130 @@ mod control_daemon_process {
         (task, run, history_time(2 + u32::try_from(steps).unwrap()))
     }
 
+    /// Seeds `count` runs whose prompts of `prompt_bytes` bytes together pass the 4 MiB answer budget, each with an
+    /// end row and usage; returns the time after the last row.
+    fn seed_row_only_runs(home: &Home, count: u32, prompt_bytes: usize) -> agent_core::state::Timestamp {
+        use std::collections::BTreeMap;
+
+        use agent_core::cli::RunUsage;
+        use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, TeamStart};
+        use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+        use agent_core::kinds::{CliKind, Role, Tier};
+        use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
+        use agent_runtime::history::{HistoryDb, RunUsageRecord, Store};
+
+        let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+        let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+        let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+        let prompt = "p".repeat(prompt_bytes);
+        let mut records = vec![Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at: history_time(0),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: agent_core::state::MergeMode::NoMerge,
+            task_list: String::new(),
+            plan: Vec::new(),
+        }))];
+        let mut rows = Vec::new();
+        let mut usages = Vec::new();
+        for number in 1..=count {
+            let run: RunId = format!("run-20261121-132909-{number:04}")
+                .parse()
+                .expect("a literal id is valid");
+            records.push(Record::Run(Box::new(RunStart {
+                run: run.clone(),
+                team: team.clone(),
+                task: task.clone(),
+                at: history_time(number),
+                agent: AgentIdentity {
+                    name: "claude-1".to_owned(),
+                    tier: Tier::Normal,
+                    cli: CliKind::Claude,
+                    model: None,
+                },
+                role: Role::Solo,
+                rounds: vec![round.clone()],
+                why: RunWhy::FirstRun,
+                prompt: prompt.clone(),
+                worktree: "/home/example/worktrees/example/task"
+                    .parse()
+                    .expect("a literal path is valid"),
+                branch: "agents/example/task".parse().expect("a literal branch is valid"),
+                session: None,
+            })));
+            rows.push(LogRecord {
+                at: history_time(number),
+                module: "test".to_owned(),
+                event: LogEvent::RunEnded,
+                team: Some(LogTeamScope::new(team.clone(), [round.clone()])),
+                task: Some(LogTaskScope::new(task.clone(), Some(run.clone()))),
+                message: format!("run {number} ended"),
+                fields: BTreeMap::new(),
+                cut: Cut::default(),
+            });
+            usages.push(RunUsageRecord {
+                run,
+                usage: RunUsage {
+                    first_context: Some(u64::from(number)),
+                    last_context: Some(u64::from(number)),
+                    tokens_written: Some(u64::from(number)),
+                    cost_usd: Some(0.25),
+                },
+            });
+        }
+        let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).expect("the history opens");
+        db.write(&records).expect("the runs are written");
+        db.write_logs(&rows).expect("the rows are written");
+        db.write_usage(&usages).expect("the usage is written");
+        history_time(count + 1)
+    }
+
+    #[test]
+    fn row_only_runs_past_the_answer_budget_match_the_file_through_the_daemon() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let count = 60;
+        let until = seed_row_only_runs(&home, count, 80_000).to_string();
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args = ["--utc", "--until", &until, "-n", "1000"];
+        let direct = log_from_file(&home, &args);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "the direct log succeeds: {}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        let direct_text = String::from_utf8(direct.stdout).expect("the direct log is text");
+        let last = format!("run-20261121-132909-{count:04}");
+        assert!(
+            direct_text.contains(&format!(
+                "run {last} usage: context first {count}, last {count}; output {count}; cost 0.250000 USD"
+            )),
+            "the direct text carries the last run's usage: {direct_text}"
+        );
+        assert!(
+            direct_text
+                .lines()
+                .any(|line| line.contains("(claude-1)") && line.contains(&last)),
+            "the direct text carries the last run's subject: {direct_text}"
+        );
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "the log through the daemon succeeds: {}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            direct_text,
+            "the daemon prints every row with the same subject and usage as the file"
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
     #[test]
     fn the_daemon_pages_a_log_longer_than_one_history_page() {
         let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);

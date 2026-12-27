@@ -585,6 +585,148 @@ fn large_run_metadata_pages_within_the_answer_budget_and_continues() {
     }
 }
 
+/// Seeds one team and one run, with no row and no usage.
+fn seed_single_run(path: &std::path::Path) {
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team(),
+            at: at(0),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: agent_core::state::MergeMode::NoMerge,
+            task_list: String::new(),
+            plan: Vec::new(),
+        })),
+        Record::Run(Box::new(RunStart {
+            run: run(1),
+            team: team(),
+            task: task(),
+            at: at(1),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round()],
+            why: RunWhy::FirstRun,
+            prompt: "a prompt".to_owned(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+    ];
+    db.write(&records).expect("the run is written");
+}
+
+#[test]
+fn filled_covered_steps_leave_room_for_the_usage_of_their_run_and_continue() {
+    use agent_core::cli::RunUsage;
+    use agent_core::protocol::HistoryWindow;
+    use agent_runtime::history::RunUsageRecord;
+
+    use super::{CONTINUATION_BYTES, MAX_HISTORY_ANSWER_BYTES};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    seed_single_run(&path);
+    let query = HistoryQuery {
+        window: HistoryWindow::Newest { limit: 0 },
+        task: Some(task()),
+        steps: Some(BTreeMap::new()),
+        ..HistoryQuery::default()
+    };
+    let probe = read(&path, &query).expect("the run reads without steps");
+    let run_len = match probe {
+        Reply::History { runs, .. } => runs
+            .iter()
+            .map(|run| serde_json::to_string(run).expect("a run encodes").len())
+            .sum::<usize>(),
+        other => panic!("a history reply: {other:?}"),
+    };
+    let limit = MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES;
+    let mut used = 128 + run_len;
+    let mut number = 1u32;
+    let mut records = Vec::new();
+    while limit - used > 1_500_000 {
+        let step = Step {
+            run: run(1),
+            number: NonZeroU32::new(number).expect("a step number starts at one"),
+            at: at(2 + number),
+            event: ActivityEvent::Command("s".repeat(1_000_000)),
+        };
+        let len = serde_json::to_string(&step).expect("a step encodes").len();
+        used += len + usize::from(!records.is_empty());
+        records.push(Record::Step(Box::new(step)));
+        number += 1;
+    }
+    let empty = Step {
+        run: run(1),
+        number: NonZeroU32::new(number).expect("a step number starts at one"),
+        at: at(2 + number),
+        event: ActivityEvent::Command(String::new()),
+    };
+    let overhead = serde_json::to_string(&empty).expect("a step encodes").len();
+    let sep = usize::from(!records.is_empty());
+    let final_len = limit - used - 50 - sep;
+    assert!(final_len > overhead, "the filler step has a positive text length");
+    let filler = Step {
+        run: run(1),
+        number: NonZeroU32::new(number).expect("a step number starts at one"),
+        at: at(2 + number),
+        event: ActivityEvent::Command("f".repeat(final_len - overhead)),
+    };
+    assert_eq!(serde_json::to_string(&filler).expect("a step encodes").len(), final_len);
+    used += final_len + sep;
+    records.push(Record::Step(Box::new(filler)));
+    let next = Step {
+        run: run(1),
+        number: NonZeroU32::new(number + 1).expect("a step number starts at one"),
+        at: at(3 + number),
+        event: ActivityEvent::Command("n".to_owned()),
+    };
+    assert!(
+        used + serde_json::to_string(&next).expect("a step encodes").len() + 1 > limit,
+        "the next step does not fit the fifty bytes left"
+    );
+    let limit_text = MaxTextBytes::new(8 << 20).expect("8 MiB is a valid text limit");
+    let mut db = HistoryDb::open(&path, limit_text).expect("the history opens");
+    db.write(&records).expect("the steps are written");
+    db.write_usage(&[RunUsageRecord {
+        run: run(1),
+        usage: RunUsage {
+            first_context: Some(10),
+            last_context: Some(20),
+            tokens_written: Some(30),
+            cost_usd: Some(0.5),
+        },
+    }])
+    .expect("the usage is written");
+
+    let reply = read(&path, &query).unwrap_or_else(|error| panic!("the page must not be refused: {error:?}"));
+    let encoded = serde_json::to_string(&reply).expect("the reply encodes").len();
+    let (runs, steps, usage, continuation) = match reply {
+        Reply::History {
+            runs,
+            steps,
+            usage,
+            continuation,
+            ..
+        } => (runs, steps, usage, continuation),
+        other => panic!("a history reply: {other:?}"),
+    };
+
+    assert!(encoded < 4 << 20, "the answer stays within the budget: {encoded}");
+    assert!(continuation.is_some(), "the next step is named by a continuation");
+    assert_eq!(runs.len(), 1, "the run whose usage was reserved is returned");
+    assert!(!steps.is_empty(), "the steps that fit are returned");
+    assert_eq!(usage.len(), 1, "the usage of the returned run is returned");
+}
+
 #[test]
 fn a_bad_run_beyond_the_metadata_budget_is_not_decoded() {
     let dir = tempfile::tempdir().expect("a temporary directory");

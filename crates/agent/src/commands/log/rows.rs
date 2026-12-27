@@ -16,6 +16,9 @@ use super::wait::wait_line_in;
 use super::{Format, LogError};
 use crate::{client::Connection, commands::status::kind_of, environment::RunEnvironment};
 
+#[cfg(test)]
+mod tests;
+
 /// How long a follow waits before it reads the history again; shared by every follow of `agent log`.
 pub(super) const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
