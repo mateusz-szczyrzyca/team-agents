@@ -6,12 +6,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use agent_core::cli::ActivityEvent;
-use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunStart, RunWhy, Step, TeamStart};
+use agent_core::history::{AgentIdentity, Cut, MaxTextBytes, Record, RunEndRecord, RunStart, RunWhy, Step, TeamStart};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
 use agent_core::protocol::{Failure, FailureKind, HistoryQuery, Reply};
-use agent_core::state::Timestamp;
+use agent_core::state::{RunEnd, Timestamp};
 use agent_runtime::history::{HistoryDb, Store};
 
 use super::{Cancel, HistoryWork, MAX_HISTORY_RUNS, MAX_HISTORY_STEPS, MAX_HISTORY_WORK, failure, read_reply};
