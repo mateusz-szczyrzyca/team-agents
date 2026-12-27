@@ -642,7 +642,9 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
 
     let bin_dir = dir.path().join("bin");
     let prompts_dir = dir.path().join("prompts");
+    let skills_dir = dir.path().join("skills");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
     std::fs::create_dir_all(prompts_dir.join("supervisor")).expect("prompts dir");
     std::fs::write(
         prompts_dir.join("supervisor/wake.md"),
@@ -750,6 +752,12 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
             .readable()
             .is_some_and(|readable| readable.iter().any(|p| p.as_path() == prompts_dir.as_path())),
         "prompts_dir must be readable"
+    );
+    assert!(
+        parsed
+            .readable()
+            .is_some_and(|readable| readable.iter().any(|p| p.as_path() == skills_dir.as_path())),
+        "the clone's skills directory must be readable"
     );
     let cli_out = std::fs::read_to_string(&cli_capture).expect("fake CLI must have run");
     assert!(
