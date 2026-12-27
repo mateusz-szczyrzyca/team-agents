@@ -206,7 +206,7 @@ fn execute_with_agent_and_cgroup_base(
         })
         .with_cgroup_tree(cgroup_tree),
     );
-    run_loop(home, hostctl, sup, &supervisor_dir, runner)
+    run_loop(home, &hostctl, sup, &supervisor_dir, runner)
 }
 
 /// Runs the supervisor's event loop on a new runtime, with the host client and the configured revive permission.
