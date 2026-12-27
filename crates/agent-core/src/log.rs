@@ -846,7 +846,8 @@ pub enum InvalidLogEntry {
 }
 
 /// The raw columns of a stored `daemon_logs` row and its `daemon_log_rounds` rows, before validation into [`LogEntry`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LogEntryParts {
     /// The row's primary key (`id`).
     pub id: i64,
@@ -989,38 +990,7 @@ impl LogEntry {
 }
 
 /// One row of the daemon's log as the protocol carries it and `agent log` prints it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryRow {
-    /// The row's primary key (`id`).
-    pub id: i64,
-    /// When the entry was first recorded.
-    pub first_at: Timestamp,
-    /// When the entry was most recently recorded.
-    pub at: Timestamp,
-    /// The severity level stored for this entry.
-    pub level: LogLevel,
-    /// The fixed event kind.
-    pub event: LogEvent,
-    /// The Rust module path that emitted the event.
-    pub module: String,
-    /// The team and open rounds, if any.
-    pub team: Option<TeamId>,
-    /// The open rounds of the team, in ascending order.
-    pub rounds: Vec<RoundId>,
-    /// The task, if any.
-    pub task: Option<TaskId>,
-    /// The run, if any.
-    pub run: Option<RunId>,
-    /// The human-readable message.
-    pub message: String,
-    /// The structured fields of the event.
-    pub fields: BTreeMap<String, serde_json::Value>,
-    /// How many times this entry was recorded.
-    pub count: NonZeroU64,
-    /// Which of `message` or `fields` were cut, as the database text writes them.
-    pub cut: String,
-}
+pub type HistoryRow = LogEntryParts;
 
 impl From<&LogEntry> for HistoryRow {
     fn from(entry: &LogEntry) -> Self {
@@ -1040,31 +1010,6 @@ impl From<&LogEntry> for HistoryRow {
             count: entry.count,
             cut: entry.cut.to_string(),
         }
-    }
-}
-
-impl HistoryRow {
-    /// Validates this row back into a [`LogEntry`].
-    ///
-    /// # Errors
-    /// [`InvalidLogEntry`] when the row breaks an invariant of `daemon_logs`.
-    pub fn into_entry(self) -> Result<LogEntry, InvalidLogEntry> {
-        LogEntry::try_new(LogEntryParts {
-            id: self.id,
-            first_at: self.first_at,
-            at: self.at,
-            level: self.level,
-            module: self.module,
-            event: self.event,
-            team: self.team,
-            rounds: self.rounds,
-            task: self.task,
-            run: self.run,
-            message: self.message,
-            fields: self.fields,
-            count: self.count,
-            cut: self.cut,
-        })
     }
 }
 

@@ -356,41 +356,30 @@ pub struct HistoryRequest {
 }
 
 /// The filters and the window of one history query, as `agent log` takes them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryQuery {
     /// Literal phrase searched across recorded text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grep: Option<String>,
     /// Owning team.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamId>,
     /// Associated round.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<RoundId>,
     /// Task that emitted the entry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskId>,
     /// Run that emitted the entry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunId>,
     /// Agent of the recorded run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentName>,
     /// Exact severity, rather than a severity threshold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<LogLevel>,
     /// Exact event kind.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<LogEvent>,
     /// Inclusive lower timestamp bound.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Timestamp>,
     /// Inclusive upper timestamp bound.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
     /// Only the supervisor requests whose credential carried this supervisor's name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<SupervisorName>,
     /// Which window of the selected rows to return.
     pub window: HistoryWindow,
@@ -401,18 +390,8 @@ impl HistoryQuery {
     #[must_use]
     pub fn newest(limit: u32) -> Self {
         Self {
-            grep: None,
-            team: None,
-            round: None,
-            task: None,
-            run: None,
-            agent: None,
-            level: None,
-            event: None,
-            since: None,
-            until: None,
-            supervisor: None,
             window: HistoryWindow::Newest { limit },
+            ..Self::default()
         }
     }
 }
@@ -433,6 +412,12 @@ pub enum HistoryWindow {
         /// Maximum rows in this page.
         limit: u32,
     },
+}
+
+impl Default for HistoryWindow {
+    fn default() -> Self {
+        Self::Newest { limit: 0 }
+    }
 }
 
 /// `gate`: run the repository's gate in a task's worktree.

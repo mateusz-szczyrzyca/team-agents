@@ -462,8 +462,7 @@ pub struct RunOutput {
 
 /// What a run's stream tells of the size of its context and of what it cost. Each part is `None` where the CLI does
 /// not tell it: a size is never estimated, so a missing number reads as "not told" and never as zero.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RunUsage {
     /// Tokens of the context of the run's first model call; none when the stream does not show one.
     pub first_context: Option<u64>,

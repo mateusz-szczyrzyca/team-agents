@@ -35,16 +35,17 @@ pub use event::{ControlAction, Event, EventKind};
 pub use reply::{
     AcceptanceCheck, AcceptanceSummary, AddRefusal, AnsweredQuestion, Failure, FailureKind, ItemCounts, MemberSummary,
     Outcome, PlanStepSummary, Removal, Reply, ResourceHolder, ResourceOutcome, ResourceRunResult, ResourceStatus,
-    HistoryRun, HistoryUsage, Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
+    Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
     TeamSummary, Versions, mark_runs_elsewhere,
 };
+pub use reply::{HistoryRun, HistoryUsage};
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
-    Client, Command, ControlRequest, ControlToken, GateRequest, HistoryQuery, HistoryRequest, HistoryWindow,
-    MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES, NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest,
-    RunRequest, SayError, SayRequest, SayText, ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target,
-    UnholdRequest, WorkerRequestsRequest,
+    Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
+    NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText,
+    ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest, WorkerRequestsRequest,
 };
+pub use request::{HistoryQuery, HistoryRequest, HistoryWindow};
 
 /// The legacy protocol version, retained for strict clients predating split execution.
 pub const PROTOCOL_VERSION: u32 = 3;
@@ -195,33 +196,15 @@ fn decode<T: DeserializeOwned>(line: &str, max: usize) -> Result<T, ProtocolErro
     serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })
 }
 
-/// Runs a compatibility strip over `value`, leaving the reply of a `history` answer whole: its rows, runs, steps and
-/// their structured fields are data a client reads as the daemon sent them, not metadata an older format knows.
-fn strip_keeping_history<T>(value: &mut serde_json::Value, strip: impl FnOnce(&mut serde_json::Value) -> T) -> T {
-    if value.pointer("/result/reply/kind").and_then(serde_json::Value::as_str) != Some("history") {
-        return strip(value);
-    }
-    let reply = value
-        .pointer_mut("/result/reply")
-        .map(serde_json::Value::take);
-    let result = strip(value);
-    if let Some(reply) = reply
-        && let Some(slot) = value.pointer_mut("/result/reply")
-    {
-        *slot = reply;
-    }
-    result
-}
-
 /// Serializes one of the protocol's object-shaped messages with the split-aware version tag.
 fn encode_split<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_no_tool_metadata);
-    strip_keeping_history(&mut value, strip_plan_fields);
-    strip_keeping_history(&mut value, strip_executor_fields);
-    strip_keeping_history(&mut value, strip_shares_fields);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_no_tool_metadata(&mut value);
+    strip_plan_fields(&mut value);
+    strip_executor_fields(&mut value);
+    strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SPLIT_PROTOCOL_VERSION);
     }
@@ -231,11 +214,11 @@ fn encode_split<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes one of the protocol's object-shaped messages with the plan-aware version tag.
 fn encode_plan<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_no_tool_metadata);
-    strip_keeping_history(&mut value, strip_executor_fields);
-    strip_keeping_history(&mut value, strip_shares_fields);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_no_tool_metadata(&mut value);
+    strip_executor_fields(&mut value);
+    strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(PLAN_PROTOCOL_VERSION);
     }
@@ -245,11 +228,11 @@ fn encode_plan<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes executor-aware messages for protocol-six clients, stripping fields introduced in protocol seven.
 fn encode_executor<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_no_tool_metadata);
-    strip_keeping_history(&mut value, strip_versions_fields);
-    strip_keeping_history(&mut value, strip_shares_fields);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_no_tool_metadata(&mut value);
+    strip_versions_fields(&mut value);
+    strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(EXECUTOR_PROTOCOL_VERSION);
     }
@@ -259,11 +242,11 @@ fn encode_executor<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes version-seven messages without downgrading their metadata, except the failed reason of protocol eight.
 fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_no_tool_metadata);
-    strip_keeping_history(&mut value, strip_failed_reason_fields);
-    strip_keeping_history(&mut value, strip_shares_fields);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_no_tool_metadata(&mut value);
+    strip_failed_reason_fields(&mut value);
+    strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(VERSIONS_PROTOCOL_VERSION);
     }
@@ -273,9 +256,9 @@ fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol-eight messages carrying the failed reason of a member's task.
 fn encode_failed_reason<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_shares_fields);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(FAILED_REASON_PROTOCOL_VERSION);
     }
@@ -286,9 +269,9 @@ fn encode_failed_reason<T: Serialize>(message: &T) -> Result<String, EncodeError
 /// protocol eleven.
 fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_shares_fields);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SWAP_PROTOCOL_VERSION);
     }
@@ -298,8 +281,8 @@ fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol-eleven messages, which carry the shares of each team.
 fn encode_shares<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_outside_round_reply);
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_outside_round_reply(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SHARES_PROTOCOL_VERSION);
     }
@@ -309,7 +292,7 @@ fn encode_shares<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol twelve without projecting the richer resume reply.
 fn encode_resume<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
-    strip_keeping_history(&mut value, strip_idle_fields);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(RESUME_PROTOCOL_VERSION);
     }
@@ -686,11 +669,25 @@ fn strip_no_tool_metadata(value: &mut serde_json::Value) -> bool {
 }
 
 impl Frame {
+    /// Whether this is a history answer, whose rows, runs, steps and usage no older format strips.
+    fn is_history_reply(&self) -> bool {
+        let Self::Response(response) = self else { return false };
+        matches!(
+            &response.result,
+            Outcome::Ok {
+                reply: Reply::History { .. }
+            }
+        )
+    }
+
     /// The frame as one line ending with a newline.
     ///
     /// # Errors
     /// [`EncodeError`] when the serializer fails.
     pub fn to_line(&self) -> Result<String, EncodeError> {
+        if self.is_history_reply() {
+            return encode(self);
+        }
         if let Self::Response(Response {
             id,
             result: Outcome::Ok {
@@ -709,9 +706,9 @@ impl Frame {
             )));
         }
         let mut legacy = serde_json::to_value(self).map_err(|source| EncodeError { source })?;
-        let resume_changed = strip_keeping_history(&mut legacy, strip_outside_round_reply);
-        let changed = strip_keeping_history(&mut legacy, strip_no_tool_metadata) || resume_changed;
-        if strip_keeping_history(&mut legacy, strip_split_fields) || changed {
+        let resume_changed = strip_outside_round_reply(&mut legacy);
+        let changed = strip_no_tool_metadata(&mut legacy) || resume_changed;
+        if strip_split_fields(&mut legacy) || changed {
             encode(&legacy)
         } else {
             encode(self)
@@ -723,6 +720,9 @@ impl Frame {
     /// # Errors
     /// [`EncodeError`] when serialization fails.
     pub fn to_line_for(&self, format: ReplyFormat) -> Result<String, EncodeError> {
+        if self.is_history_reply() {
+            return encode(self);
+        }
         // Only protocol 14 carries the shared devices: an older client would refuse the field, so it is left out.
         if format != ReplyFormat::Resources
             && let Self::Response(response) = self
