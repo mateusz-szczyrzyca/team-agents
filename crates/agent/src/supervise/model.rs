@@ -3,10 +3,13 @@ use crate::daemon::owner::start::new_session_id;
 use crate::environment::SUPERVISOR_DIR_VARIABLE;
 use agent_core::cli::{BuildRunError, RunMode, RunRequest};
 use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
+use agent_core::ids::{GenerateIdError, RunId, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::prompt::{PromptError, SupervisorPrompt, Variables, VariablesError};
 use agent_core::sandbox::{SandboxRules, cli_fixed_state, cli_granted_paths, missing_cli_state, supervisor_rules};
 use agent_core::supervise::WakeEvent;
+use agent_runtime::cgroup::{CgroupTree, CreateRunError, FinishRunError, RunCgroup};
+use agent_runtime::clock::SystemClock;
 use rand::SeedableRng;
 use rand::rngs::{StdRng, SysError, SysRng};
 use std::collections::BTreeMap;
@@ -15,6 +18,7 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 /// Directories that a supervisor's model run works in and links into its working directory.
@@ -67,17 +71,36 @@ pub(crate) struct SandboxedRunConfig {
 pub(crate) struct SandboxedModelRun {
     /// Immutable configuration for every model run of this supervisor.
     config: SandboxedRunConfig,
+    /// Per-run cgroup tree; `None` runs without a cgroup.
+    cgroup_tree: Option<Arc<CgroupTree>>,
 }
 impl SandboxedModelRun {
     /// Creates a sandboxed runner from `config`.
     #[must_use]
     pub(crate) const fn new(config: SandboxedRunConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            cgroup_tree: None,
+        }
     }
     /// Sets the cgroup tree used for the runs; `None` runs without one.
     #[must_use]
-    pub(crate) fn with_cgroup_tree(self, _tree: Option<std::sync::Arc<agent_runtime::cgroup::CgroupTree>>) -> Self {
+    pub(crate) fn with_cgroup_tree(mut self, tree: Option<Arc<CgroupTree>>) -> Self {
+        self.cgroup_tree = tree;
         self
+    }
+    /// Creates this run's cgroup when a tree is configured.
+    async fn create_cgroup(&self, rng: &mut StdRng) -> Result<Option<RunCgroup>, ModelError> {
+        let Some(tree) = &self.cgroup_tree else {
+            return Ok(None);
+        };
+        let task = TaskId::generate(&SystemClock, rng).map_err(ModelError::GenerateId)?;
+        let run = RunId::generate(&SystemClock, rng).map_err(ModelError::GenerateId)?;
+        let tree = Arc::clone(tree);
+        let created = tokio::task::spawn_blocking(move || tree.create_run(&task, &run))
+            .await
+            .map_err(ModelError::CgroupTask)?;
+        created.map(Some).map_err(ModelError::CgroupCreate)
     }
     /// Executes one sandboxed model run for `events`.
     /// # Errors
@@ -113,32 +136,22 @@ impl SandboxedModelRun {
                 .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
         }
         let rules_path = run_dir.join("sandbox-rules.json");
-        let mut document = serde_json::to_value(build_sandbox_rules(cfg)?).map_err(ModelError::SerializeRules)?;
-        let cli_state = cli_fixed_state(cfg.cli, cli_home(cfg))
-            .iter()
-            .map(|path| to_abs(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        let Some(map) = document.as_object_mut() else {
-            return Err(ModelError::SerializeRules(serde_json::Error::io(io::Error::other(
-                "rules document is not an object",
-            ))));
-        };
-        if !cli_state.is_empty() {
-            map.insert(
-                "cli_state".to_owned(),
-                serde_json::to_value(cli_state).map_err(ModelError::SerializeRules)?,
-            );
-        }
-        let rules_json = serde_json::to_string_pretty(&document).map_err(ModelError::SerializeRules)?;
-        fs::write(&rules_path, rules_json).map_err(|s| ModelError::Io("write rules", rules_path.clone(), s))?;
+        write_sandbox_rules(cfg, &rules_path)?;
+        let mut guard = RunGuard::new(self.create_cgroup(&mut rng).await?);
         let temp_dir = cfg.layout.work_dir.join("tmp");
-        let mut child = Command::new(&cfg.agent_bin)
-            .args(["sandbox-exec", "--rules"])
+        let mut command = Command::new(&cfg.agent_bin);
+        command.arg("sandbox-exec");
+        if let Some(dir) = guard.path() {
+            command.arg("--cgroup").arg(dir);
+        }
+        command
+            .args(["--rules"])
             .arg(&rules_path)
             .arg("--")
             .arg(spec.program.as_path())
             .args(&spec.args)
             .current_dir(&cfg.layout.work_dir)
+            .env("HOME", cli_home(cfg))
             .env(SUPERVISOR_DIR_VARIABLE, &cfg.supervisor_dir)
             .env("TMPDIR", &temp_dir)
             .env("TMP", &temp_dir)
@@ -146,34 +159,110 @@ impl SandboxedModelRun {
             .envs(cfg.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|s| ModelError::Io("spawn sandbox-exec", cfg.agent_bin.clone(), s))?;
+            .kill_on_drop(true);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(source) => {
+                if let Err(cleanup) = guard.finish().await {
+                    tracing::warn!(error = %cleanup, "cannot clean up supervisor model cgroup after spawn failure");
+                }
+                return Err(ModelError::Io("spawn sandbox-exec", cfg.agent_bin.clone(), source));
+            }
+        };
         let group = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(rustix::process::Pid::from_raw);
-        let status = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
-            Ok(result) => result.map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))?,
+        guard.set_group(group);
+        let outcome = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
+            Ok(result) => result
+                .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
+                .and_then(|status| status.success().then_some(()).ok_or(ModelError::Exited(status))),
             Err(_elapsed) => {
-                if let Some(group) = group {
-                    if let Err(source) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-                        && source != rustix::io::Errno::SRCH
-                    {
-                        tracing::warn!(error = %source, "cannot kill timed-out supervisor model process group");
-                    }
-                } else if let Err(e) = child.kill().await
-                    && e.kind() != io::ErrorKind::InvalidInput
-                {
-                    tracing::warn!(error = %e, "cannot kill timed-out supervisor model process");
-                }
+                guard.kill_group();
                 if let Err(e) = child.wait().await {
                     tracing::warn!(error = %e, "cannot reap timed-out supervisor model process");
                 }
-                return Err(ModelError::TimedOut { limit: cfg.run_timeout });
+                Err(ModelError::TimedOut { limit: cfg.run_timeout })
             }
         };
-        status.success().then_some(()).ok_or(ModelError::Exited(status))
+        let finished = guard.finish().await;
+        match (outcome, finished) {
+            (Err(original), Err(cleanup)) => {
+                tracing::warn!(error = %cleanup, "cannot finish supervisor model cgroup after a failed run");
+                Err(original)
+            }
+            (Err(original), Ok(())) => Err(original),
+            (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+}
+/// Owns one run's cgroup and process group, killing descendants on completion, timeout or cancellation.
+struct RunGuard {
+    /// Cgroup of the run, when a cgroup tree is configured.
+    cgroup: Option<RunCgroup>,
+    /// Process group of the started CLI, when it was spawned.
+    group: Option<rustix::process::Pid>,
+}
+impl RunGuard {
+    /// Guards `cgroup` for one run.
+    fn new(cgroup: Option<RunCgroup>) -> Self {
+        Self { cgroup, group: None }
+    }
+    /// The run's cgroup directory, when it has one.
+    fn path(&self) -> Option<&Path> {
+        self.cgroup.as_ref().map(RunCgroup::path)
+    }
+    /// Records the process group of the spawned CLI.
+    fn set_group(&mut self, group: Option<rustix::process::Pid>) {
+        self.group = group;
+    }
+    /// Kills the CLI's process group, logging a failure other than the group already being gone.
+    fn kill_group(&self) {
+        let Some(group) = self.group else {
+            return;
+        };
+        if let Err(source) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            && source != rustix::io::Errno::SRCH
+        {
+            tracing::warn!(error = %source, "cannot kill supervisor model process group");
+        }
+    }
+    /// Kills the process group and cgroup, waits for the cgroup to empty and removes it.
+    async fn finish(mut self) -> Result<(), ModelError> {
+        self.kill_group();
+        let Some(cgroup) = self.cgroup.take() else {
+            return Ok(());
+        };
+        let path = cgroup.path().to_path_buf();
+        match tokio::task::spawn_blocking(move || cgroup.finish()).await {
+            Ok(Ok(_events)) => Ok(()),
+            Ok(Err(source)) => match &source {
+                FinishRunError::Io { operation, .. } if *operation == "remove cgroup directory" => {
+                    tracing::warn!(error = %source, path = %path.display(), "cannot remove supervisor model cgroup");
+                    Ok(())
+                }
+                _ => Err(ModelError::CgroupFinish(source)),
+            },
+            Err(source) => {
+                if let Err(error) = fs::write(path.join("cgroup.kill"), "1\n") {
+                    tracing::warn!(error = %error, path = %path.display(), "cannot kill supervisor model cgroup");
+                }
+                Err(ModelError::CgroupTask(source))
+            }
+        }
+    }
+}
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        self.kill_group();
+        if let Some(cgroup) = self.cgroup.take() {
+            let kill = cgroup.path().join("cgroup.kill");
+            if let Err(source) = fs::write(&kill, "1\n") {
+                tracing::warn!(error = %source, path = %kill.display(), "cannot kill cancelled supervisor model cgroup");
+            }
+        }
     }
 }
 impl super::run::ModelRun for SandboxedModelRun {
@@ -205,6 +294,18 @@ pub(crate) enum ModelError {
     /// The OS random source failed while generating a session ID.
     #[error("cannot generate random session id")]
     Random(#[source] SysError),
+    /// A run ID for the per-run cgroup could not be generated.
+    #[error("cannot generate a supervisor model run id")]
+    GenerateId(#[source] GenerateIdError),
+    /// The per-run cgroup directory could not be created.
+    #[error("cannot create supervisor model cgroup")]
+    CgroupCreate(#[source] CreateRunError),
+    /// The cgroup creation or teardown task ended abnormally.
+    #[error("the supervisor model cgroup task ended abnormally")]
+    CgroupTask(#[source] tokio::task::JoinError),
+    /// The per-run cgroup could not be killed or finished.
+    #[error("cannot finish supervisor model cgroup")]
+    CgroupFinish(#[source] FinishRunError),
     /// The CLI adapter could not construct the run specification.
     #[error("cannot build supervisor CLI invocation")]
     BuildRun(#[source] BuildRunError),
@@ -234,6 +335,7 @@ pub(crate) enum ModelError {
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
 pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
+    ensure_temp_dir(&layout.work_dir)?;
     for rel in ["skills", ".claude/skills", ".agents/skills"] {
         replace_symlink(&layout.work_dir.join(rel), &layout.skills_dir)?;
     }
@@ -250,6 +352,23 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     let body = format!("# Wake events\n\n{}", render_event_lines(events));
     fs::write(&wake_path, body).map_err(|s| ModelError::Io("write wake.md", wake_path.clone(), s))?;
     Ok(wake_path)
+}
+/// Ensures `work_dir/tmp` is a real directory, refusing a symlink a previous model run could have left there.
+fn ensure_temp_dir(work_dir: &Path) -> Result<(), ModelError> {
+    let tmp = work_dir.join("tmp");
+    match fs::create_dir(&tmp) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => match fs::symlink_metadata(&tmp) {
+            Ok(meta) if meta.file_type().is_dir() => Ok(()),
+            Ok(_) => Err(ModelError::Io(
+                "create temp dir",
+                tmp,
+                io::Error::new(io::ErrorKind::AlreadyExists, "not a real directory"),
+            )),
+            Err(err) => Err(ModelError::Io("inspect temp dir", tmp, err)),
+        },
+        Err(err) => Err(ModelError::Io("create temp dir", tmp, err)),
+    }
 }
 fn replace_symlink(link: &Path, target: &Path) -> Result<(), ModelError> {
     if let Some(parent) = link.parent() {
@@ -290,6 +409,26 @@ fn render_wake_prompt(prompts_dir: &Path, name: &SupervisorName, events: &[WakeE
 fn cli_home(config: &SandboxedRunConfig) -> &Path {
     config.layout.work_dir.parent().unwrap_or(&config.layout.work_dir)
 }
+fn write_sandbox_rules(config: &SandboxedRunConfig, path: &Path) -> Result<(), ModelError> {
+    let mut document = serde_json::to_value(build_sandbox_rules(config)?).map_err(ModelError::SerializeRules)?;
+    let cli_state = cli_fixed_state(config.cli, cli_home(config))
+        .iter()
+        .map(|path| to_abs(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(map) = document.as_object_mut() else {
+        return Err(ModelError::SerializeRules(serde_json::Error::io(io::Error::other(
+            "rules document is not an object",
+        ))));
+    };
+    if !cli_state.is_empty() {
+        map.insert(
+            "cli_state".to_owned(),
+            serde_json::to_value(cli_state).map_err(ModelError::SerializeRules)?,
+        );
+    }
+    let rules_json = serde_json::to_string_pretty(&document).map_err(ModelError::SerializeRules)?;
+    fs::write(path, rules_json).map_err(|s| ModelError::Io("write rules", path.to_path_buf(), s))
+}
 fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, ModelError> {
     if let Some((variable, directory)) = missing_cli_state(config.cli, &config.account_env, cli_home(config)) {
         return Err(ModelError::MissingCliState { variable, directory });
@@ -299,10 +438,7 @@ fn build_sandbox_rules(config: &SandboxedRunConfig) -> Result<SandboxRules, Mode
         .into_iter()
         .map(|(_, path)| path)
         .chain(cli_fixed_state(config.cli, cli_home(config)));
-    for dir in [config.layout.work_dir.clone(), config.layout.work_dir.join("tmp")]
-        .into_iter()
-        .chain(cli_dirs)
-    {
+    for dir in [config.layout.work_dir.clone()].into_iter().chain(cli_dirs) {
         fs::create_dir_all(&dir).map_err(|s| ModelError::Io("create writable dir", dir.clone(), s))?;
         writable.push(to_abs(&dir)?);
     }

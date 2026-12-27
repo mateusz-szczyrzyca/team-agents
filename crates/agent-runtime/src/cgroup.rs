@@ -407,13 +407,19 @@ pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result
 /// `tokio::task::spawn_blocking`.
 #[must_use]
 pub fn setup_tree(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome {
-    setup_tree_with_fs(base, self_pid, limits, DEFAULT_UNPOPULATED_POLLS, &mut RealCgroupFs)
+    if limits.is_empty() {
+        return SetupOutcome::NotApplied(SetupError::NoLimits);
+    }
+    setup_tree_for_containment(base, self_pid, limits)
 }
 
 /// Sets up a cgroup v2 tree for containment when `limits` may be empty.
+///
+/// Unlike [`setup_tree`], empty limits are accepted: the tree still isolates each run in its own cgroup, without
+/// writing limit files, so all descendants can be killed when a run ends.
 #[must_use]
-pub fn setup_tree_for_containment(_base: &Path, _self_pid: u32, _limits: RunLimits) -> SetupOutcome {
-    SetupOutcome::NotApplied(SetupError::NoLimits)
+pub fn setup_tree_for_containment(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome {
+    setup_tree_with_fs(base, self_pid, limits, DEFAULT_UNPOPULATED_POLLS, &mut RealCgroupFs)
 }
 
 /// Moves the calling process into `cgroup_dir` and raises `/proc/self/oom_score_adj` to [`RUN_OOM_SCORE_ADJ`].
@@ -519,9 +525,6 @@ fn try_setup_tree(
     max_polls: usize,
     ops: &mut impl CgroupFs,
 ) -> Result<CgroupTree, SetupError> {
-    if limits.is_empty() {
-        return Err(SetupError::NoLimits);
-    }
     let procs_path = base.join("cgroup.procs");
     let procs_text = fs::read_to_string(&procs_path).map_err(|source| SetupError::Read {
         path: procs_path.clone(),
@@ -556,9 +559,11 @@ fn try_setup_tree(
         })?;
     move_pids(&daemon_dir.join("cgroup.procs"), &pids, ops)?;
 
-    let enable = Controller::enable_line(&needed);
-    let base_sub = base.join("cgroup.subtree_control");
-    fs::write(&base_sub, &enable).map_err(|source| SetupError::Write { path: base_sub, source })?;
+    let enable = (!needed.is_empty()).then(|| Controller::enable_line(&needed));
+    if let Some(enable) = &enable {
+        let base_sub = base.join("cgroup.subtree_control");
+        fs::write(&base_sub, enable).map_err(|source| SetupError::Write { path: base_sub, source })?;
+    }
 
     let runs_dir = base.join("runs");
     ops.create_cgroup_dir(&runs_dir)
@@ -566,8 +571,10 @@ fn try_setup_tree(
             path: runs_dir.clone(),
             source,
         })?;
-    let runs_sub = runs_dir.join("cgroup.subtree_control");
-    fs::write(&runs_sub, &enable).map_err(|source| SetupError::Write { path: runs_sub, source })?;
+    if let Some(enable) = &enable {
+        let runs_sub = runs_dir.join("cgroup.subtree_control");
+        fs::write(&runs_sub, enable).map_err(|source| SetupError::Write { path: runs_sub, source })?;
+    }
 
     cleanup_leftovers(&runs_dir, max_polls, ops)?;
     Ok(CgroupTree {

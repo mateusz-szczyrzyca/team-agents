@@ -12,6 +12,7 @@ use std::{
 };
 
 use agent_core::config::SupervisorName;
+use agent_runtime::cgroup::{SetupOutcome, daemon_cgroup_base, setup_tree_for_containment};
 use agent_runtime::{control_tokens::SUPERVISORS_DIR, settings::Settings, store::Home};
 
 use crate::commands::hostctl::{HostctlError, read_config};
@@ -56,6 +57,12 @@ pub(crate) enum SuperviseError {
     /// A process path needed to launch the supervisor could not be resolved.
     #[error("cannot resolve {0}")]
     Path(&'static str, #[source] std::io::Error),
+    /// The supervisor's cgroup base could not be resolved for configured run limits.
+    #[error("cannot find the supervisor's cgroup base")]
+    CgroupBase(#[source] agent_runtime::cgroup::CgroupBaseError),
+    /// The supervisor's cgroup tree could not be set up for configured run limits.
+    #[error("cannot set up the supervisor's cgroup tree")]
+    Cgroup(#[source] agent_runtime::cgroup::SetupError),
     /// The runtime that drives the loop could not be built.
     #[error("cannot start the supervisor's runtime")]
     Runtime(#[source] std::io::Error),
@@ -100,6 +107,22 @@ pub(crate) fn execute_with_agent(
     });
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     readable_mounts.push(prompts_dir.parent().unwrap_or(prompts_dir).to_path_buf());
+    let limits = config.limits().run_limits();
+    let cgroup_tree = match daemon_cgroup_base() {
+        Ok(base) => match setup_tree_for_containment(&base, std::process::id(), limits) {
+            SetupOutcome::Applied(tree) => Some(Arc::new(tree)),
+            SetupOutcome::NotApplied(error) if limits.is_empty() => {
+                tracing::warn!(error = %error, "supervisor model runs start without a cgroup");
+                None
+            }
+            SetupOutcome::NotApplied(error) => return Err(SuperviseError::Cgroup(error)),
+        },
+        Err(error) if limits.is_empty() => {
+            tracing::warn!(error = %error, "cannot find the supervisor's cgroup; model runs start without one");
+            None
+        }
+        Err(error) => return Err(SuperviseError::CgroupBase(error)),
+    };
     let inv = &sup.investigator;
     let account_env = inv
         .account
@@ -112,27 +135,30 @@ pub(crate) fn execute_with_agent(
                 .collect()
         })
         .unwrap_or_default();
-    let runner = Arc::new(SandboxedModelRun::new(SandboxedRunConfig {
-        name,
-        cli: inv.cli,
-        program: config.binaries().program(inv.cli).clone(),
-        model: inv.model.clone(),
-        extra_args: inv.args.clone(),
-        context: inv.context,
-        output: inv.output,
-        account_env,
-        layout: RunLayout {
-            work_dir,
-            skills_dir,
-            documents_dir: home.root().join("supervision/documents"),
-        },
-        supervisor_dir: supervisor_dir.clone(),
-        prompts_dir: prompts_dir.to_path_buf(),
-        readable_mounts,
-        connectable_sockets: vec![home.supervisor_socket_dir(), hostctl.socket().to_path_buf()],
-        agent_bin,
-        run_timeout: sup.run_minutes.as_duration(),
-    }));
+    let runner = Arc::new(
+        SandboxedModelRun::new(SandboxedRunConfig {
+            name,
+            cli: inv.cli,
+            program: config.binaries().program(inv.cli).clone(),
+            model: inv.model.clone(),
+            extra_args: inv.args.clone(),
+            context: inv.context,
+            output: inv.output,
+            account_env,
+            layout: RunLayout {
+                work_dir,
+                skills_dir,
+                documents_dir: home.root().join("supervision/documents"),
+            },
+            supervisor_dir: supervisor_dir.clone(),
+            prompts_dir: prompts_dir.to_path_buf(),
+            readable_mounts,
+            connectable_sockets: vec![home.supervisor_socket_dir(), hostctl.socket().to_path_buf()],
+            agent_bin,
+            run_timeout: sup.run_minutes.as_duration(),
+        })
+        .with_cgroup_tree(cgroup_tree),
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
