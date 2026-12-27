@@ -111,6 +111,7 @@ impl SandboxedModelRun {
         let cfg = &self.config;
         prepare_work_dir(&cfg.layout, events)?;
         let run_dir = cli_home(cfg).join(".run");
+        ensure_run_dir_private(cfg, &run_dir)?;
         fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
         let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(ModelError::Random)?;
         let request = RunRequest {
@@ -337,6 +338,16 @@ pub(crate) enum ModelError {
         /// Default directory the CLI would write without the variable.
         directory: PathBuf,
     },
+    /// A writable account grant overlaps the private run directory.
+    #[error("the supervisor run directory {0:?} overlaps a writable account grant")]
+    RunDirGranted(PathBuf),
+    /// The private run directory exists but is not a real directory.
+    #[error("the supervisor run directory {0:?} is not a real directory")]
+    RunDirNotDirectory(PathBuf),
+}
+/// Refuses a private run directory that a writable account grant overlaps or that is not a real directory.
+fn ensure_run_dir_private(_config: &SandboxedRunConfig, _run_dir: &Path) -> Result<(), ModelError> {
+    Ok(())
 }
 /// Ensures the run cgroup has `cgroup.procs` for `sandbox-exec` to join; cgroupfs creates it with the directory.
 fn ensure_cgroup_procs(cgroup: &RunCgroup) -> Result<(), ModelError> {

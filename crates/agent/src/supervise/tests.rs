@@ -1838,6 +1838,67 @@ async fn a_model_planted_run_symlink_does_not_change_its_target() {
 }
 
 #[tokio::test]
+async fn an_overlapping_grant_or_symlinked_private_run_dir_is_refused() {
+    for (overlapping, link_run_dir, expect_grant) in [(true, false, true), (true, true, true), (false, true, false)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        let target = outside.join("sandbox-rules.json");
+        std::fs::write(&target, "untouched\n").expect("write target");
+        let mut account_env = claude_account_env(&dir.path().join("account"));
+        if overlapping {
+            let state_run = dir.path().join("state/.run");
+            account_env.insert(
+                "CLAUDE_CONFIG_DIR".parse().expect("env name"),
+                state_run.display().to_string(),
+            );
+        }
+        let config = sandboxed_config(
+            dir.path(),
+            agent_core::kinds::CliKind::Claude,
+            account_env,
+            "#!/bin/sh\nexit 0\n",
+            std::time::Duration::from_secs(30),
+        );
+        let work_dir = config.layout.work_dir.clone();
+        std::fs::create_dir_all(&work_dir).expect("create work dir");
+        let run_dir = work_dir.parent().expect("state dir").join(".run");
+        if link_run_dir {
+            std::os::unix::fs::symlink(&outside, &run_dir).expect("link .run to outside");
+        } else {
+            std::fs::create_dir_all(&run_dir).expect("create .run");
+            std::os::unix::fs::symlink(&target, run_dir.join("sandbox-rules.json")).expect("link rules");
+        }
+
+        let error = super::model::SandboxedModelRun::new(config)
+            .run_once(&[WakeEvent::Tick])
+            .await
+            .expect_err("a private run directory that is granted or linked must be refused");
+
+        if expect_grant {
+            assert!(
+                matches!(error, super::model::ModelError::RunDirGranted(_)),
+                "expected RunDirGranted, got {error:?}"
+            );
+        } else {
+            assert!(
+                matches!(error, super::model::ModelError::RunDirNotDirectory(_)),
+                "expected RunDirNotDirectory, got {error:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read target"),
+            "untouched\n",
+            "the refused run must not write into the link target"
+        );
+        assert!(
+            !outside.join("claude-settings.json").exists(),
+            "the refused run must not write run files into the link target"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_run_joins_a_cgroup_with_the_configured_limits_and_kills_it_on_completion() {
     let dir = tempfile::tempdir().expect("temp dir");
     let base = dir.path().join("cg");
