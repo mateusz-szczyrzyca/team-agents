@@ -8,6 +8,7 @@ use agent_core::protocol::{Client, ControlToken};
 
 use tokio::io::AsyncReadExt;
 
+use agent_runtime::control_tokens::SUPERVISOR_TOKEN_FILE;
 use agent_runtime::store::{SUPERVISOR_SOCKET_DIR, SUPERVISOR_SOCKET_FILE};
 
 use crate::environment::{RUN_TASK_VARIABLE, RUN_TOKEN_VARIABLE, RunEnvironment};
@@ -52,9 +53,6 @@ pub(crate) enum CredentialError {
         source: io::Error,
     },
 }
-
-/// The name of the credential file in a supervisor's directory.
-const SUPERVISOR_TOKEN_FILE: &str = "token";
 
 /// Selects the run identity only for its own canonical home; otherwise reads the owner's token afresh.
 ///

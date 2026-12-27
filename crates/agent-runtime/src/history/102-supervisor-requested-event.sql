@@ -1,4 +1,4 @@
--- Admit reader warnings while preserving history, search links and cursors.
+-- Admit the supervisor_requested audit event while preserving history, search links and cursors.
 PRAGMA defer_foreign_keys = ON;
 CREATE TEMP TABLE saved_logs AS SELECT * FROM daemon_logs;
 CREATE TEMP TABLE saved_log_rounds AS SELECT * FROM daemon_log_rounds;
