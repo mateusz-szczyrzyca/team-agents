@@ -1,15 +1,8 @@
 # team-agents-supervisor.container — the supervisor `alpha` as a rootless Podman container (Quadlet).
-#
-# Copy this file once per supervisor, rename it (team-agents-supervisor-NAME.container) and replace `alpha`
-# everywhere in it with the NAME of the [supervisors.NAME] table. Install as the daemon's container
-# (README.long.md, "Installation with Podman"). The container runs `agent supervise --name alpha`: it has no
-# model in it; it wakes a model run only on events (README.long.md, "Supervisors").
-#
-# The model run is not built until item 1.2 of the supervisor task: until then the loop stops at its first wake-up,
-# and the unit's restart shows that failure in the journal.
-#
-# It has its own network namespace, like the daemon's, and mounts only what the supervisor needs. It does not
-# mount agent.sock, control.token, secrets.toml, history.db or another supervisor's directory.
+# Copy once per supervisor, replace `alpha` with NAME from [supervisors.NAME], and install like the daemon
+# (README.long.md, "Installation with Podman" and "Supervisors"). Until item 1.2 builds the model run, the
+# loop stops at its first wake-up. Own network namespace; mounts only what the supervisor needs (never
+# agent.sock, control.token, secrets.toml, history.db or another supervisor's directory).
 
 [Unit]
 # The name shown by systemctl and the journal.
@@ -41,6 +34,8 @@ Environment=AGENT_SUPERVISOR_DIR=%h/agents-rs/supervisors/alpha
 # The state volume (team-agents-supervisor.volume, one per supervisor): notes.md, decisions.md, the skill links and
 # the documents' hashes. `:U` gives the container's user the ownership, as the daemon's volumes do.
 Volume=team-agents-supervisor.volume:/var/lib/team-agents-supervisor:U
+# The configuration (read-only): `agent supervise` reads `[supervisors.alpha]` here; never secrets.toml.
+Volume=%h/agents-rs/agents.toml:%h/agents-rs/agents.toml:ro
 # The only way to the daemon: the supervisors' socket, to connect to, not to change.
 Volume=%h/agents-rs/supervisor-socket:%h/agents-rs/supervisor-socket:rw
 # This supervisor's token (a directory: a renamed file would go stale). Read-only.
