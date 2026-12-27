@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use agent_core::cgroup::RunLimits;
 use agent_core::protocol::{Command, ControlToken, Event, EventKind, Frame, Reply, Request, Response};
 use agent_core::state::Timestamp;
+use agent_runtime::cgroup::CgroupBaseError;
 use agent_runtime::cgroup::{CgroupTree, SetupOutcome, setup_tree};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -63,6 +64,73 @@ fn cgroup_fake_agent(dir: &Path, capture: &Path) -> PathBuf {
         ),
     );
     path
+}
+
+/// A supervisor home whose fake CLI writes `marker` when started, and its home, prompts directory, arguments and marker.
+fn supervisor_run_fixture(dir: &Path) -> (agent_runtime::store::Home, PathBuf, super::SuperviseArgs, PathBuf) {
+    let home_root = dir.join("agents-rs");
+    let state_dir = dir.join("state");
+    std::fs::create_dir_all(home_root.join("rules")).expect("rules dir");
+    std::fs::create_dir_all(home_root.join("notifications")).expect("notifications dir");
+    std::fs::create_dir_all(home_root.join("supervisors/alpha")).expect("supervisor dir");
+    std::fs::create_dir_all(home_root.join("supervisor-socket")).expect("socket dir");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    let claude_config = dir.join("claude-config");
+    std::fs::create_dir_all(&claude_config).expect("claude config dir");
+    let prompts_dir = dir.join("repo/prompts");
+    std::fs::create_dir_all(prompts_dir.join("supervisor")).expect("prompts dir");
+    std::fs::write(
+        prompts_dir.join("supervisor/wake.md"),
+        "Supervisor {{supervisor}}\n{{events}}\n",
+    )
+    .expect("write wake prompt");
+    let marker = dir.join("cli-started");
+    let fake_cli = dir.join("fake-claude");
+    write_executable(
+        &fake_cli,
+        &format!("#!/bin/sh\nset -eu\n: > {}\nexit 0\n", marker.display()),
+    );
+    let agents_toml = format!(
+        "[binaries]\n\
+         claude = {cli:?}\n\
+         [agents.normal]\n\
+         cli = \"codex\"\n\
+         [investigators.inv]\n\
+         cli = \"claude\"\n\
+         [tiers]\n\
+         normal = [\"normal\"]\n\
+         [control]\n\
+         require_token = true\n\
+         [sandbox]\n\
+         mode = \"full\"\n\
+         [accounts.alpha]\n\
+         owner = \"alpha\"\n\
+         [accounts.alpha.env]\n\
+         CLAUDE_CONFIG_DIR = {claude_config:?}\n\
+         [supervisors.alpha]\n\
+         cli = \"claude\"\n\
+         account = \"alpha\"\n",
+        cli = fake_cli.to_string_lossy().into_owned(),
+        claude_config = claude_config.to_string_lossy().into_owned(),
+    );
+    std::fs::write(home_root.join("agents.toml"), agents_toml).expect("write agents.toml");
+    let hostctl_path = state_dir.join("hostctl.toml");
+    let hostctl_toml = format!(
+        "socket = {sock:?}\nagents_home = {home:?}\nunits = [\"team-agents-daemon.service\"]\n\
+         image = \"localhost/team-agents\"\nbuild = [\"true\"]\nnotify = [\"true\"]\n\
+         wait_minutes = 240\nrestarts_per_hour = 4\nallow_force = false\n",
+        sock = dir.join("hostctl.sock").to_string_lossy().into_owned(),
+        home = home_root.to_string_lossy().into_owned(),
+    );
+    std::fs::write(&hostctl_path, hostctl_toml).expect("write hostctl.toml");
+    let abs_home =
+        agent_core::config::AbsolutePath::try_from(home_root.to_string_lossy().into_owned()).expect("absolute home");
+    let home = agent_runtime::store::Home::new(&abs_home);
+    let args = super::SuperviseArgs {
+        name: "alpha".to_owned(),
+        hostctl: hostctl_path,
+    };
+    (home, prompts_dir, args, marker)
 }
 
 /// A team summary with one open round per id.
@@ -1814,4 +1882,63 @@ async fn a_cancelled_run_kills_its_cgroup() {
         std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
         "1\n"
     );
+}
+
+#[test]
+fn a_missing_cgroup_base_refuses_the_supervisor_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, prompts_dir, args, marker) = supervisor_run_fixture(dir.path());
+    let error = super::execute_with_agent_and_cgroup_base(
+        &home,
+        &prompts_dir,
+        &args,
+        dir.path().join("unused-agent"),
+        Err(CgroupBaseError::Read {
+            path: dir.path().join("missing-cgroup/cgroup.procs"),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing cgroup"),
+        }),
+    )
+    .expect_err("a run without a cgroup base must be refused");
+
+    assert!(matches!(&error, super::SuperviseError::CgroupBase(_)));
+    let message = error.to_string();
+    assert!(message.contains("cgroup base"), "message names the cause: {message:?}");
+    assert!(
+        message.contains("writable /sys/fs/cgroup"),
+        "message names the fix: {message:?}"
+    );
+    assert!(
+        message.contains("cgroupns=private"),
+        "message names the quadlet fix: {message:?}"
+    );
+    assert!(!marker.exists(), "the model run must not start without a cgroup");
+}
+
+#[test]
+fn a_cgroup_setup_failure_refuses_the_supervisor_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (home, prompts_dir, args, marker) = supervisor_run_fixture(dir.path());
+    let base = dir.path().join("empty-cgroup");
+    std::fs::create_dir_all(&base).expect("empty cgroup base");
+    let error = super::execute_with_agent_and_cgroup_base(
+        &home,
+        &prompts_dir,
+        &args,
+        dir.path().join("unused-agent"),
+        Ok(base),
+    )
+    .expect_err("a failed cgroup setup must refuse the run");
+
+    assert!(matches!(&error, super::SuperviseError::Cgroup(_)));
+    let message = error.to_string();
+    assert!(message.contains("cgroup tree"), "message names the cause: {message:?}");
+    assert!(
+        message.contains("writable /sys/fs/cgroup"),
+        "message names the fix: {message:?}"
+    );
+    assert!(
+        message.contains("cgroupns=private"),
+        "message names the quadlet fix: {message:?}"
+    );
+    assert!(!marker.exists(), "the model run must not start without a cgroup");
 }
