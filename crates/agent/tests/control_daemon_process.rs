@@ -1761,6 +1761,51 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn a_supervisor_notice_outside_the_bounds_is_invalid_and_files_nothing() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let base = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            base.replace(
+                "[supervisors.alpha]\ncli = \"claude\"",
+                "[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"notify\"]",
+            ),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let token = supervisor_token(&home, "alpha");
+
+        let mut request = Request::new(
+            RequestId(8),
+            Client::Cli,
+            ProtocolCommand::Notify(NotifyRequest {
+                title: "t".repeat(121),
+                text: "ok".to_owned(),
+            }),
+        );
+        request.token = Some(ControlToken::new(token));
+        let answer = send_request(&socket, &request);
+        match answer.result {
+            Outcome::Error { error } => assert_eq!(error.kind, FailureKind::Invalid, "{error:?}"),
+            other => panic!("expected an invalid failure: {other:?}"),
+        }
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let entries = match std::fs::read_dir(home.root().join("notifications")) {
+            Ok(entries) => entries.collect::<Result<Vec<_>, _>>().unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("cannot read notifications: {error}"),
+        };
+        assert!(
+            entries.is_empty(),
+            "a refused notice files no notification: {entries:?}"
+        );
+    }
+
+    #[test]
     fn a_supervisor_notice_accepts_a_unicode_title_at_the_bound() {
         let (_dir, home) = supervisor_home(&["alpha"]);
         let base = std::fs::read_to_string(home.config_file()).unwrap();
