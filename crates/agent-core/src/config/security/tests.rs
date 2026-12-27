@@ -396,3 +396,74 @@ fn the_commented_template_pins_security_level_and_reader_program_defaults() {
     assert_eq!(configured.level(), defaults.level());
     assert_eq!(reader_programs, defaults.reader_programs());
 }
+
+/// [`CONFIG`] with the security-only investigator `guard` and `extra` appended.
+fn with_guard(extra: &str) -> Result<Config, ConfigError> {
+    Config::from_toml_str(&format!(
+        "{CONFIG}\n[investigators.guard]\ncli = \"codex\"\nsecurity_only = true\n{extra}\n"
+    ))
+}
+
+#[test]
+fn security_only_is_false_by_default_and_true_keeps_the_investigator_out_of_general_work() {
+    let configured = with_guard("").unwrap();
+    let audit: InvestigatorName = "audit".parse().unwrap();
+    let guard: InvestigatorName = "guard".parse().unwrap();
+
+    assert!(!configured.investigator(&audit).unwrap().security_only);
+    assert!(configured.investigator(&guard).unwrap().security_only);
+    assert_eq!(
+        configured.investigators().len(),
+        2,
+        "it stays a configured investigator"
+    );
+    assert_eq!(configured.general_investigators().collect::<Vec<_>>(), [&audit]);
+    assert!(matches!(
+        Config::from_toml_str(&format!(
+            "{CONFIG}\n[investigators.guard]\ncli = \"codex\"\nsecurity_only = \"yes\"\n"
+        )),
+        Err(ConfigError::Parse(_))
+    ));
+}
+
+#[test]
+fn a_security_only_investigator_in_replacement_agents_is_refused() {
+    let error = with_guard("[replacement]\nagents = [\"audit\", \"guard\"]").unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::ReplacementSecurityOnly { name } if name.as_str() == "guard"),
+        "{error:?}"
+    );
+    with_guard("[replacement]\nagents = [\"audit\"]").unwrap();
+}
+
+#[test]
+fn a_security_only_investigator_left_out_of_named_security_agents_is_refused() {
+    let error = with_guard("[security]\nagents = [\"audit\"]").unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::SecurityOnlyUnused { name } if name.as_str() == "guard"),
+        "{error:?}"
+    );
+    with_guard("[security]\nagents = [\"guard\"]").unwrap();
+    // An empty list means any investigator.
+    with_guard("[security]\nagents = []").unwrap();
+    with_guard("").unwrap();
+}
+
+#[test]
+fn the_review_roster_does_not_count_a_security_only_investigator() {
+    let error =
+        with_guard("[investigators.second]\ncli = \"claude\"\n[review]\nmin_first_full_reviews = 3").unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            ConfigError::ReviewersUnavailable {
+                required: 3,
+                configured: 2
+            }
+        ),
+        "{error:?}"
+    );
+}

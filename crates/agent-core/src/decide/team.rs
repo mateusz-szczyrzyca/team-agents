@@ -64,6 +64,12 @@ pub enum TeamPlanError {
         /// The unknown name.
         name: AgentName,
     },
+    /// A named agent is a `security_only` investigator, which only checks approved pull requests for security.
+    #[error("{name} is a security_only investigator: it only checks approved pull requests for security")]
+    SecurityOnlyInvestigator {
+        /// The security-only investigator named.
+        name: AgentName,
+    },
     /// The coordinator asked for is a worker, and workers never coordinate.
     #[error("{name} is a worker: workers serve delegate requests and never coordinate")]
     WorkerCoordinator {
@@ -274,6 +280,9 @@ pub fn needs_review_rotation_warning(config: &Config, agents: &AgentList) -> boo
         .count();
     outside < config.review().min_first_full_reviews().get().saturating_mul(2)
 }
+
+#[cfg(test)]
+mod security_only_tests;
 
 #[cfg(test)]
 mod tests {

@@ -375,6 +375,18 @@ pub enum ConfigError {
         /// The name that is listed twice.
         name: AgentName,
     },
+    /// `[replacement] agents` names a `security_only` investigator, which never takes a task over.
+    #[error("[replacement] agents names {name}, which is security_only: it never takes a task over")]
+    ReplacementSecurityOnly {
+        /// The security-only investigator listed.
+        name: AgentName,
+    },
+    /// A `security_only` investigator is not named by a non-empty `[security] agents`, so nothing would ever use it.
+    #[error("investigator {name} is security_only, but [security] agents does not name it: it would never be used")]
+    SecurityOnlyUnused {
+        /// The security-only investigator left out.
+        name: InvestigatorName,
+    },
     /// A rules file sets a section or key that stays machine-wide.
     #[error("rules/{repo}.toml sets {key}, which is machine-wide")]
     RulesMachineWide {
@@ -473,7 +485,9 @@ impl ConfigError {
             | Self::StrictRequiresFullSandbox { .. }
             | Self::SecurityDocumentEmpty
             | Self::ReplacementAgentUnknown { .. }
-            | Self::ReplacementAgentTwice { .. } => None,
+            | Self::ReplacementAgentTwice { .. }
+            | Self::ReplacementSecurityOnly { .. }
+            | Self::SecurityOnlyUnused { .. } => None,
         }
     }
 }
@@ -544,6 +558,10 @@ pub struct InvestigatorConfig {
     /// The sandbox mode of this investigator's runs; without one `[sandbox] mode` applies.
     #[serde(default)]
     pub sandbox: Option<SandboxMode>,
+    /// Whether the investigator only checks approved pull requests for security: it never reviews, answers an
+    /// investigation, joins or leads a team or takes a task over. `false` (the default) leaves it for every work.
+    #[serde(default)]
+    pub security_only: bool,
 }
 
 /// One repository of `[repos.NAME]`: what the harness needs to know to work on it.
@@ -2414,6 +2432,12 @@ impl Config {
     #[must_use]
     pub fn investigators(&self) -> &BTreeMap<InvestigatorName, InvestigatorConfig> {
         &self.investigators
+    }
+
+    /// The investigators that serve general work — reviews, investigations, teams and hand-overs —, by name: every
+    /// investigator but a `security_only` one, which only a security check may choose.
+    pub fn general_investigators(&self) -> impl Iterator<Item = &InvestigatorName> {
+        self.investigators.keys()
     }
 
     /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.

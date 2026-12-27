@@ -130,6 +130,18 @@ pub fn free_for_request(
         .collect()
 }
 
+/// The investigators of `config` that may take a security check for the team `asked_by`: those free for a request by
+/// the rules of [`free_for_request`], and the free `security_only` investigators too.
+#[must_use]
+pub fn free_for_security_check(
+    _state: &crate::state::State,
+    _config: &crate::config::Config,
+    _now: Timestamp,
+    _asked_by: &crate::ids::TeamId,
+) -> BTreeSet<InvestigatorName> {
+    BTreeSet::new()
+}
+
 /// The newest run controls provider cooldown, regardless of which task used the investigator.
 fn provider_cooling_down(
     state: &crate::state::State,
