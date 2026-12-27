@@ -2209,7 +2209,10 @@ mod control_daemon_process {
         let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
         let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
         let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
-        let prompt = (1..=8).map(|line| format!("prompt line {line}")).collect::<Vec<_>>().join("\n");
+        let prompt = (1..=8)
+            .map(|line| format!("prompt line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).expect("the history opens");
         db.write(&[
             Record::Team(Box::new(TeamStart {
@@ -2276,6 +2279,10 @@ mod control_daemon_process {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the recorded-run parity test drives the file and daemon paths and every output format in one flow"
+    )]
     fn the_log_through_the_daemon_matches_the_log_of_a_recorded_run() {
         use agent_core::log::LogEvent;
         use agent_runtime::history::{LogFilter, LogWindow, Reader};
@@ -2308,12 +2315,30 @@ mod control_daemon_process {
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
         let cases = vec![
             vec!["--utc", "--until", &until, "-n", "100", "--task", task_text],
-            vec!["--utc", "--until", &until, "-n", "100", "--task", task_text, "--prompts"],
+            vec![
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--task",
+                task_text,
+                "--prompts",
+            ],
             vec!["--utc", "--until", &until, "-n", "100", "--task", task_text, "--full"],
             vec!["--json", "--utc", "--until", &until, "-n", "100", "--task", task_text],
             vec!["--utc", "--until", &until, "-n", "100", "--run", run_text],
             vec!["--utc", "--until", &until, "-n", "2", "--task", task_text],
-            vec!["--utc", "--until", &until, "-n", "100", "--task", task_text, "--no-steps"],
+            vec![
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--task",
+                task_text,
+                "--no-steps",
+            ],
         ];
         for args in &cases {
             let direct = log_from_file(&home, args);
@@ -2336,10 +2361,7 @@ mod control_daemon_process {
                 "the log through the daemon matches the log of the file for {args:?}"
             );
         }
-        let direct_prompts = log_from_file(
-            &home,
-            &["--utc", "--until", &until, "--task", task_text, "--prompts"],
-        );
+        let direct_prompts = log_from_file(&home, &["--utc", "--until", &until, "--task", task_text, "--prompts"]);
         let direct_text = String::from_utf8(direct_prompts.stdout).expect("the direct log is text");
         assert!(
             direct_text.contains("prompt line 8"),
@@ -2372,7 +2394,12 @@ mod control_daemon_process {
             ],
         ] {
             let direct = log_from_file(&home, &args);
-            assert_eq!(direct.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&direct.stderr));
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
             assert!(
                 direct.stdout.is_empty(),
                 "an ordinary run has no row or step for --supervisor alpha: {}",
@@ -2394,5 +2421,4 @@ mod control_daemon_process {
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
-
 }
