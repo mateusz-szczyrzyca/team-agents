@@ -25,9 +25,12 @@ fn write_executable(path: &Path, body: &str) {
 fn claude_account_env(dir: &Path) -> std::collections::BTreeMap<agent_core::config::EnvName, String> {
     let config = dir.join("claude-config");
     std::fs::create_dir_all(&config).expect("create claude config dir");
-    [("CLAUDE_CONFIG_DIR".parse().expect("env name"), config.display().to_string())]
-        .into_iter()
-        .collect()
+    [(
+        "CLAUDE_CONFIG_DIR".parse().expect("env name"),
+        config.display().to_string(),
+    )]
+    .into_iter()
+    .collect()
 }
 
 /// A team summary with one open round per id.
@@ -633,9 +636,7 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     assert!(
         parsed
             .readable()
-            .is_some_and(|readable| readable
-                .iter()
-                .any(|p| Some(p.as_path()) == prompts_dir.parent())),
+            .is_some_and(|readable| readable.iter().any(|p| Some(p.as_path()) == prompts_dir.parent())),
         "the repository clone must be readable"
     );
     let cli_out = std::fs::read_to_string(&cli_capture).expect("fake CLI must have run");
@@ -1311,20 +1312,20 @@ fn parse_wait_line_distinguishes_harness_and_agent_owners() {
 
     assert_eq!(
         super::socket::parse_wait_line(
-            "the queued run of its task to start, owed by the harness since 2026-11-22 03:12, after the run of codex-1 in team-20261122-140915-aaaa"
+            "the queued run of its task to start, owed by the harness since 2026-11-22T03:12:00Z, after the run of codex-1 in team-20261122-140915-aaaa"
         ),
         Some((RoundOwner::Harness, expected_ts))
     );
     assert_eq!(
-        super::socket::parse_wait_line("a review of PR #1, owed by the reviewers since 2026-11-22 03:12"),
+        super::socket::parse_wait_line("a review of PR #1, owed by the reviewers since 2026-11-22T03:12:00Z"),
         Some((RoundOwner::Agent, expected_ts))
     );
     assert_eq!(
-        super::socket::parse_wait_line("a fix, owed by the lead since 2026-11-22 03:12"),
+        super::socket::parse_wait_line("a fix, owed by the lead since 2026-11-22T03:12:00Z"),
         Some((RoundOwner::Agent, expected_ts))
     );
     assert_eq!(
-        super::socket::parse_wait_line("an answer of the human, owed by the human since 2026-11-22 03:12"),
+        super::socket::parse_wait_line("an answer of the human, owed by the human since 2026-11-22T03:12:00Z"),
         Some((RoundOwner::Agent, expected_ts))
     );
     assert_eq!(
@@ -1362,11 +1363,7 @@ async fn open_round_waits_returns_the_daemons_waiting_lines() {
     let socket = dir.path().join("supervisor.sock");
     let round = "round-20261226-223629-aaaa";
     let wait = "a fix, owed by the lead since 2026-11-21T00:07:09Z";
-    let daemon = serve_rounds(
-        &socket,
-        vec![team_with_open_rounds(&[round])],
-        vec![(round, wait)],
-    );
+    let daemon = serve_rounds(&socket, vec![team_with_open_rounds(&[round])], vec![(round, wait)]);
 
     let waits = SupervisorLink::open_round_waits(&socket, ControlToken::new("token-alpha".to_owned()))
         .await
@@ -1411,8 +1408,7 @@ async fn poll_stalls_counts_new_agent_stalls_and_skips_harness_rounds() {
     let agent_round = "round-20261226-223629-aaaa";
     let harness_round = "round-20261226-223629-bbbb";
     let agent_wait = "a fix, owed by the lead since 2026-11-21T00:07:09Z";
-    let harness_wait =
-        "the queued run of its task to start, owed by the harness since 2026-11-21T00:07:09Z";
+    let harness_wait = "the queued run of its task to start, owed by the harness since 2026-11-21T00:07:09Z";
     let daemon = serve_rounds(
         &socket,
         vec![team_with_open_rounds(&[agent_round, harness_round])],
@@ -1455,11 +1451,7 @@ async fn a_stalled_agent_round_wakes_the_supervisor_once_and_a_harness_round_nev
     let socket = dir.path().join("supervisor.sock");
     let round = "round-20261226-223629-aaaa";
     let wait = "a fix, owed by the lead since 2020-01-01T00:00:00Z";
-    let daemon = serve_rounds(
-        &socket,
-        vec![team_with_open_rounds(&[round])],
-        vec![(round, wait)],
-    );
+    let daemon = serve_rounds(&socket, vec![team_with_open_rounds(&[round])], vec![(round, wait)]);
     let runner = Arc::new(RecordingRunner::default());
     let mut sources = sources_without_daemon(dir.path());
     sources.socket = socket.clone();
@@ -1482,11 +1474,7 @@ async fn a_stalled_agent_round_wakes_the_supervisor_once_and_a_harness_round_nev
     let dir = tempfile::tempdir().expect("temp dir");
     let socket = dir.path().join("supervisor.sock");
     let wait = "the queued run of its task to start, owed by the harness since 2020-01-01T00:00:00Z";
-    let daemon = serve_rounds(
-        &socket,
-        vec![team_with_open_rounds(&[round])],
-        vec![(round, wait)],
-    );
+    let daemon = serve_rounds(&socket, vec![team_with_open_rounds(&[round])], vec![(round, wait)]);
     let runner = Arc::new(RecordingRunner::default());
     let mut sources = sources_without_daemon(dir.path());
     sources.socket = socket;
@@ -1555,12 +1543,18 @@ async fn the_run_grants_the_fixed_cli_state_and_a_private_temp_dir() {
     let rules_text = std::fs::read_to_string(rules_capture).expect("rules captured");
     let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("valid rules");
     assert!(
-        parsed.writable().iter().any(|p| p.as_path() == expected_gemini.as_path()),
+        parsed
+            .writable()
+            .iter()
+            .any(|p| p.as_path() == expected_gemini.as_path()),
         "gemini fixed state must be writable: {:?}",
         parsed.writable()
     );
     assert!(
-        parsed.cli_state().iter().any(|p| p.as_path() == expected_gemini.as_path()),
+        parsed
+            .cli_state()
+            .iter()
+            .any(|p| p.as_path() == expected_gemini.as_path()),
         "gemini fixed state must be the run's cli_state: {:?}",
         parsed.cli_state()
     );
