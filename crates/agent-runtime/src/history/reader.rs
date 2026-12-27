@@ -54,6 +54,15 @@ use super::usage::{has_table, read_count};
 /// How long a reader waits for the lock of a database that is being checkpointed.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// SQL expression estimating the encoded metadata bytes of a run aliased `r`, with slack for fields counted separately.
+const RUN_METADATA_BYTES_SQL: &str = "\
+    length(CAST(json_quote(r.prompt) AS BLOB)) + length(CAST(r.worktree AS BLOB)) + length(CAST(r.branch AS BLOB)) \
+    + COALESCE(length(CAST(r.session AS BLOB)), 0) + length(CAST(r.cut AS BLOB)) \
+    + COALESCE((SELECT length(CAST(json_quote(l.args) AS BLOB)) + length(CAST(json_quote(l.env_names) AS BLOB)) \
+    + length(CAST(l.working_dir AS BLOB)) + length(CAST(l.program AS BLOB)) + length(CAST(l.cut AS BLOB)) \
+    FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT length(CAST(json_quote(e.final_message) AS BLOB)) \
+    + length(CAST(e.cut AS BLOB)) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
+
 /// The least severe level a page of the daemon log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinLevel {
@@ -814,7 +823,8 @@ impl Reader {
         read_runs(&snapshot, &ids)
     }
 
-    /// One bounded page of covered runs from `after` inclusively, limited by count and estimated metadata `budget`; the second value is the next run.
+    /// One bounded page of covered runs from `after` inclusively, limited by count and estimated metadata `budget`;
+    /// the second value is the next run.
     ///
     /// # Errors
     /// [`ReadError`] when the database or a selected row is invalid.
@@ -827,14 +837,15 @@ impl Reader {
     ) -> Result<(Vec<RunRow>, Option<RunId>), ReadError> {
         let snapshot = self.snapshot("runs")?;
         let wanted = i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX);
-        let sql = "SELECT r.run, length(CAST(json_quote(r.prompt) AS BLOB)) + length(CAST(r.worktree AS BLOB)) + length(CAST(r.branch AS BLOB)) + COALESCE(length(CAST(r.session AS BLOB)), 0) + length(CAST(r.cut AS BLOB)) + COALESCE((SELECT length(CAST(json_quote(l.args) AS BLOB)) + length(CAST(json_quote(l.env_names) AS BLOB)) + length(CAST(l.working_dir AS BLOB)) + length(CAST(l.program AS BLOB)) + length(CAST(l.cut AS BLOB)) FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT length(CAST(json_quote(e.final_message) AS BLOB)) + length(CAST(e.cut AS BLOB)) FROM run_ends e WHERE e.run = r.run), 0) + 2048 \
-                   FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
-                   AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) \
-                   AND (?3 IS NULL OR r.agent = ?3) AND (?5 IS NULL OR r.team = ?5) \
-                   AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round = ?4)) \
-                   AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
-                   ORDER BY r.at, r.rowid LIMIT ?7";
-        let mut statement = snapshot.prepare(sql).map_err(query("runs"))?;
+        let sql = format!(
+            "SELECT r.run, {RUN_METADATA_BYTES_SQL} FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
+             AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) \
+             AND (?3 IS NULL OR r.agent = ?3) AND (?5 IS NULL OR r.team = ?5) \
+             AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round = ?4)) \
+             AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
+             ORDER BY r.at, r.rowid LIMIT ?7"
+        );
+        let mut statement = snapshot.prepare(&sql).map_err(query("runs"))?;
         let rows: Vec<(String, i64)> = statement
             .query_map(
                 params![
@@ -853,14 +864,29 @@ impl Reader {
             .map_err(query("runs"))?;
         let (mut ids, mut next, mut total) = (Vec::new(), None, 0i64);
         for (id, size) in &rows {
-            if ids.len() == limit.get() || total.saturating_add(*size) > i64::try_from(budget).unwrap_or(i64::MAX) {
+            let exceeds = total.saturating_add(*size) > i64::try_from(budget).unwrap_or(i64::MAX);
+            if ids.len() == limit.get() || (exceeds && !ids.is_empty()) {
                 next = Some(Row_::of("runs", id).value("run", RunId::from_str(id))?);
                 break;
             }
-            total += size;
+            total = total.saturating_add(*size);
             ids.push(id.clone());
         }
         Ok((read_runs(&snapshot, &ids)?, next))
+    }
+
+    /// The estimated encoded metadata bytes of `run` as [`Self::covered_page`] counts them; `None` without a start row.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the database cannot be read.
+    pub fn run_metadata_size(&self, run: &RunId) -> Result<Option<usize>, ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        let sql = format!("SELECT {RUN_METADATA_BYTES_SQL} FROM runs r WHERE r.run = ?1");
+        let size: Option<i64> = snapshot
+            .query_row(&sql, params![run.as_str()], |r| r.get(0))
+            .optional()
+            .map_err(query("runs"))?;
+        Ok(size.and_then(|size| usize::try_from(size).ok()))
     }
     /// The run `run`.
     ///

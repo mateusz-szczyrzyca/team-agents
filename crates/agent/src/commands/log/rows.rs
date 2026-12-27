@@ -356,10 +356,11 @@ impl RowArgs {
                     let empty = batch.is_empty();
                     step_cursors.extend(batch.iter().map(|step| (step.run.clone(), step.number.get())));
                     steps.extend(batch);
-                    if next.is_none() || next == after && empty {
-                        break;
+                    match next {
+                        Some(run) if Some(&run) != after.as_ref() || !empty => after = Some(run),
+                        Some(run) => return Err(LogError::HistoryCut(run)),
+                        None => break,
                     }
-                    after = next;
                 }
             }
             if initial && self.follow && limit == 0 {

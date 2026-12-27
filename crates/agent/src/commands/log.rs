@@ -70,6 +70,9 @@ pub(crate) enum LogError {
     /// The daemon answered a history request with another reply.
     #[error("the daemon answered with a {0} reply")]
     UnexpectedReply(&'static str),
+    /// The daemon's history answer stopped at a run whose metadata did not fit the answer budget.
+    #[error("history steps left out past the answer budget at run {0}")]
+    HistoryCut(RunId),
     /// A supervisor without a local history asked for a view that is read from the file; the row form example.
     #[error("no local history.db; read the rows through the daemon, for example `{0}`")]
     NoLocalHistory(String),
@@ -137,6 +140,7 @@ impl LogError {
             | Self::Daemon(_)
             | Self::InvalidHistory(_)
             | Self::UnexpectedReply(_)
+            | Self::HistoryCut(_)
             | Self::NoLocalHistory(_)
             | Self::Output(_)
             | Self::FollowRuntime(_)

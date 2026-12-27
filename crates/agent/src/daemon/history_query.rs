@@ -16,17 +16,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 type Res<T = ()> = Result<T, Failure>;
+/// The most rows one history answer returns.
 const MAX_HISTORY_ROWS: u32 = 1000;
+/// The most steps one history answer returns.
 const MAX_HISTORY_STEPS: usize = 256;
+/// The most covered runs one history page loads.
 const MAX_HISTORY_RUNS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+/// The history reads that may run at once on the blocking pool.
 const MAX_HISTORY_WORK: usize = 4;
+/// The most bytes one history answer may encode to.
 const MAX_HISTORY_ANSWER_BYTES: usize = 4 << 20;
+/// The bytes kept free for the continuation and the closing punctuation.
 const CONTINUATION_BYTES: usize = 64;
 /// The bounded pool of history reads shared by every connection.
 #[derive(Clone)]
 pub(super) struct HistoryWork {
+    /// The permits of the blocking reads.
     permits: Arc<Semaphore>,
+    /// How long one read may run before it is cancelled.
     budget: Duration,
+    /// How long a request waits for a permit before it is refused.
     admission: Duration,
 }
 impl HistoryWork {
@@ -91,24 +100,34 @@ impl Cancel {
         Ok(())
     }
 }
+/// The UTF-8 byte length of the JSON text `encode` writes.
 fn encoded_len(encode: impl FnOnce() -> Result<String, serde_json::Error>) -> Res<usize> {
     let text = encode().map_err(|error| failure(Internal, error.to_string()))?;
     Ok(text.len())
 }
+/// Whether `len` bytes and the separator of another member fit the answer budget with `count` members already used.
+fn fits(used: usize, count: usize, len: usize) -> bool {
+    used.saturating_add(len).saturating_add(usize::from(count > 0)) <= MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES
+}
+/// Adds `len` bytes and the separator of a JSON member to `used`, refusing a value past the answer budget.
 fn add(used: &mut usize, count: usize, len: usize) -> Res {
-    let next = used.saturating_add(len).saturating_add(usize::from(count > 0));
-    if next > MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES {
+    if !fits(*used, count, len) {
         return Err(failure(Invalid, "answer exceeds the 4 MiB budget"));
     }
-    *used = next;
+    *used = used.saturating_add(len).saturating_add(usize::from(count > 0));
     Ok(())
 }
-fn add_run(map: &mut BTreeMap<RunId, HistoryRun>, used: &mut usize, found: RunRow, covered: Coverage) -> Res {
+/// Adds `found` to `map` when its encoded run fits the answer budget; returns whether it was added.
+fn add_run(map: &mut BTreeMap<RunId, HistoryRun>, used: &mut usize, found: RunRow, covered: Coverage) -> Res<bool> {
     let (start, ended) = (found.start.value, HistoryEnd::from(found.end.is_some()));
     let run = HistoryRun { start, covered, ended };
-    add(used, map.len(), encoded_len(|| serde_json::to_string(&run))?)?;
+    let len = encoded_len(|| serde_json::to_string(&run))?;
+    if !fits(*used, map.len(), len) {
+        return Ok(false);
+    }
+    add(used, map.len(), len)?;
     map.insert(run.start.run.clone(), run);
-    Ok(())
+    Ok(true)
 }
 /// Answers one history query read-only from `path`, within the work, row, step and byte bounds.
 pub(super) async fn answer(work: &HistoryWork, path: Option<&Path>, request: HistoryRequest) -> Res<Reply> {
@@ -157,7 +176,10 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
                 continuation = Some(run);
                 break;
             }
-            add_run(&mut runs, &mut used, found, Coverage::Covered)?;
+            if !add_run(&mut runs, &mut used, found, Coverage::Covered)? {
+                continuation = Some(run);
+                break 'runs;
+            }
             let mut after = cursors.get(&run).copied().unwrap_or(0);
             while let Some(stored) = reader.step_after(&run, after).map_err(|error| read_failure(&error))? {
                 cancel.check()?;
@@ -182,10 +204,19 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
     }
     for run in rows.iter().filter_map(|row| row.run()) {
         cancel.check()?;
-        if !runs.contains_key(run)
-            && let Some(found) = reader.run(run).map_err(|error| read_failure(&error))?
+        if runs.contains_key(run) {
+            continue;
+        }
+        let estimated = reader.run_metadata_size(run).map_err(|error| read_failure(&error))?;
+        if estimated.is_some_and(|size| !fits(used, runs.len(), size)) {
+            continuation.get_or_insert_with(|| run.clone());
+            break;
+        }
+        if let Some(found) = reader.run(run).map_err(|error| read_failure(&error))?
+            && !add_run(&mut runs, &mut used, found, Coverage::RowOnly)?
         {
-            add_run(&mut runs, &mut used, found, Coverage::RowOnly)?;
+            continuation.get_or_insert_with(|| run.clone());
+            break;
         }
     }
     let ids: Vec<RunId> = runs.keys().cloned().collect();
@@ -205,12 +236,13 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
     })
 }
 
+/// A failure of a history read or answer with `kind` and `message`.
 fn failure(kind: FailureKind, message: impl Into<String>) -> Failure {
     let message = message.into();
     Failure { kind, message }
 }
 fn read_failure(error: &ReadError) -> Failure {
-    failure(Internal, error_chain(&error))
+    failure(Internal, error_chain(error))
 }
 #[cfg(test)]
 mod tests;
