@@ -102,7 +102,6 @@ impl SandboxedModelRun {
             .await
             .map_err(ModelError::CgroupTask)?
             .map_err(ModelError::CgroupCreate)?;
-        ensure_cgroup_procs(&run)?;
         Ok(Some(run))
     }
     /// Executes one sandboxed model run for `events`.
@@ -340,19 +339,6 @@ pub(crate) enum ModelError {
     /// The private run directory exists but is not a real directory.
     #[error("the supervisor run directory {0:?} is not a real directory")]
     RunDirNotDirectory(PathBuf),
-}
-fn ensure_cgroup_procs(cgroup: &RunCgroup) -> Result<(), ModelError> {
-    let path = cgroup.path().join("cgroup.procs");
-    match fs::metadata(&path) {
-        Ok(_) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map(|_| ())
-            .map_err(|source| ModelError::Io("create cgroup.procs", path, source)),
-        Err(source) => Err(ModelError::Io("inspect cgroup.procs", path, source)),
-    }
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
 /// # Errors
