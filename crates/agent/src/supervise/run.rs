@@ -3,16 +3,20 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use agent_core::protocol::{ControlToken, EventKind};
-use agent_core::supervise::{Limits, WakeEvent};
+use agent_core::supervise::{Limits, Step, Supervision, WakeEvent};
 
 /// Why the loop ended with an error.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoopError {
-    /// The loop could not connect to the daemon or subscribe.
+    /// The loop could not connect to the daemon, subscribe or read the events.
     #[error("the supervisor cannot follow the daemon's events")]
     Link(#[source] super::socket::LinkError),
+    /// A model run failed; the loop stops so the unit's restart shows the failure.
+    #[error("the supervisor's model run failed")]
+    Run(#[source] RunFailure),
 }
 
 /// Why one model run failed.
@@ -38,8 +42,22 @@ pub(crate) trait ModelRun: Send + Sync + 'static {
 /// The wake-up of a daemon event, or `None` when the event wakes no supervisor.
 #[must_use]
 pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
-    let _ = kind;
-    None
+    match kind {
+        EventKind::QuestionAsked { .. } => Some(WakeEvent::Question),
+        EventKind::TeamStarted { .. }
+        | EventKind::TeamUpdated { .. }
+        | EventKind::TaskStatus { .. }
+        | EventKind::RoundOpened { .. }
+        | EventKind::RoundClosed { .. }
+        | EventKind::ItemStatus { .. }
+        | EventKind::RunStarted { .. }
+        | EventKind::RunEnded { .. }
+        | EventKind::QuestionAnswered { .. }
+        | EventKind::PullRequestOpened { .. }
+        | EventKind::ReviewSubmitted { .. }
+        | EventKind::GateFinished { .. }
+        | EventKind::Controlled { .. } => None,
+    }
 }
 
 /// Follows the daemon's events from `socket` and runs the model for each wake-up within `limits`, until the daemon
@@ -55,6 +73,17 @@ pub(crate) async fn wake_loop<R: ModelRun>(
 ) -> Result<(), LoopError> {
     let mut link = super::socket::SupervisorLink::connect(socket, token).await.map_err(LoopError::Link)?;
     link.subscribe().await.map_err(LoopError::Link)?;
-    drop((limits, runner));
+    let clock = Instant::now();
+    let mut supervision = Supervision::new(limits);
+    while let Some(event) = link.next_event().await.map_err(LoopError::Link)? {
+        let Some(wake) = wake_of(&event.event) else {
+            continue;
+        };
+        let mut step = supervision.offer(clock.elapsed(), wake);
+        while let Step::Start(events) = step {
+            runner.run(events).await.map_err(LoopError::Run)?;
+            step = supervision.finish(clock.elapsed());
+        }
+    }
     Ok(())
 }
