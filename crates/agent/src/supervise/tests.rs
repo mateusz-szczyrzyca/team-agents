@@ -736,3 +736,67 @@ async fn subscribe_reports_decode_refused_unexpected_and_closed_replies() {
     let closed_err = run_reply(None).await;
     assert!(matches!(closed_err, LinkError::Closed), "{closed_err:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_notice_after_a_run_is_not_cancelled_by_a_timer_tick() {
+    struct ShortRunner;
+    impl ModelRun for ShortRunner {
+        async fn run(&self, _events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            Ok(())
+        }
+    }
+    #[derive(Default)]
+    struct SlowNotifier {
+        sent: std::sync::Mutex<u32>,
+    }
+    impl super::run::Notify for SlowNotifier {
+        async fn notify(
+            &self,
+            _title: &str,
+            _text: &str,
+        ) -> Result<std::process::ExitCode, crate::hostctl::HostctlError> {
+            tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            *self.sent.lock().expect("the notices lock") += 1;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        for frame in [question_frame(), question_frame()] {
+            send_frame(&mut write, &frame).await;
+        }
+        std::future::pending::<()>().await;
+    });
+
+    let one_run = Limits {
+        runs_per_hour: std::num::NonZeroU32::new(1).expect("one"),
+        run_length: std::time::Duration::from_mins(20),
+    };
+    let notifier = Arc::new(SlowNotifier::default());
+    let looping = super::run::supervise(sources, one_run, Arc::new(ShortRunner), Arc::clone(&notifier));
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(90), looping).await else {
+        panic!("the loop goes on while the fake daemon stays open");
+    };
+    daemon.abort();
+
+    assert_eq!(*notifier.sent.lock().expect("the notices lock"), 1);
+}
