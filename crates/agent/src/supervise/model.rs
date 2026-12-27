@@ -6,7 +6,9 @@ use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName
 use agent_core::ids::{GenerateIdError, RunId, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::prompt::{PromptError, SupervisorPrompt, Variables, VariablesError};
-use agent_core::sandbox::{SandboxRules, cli_fixed_state, cli_granted_paths, missing_cli_state, supervisor_rules};
+use agent_core::sandbox::{
+    SandboxRules, cli_fixed_state, cli_granted_paths, missing_cli_state, overlaps_any, supervisor_rules,
+};
 use agent_core::supervise::WakeEvent;
 use agent_runtime::cgroup::{CgroupTree, CreateRunError, FinishRunError, RunCgroup};
 use agent_runtime::clock::SystemClock;
@@ -111,7 +113,12 @@ impl SandboxedModelRun {
         let cfg = &self.config;
         prepare_work_dir(&cfg.layout, events)?;
         let run_dir = cli_home(cfg).join(".run");
-        ensure_run_dir_private(cfg, &run_dir)?;
+        match fs::symlink_metadata(&run_dir) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Err(ModelError::RunDirNotDirectory(run_dir.clone())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(ModelError::Io("inspect run dir", run_dir.clone(), err)),
+        }
         fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
         let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(ModelError::Random)?;
         let request = RunRequest {
@@ -131,6 +138,8 @@ impl SandboxedModelRun {
         let spec = agent_runtime::cli::adapter_for(cfg.cli)
             .build_run(&request)
             .map_err(ModelError::BuildRun)?;
+        let rules_path = run_dir.join("sandbox-rules.json");
+        write_sandbox_rules(cfg, &run_dir, &rules_path)?;
         for file in &spec.files {
             if let Some(p) = file.path.as_path().parent() {
                 fs::create_dir_all(p).map_err(|s| ModelError::Io("create dir", p.to_path_buf(), s))?;
@@ -138,8 +147,6 @@ impl SandboxedModelRun {
             fs::write(file.path.as_path(), &file.content)
                 .map_err(|s| ModelError::Io("write run file", file.path.as_path().to_path_buf(), s))?;
         }
-        let rules_path = run_dir.join("sandbox-rules.json");
-        write_sandbox_rules(cfg, &run_dir, &rules_path)?;
         let mut guard = RunGuard::new(self.create_cgroup(&mut rng).await?);
         let temp_dir = cfg.layout.work_dir.join("tmp");
         let mut command = Command::new(&cfg.agent_bin);
@@ -345,10 +352,6 @@ pub(crate) enum ModelError {
     #[error("the supervisor run directory {0:?} is not a real directory")]
     RunDirNotDirectory(PathBuf),
 }
-/// Refuses a private run directory that a writable account grant overlaps or that is not a real directory.
-fn ensure_run_dir_private(_config: &SandboxedRunConfig, _run_dir: &Path) -> Result<(), ModelError> {
-    Ok(())
-}
 /// Ensures the run cgroup has `cgroup.procs` for `sandbox-exec` to join; cgroupfs creates it with the directory.
 fn ensure_cgroup_procs(cgroup: &RunCgroup) -> Result<(), ModelError> {
     let path = cgroup.path().join("cgroup.procs");
@@ -475,6 +478,15 @@ fn build_sandbox_rules(config: &SandboxedRunConfig, run_dir: &Path) -> Result<Sa
     for dir in [config.layout.work_dir.clone()].into_iter().chain(cli_dirs) {
         fs::create_dir_all(&dir).map_err(|s| ModelError::Io("create writable dir", dir.clone(), s))?;
         writable.push(to_abs(&dir)?);
+    }
+    let run_resolved =
+        fs::canonicalize(run_dir).map_err(|s| ModelError::Io("resolve run dir", run_dir.to_path_buf(), s))?;
+    for dir in &writable {
+        let resolved = fs::canonicalize(dir.as_path())
+            .map_err(|s| ModelError::Io("resolve writable dir", dir.as_path().to_path_buf(), s))?;
+        if overlaps_any(&run_resolved, &[resolved]) {
+            return Err(ModelError::RunDirGranted(run_dir.to_path_buf()));
+        }
     }
     let mut readable = vec![
         to_abs(&config.layout.skills_dir)?,
