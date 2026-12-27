@@ -1727,3 +1727,29 @@ fn without_place_removes_a_writable_no_remove_entry() {
     .without_place(Path::new("/task/one"));
     assert_eq!(rules.writable_no_remove(), [abs("/task/two")]);
 }
+
+#[test]
+fn a_team_run_cannot_write_the_supervision_documents() {
+    let supervision = "/home/dev/agents-home/supervision";
+    let documents = "/home/dev/agents-home/supervision/documents";
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let mut task = base_task();
+        task.teammate_places.push(TeammatePlaces {
+            task_dir: abs(documents),
+            worktree: Some(abs(&format!("{documents}/task-b"))),
+        });
+        task.teammate_entries.push(abs(documents));
+        let mut agent = base_agent(CliKind::Claude, mode);
+        agent.extra_writable.push(spath(supervision));
+        agent.extra_writable.push(spath(documents));
+        agent.extra_readable.push(spath(supervision));
+        agent.extra_readable.push(spath(documents));
+        let rules = sandbox_rules(&task, &agent, &base_env()).expect("sandbox rules");
+        for grant in rules.writable().iter().chain(rules.readable().into_iter().flatten()) {
+            assert!(
+                !Path::new(supervision).starts_with(grant.as_path()) && !grant.as_path().starts_with(supervision),
+                "no team run grant may cover {supervision}: {grant:?}"
+            );
+        }
+    }
+}

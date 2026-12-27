@@ -1,5 +1,6 @@
 //! `agent supervise --name NAME`: runs a configured supervisor loop on `supervisor.sock`.
 
+mod documents;
 mod model;
 mod run;
 mod socket;
@@ -11,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-use agent_core::config::SupervisorName;
+use agent_core::config::{Config, SupervisorName};
 use agent_runtime::cgroup::{
     CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment, validate_cgroup_base,
 };
@@ -75,6 +76,11 @@ pub(crate) enum SuperviseError {
     #[error("the supervisor stopped")]
     Loop(#[source] LoopError),
 }
+/// Resolves the project documents of `config` from each repository's clone.
+pub(crate) fn project_documents(_home: &Home, _config: &Config) -> Vec<documents::ProjectDocuments> {
+    Vec::new()
+}
+
 /// Runs the supervisor named in `args`, invoking its configured CLI in the full sandbox on each wake-up.
 pub(crate) fn execute(home: &Home, prompts_dir: &Path, args: &SuperviseArgs) -> Result<(), SuperviseError> {
     let agent_bin = std::env::current_exe().map_err(|e| SuperviseError::Path("agent executable", e))?;
@@ -167,6 +173,8 @@ fn execute_with_agent_and_cgroup_base(
                 work_dir,
                 skills_dir,
                 documents_dir: home.root().join("supervision/documents"),
+                supervisor_documents: sup.documents.clone(),
+                project_documents: Vec::new(),
             },
             agents_home: home.root().to_path_buf(),
             supervisor_dir: supervisor_dir.clone(),

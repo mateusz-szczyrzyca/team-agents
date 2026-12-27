@@ -36,6 +36,10 @@ pub(crate) struct RunLayout {
     pub(crate) skills_dir: PathBuf,
     /// Directory of the human's supervision documents (`AGENTS_HOME/supervision/documents/`), linked as `documents/`.
     pub(crate) documents_dir: PathBuf,
+    /// Files of `documents_dir` named by `[supervisors.NAME] documents`.
+    pub(crate) supervisor_documents: Vec<agent_core::repo_path::RepoPath>,
+    /// Repository documents named by `[repo] supervisor_documents`, read from each repository's clone.
+    pub(crate) project_documents: Vec<super::documents::ProjectDocuments>,
 }
 /// Configuration for one sandboxed supervisor model runner.
 #[derive(Debug, Clone)]
@@ -360,7 +364,8 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
         }
     }
     let wake_path = layout.work_dir.join("wake.md");
-    let body = format!("# Wake events\n\n{}", render_event_lines(events));
+    let documents = super::documents::render_documents(layout)?;
+    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents);
     write_regular_file(&wake_path, &body, "write wake.md")?;
     Ok(wake_path)
 }
