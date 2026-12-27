@@ -947,6 +947,25 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     }
 }
 
+/// Full Landlock sandbox rules for one supervisor model run.
+#[must_use]
+pub fn supervisor_rules(
+    _writable: &[AbsolutePath],
+    _readable: &[AbsolutePath],
+    _connectable: &[AbsolutePath],
+) -> SandboxRules {
+    SandboxRules {
+        version: SANDBOX_RULES_VERSION,
+        executable: None,
+        writable_no_remove: Vec::new(),
+        writable: Vec::new(),
+        readable: None,
+        scopes: Vec::new(),
+        connectable: Vec::new(),
+        teammate_readable: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

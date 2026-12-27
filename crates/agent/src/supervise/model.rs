@@ -2,14 +2,23 @@
 //! invokes the configured CLI through `agent sandbox-exec`, and enforces `run_minutes`.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use agent_core::supervise::WakeEvent;
+use agent_core::{
+    config::{CliArgs, EnvName, ModelName, Program, SupervisorName},
+    kinds::CliKind,
+    supervise::WakeEvent,
+};
 
+/// Environment variable set on every supervisor model run, naming the directory of its token.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
+pub(crate) const SUPERVISOR_DIR_ENV: &str = "AGENT_SUPERVISOR_DIR";
 /// The file in the supervisor's working directory that holds this run's wake events.
 const WAKE_FILE: &str = "wake.md";
 /// The persistent supervisor files kept across runs.
@@ -25,6 +34,70 @@ pub(crate) struct RunLayout {
     pub(crate) skills_dir: PathBuf,
     /// Directory of the human's supervision documents (`AGENTS_HOME/supervision/documents/`), linked as `documents/`.
     pub(crate) documents_dir: PathBuf,
+}
+
+/// Configuration for one sandboxed supervisor model runner.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
+pub(crate) struct SandboxedRunConfig {
+    /// Name of the supervisor, substituted into `prompts/supervisor/wake.md`.
+    pub(crate) name: SupervisorName,
+    /// CLI kind configured under `[supervisors.NAME]`.
+    pub(crate) cli: CliKind,
+    /// Executable program for `cli`, from `[binaries]`.
+    pub(crate) program: Program,
+    /// Optional model name from `[supervisors.NAME]`.
+    pub(crate) model: Option<ModelName>,
+    /// Extra CLI arguments from `[supervisors.NAME]`.
+    pub(crate) extra_args: CliArgs,
+    /// Optional model context window in tokens.
+    pub(crate) context: Option<u64>,
+    /// Optional max output tokens.
+    pub(crate) output: Option<u64>,
+    /// Account environment variables from `[accounts.NAME]`, if configured.
+    pub(crate) account_env: BTreeMap<EnvName, String>,
+    /// Working directory and symlink targets for the run.
+    pub(crate) layout: RunLayout,
+    /// Directory of this supervisor's token (`AGENTS_HOME/supervisors/NAME`), passed as `AGENT_SUPERVISOR_DIR`.
+    pub(crate) supervisor_dir: PathBuf,
+    /// Directory holding prompt templates (`prompts/`).
+    pub(crate) prompts_dir: PathBuf,
+    /// Read-only mounts granted to the sandboxed run.
+    pub(crate) readable_mounts: Vec<PathBuf>,
+    /// Unix socket paths or directories the sandboxed run may connect to.
+    pub(crate) connectable_sockets: Vec<PathBuf>,
+    /// Path to the `agent` executable used to invoke `agent sandbox-exec`.
+    pub(crate) agent_bin: PathBuf,
+    /// Maximum duration of one model run (`run_minutes`).
+    pub(crate) run_timeout: Duration,
+}
+
+/// Runs a supervisor's configured CLI inside `agent sandbox-exec` with full Landlock rules.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
+pub(crate) struct SandboxedModelRun {
+    /// Immutable configuration for every model run of this supervisor.
+    config: SandboxedRunConfig,
+}
+
+impl SandboxedModelRun {
+    /// Creates a sandboxed runner from `config`.
+    #[must_use]
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
+    pub(crate) const fn new(config: SandboxedRunConfig) -> Self {
+        Self { config }
+    }
+
+    /// Executes one sandboxed model run for `events`.
+    ///
+    /// # Errors
+    /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or enforcing the timeout
+    /// fails.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired into supervise::execute in step 4.1"))]
+    pub(crate) async fn run_once(&self, _events: &[WakeEvent]) -> Result<(), ModelError> {
+        let _ = &self.config;
+        Ok(())
+    }
 }
 
 /// Why preparing or running a supervisor's model failed.

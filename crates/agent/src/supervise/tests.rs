@@ -868,3 +868,134 @@ fn the_run_sees_the_skills_under_both_names() {
         "second wake.md must replace previous events"
     );
 }
+
+#[tokio::test]
+async fn the_run_cannot_read_outside_its_mounts() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    let supervisor_dir = dir.path().join("supervisors/alpha");
+    let prompts_dir = dir.path().join("prompts");
+    let outside_dir = dir.path().join("outside");
+    let bin_dir = dir.path().join("bin");
+    for path in [
+        skills_dir.join("team-agents-supervise"),
+        documents_dir.clone(),
+        supervisor_dir.clone(),
+        prompts_dir.join("supervisor"),
+        outside_dir.clone(),
+        bin_dir.clone(),
+    ] {
+        std::fs::create_dir_all(&path).expect("create test dir");
+    }
+    std::fs::write(skills_dir.join("team-agents-supervise/SKILL.md"), "# Skill\n").expect("write skill");
+    std::fs::write(supervisor_dir.join("token"), "token-alpha\n").expect("write token");
+    std::fs::write(outside_dir.join("secret.txt"), "top-secret\n").expect("write outside secret");
+    std::fs::write(
+        prompts_dir.join("supervisor/wake.md"),
+        "Supervisor {{supervisor}}\nEvents:\n{{events}}\n",
+    )
+    .expect("write wake prompt");
+
+    let rules_capture = dir.path().join("captured-rules.json");
+    let cli_capture = dir.path().join("captured-cli.txt");
+    let fake_cli = bin_dir.join("fake-claude");
+    std::fs::write(
+        &fake_cli,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf 'DIR=%s\\nARGS=%s\\n' \"$AGENT_SUPERVISOR_DIR\" \"$*\" > {}\n",
+            cli_capture.display()
+        ),
+    )
+    .expect("write fake cli");
+    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake cli");
+
+    let fake_agent = bin_dir.join("fake-agent");
+    std::fs::write(
+        &fake_agent,
+        format!(
+            "#!/bin/sh\nset -eu\n[ \"$1\" = sandbox-exec ] && [ \"$2\" = --rules ] && [ \"$4\" = -- ]\ncp \"$3\" {}\nshift 4\nexec \"$@\"\n",
+            rules_capture.display()
+        ),
+    )
+    .expect("write fake agent");
+    std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake agent");
+
+    let config = super::model::SandboxedRunConfig {
+        name: "alpha".parse().expect("supervisor name"),
+        cli: agent_core::kinds::CliKind::Claude,
+        program: fake_cli.to_string_lossy().into_owned().parse().expect("program"),
+        model: None,
+        extra_args: agent_core::config::CliArgs::default(),
+        context: None,
+        output: None,
+        account_env: BTreeMap::new(),
+        layout: super::model::RunLayout {
+            work_dir: work_dir.clone(),
+            skills_dir: skills_dir.clone(),
+            documents_dir: documents_dir.clone(),
+        },
+        supervisor_dir: supervisor_dir.clone(),
+        prompts_dir,
+        readable_mounts: vec![bin_dir.clone()],
+        connectable_sockets: vec![dir.path().join("supervisor-socket")],
+        agent_bin: fake_agent,
+        run_timeout: Duration::from_secs(30),
+    };
+
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Question])
+        .await
+        .expect("sandboxed model run succeeds");
+
+    let rules_text = std::fs::read_to_string(&rules_capture).expect("sandbox-exec must be given rules JSON");
+    let parsed = agent_runtime::sandbox::SandboxRules::parse(&rules_text).expect("rules JSON must be valid");
+    let readable = parsed.readable().expect("supervisor runs must use full sandbox mode");
+    assert!(
+        readable.iter().any(|p| p.as_path() == skills_dir.as_path()),
+        "skills_dir must be readable: {readable:?}"
+    );
+    assert!(
+        readable.iter().any(|p| p.as_path() == documents_dir.as_path()),
+        "documents_dir must be readable: {readable:?}"
+    );
+    assert!(
+        readable.iter().any(|p| p.as_path() == supervisor_dir.as_path()),
+        "supervisor_dir must be readable: {readable:?}"
+    );
+    assert!(
+        readable
+            .iter()
+            .all(|p| !outside_dir.starts_with(p.as_path()) && !p.as_path().starts_with(&outside_dir)),
+        "outside directory must not be readable: {readable:?}"
+    );
+    assert!(
+        parsed
+            .writable()
+            .iter()
+            .all(|p| !outside_dir.starts_with(p.as_path()) && !p.as_path().starts_with(&outside_dir)),
+        "outside directory must not be writable"
+    );
+    assert!(
+        parsed
+            .writable()
+            .iter()
+            .all(|p| p.as_path() != supervisor_dir.as_path()),
+        "supervisor_dir must be read-only, not writable"
+    );
+
+    let captured = std::fs::read_to_string(&cli_capture).expect("fake CLI must have been executed");
+    assert!(
+        captured.contains(&format!("DIR={}", supervisor_dir.display())),
+        "AGENT_SUPERVISOR_DIR must be set: {captured:?}"
+    );
+    assert!(
+        captured.contains("Supervisor alpha") && captured.contains("question"),
+        "rendered wake prompt must reach CLI: {captured:?}"
+    );
+}
