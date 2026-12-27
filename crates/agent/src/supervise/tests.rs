@@ -603,3 +603,58 @@ async fn a_silent_daemon_after_subscribe_wakes_the_supervisor() {
     let runs = runner.runs.lock().expect("the runs lock").clone();
     assert_eq!(runs, vec![vec![WakeEvent::DaemonSilent]]);
 }
+
+#[tokio::test]
+async fn cancelling_supervise_shuts_down_the_reader_task() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut sources = sources_without_daemon(dir.path());
+    sources.socket = dir.path().join("supervisor.sock");
+    let listener = UnixListener::bind(&sources.socket).expect("bind socket");
+    let (subscribed_tx, subscribed_rx) = tokio::sync::oneshot::channel();
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let line = lines.next_line().await.expect("read").expect("subscribe line");
+        let request: Request = serde_json::from_str(&line).expect("request");
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
+        subscribed_tx.send(()).expect("signal subscribed");
+        let next = lines.next_line().await.expect("wait for eof");
+        assert!(next.is_none(), "expected EOF after reader shutdown");
+        closed_tx.send(()).expect("signal closed");
+    });
+
+    let mut looping = Box::pin(super::run::supervise(
+        sources,
+        limits(),
+        Arc::new(RecordingRunner::default()),
+        Arc::new(CountingNotifier::default()),
+    ));
+    tokio::select! {
+        res = &mut looping => panic!("supervise ended unexpectedly: {res:?}"),
+        ready = subscribed_rx => ready.expect("daemon subscribed"),
+    }
+    drop(looping);
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), closed_rx)
+        .await
+        .expect("reader task must close the socket when supervise is cancelled")
+        .expect("daemon observed EOF");
+    daemon.await.expect("fake daemon ends");
+}
+
+#[tokio::test]
+async fn a_panicking_reader_task_surfaces_reader_join_error() {
+    let reader = tokio::spawn(async {
+        panic!("simulated reader panic");
+    });
+    let error = super::run::join_reader(reader)
+        .await
+        .expect_err("a panicking reader must return an error");
+    assert!(matches!(error, super::run::LoopError::ReaderJoin(_)), "{error:?}");
+}

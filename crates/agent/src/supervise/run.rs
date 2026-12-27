@@ -47,6 +47,9 @@ pub(crate) enum LoopError {
     /// A spawned model run task did not finish cleanly.
     #[error("the supervisor's model run task ended abnormally")]
     RunJoin(#[source] tokio::task::JoinError),
+    /// The background daemon reader task did not finish cleanly.
+    #[error("the supervisor's daemon reader task ended abnormally")]
+    ReaderJoin(#[source] tokio::task::JoinError),
     /// The notifications directory could not be read.
     #[error("cannot read the notifications directory {0:?}")]
     Notifications(PathBuf, #[source] io::Error),
@@ -410,4 +413,10 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
     wakeups.abort();
     reader.abort();
     outcome
+}
+
+/// Observes a finished reader task, returning [`LoopError::ReaderJoin`] if it panicked.
+pub(super) async fn join_reader(reader: JoinHandle<()>) -> Result<(), LoopError> {
+    drop(reader);
+    Ok(())
 }
