@@ -63,10 +63,10 @@ pub(crate) enum SuperviseError {
     #[error("cannot resolve {0}")]
     Path(&'static str, #[source] std::io::Error),
     /// The supervisor's cgroup base could not be resolved; no model run starts without a cgroup.
-    #[error("cannot find the cgroup base; run with PodmanArgs=--cgroupns=private and Unmask=/sys/fs/cgroup")]
+    #[error("cannot find the cgroup base; run with a writable /sys/fs/cgroup and PodmanArgs=--cgroupns=private")]
     CgroupBase(#[source] agent_runtime::cgroup::CgroupBaseError),
     /// The supervisor's cgroup tree could not be set up; no model run starts without a cgroup.
-    #[error("cannot set up the cgroup tree; run with PodmanArgs=--cgroupns=private and Unmask=/sys/fs/cgroup")]
+    #[error("cannot set up the cgroup tree; run with a writable /sys/fs/cgroup and PodmanArgs=--cgroupns=private")]
     Cgroup(#[source] agent_runtime::cgroup::SetupError),
     /// The runtime that drives the loop could not be built.
     #[error("cannot start the supervisor's runtime")]
