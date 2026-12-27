@@ -195,8 +195,7 @@ impl SandboxedModelRun {
                 tracing::warn!(error = %cleanup, "cannot finish supervisor model cgroup after a failed run");
                 Err(original)
             }
-            (Err(original), Ok(())) => Err(original),
-            (Ok(()), Err(error)) => Err(error),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
             (Ok(()), Ok(())) => Ok(()),
         }
     }

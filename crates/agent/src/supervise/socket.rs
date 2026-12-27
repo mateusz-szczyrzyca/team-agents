@@ -136,15 +136,14 @@ impl SupervisorLink {
             .flat_map(|t| t.rounds)
             .filter(agent_core::state::Round::is_open)
         {
-            let id = round.id().clone();
             let req = Command::Show(ShowRequest {
-                target: Target::Round(id.clone()),
+                target: Target::Round(round.id().clone()),
             });
             let Reply::Round { round: detail } = link.request(req).await? else {
                 return Err(LinkError::Refused("unexpected reply to show".to_owned()));
             };
             if let Some(waiting) = detail.waiting {
-                waits.push((id, waiting));
+                waits.push((round.id().clone(), waiting));
             }
         }
         Ok(waits)

@@ -948,13 +948,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 /// Whether a supervisor model run may be granted `path`: never secrets or a path overlapping `AGENTS_HOME`, except the listed readable entries and its own `supervisors/NAME`.
-fn supervisor_grant_allowed(
-    path: &Path,
-    home: &Path,
-    agents_home: &Path,
-    supervisor: &SupervisorName,
-    writable: bool,
-) -> bool {
+fn grant_allowed(path: &Path, home: &Path, agents_home: &Path, supervisor: &SupervisorName, writable: bool) -> bool {
     let norm = normalize_lexical(path);
     let home = normalize_lexical(home);
     let agents_home = normalize_lexical(agents_home);
@@ -990,13 +984,13 @@ pub fn supervisor_rules(
         .iter()
         .map(AbsolutePath::as_path)
         .chain(TERMINAL_DEVICES.iter().map(Path::new))
-        .filter(|path| supervisor_grant_allowed(path, home, agents_home, supervisor, true))
+        .filter(|path| grant_allowed(path, home, agents_home, supervisor, true))
         .for_each(|path| writes.push_trusted(path));
     SYSTEM_DIRECTORIES
         .iter()
         .map(Path::new)
         .chain(readable.iter().map(AbsolutePath::as_path))
-        .filter(|path| supervisor_grant_allowed(path, home, agents_home, supervisor, false))
+        .filter(|path| grant_allowed(path, home, agents_home, supervisor, false))
         .for_each(|path| reads.push_trusted(path));
     for socket in connectable {
         sockets.push_trusted(socket.as_path());
