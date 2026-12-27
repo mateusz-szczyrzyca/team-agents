@@ -2028,6 +2028,89 @@ async fn a_model_planted_run_symlink_does_not_change_its_target() {
     }
 }
 
+#[test]
+fn prepare_work_dir_refuses_symlinked_wake_file_and_skill_parents() {
+    for case in ["wake.md", ".claude", ".agents"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let work_dir = dir.path().join("state/work");
+        let skills_dir = dir.path().join("repo/skills");
+        let documents_dir = dir.path().join("supervision/documents");
+        let outside = dir.path().join("outside");
+        for path in [&work_dir, &skills_dir, &documents_dir, &outside] {
+            std::fs::create_dir_all(path).expect("create dir");
+        }
+        let target = outside.join("target.txt");
+        std::fs::write(&target, "untouched\n").expect("write target");
+        let linked = work_dir.join(case);
+        let link_target = if case == "wake.md" {
+            target.as_path()
+        } else {
+            outside.as_path()
+        };
+        std::os::unix::fs::symlink(link_target, &linked).expect("plant symlink");
+        let layout = super::model::RunLayout {
+            work_dir: work_dir.clone(),
+            skills_dir,
+            documents_dir,
+        };
+
+        let error = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick])
+            .expect_err("a symlinked work directory entry must be refused");
+
+        assert!(
+            matches!(&error, super::model::ModelError::Io(_, path, _) if *path == linked),
+            "expected an error for {linked:?}, got {error:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read target"),
+            "untouched\n",
+            "the planted symlink target must not be overwritten"
+        );
+        if case != "wake.md" {
+            assert!(
+                !outside.join("skills").exists(),
+                "a symlinked parent must not receive the skills link"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_symlinked_run_config_file_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("create outside");
+    let target = outside.join("mcp_config.json");
+    std::fs::write(&target, "untouched\n").expect("write target");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Gemini,
+        std::collections::BTreeMap::new(),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    let work_dir = config.layout.work_dir.clone();
+    let agents = work_dir.join(".agents");
+    std::fs::create_dir_all(&agents).expect("create .agents");
+    let linked = agents.join("mcp_config.json");
+    std::os::unix::fs::symlink(&target, &linked).expect("plant config symlink");
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a symlinked run config file must be refused");
+
+    assert!(
+        matches!(&error, super::model::ModelError::Io(_, path, _) if *path == linked),
+        "expected an error for {linked:?}, got {error:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("read target"),
+        "untouched\n",
+        "the planted config symlink target must not be overwritten"
+    );
+}
+
 #[tokio::test]
 async fn an_overlapping_grant_or_symlinked_private_run_dir_is_refused() {
     for (overlapping, link_run_dir, expect_grant) in [(true, false, true), (true, true, false), (false, true, false)] {
