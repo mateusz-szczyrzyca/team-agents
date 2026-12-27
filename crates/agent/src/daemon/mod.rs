@@ -69,7 +69,7 @@ mod merge;
 mod notice;
 mod notifier;
 mod opener;
-mod owner;
+pub(crate) mod owner;
 mod pr;
 mod questions;
 mod recovery;

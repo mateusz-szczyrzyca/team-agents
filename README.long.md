@@ -535,13 +535,8 @@ uses them is `agent supervise --name NAME --hostctl FILE`.
 
 A value of `0` is refused when the configuration is read.
 
-`agent supervise --name NAME --hostctl FILE` follows the daemon's events on `supervisor.sock` with the token of
-`AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, a daemon
-that has not answered for two minutes, and every hour. A round that is idle past `stall_minutes` is not yet a wake-up:
-its polling comes with item 1.2 of the supervisor task. Events that arrive during a run wait for the next one, and at
-most `runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice
-through `agent hostctl notify` (the socket of `FILE`). The model run itself is not built yet (part 1.2 of the supervisor
-task): until then the command stops at its first wake-up and says so.
+`agent supervise --name NAME --hostctl FILE` follows the daemon's events on `supervisor.sock` with the token of `AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, an open round idle past `stall_minutes` with an owner other than the harness (polled via `status`/`show`), a daemon that has not answered for two minutes, and every hour. Events that arrive during a run wait for the next one, and at most `runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice through `agent hostctl notify` (the socket of `FILE`). On each wake-up, the configured CLI (`cli`, `model`, `account`) starts through `agent sandbox-exec` in `full` Landlock mode with `AGENT_SUPERVISOR_DIR` set to `AGENTS_HOME/supervisors/NAME`, inside a `work/` directory of the state volume holding symlinks to `skills/` (also under `.claude/skills/` and `.agents/skills/`) and `documents/`, persistent `notes.md` and `decisions.md`, and `wake.md` for that run's events, prompted from `prompts/supervisor/wake.md`. A run that lasts past `run_minutes` is stopped, as are the processes it started. Each run has its own cgroup (with `[limits] run_*` applied when set), and all its descendants are killed when it ends, times out or is cancelled; `--cgroup-base DIR` overrides the base derived from `/proc/self/cgroup` under `/sys/fs/cgroup`, and a base that is not a directory with a `cgroup.controllers` file is refused. If the cgroup base cannot be found or the tree cannot be set up, `agent supervise` refuses to start with an error naming the cause and the container settings needed (a private cgroup namespace with a writable `/sys/fs/cgroup`). Outside `AGENTS_HOME` the prompts and skills directories and each configured repository clone are readable; within it only the listed read-only entries and the supervisor's token directory are granted.
+Each configured repository's clone and its `skills/` directory are looked up at `<parent of AGENTS_HOME>/projects/<repository name>`.
 
 The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
 `team-agents-supervisor.volume`): copy it once per supervisor, as described in its header.
@@ -3242,6 +3237,13 @@ With `[security] check = "always"`, or `"paths"` for a pull request whose diff t
 daemon starts an investigator from outside the team on an approved pull request, at the reviewed tip, before it merges
 it. The checker is chosen from `[security] agents`, or from the free investigators; it is never a member of the team
 nor a reviewer of the last review pass. With `check = "off"` (the default) no check runs and nothing changes.
+
+An investigator with `security_only = true` in its `[investigators.NAME]` table is kept for this check alone: the daemon
+never asks it for a review, an investigation or a hand-over, `agent run` refuses it as a soloist, a member or a
+coordinator, and it does not count toward the investigators a team must leave outside it for `[review]
+min_first_full_reviews`. It is still listed by `agent status` and the account views. The configuration is refused when
+`[replacement] agents` names such an investigator, or when a non-empty `[security] agents` leaves it out (it could
+never be used); with an empty `[security] agents` it is one of the free investigators the checker is chosen from.
 
 The checker reads the threat document named by `[security] document` (relative paths start at `AGENTS_HOME`). The daemon
 copies it into the checker's own task directory, where no other run can read it; the source under `AGENTS_HOME` stays

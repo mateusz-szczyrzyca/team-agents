@@ -494,3 +494,31 @@ fn write_pid_line_sends_pid_and_newline_in_one_write_call() {
     write_pid_line(&mut recorder, 4242).expect("single complete PID line must succeed");
     assert_eq!(recorder.writes, vec![b"4242\n".to_vec()]);
 }
+
+#[test]
+fn setup_tree_for_containment_allows_empty_limits_and_creates_a_run_cgroup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().join("cg");
+    make_fake_base(&base, "1\n42\n", "cpu memory pids\n");
+    fs::create_dir_all(base.join("daemon")).expect("mkdir daemon");
+    fs::write(base.join("daemon/cgroup.procs"), "").expect("create daemon procs");
+
+    let outcome = setup_tree_for_containment(&base, 42, RunLimits::default());
+
+    let SetupOutcome::Applied(tree) = outcome else {
+        panic!("expected Applied with empty limits, got {outcome:?}");
+    };
+    assert_eq!(tree.limits(), RunLimits::default());
+    assert_eq!(
+        fs::read_to_string(base.join("cgroup.subtree_control")).expect("read subtree_control"),
+        ""
+    );
+    let task = TaskId::from_str("task-20261218-195314-jzdj").expect("task id");
+    let run = RunId::from_str("run-20261218-195314-aaaa").expect("run id");
+    let run_cg = tree.create_run(&task, &run).expect("create run cgroup");
+    assert_eq!(
+        fs::read_dir(run_cg.path()).expect("read run cgroup").count(),
+        0,
+        "empty limits must not write limit files"
+    );
+}

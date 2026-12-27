@@ -9,6 +9,25 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.469.0 · agent-core 0.399.0 — 27.12.2026 — PR #1227
+
+### New features
+- [agent] [agent-core] An investigator with `security_only = true` is only ever a security checker: never a reviewer, an investigator of a question, a member or coordinator of a team, or a stand-in; `agent run` refuses it.
+
+### Configuration
+- [agent-core] new: `[investigators.NAME] security_only` (default `false`) — `true` keeps the investigator for the security check before a merge alone; it does not count toward `[review] min_first_full_reviews`, must not be in `[replacement] agents`, and must be named by `[security] agents` when that list is not empty.
+
+## agent 0.468.0 · agent-core 0.398.0 · agent-runtime 0.310.0 — 27.12.2026 — PR #1222
+
+### New features
+- [agent] [agent-core] [agent-runtime] A supervisor's model runs in the full sandbox with the team-agents skills, your documents and its own notes and decision log.
+
+### Enhancements
+- [agent] [agent-runtime] `agent supervise --cgroup-base DIR` selects the cgroup v2 base of its model runs; a base without `cgroup.controllers` is refused.
+
+### Configuration
+- [agent] [agent-runtime] changed: `[limits] run_memory_max_mib`, `[limits] run_cpu_percent` and `[limits] run_tasks_max` (default `0`) — they now also bound each supervisor model run, and `agent supervise` refuses to start when its cgroup base or tree cannot be set up.
+
 ## agent 0.467.0 · agent-core 0.397.0 · agent-runtime 0.309.0 — 27.12.2026 — PR #1214
 
 ### New features

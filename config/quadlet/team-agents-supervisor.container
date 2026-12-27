@@ -1,8 +1,7 @@
 # team-agents-supervisor.container — the supervisor `alpha` as a rootless Podman container (Quadlet).
 # Copy once per supervisor, replace `alpha` with NAME from [supervisors.NAME], and install like the daemon
-# (README.long.md, "Installation with Podman" and "Supervisors"). Until item 1.2 builds the model run, the
-# loop stops at its first wake-up. Own network namespace; mounts only what the supervisor needs (never
-# agent.sock, control.token, secrets.toml, history.db or another supervisor's directory).
+# (README.long.md, "Installation with Podman" and "Supervisors"). Own network namespace; mounts only what the
+# supervisor needs (never agent.sock, control.token, secrets.toml, history.db or another supervisor's directory).
 
 [Unit]
 # The name shown by systemctl and the journal.
@@ -25,6 +24,9 @@ RunInit=true
 Network=slirp4netns
 # Same UID mapping as the daemon, so the mounted files keep their owner.
 UserNS=keep-id
+# Each model run gets its own cgroup for containment and the [limits] run_* bounds, as in the daemon's unit.
+PodmanArgs=--cgroupns=private
+Unmask=/sys/fs/cgroup
 # Change AGENTS_HOME to the home that holds agents.toml and the state, here and in every Volume= line below.
 Environment=AGENTS_HOME=%h/agents-rs
 # The home of the CLIs in the container: the state volume, so ~/.claude.json and ~/.cache are writable.
@@ -65,7 +67,7 @@ Secret=team-agents-supervisor-alpha-gh,type=env,target=GH_TOKEN
 
 # `agent supervise` runs until stopped; after a crash the unit starts it again, so a dead loop is not silent.
 # FILE is the host configuration (`hostctl.toml`), copied into the state volume: its socket carries the one notice
-# to the human when the hourly limit holds the queue back.
+# to the human when the hourly limit holds the queue back; its directory is the state volume whose `work/` holds the files.
 Exec=agent supervise --name alpha --hostctl /var/lib/team-agents-supervisor/hostctl.toml
 
 [Service]

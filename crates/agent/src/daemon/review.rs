@@ -127,7 +127,8 @@ pub(super) struct Reviewer {
     pub(super) slot: Slot,
 }
 
-/// Chooses a free security investigator outside the crew and the item's last review pass.
+/// Chooses a free security investigator outside the crew and the item's last review pass; a `security_only` investigator
+/// may be chosen here, and only here.
 pub(super) fn security_checker(
     state: &State,
     config: &Config,
@@ -140,7 +141,7 @@ pub(super) fn security_checker(
     let ItemPhase::Approved { reviews, .. } = team.item(item)?.phase() else {
         return None;
     };
-    agent_core::decide::investigator::free_for_request(state, config, now, team_id)
+    agent_core::decide::investigator::free_for_security_check(state, config, now, team_id)
         .into_iter()
         .filter(|name| {
             (config.security().agents().is_empty()
@@ -156,17 +157,16 @@ pub(super) fn security_checker(
         .find_map(|name| security_slot_in(team, &name).map(|slot| Reviewer { name, slot }))
 }
 
-/// The investigators that may review a pull request of `team` now, by name: configured, outside its crew, with no task
-/// that is running or queued, and not holding an unfinished crew or reviewer task in another team. A sleeping crew
-/// member that holds an unfinished task elsewhere may not serve another team.
+/// The investigators that may review a pull request of `team` now, by name: configured and not `security_only`,
+/// outside its crew, with no task that is running or queued, and not holding an unfinished crew or reviewer task in
+/// another team. A sleeping crew member that holds an unfinished task elsewhere may not serve another team.
 pub(super) fn free_reviewers(state: &State, config: &Config, team: &TeamId) -> Vec<Reviewer> {
     let Some(reviewed) = state.team(team) else {
         return Vec::new();
     };
     let busy = occupied_investigators(state);
     config
-        .investigators()
-        .keys()
+        .general_investigators()
         .filter(|name| {
             !busy.contains(*name)
                 && !in_crew(reviewed, name)
@@ -259,7 +259,7 @@ pub(super) fn select_reviewers(
     rng: &mut impl rand::Rng,
 ) -> Option<Vec<Reviewer>> {
     let free = free_reviewers(state, config, team);
-    let configured = config.investigators().keys().cloned().collect();
+    let configured = config.general_investigators().cloned().collect();
     let available = free.iter().map(|reviewer| reviewer.name.clone()).collect();
     let activities: Vec<_> = state
         .teams()

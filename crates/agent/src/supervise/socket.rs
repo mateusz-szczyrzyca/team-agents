@@ -1,10 +1,14 @@
 //! The supervisor's connection to `supervisor.sock`: sends the supervisor's token and reads subscription events.
 
 use crate::lines::{LineError, read_line_into, write_line};
+use agent_core::decide::wait::WaitOwner;
+use agent_core::ids::RoundId;
 use agent_core::protocol::{
     Client, Command, ControlToken, EncodeError, Event, Frame, MAX_FRAME_BYTES, Outcome, Reply, Request, RequestId,
-    StatusRequest, SubscribeRequest,
+    ShowRequest, StatusRequest, SubscribeRequest, Target,
 };
+use agent_core::state::Timestamp;
+use agent_core::supervise::RoundOwner;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -65,6 +69,19 @@ pub(crate) enum LinkError {
     #[error("the supervisor socket did not answer in time")]
     Timeout,
 }
+/// Parses an idle round's `waiting` line into its owner and UTC start time, or `None` when unowned or undated.
+#[must_use]
+pub(crate) fn parse_wait_line(line: &str) -> Option<(RoundOwner, Timestamp)> {
+    let (_, after_owed) = line.split_once(", owed by ")?;
+    let (owner_text, raw) = after_owed.split_once(" since ")?;
+    let ts: Timestamp = raw.split([',', ' ']).next()?.parse().ok()?;
+    let owner = if owner_text == WaitOwner::Harness.text() {
+        RoundOwner::Harness
+    } else {
+        RoundOwner::Agent
+    };
+    Some((owner, ts))
+}
 /// Reads the supervisor's token from `dir/token`, failing with [`LinkError::Token`] if unreadable or too long.
 pub(crate) async fn read_token(dir: &Path) -> Result<ControlToken, LinkError> {
     let path = dir.join(TOKEN_FILE);
@@ -101,6 +118,35 @@ impl SupervisorLink {
         let mut link = Self::connect(socket, token).await?;
         let _reply = link.request(Command::Status(StatusRequest { target: None })).await?;
         Ok(())
+    }
+    /// Queries open rounds via `Status` and `Show`, returning `(round_id, waiting_line)` for each idle round.
+    pub(crate) async fn open_round_waits(
+        socket: &Path,
+        token: ControlToken,
+    ) -> Result<Vec<(RoundId, String)>, LinkError> {
+        let mut link = Self::connect(socket, token).await?;
+        let (Reply::Teams { teams } | Reply::Overview { teams, .. }) =
+            link.request(Command::Status(StatusRequest { target: None })).await?
+        else {
+            return Err(LinkError::Refused("unexpected reply to status".to_owned()));
+        };
+        let mut waits = Vec::new();
+        for round in teams
+            .into_iter()
+            .flat_map(|t| t.rounds)
+            .filter(agent_core::state::Round::is_open)
+        {
+            let req = Command::Show(ShowRequest {
+                target: Target::Round(round.id().clone()),
+            });
+            let Reply::Round { round: detail } = link.request(req).await? else {
+                return Err(LinkError::Refused("unexpected reply to show".to_owned()));
+            };
+            if let Some(waiting) = detail.waiting {
+                waits.push((round.id().clone(), waiting));
+            }
+        }
+        Ok(waits)
     }
     /// Subscribes to every team's events and waits for the daemon's answer.
     pub(crate) async fn subscribe(&mut self) -> Result<(), LinkError> {
