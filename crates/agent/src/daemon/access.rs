@@ -70,15 +70,21 @@ impl AccessGate {
                 token: &access.token,
             })
             .collect();
-        let decision = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors)
-            .and_then(|authority| self.permit(authority, request));
+        let authorized = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors);
+        // Keep the name the credential proved before the permission check turns the authority into a refusal, so a
+        // refused request is still attributed to its supervisor in the history.
+        let carried_name = match &authorized {
+            Ok(Authority::Supervisor { name }) => Some(name.clone()),
+            Ok(_) | Err(_) => None,
+        };
+        let decision = authorized.and_then(|authority| self.permit(authority, request));
         if let Err(refusal) = &decision {
             log_refusal(listener, request, refusal);
         }
         if listener == Listener::Supervisor {
             // Every request on the supervisors' socket is audited, refused ones too: the human reads it with
             // `agent log`, and the credential itself is never written.
-            log_supervisor_request(request, &decision);
+            log_supervisor_request(request, &decision, carried_name.as_ref());
         }
         decision
     }
@@ -188,27 +194,32 @@ fn log_refusal(listener: Listener, request: &Request, refusal: &Refusal) {
 }
 
 /// Records one request on the supervisors' socket in the daemon's log: `served` when the access gate granted
-/// authority, or the kind of its refusal.
-fn log_supervisor_request(request: &Request, decision: &Result<Authority, Refusal>) {
+/// authority, or the kind of its refusal. `carried_name` is the configured supervisor whose token the request
+/// carried, also when the permissions refused it.
+fn log_supervisor_request(
+    request: &Request,
+    decision: &Result<Authority, Refusal>,
+    carried_name: Option<&SupervisorName>,
+) {
     let outcome = match decision {
         Ok(_) => "served",
         Err(Refusal::NotASupervisor) => "refused_without_a_token",
         Err(Refusal::NotPermitted { .. }) => "refused_permission",
         Err(_) => "refused",
     };
-    let command = request.command.name().to_owned();
-    if let Ok(Authority::Supervisor { name }) = decision {
+    let command = request.command.name();
+    if let Some(name) = carried_name {
         tracing::info!(
             event = LogEvent::SupervisorRequested.as_str(),
-            command = %command,
+            %command,
             outcome = outcome,
-            name = %name,
+            %name,
             "a supervisor's request reached the daemon"
         );
     } else {
         tracing::info!(
             event = LogEvent::SupervisorRequested.as_str(),
-            command = %command,
+            %command,
             outcome = outcome,
             "a supervisor's request reached the daemon"
         );
