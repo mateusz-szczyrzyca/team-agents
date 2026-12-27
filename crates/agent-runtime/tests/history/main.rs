@@ -165,3 +165,6 @@ mod writer_snapshot_prunes;
 mod stop_causes;
 
 mod round_nothing_woken;
+
+#[cfg(test)]
+mod run_roles;
