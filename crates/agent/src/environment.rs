@@ -372,20 +372,22 @@ impl std::fmt::Debug for RunEnvironment {
 }
 
 impl RunEnvironment {
-    /// Captures the inherited run variables before connecting to the daemon.
+    /// Captures the inherited run variables and supervisor's directory before connecting to the daemon.
     pub(crate) fn from_process() -> Self {
-        Self::read_from(|name| std::env::var_os(name))
+        let mut environment = Self::read_from(|name| std::env::var_os(name));
+        environment.supervisor = std::env::var_os(SUPERVISOR_DIR_VARIABLE)
+            .map(PathBuf::from)
+            .filter(|dir| !dir.as_os_str().is_empty());
+        environment
     }
 
-    /// Captures the run variables and the supervisor's directory through an injected process-environment lookup.
+    /// Captures the three run variables through an injected process-environment lookup.
     pub(crate) fn read_from(mut lookup: impl FnMut(&str) -> Option<OsString>) -> Self {
         Self {
             task: lookup(RUN_TASK_VARIABLE),
             token: lookup(RUN_TOKEN_VARIABLE),
             home: lookup(RUN_HOME_VARIABLE).map(PathBuf::from),
-            supervisor: lookup(SUPERVISOR_DIR_VARIABLE)
-                .map(PathBuf::from)
-                .filter(|dir| !dir.as_os_str().is_empty()),
+            supervisor: None,
         }
     }
 }
