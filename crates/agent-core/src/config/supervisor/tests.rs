@@ -558,6 +558,14 @@ cli = "claude"
         );
 
         let error = Config::from_toml_str(&text).expect_err("a wake limit of zero must be refused");
-        assert!(matches!(error, ConfigError::Parse(_)), "{key}: {error}");
+        let ConfigError::Parse(parse) = &error else {
+            panic!("{key}: a zero wake limit is a parse error, got {error:?}");
+        };
+        let span = parse.span().expect("the refused value has a position in the file");
+        assert_eq!(text.get(span.clone()), Some("0"), "{key}: the position is the refused value");
+        assert!(
+            text.get(..span.start).is_some_and(|before| before.ends_with(&format!("{key} = "))),
+            "{key}: the refused value is the value of {key}"
+        );
     }
 }
