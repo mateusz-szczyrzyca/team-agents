@@ -1778,10 +1778,31 @@ mod control_daemon_process {
         let empty_home = empty.path().canonicalize().unwrap();
         let cases: Vec<Vec<&str>> = vec![
             vec!["--json", "--utc", "--until", &until, "-n", "100"],
-            vec!["--json", "--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
             vec![
-                "--json", "--utc", "--until", &until, "-n", "100", "--event", "supervisor_requested", "--level", "info",
-                "--grep", "reached", "--supervisor", "alpha",
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--supervisor",
+                "alpha",
+            ],
+            vec![
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--event",
+                "supervisor_requested",
+                "--level",
+                "info",
+                "--grep",
+                "reached",
+                "--supervisor",
+                "alpha",
             ],
             vec!["--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
             vec!["--json", "--utc", "--until", &until, "-n", "1", "--supervisor", "alpha"],
@@ -1811,7 +1832,16 @@ mod control_daemon_process {
             &home,
             "alpha",
             &empty_home,
-            &["--json", "--utc", "--until", &until, "-n", "100", "--supervisor", "alpha"],
+            &[
+                "--json",
+                "--utc",
+                "--until",
+                &until,
+                "-n",
+                "100",
+                "--supervisor",
+                "alpha",
+            ],
         );
         let filtered = String::from_utf8(filtered.stdout).unwrap();
         assert!(!filtered.is_empty(), "--supervisor alpha shows alpha's rows");
