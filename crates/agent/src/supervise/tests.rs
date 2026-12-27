@@ -336,3 +336,89 @@ async fn the_command_stops_at_its_first_wake_up_while_the_model_run_is_not_built
 
     assert!(matches!(error, super::run::LoopError::Run(RunFailure::NotImplemented)));
 }
+
+#[test]
+fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
+    let unit_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/quadlet/team-agents-supervisor.container");
+    let unit = std::fs::read_to_string(&unit_path).expect("read the supervisor quadlet");
+    let volumes: Vec<&str> = unit.lines().filter(|line| line.starts_with("Volume=")).collect();
+    assert!(
+        volumes.contains(&"Volume=%h/agents-rs/agents.toml:%h/agents-rs/agents.toml:ro"),
+        "the supervisor quadlet must mount agents.toml read-only; got {volumes:?}"
+    );
+    for forbidden in ["secrets.toml", "control.token", "agent.sock", "history.db"] {
+        assert!(
+            volumes.iter().all(|line| !line.contains(forbidden)),
+            "the supervisor quadlet must not mount {forbidden}"
+        );
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home_root = dir.path().join("agents-rs");
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(home_root.join("rules")).expect("rules dir");
+    std::fs::create_dir_all(home_root.join("notifications")).expect("notifications dir");
+    std::fs::create_dir_all(home_root.join("supervisors/alpha")).expect("supervisor dir");
+    std::fs::create_dir_all(home_root.join("supervisor-socket")).expect("socket dir");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+
+    let agents_toml = "\
+[agents.normal]\n\
+cli = \"codex\"\n\
+[investigators.inv]\n\
+cli = \"claude\"\n\
+[tiers]\n\
+normal = [\"normal\"]\n\
+[control]\n\
+require_token = true\n\
+[sandbox]\n\
+mode = \"full\"\n\
+[supervisors.alpha]\n\
+cli = \"claude\"\n";
+    std::fs::write(home_root.join("agents.toml"), agents_toml).expect("write agents.toml");
+    std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
+
+    let hostctl_path = state_dir.join("hostctl.toml");
+    let hostctl_toml = format!(
+        "socket = {sock:?}\nagents_home = {home:?}\nunits = [\"team-agents-daemon.service\"]\n\
+         image = \"localhost/team-agents\"\nbuild = [\"true\"]\nnotify = [\"true\"]\n\
+         wait_minutes = 240\nrestarts_per_hour = 4\nallow_force = false\n",
+        sock = dir.path().join("hostctl.sock").to_string_lossy().into_owned(),
+        home = home_root.to_string_lossy().into_owned(),
+    );
+    std::fs::write(&hostctl_path, hostctl_toml).expect("write hostctl.toml");
+
+    let abs_home =
+        agent_core::config::AbsolutePath::try_from(home_root.to_string_lossy().into_owned()).expect("absolute home");
+    let home = agent_runtime::store::Home::new(&abs_home);
+    let listener = std::os::unix::net::UnixListener::bind(home.supervisor_socket_file()).expect("bind socket");
+    let daemon = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader as StdBufReader, Write};
+        let (stream, _) = listener.accept().expect("accept");
+        let mut writer = stream.try_clone().expect("clone stream");
+        let mut line = String::new();
+        StdBufReader::new(stream).read_line(&mut line).expect("read subscribe");
+        let request: Request = serde_json::from_str(&line).expect("parse subscribe");
+        assert_eq!(request.token, Some(ControlToken::new("token-alpha".to_owned())));
+        let subscribed = Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }));
+        for frame in [subscribed, question_frame()] {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            writeln!(writer, "{encoded}").expect("write frame");
+        }
+    });
+
+    let args = super::SuperviseArgs {
+        name: "alpha".to_owned(),
+        hostctl: hostctl_path,
+    };
+    let error = super::execute(&home, &args).expect_err("first wake-up stops at NotImplementedRun");
+    daemon.join().expect("fake daemon thread");
+
+    assert!(
+        matches!(
+            error,
+            super::SuperviseError::Loop(super::run::LoopError::Run(RunFailure::NotImplemented))
+        ),
+        "expected NotImplementedRun after subscribing, got {error:?}"
+    );
+}
