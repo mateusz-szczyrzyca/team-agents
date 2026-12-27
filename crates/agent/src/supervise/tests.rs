@@ -21,6 +21,15 @@ fn write_executable(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod script");
 }
 
+/// The account environment of a Claude CLI: `CLAUDE_CONFIG_DIR` under `dir`.
+fn claude_account_env(dir: &Path) -> std::collections::BTreeMap<agent_core::config::EnvName, String> {
+    let config = dir.join("claude-config");
+    std::fs::create_dir_all(&config).expect("create claude config dir");
+    [("CLAUDE_CONFIG_DIR".parse().expect("env name"), config.display().to_string())]
+        .into_iter()
+        .collect()
+}
+
 /// Writes one frame as a JSON line.
 async fn send_frame(write: &mut (impl AsyncWriteExt + Unpin), frame: &Frame) {
     let line = serde_json::to_string(frame).expect("a frame encodes");
@@ -372,6 +381,8 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     std::fs::create_dir_all(home_root.join("supervisors/alpha")).expect("supervisor dir");
     std::fs::create_dir_all(home_root.join("supervisor-socket")).expect("socket dir");
     std::fs::create_dir_all(&state_dir).expect("state dir");
+    let claude_config = dir.path().join("claude-config");
+    std::fs::create_dir_all(&claude_config).expect("claude config dir");
 
     let bin_dir = dir.path().join("bin");
     let prompts_dir = dir.path().join("prompts");
@@ -415,9 +426,15 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
          require_token = true\n\
          [sandbox]\n\
          mode = \"full\"\n\
+         [accounts.alpha]\n\
+         owner = \"alpha\"\n\
+         [accounts.alpha.env]\n\
+         CLAUDE_CONFIG_DIR = {claude_config:?}\n\
          [supervisors.alpha]\n\
-         cli = \"claude\"\n",
+         cli = \"claude\"\n\
+         account = \"alpha\"\n",
         cli = fake_cli.to_string_lossy().into_owned(),
+        claude_config = claude_config.to_string_lossy().into_owned(),
     );
     std::fs::write(home_root.join("agents.toml"), agents_toml).expect("write agents.toml");
     std::fs::write(home_root.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
@@ -990,7 +1007,7 @@ async fn the_run_cannot_read_outside_its_mounts() {
         extra_args: agent_core::config::CliArgs::default(),
         context: None,
         output: None,
-        account_env: BTreeMap::new(),
+        account_env: claude_account_env(&dir.path().join("account")),
         layout: super::model::RunLayout {
             work_dir: work_dir.clone(),
             skills_dir: skills_dir.clone(),
@@ -1109,7 +1126,7 @@ async fn a_run_past_run_minutes_is_stopped() {
         extra_args: agent_core::config::CliArgs::default(),
         context: None,
         output: None,
-        account_env: BTreeMap::new(),
+        account_env: claude_account_env(&dir.path().join("account")),
         layout: super::model::RunLayout {
             work_dir,
             skills_dir,

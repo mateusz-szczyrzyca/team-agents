@@ -23,6 +23,7 @@ fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
     let prompts = dir.path().join("repo/prompts");
     let skills = dir.path().join("repo/skills");
     let bin_dir = dir.path().join("bin");
+    let claude_config = dir.path().join("claude-config");
     for path in [
         home.join("rules"),
         home.join("notifications"),
@@ -34,6 +35,7 @@ fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
         prompts.join("supervisor"),
         skills.join("team-agents-supervise"),
         bin_dir.clone(),
+        claude_config.clone(),
     ] {
         std::fs::create_dir_all(&path).expect("create dir");
     }
@@ -82,9 +84,15 @@ fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
          require_token = true\n\
          [sandbox]\n\
          mode = \"full\"\n\
+         [accounts.alpha]\n\
+         owner = \"alpha\"\n\
+         [accounts.alpha.env]\n\
+         CLAUDE_CONFIG_DIR = {claude_config:?}\n\
          [supervisors.alpha]\n\
-         cli = \"claude\"\n",
+         cli = \"claude\"\n\
+         account = \"alpha\"\n",
         cli = fake_cli.to_string_lossy().into_owned(),
+        claude_config = claude_config.to_string_lossy().into_owned(),
     );
     std::fs::write(home.join("agents.toml"), agents_toml).expect("write agents.toml");
 
