@@ -1,7 +1,5 @@
 //! Tests of the supervisor's connection to the daemon's supervisor socket, against a fake daemon on a temporary socket.
 
-
-
 use std::path::Path;
 
 use agent_core::protocol::{Command, ControlToken, Event, EventKind, Frame, Reply, Request, Response};
@@ -19,7 +17,10 @@ use super::socket::{LinkError, SupervisorLink, read_token};
 /// Writes one frame as a JSON line.
 async fn send_frame(write: &mut (impl AsyncWriteExt + Unpin), frame: &Frame) {
     let line = serde_json::to_string(frame).expect("a frame encodes");
-    write.write_all(format!("{line}\n").as_bytes()).await.expect("the fake daemon writes");
+    write
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .expect("the fake daemon writes");
 }
 
 #[tokio::test]
@@ -30,9 +31,18 @@ async fn subscribe_sends_the_token_and_reads_the_events() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
         let (read, mut write) = stream.into_split();
-        let line = BufReader::new(read).lines().next_line().await.expect("read").expect("a request line");
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("a request line");
         let request: Request = serde_json::from_str(&line).expect("a request");
-        send_frame(&mut write, &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }))).await;
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
         let question = EventKind::QuestionAsked {
             team: "team-20261226-223629-74zz".parse().expect("a team id"),
             task: "task-20261226-223629-1t4c".parse().expect("a task id"),
@@ -77,7 +87,6 @@ async fn connect_to_a_missing_socket_is_a_connect_error() {
     assert!(matches!(error, LinkError::Connect { .. }), "{error}");
 }
 
-
 /// A runner that records the events of each run it is started with.
 #[derive(Default)]
 struct RecordingRunner {
@@ -98,9 +107,18 @@ fn serve_subscription(socket: &Path, frames: Vec<Frame>) -> tokio::task::JoinHan
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
         let (read, mut write) = stream.into_split();
-        let line = BufReader::new(read).lines().next_line().await.expect("read").expect("a request line");
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("a request line");
         let request: Request = serde_json::from_str(&line).expect("a request");
-        send_frame(&mut write, &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] }))).await;
+        send_frame(
+            &mut write,
+            &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+        )
+        .await;
         for frame in &frames {
             send_frame(&mut write, frame).await;
         }
@@ -129,9 +147,14 @@ async fn a_question_starts_a_run_with_the_question() {
     let daemon = serve_subscription(&socket, vec![question_frame()]);
     let runner = Arc::new(RecordingRunner::default());
 
-    wake_loop(&socket, ControlToken::new("token-alpha".to_owned()), limits(), runner.clone())
-        .await
-        .expect("the loop ends when the daemon closes the connection");
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        runner.clone(),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
     daemon.await.expect("the fake daemon ends");
 
     let runs = runner.runs.lock().expect("the runs lock").clone();
@@ -145,9 +168,14 @@ async fn an_event_that_wakes_nobody_starts_no_run() {
     let daemon = serve_subscription(&socket, vec![team_started_frame()]);
     let runner = Arc::new(RecordingRunner::default());
 
-    wake_loop(&socket, ControlToken::new("token-alpha".to_owned()), limits(), runner.clone())
-        .await
-        .expect("the loop ends when the daemon closes the connection");
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        runner.clone(),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
     daemon.await.expect("the fake daemon ends");
 
     assert!(runner.runs.lock().expect("the runs lock").is_empty());

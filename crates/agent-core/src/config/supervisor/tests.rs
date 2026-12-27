@@ -562,9 +562,14 @@ cli = "claude"
             panic!("{key}: a zero wake limit is a parse error, got {error:?}");
         };
         let span = parse.span().expect("the refused value has a position in the file");
-        assert_eq!(text.get(span.clone()), Some("0"), "{key}: the position is the refused value");
+        assert_eq!(
+            text.get(span.clone()),
+            Some("0"),
+            "{key}: the position is the refused value"
+        );
         assert!(
-            text.get(..span.start).is_some_and(|before| before.ends_with(&format!("{key} = "))),
+            text.get(..span.start)
+                .is_some_and(|before| before.ends_with(&format!("{key} = "))),
             "{key}: the refused value is the value of {key}"
         );
     }
