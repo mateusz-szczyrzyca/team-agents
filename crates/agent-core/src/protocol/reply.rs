@@ -13,7 +13,6 @@ use crate::decide::slot::{Going, busy_run, limit_for};
 use crate::history::HistoryHealth;
 use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
-use crate::log::HistoryRow;
 use crate::plan::judge::JudgementState;
 use crate::state::{
     Acceptance, AcceptanceBy, ChecksRecord, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member,
@@ -259,11 +258,6 @@ pub enum Reply {
     Notified {
         /// The sender of the notification, as `From:` names it.
         from: String,
-    },
-    /// `history`: the rows the query selected, oldest first.
-    History {
-        /// The selected rows.
-        rows: Vec<HistoryRow>,
     },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
     /// restart cuts nothing.

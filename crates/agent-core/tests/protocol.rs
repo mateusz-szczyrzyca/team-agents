@@ -72,7 +72,6 @@ mod protocol_lines {
                 Command::ResourceRun(_) => "resource_run",
                 Command::Unhold(_) => "unhold",
                 Command::Notify(_) => "notify",
-                Command::History(_) => "history",
             })
             .collect();
 

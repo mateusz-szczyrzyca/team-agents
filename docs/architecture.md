@@ -416,7 +416,7 @@ ends a run before it began. A run is a process group of its own: a daemon killed
 killer) leaves it going, and only the unit's `KillMode=mixed` ends it — outside systemd, end such runs before a restart,
 or a second CLI resumes the same session.
 
-**The socket** serves `status`, `show`, `subscribe`, `history`, `run`, `answer`, `stop`, `pause`, `unpause`, `resume` and `say` of
+**The socket** serves `status`, `show`, `subscribe`, `run`, `answer`, `stop`, `pause`, `unpause`, `resume` and `say` of
 [`state.md`](state.md), and `gate` (below). At most 64 connections and 16 runs go at once; a line over 2 MiB ends its
 connection; a subscriber that falls 1024 events behind is let go (it subscribes again and starts from the state).
 

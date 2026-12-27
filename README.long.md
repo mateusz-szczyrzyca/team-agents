@@ -497,7 +497,7 @@ the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `su
 out of the run's readable places, so a run cannot steal a supervisor's credential.
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
-`status`, `show`, `subscribe` and `history` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
+`status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
 other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify`
 permission lets a supervisor report to the human: the daemon files its request as a notification whose body names the
 sender (`From: supervisor alpha`) and runs the configured notification command on it. A `notify` outside the bounds
@@ -509,18 +509,15 @@ its decider.
 
 Every request that reaches the daemon through `supervisor.sock` is audited, refused ones too, in the daemon's log
 as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`,
-`refused`), and `name` when a configured supervisor's token carried it — so `agent log --supervisor NAME` shows
-everything a supervisor asked, refused ones too, and `agent log` answers who asked the daemon for what as a
-supervisor. The credential itself is never in the log.
+`refused`), and `name` when a configured supervisor's token carried it — so `agent log` answers who asked the
+daemon for what as a supervisor. The credential itself is never in the log.
 
 A supervisor's container sets `AGENT_SUPERVISOR_DIR` in the environment of the `agent` command line it runs: the
 client then reads the credential from `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token`, and
 talks to `supervisor.sock` in the directory beside the supervisors' home. Inside, the supervisor's own directory has
 to live at `<agents-home>/supervisors/<name>` with `<agents-home>/supervisor-socket/` beside it, the layout of
-`AGENTS_HOME`, so the client finds both. When that home has no `history.db`, `agent log`'s row queries (bare
-`agent log`, row filters and `--show log`) are answered by the daemon through its read-only `history` command with
-the same filters, rows and `--follow` pages as the file. Overrides by run variables take a back seat: a process that
-is in a supervisor's directory is the supervisor, not a run.
+`AGENTS_HOME`, so the client finds both. Overrides by run variables take a back seat: a process that is in a
+supervisor's directory is the supervisor, not a run.
 
 A supervisor cannot decide what only the human may decide. Its answer to a security question, the question that the
 security check of a round asks the human, is refused with a reason that names the question and its task (`question 1
@@ -1509,7 +1506,7 @@ agent accept <team>                   closes an accepting team as done, as if it
 agent unhold <agent|account>          lifts a provider's hold of an agent, or of every agent of an account, at once
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
-          [--task|--run|--agent|--level|--event|--supervisor NAME|--since|--until|--grep|-n|-f] [--json] [--utc]
+          [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
 agent log --models [--days N]         per agent and role: delivery, time per item, tokens and problems
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
@@ -2578,12 +2575,8 @@ prints the runs and steps of a pool worker.
 
 Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with a round or team to
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
-`--supervisor NAME`, `--since`, `--until`, `--grep`, `-n` or `-f`. `--supervisor NAME` keeps only the
-`supervisor_requested` rows whose `name` is `NAME` — everything one supervisor asked, refused ones too, without the
-requests that carried no configured token. Filters intersect; `--json` emits one log row per line in this mode. Combining
-`--round` and `--team` also selects rows. A row query with no matches succeeds with empty output. When
-`AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query is answered
-by the daemon's read-only `history` command instead of opening the file.
+`--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
+`--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 

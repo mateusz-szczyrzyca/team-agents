@@ -919,7 +919,6 @@ of a task (`answer`, `question_asked`, `question_answered`) to `number`.
 | `worker_requests` | `task` (a run may ask for its own task only) | `worker_requests` (`requests`, empty when none) |
 | `restart_check` | — | `restart_check` (`blockers`: a list of `{"kind": "run" \| "pool_worker" \| "harness" \| "stage_job", …}`; empty when a restart would cut nothing) |
 | `subscribe` | `team?` | `subscribed`, then events |
-| `history` | `query`: the row filters of `agent log` (`grep?`, `team?`, `round?`, `task?`, `run?`, `agent?`, `level?`, `event?`, `since?`, `until?`, `supervisor?`) and `window` (`{"kind":"newest","limit":N}` or `{"kind":"after","id":N,"limit":M}`) | `history` (`rows`: the selected log rows, oldest first, read-only from `history.db`; always allowed to a supervisor) |
 
 A `target` is `{"team": "team-…"}`, `{"task": "task-…"}` or `{"round": "round-…"}`; the controls (`stop`, `pause`, `unpause`,
 `resume`, `say`) take a team or a task and refuse a round with `invalid`. A `verdict` is a string: `ok` (any case) accepts the
@@ -977,10 +976,6 @@ its turn comes, without running), and `internal` otherwise: a gate still waiting
 ("the daemon is shutting down"), and so does a worktree git cannot read after the command ran (nothing is recorded; the
 message names the log).
 
-Since item 2.2 also `history`: the daemon reads `history.db` read-only and answers `history` with the rows selected by
-the `agent log` row filters and window, without changing the state or asking the owner's loop for a write. It is always
-allowed to a supervisor, so a supervisor whose container has no `history.db` can read the log through the daemon.
-
 A line that is not a valid request is answered with `invalid` under the request ID `0` (its own ID cannot be
 read) and the connection goes on; a request over the limit is answered with `invalid` and the connection is closed.
 
@@ -999,7 +994,6 @@ read) and the connection goes on; a request over the limit is answered with `inv
 | `applied` | `tasks`: the tasks the command reached |
 | `gate_recorded` | `record`: a gate record — `tree` (`clean` \| `not_clean`) and `result`, a gate result |
 | `gate` | `result`: a gate result; read, but the daemon sends `gate_recorded` instead |
-| `history` | `rows`: the selected daemon log rows, oldest first |
 | `subscribed` | `teams`: the summaries of the teams subscribed to (all, or the one asked for), as they are when the events start |
 
 `error.kind` is one of `invalid` (well-formed but asks for something that makes no sense: an unknown agent, a worker as
