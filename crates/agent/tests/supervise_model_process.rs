@@ -24,6 +24,7 @@ fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
     let skills = dir.path().join("repo/skills");
     let bin_dir = dir.path().join("bin");
     let claude_config = dir.path().join("claude-config");
+    let cg_base = dir.path().join("fake-cgroup");
     for path in [
         home.join("rules"),
         home.join("notifications"),
@@ -36,9 +37,14 @@ fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
         skills.join("team-agents-supervise"),
         bin_dir.clone(),
         claude_config.clone(),
+        cg_base.join("daemon"),
     ] {
         std::fs::create_dir_all(&path).expect("create dir");
     }
+    std::fs::write(cg_base.join("cgroup.procs"), "1\n").expect("write cgroup.procs");
+    std::fs::write(cg_base.join("cgroup.controllers"), "memory cpu pids\n").expect("write controllers");
+    std::fs::write(cg_base.join("cgroup.subtree_control"), "").expect("write subtree");
+    std::fs::write(cg_base.join("daemon/cgroup.procs"), "").expect("write daemon cgroup.procs");
     std::fs::write(outside.join("secret.txt"), "forbidden-secret\n").expect("write secret");
     std::fs::write(skills.join("team-agents-supervise/SKILL.md"), "# Supervise\n").expect("write skill");
     std::fs::write(home.join("supervisors/alpha/token"), "token-alpha\n").expect("write token");
@@ -134,6 +140,8 @@ fn supervise_model_run_enforces_real_landlock_mounts_end_to_end() {
     let output = Command::new(env!("CARGO_BIN_EXE_agent"))
         .args(["supervise", "--name", "alpha", "--hostctl"])
         .arg(&hostctl_path)
+        .arg("--cgroup-base")
+        .arg(&cg_base)
         .env("AGENTS_HOME", &home)
         .env("AGENTS_PROMPTS_DIR", &prompts)
         .output()
