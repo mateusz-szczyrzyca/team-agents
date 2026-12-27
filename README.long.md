@@ -497,14 +497,14 @@ the supervisor's socket: the sandbox in `full` mode keeps `supervisors/` and `su
 out of the run's readable places, so a run cannot steal a supervisor's credential.
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
-`status`, `show`, `subscribe` and `history` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
+`status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
 other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify` permission lets a supervisor report to the human: the daemon files a notification whose body names the sender (`From: supervisor alpha`) and runs the notification command; a notice outside `agent hostctl notify`'s bounds (a one-line title of at most 120 characters, plain text of at most 8 KiB) is refused without anything filed. Each supervisor is limited to the same 30 notifications an hour as `agent hostctl notify`; the 31st in the hour is refused until the hour has passed. Supervisor notices keep room in the notification queue for the daemon's task notifications, so they cannot make a task notification be dropped. A command the
 supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
 
-Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it, so `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too, and `agent log` answers who asked the daemon for what as a supervisor; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
-talks to `supervisor.sock` beside `<agents-home>/supervisors/<name>`. When that home has no `history.db`, `agent log`'s row queries (bare `agent log`, row filters and `--show log`) are answered by the daemon through its read-only `history` command with the same filters, rows and `--follow` pages as the file, while other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`); a process inside it is the supervisor, not a run.
+Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
+talks to `supervisor.sock` beside `<agents-home>/supervisors/<name>`; a process inside it is the supervisor, not a run.
 
 A supervisor cannot decide what only the human may decide. Its answer to a security question, the question that the
 security check of a round asks the human, is refused with a reason that names the question and its task (`question 1
@@ -2587,8 +2587,10 @@ prints the runs and steps of a pool worker.
 `--json` prints each row whole, with its output and the full length of each output. `--round R --show calls` prints the calls of the round's tasks, from the round's opening to the round's close (`round_closed`); a round still open has no end. The outputs are cut to `[log] call_output_bytes` and redacted, as the history stores them; a GitHub call has the method and path as arguments, the response body as its output and the request body as its error output. `agent debug --task` adds `calls.jsonl`, the newest 500 calls of the task, and says their number in the first line of its facts (`facts.txt`) and in `SUMMARY.md`.
 
 Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with a round or team to
-select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`, `--supervisor NAME` (only `supervisor_requested` rows whose `name` is `NAME`, served or refused, without the requests that carried no configured token), `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
-`--round` and `--team` also selects rows. A row query with no matches succeeds with empty output. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file.
+select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
+`--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
+`--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
+A supervisor may always ask `history`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 

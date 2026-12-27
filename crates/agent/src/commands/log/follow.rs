@@ -17,7 +17,7 @@ use agent_core::ids::{AgentName, RoundId, RunId};
 use agent_core::local_time::Zone;
 use agent_core::log::render::event::{Detail, event_text};
 use agent_core::log::{LogEntry, LogEvent};
-use agent_core::protocol::{Coverage, HistoryEnd, HistoryRun, HistoryUsage};
+use agent_core::protocol::{Coverage, HistoryRun, HistoryUsage};
 use agent_core::story::{PromptView, StepView, usage_line};
 use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow};
 
@@ -139,7 +139,7 @@ impl Feed {
             let run = found.start.run.clone();
             if found.covered == Coverage::Covered && keep {
                 self.agents.extend(found.start.agent.name.parse::<AgentName>().ok());
-                ended.extend((found.ended == HistoryEnd::Ended).then(|| run.clone()));
+                ended.extend(found.ended.then(|| run.clone()));
             }
             self.runs.entry(run).or_insert(found.start);
         }
@@ -154,14 +154,13 @@ impl Feed {
         let mut timed = Vec::new();
         for step in steps {
             let after = self.step_cursors.get(&step.run).copied().unwrap_or(0);
-            if self.drained.contains(&step.run) || step.number.get() <= after {
-                continue;
-            }
-            self.step_cursors.insert(step.run.clone(), step.number.get());
-            if let Some(start) = self.runs.get(&step.run) {
-                let (at, run) = (step.at, start.clone());
-                let found = TimedStep { step, run, at };
-                timed.extend(self.wanted(&found).then_some(found));
+            if !self.drained.contains(&step.run) && step.number.get() > after {
+                self.step_cursors.insert(step.run.clone(), step.number.get());
+                if let Some(start) = self.runs.get(&step.run) {
+                    let (at, run) = (step.at, start.clone());
+                    let found = TimedStep { step, run, at };
+                    timed.extend(self.wanted(&found).then_some(found));
+                }
             }
         }
         // The whole answer's steps were consumed: only now is an ended run complete.
@@ -326,10 +325,8 @@ impl Feed {
         let mut timeline = Timeline::new_in(rows.iter().collect(), steps, self.agents.clone(), self.zone);
         let mut teams: BTreeMap<_, BTreeMap<RunId, RunStart>> = BTreeMap::new();
         for (id, start) in &self.runs {
-            teams
-                .entry(start.team.clone())
-                .or_default()
-                .insert(id.clone(), start.clone());
+            let team = teams.entry(start.team.clone()).or_default();
+            team.insert(id.clone(), start.clone());
         }
         timeline.prompts = self.prompts;
         timeline.detail = if self.steps == StepView::Whole {
@@ -337,9 +334,8 @@ impl Feed {
         } else {
             Detail::Brief
         };
-        timeline
-            .teams
-            .extend(teams.into_iter().map(|(team, runs)| Team::new(team, runs)));
+        let teams = teams.into_iter().map(|(team, runs)| Team::new(team, runs));
+        timeline.teams.extend(teams);
         timeline
     }
 }

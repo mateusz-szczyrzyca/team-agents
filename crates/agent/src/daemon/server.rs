@@ -347,10 +347,7 @@ const fn team_of(kind: &EventKind) -> &TeamId {
 
 /// Serves one connection until it ends, `shutdown` is cancelled or the owner is gone. The shutdown ends it wherever it
 /// waits, also in a write to a client that does not read.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the connection needs the gate, listener, board and history path"
-)]
+#[expect(clippy::too_many_arguments, reason = "gate, listener, board, history path")]
 async fn connection(
     stream: UnixStream,
     inbox: mpsc::Sender<Message>,
@@ -560,10 +557,7 @@ async fn answer(
 }
 
 /// Reads `line` as a request, has the owner answer it and writes the answer.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the request needs the gate, listener, board, history path and writer"
-)]
+#[expect(clippy::too_many_arguments, reason = "gate, listener, board, history path, writer")]
 async fn answer_gated(
     line: &str,
     inbox: &mpsc::Sender<Message>,

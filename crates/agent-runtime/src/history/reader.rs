@@ -62,7 +62,6 @@ const RUN_METADATA_BYTES_SQL: &str = "\
     + length(CAST(l.working_dir AS BLOB)) + length(CAST(l.program AS BLOB)) + length(CAST(l.cut AS BLOB)) \
     FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT length(CAST(json_quote(e.final_message) AS BLOB)) \
     + length(CAST(e.cut AS BLOB)) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
-
 /// The least severe level a page of the daemon log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinLevel {
@@ -823,8 +822,7 @@ impl Reader {
         read_runs(&snapshot, &ids)
     }
 
-    /// One bounded page of covered runs from `after` inclusively, limited by count and estimated metadata `budget`;
-    /// the second value is the next run.
+    /// One bounded page of covered runs from `after`, by count and estimated metadata `budget`; returns the next run.
     ///
     /// # Errors
     /// [`ReadError`] when the database or a selected row is invalid.
@@ -836,7 +834,6 @@ impl Reader {
         budget: usize,
     ) -> Result<(Vec<RunRow>, Option<RunId>), ReadError> {
         let snapshot = self.snapshot("runs")?;
-        let wanted = i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT r.run, {RUN_METADATA_BYTES_SQL} FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
              AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) \
@@ -855,7 +852,7 @@ impl Reader {
                     filter.round.as_ref().map(ToString::to_string),
                     filter.team.as_ref().map(ToString::to_string),
                     after.map(RunId::as_str),
-                    wanted,
+                    i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX),
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -874,7 +871,6 @@ impl Reader {
         }
         Ok((read_runs(&snapshot, &ids)?, next))
     }
-
     /// The estimated encoded metadata bytes of `run` as [`Self::covered_page`] counts them; `None` without a start row.
     ///
     /// # Errors
@@ -882,10 +878,8 @@ impl Reader {
     pub fn run_metadata_size(&self, run: &RunId) -> Result<Option<usize>, ReadError> {
         let snapshot = self.snapshot("runs")?;
         let sql = format!("SELECT {RUN_METADATA_BYTES_SQL} FROM runs r WHERE r.run = ?1");
-        let size: Option<i64> = snapshot
-            .query_row(&sql, params![run.as_str()], |r| r.get(0))
-            .optional()
-            .map_err(query("runs"))?;
+        let row = snapshot.query_row(&sql, params![run.as_str()], |r| r.get(0));
+        let size: Option<i64> = row.optional().map_err(query("runs"))?;
         Ok(size.and_then(|size| usize::try_from(size).ok()))
     }
     /// The run `run`.

@@ -145,32 +145,16 @@ pub enum Coverage {
     /// Only a row of the answer refers to the run; its steps are not part of the answer.
     RowOnly,
 }
-/// Implements the boolean wire encoding of a two-variant enum.
-macro_rules! bool_enum {
-    ($enum:ty, $yes:ident, $no:ident) => {
-        impl From<bool> for $enum {
-            fn from(value: bool) -> Self {
-                if value { Self::$yes } else { Self::$no }
-            }
-        }
-        impl From<$enum> for bool {
-            fn from(value: $enum) -> Self {
-                value == <$enum>::$yes
-            }
-        }
-    };
+impl From<bool> for Coverage {
+    fn from(value: bool) -> Self {
+        if value { Self::Covered } else { Self::RowOnly }
+    }
 }
-bool_enum!(Coverage, Covered, RowOnly);
-/// Whether a run of a history answer has ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "bool", into = "bool")]
-pub enum HistoryEnd {
-    /// The run ended; a covered run that ended is complete.
-    Ended,
-    /// The run has not ended.
-    Going,
+impl From<Coverage> for bool {
+    fn from(value: Coverage) -> bool {
+        value == Coverage::Covered
+    }
 }
-bool_enum!(HistoryEnd, Ended, Going);
 /// One run of a history answer: its start, whether the query's scope covers it, and whether it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,10 +164,9 @@ pub struct HistoryRun {
     /// Whether the scope covers the run, so its steps and usage are part of the answer.
     pub covered: Coverage,
     /// Whether the run ended; a covered run that ended is complete.
-    pub ended: HistoryEnd,
+    pub ended: bool,
 }
-/// What a run's stream told of its context and cost, as a history answer carries it. The cost keeps the bits of its
-/// value so the answer compares and orders as an `Eq` value; a missing part stays `None`.
+/// A run's stream context and cost; cost keeps its bits so the answer is `Eq`; a missing part stays `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryUsage {

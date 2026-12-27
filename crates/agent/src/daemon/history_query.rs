@@ -3,17 +3,13 @@ use agent_core::ids::RunId;
 use agent_core::protocol::FailureKind::{Internal, Invalid, Refused};
 use agent_core::protocol::HistoryWindow::{After, Before, Newest};
 use agent_core::protocol::{
-    Coverage, Failure, FailureKind, HistoryEnd, HistoryQuery, HistoryRequest, HistoryRun, HistoryUsage, HistoryWindow,
-    Reply,
+    Coverage, Failure, FailureKind, HistoryQuery, HistoryRequest, HistoryRun, HistoryUsage, HistoryWindow, Reply,
 };
 use agent_runtime::history::{LogFilter, LogWindow, ReadError, Reader, RunRow};
 use agent_runtime::process::error_chain;
-use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::{collections::BTreeMap, num::NonZeroUsize, path::Path, time::Duration};
 use tokio::sync::Semaphore;
 type Res<T = ()> = Result<T, Failure>;
 /// The most rows one history answer returns.
@@ -94,16 +90,14 @@ impl Cancel {
         }
     }
     fn check(&self) -> Res {
-        if self.is_cancelled() {
-            return Err(failure(Refused, "history read cancelled"));
-        }
-        Ok(())
+        (!self.is_cancelled())
+            .then_some(())
+            .ok_or_else(|| failure(Refused, "history read cancelled"))
     }
 }
 /// The UTF-8 byte length of the JSON text `encode` writes.
 fn encoded_len(encode: impl FnOnce() -> Result<String, serde_json::Error>) -> Res<usize> {
-    let text = encode().map_err(|error| failure(Internal, error.to_string()))?;
-    Ok(text.len())
+    Ok(encode().map_err(|error| failure(Internal, error.to_string()))?.len())
 }
 /// Whether `len` bytes and the separator of another member fit the answer budget with `count` members already used.
 fn fits(used: usize, count: usize, len: usize) -> bool {
@@ -119,7 +113,7 @@ fn add(used: &mut usize, count: usize, len: usize) -> Res {
 }
 /// Adds `found` to `map` when its encoded run fits the answer budget; returns whether it was added.
 fn add_run(map: &mut BTreeMap<RunId, HistoryRun>, used: &mut usize, found: RunRow, covered: Coverage) -> Res<bool> {
-    let (start, ended) = (found.start.value, HistoryEnd::from(found.end.is_some()));
+    let (start, ended) = (found.start.value, found.end.is_some());
     let run = HistoryRun { start, covered, ended };
     let len = encoded_len(|| serde_json::to_string(&run))?;
     if !fits(*used, map.len(), len) {
@@ -155,11 +149,8 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
     cancel.check()?;
     let rows = reader.log_rows(&filter, window).map_err(|error| read_failure(&error))?;
     let out_rows: Vec<_> = rows.iter().map(agent_core::log::HistoryRow::from).collect();
-    let mut runs: BTreeMap<RunId, HistoryRun> = BTreeMap::new();
-    let mut steps = Vec::new();
-    let mut usage = BTreeMap::new();
-    let mut continuation = None;
-    let mut used = 128;
+    let (mut runs, mut usage, mut steps) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+    let (mut continuation, mut used) = (None, 128);
     for (count, row) in out_rows.iter().enumerate() {
         add(&mut used, count, encoded_len(|| serde_json::to_string(row))?)?;
     }
@@ -172,13 +163,9 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
         'runs: for found in page {
             cancel.check()?;
             let run = found.start.value.run.clone();
-            if steps.len() >= MAX_HISTORY_STEPS {
+            if steps.len() >= MAX_HISTORY_STEPS || !add_run(&mut runs, &mut used, found, Coverage::Covered)? {
                 continuation = Some(run);
                 break;
-            }
-            if !add_run(&mut runs, &mut used, found, Coverage::Covered)? {
-                continuation = Some(run);
-                break 'runs;
             }
             let mut after = cursors.get(&run).copied().unwrap_or(0);
             while let Some(stored) = reader.step_after(&run, after).map_err(|error| read_failure(&error))? {
@@ -189,13 +176,11 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
                     break 'runs;
                 }
                 let len = encoded_len(|| serde_json::to_string(&step))?;
-                if let Err(error) = add(&mut used, steps.len(), len) {
-                    if steps.is_empty() {
-                        return Err(error);
-                    }
+                if !steps.is_empty() && !fits(used, steps.len(), len) {
                     continuation = Some(run);
                     break 'runs;
                 }
+                add(&mut used, steps.len(), len)?;
                 after = step.number.get();
                 steps.push(step);
             }
@@ -204,19 +189,18 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
     }
     for run in rows.iter().filter_map(|row| row.run()) {
         cancel.check()?;
-        if runs.contains_key(run) {
-            continue;
-        }
-        let estimated = reader.run_metadata_size(run).map_err(|error| read_failure(&error))?;
-        if estimated.is_some_and(|size| !fits(used, runs.len(), size)) {
-            continuation.get_or_insert_with(|| run.clone());
-            break;
-        }
-        if let Some(found) = reader.run(run).map_err(|error| read_failure(&error))?
-            && !add_run(&mut runs, &mut used, found, Coverage::RowOnly)?
-        {
-            continuation.get_or_insert_with(|| run.clone());
-            break;
+        if !runs.contains_key(run) {
+            let estimated = reader.run_metadata_size(run).map_err(|error| read_failure(&error))?;
+            if estimated.is_some_and(|size| !fits(used, runs.len(), size)) {
+                continuation.get_or_insert_with(|| run.clone());
+                break;
+            }
+            if let Some(found) = reader.run(run).map_err(|error| read_failure(&error))?
+                && !add_run(&mut runs, &mut used, found, Coverage::RowOnly)?
+            {
+                continuation.get_or_insert_with(|| run.clone());
+                break;
+            }
         }
     }
     let ids: Vec<RunId> = runs.keys().cloned().collect();
@@ -235,7 +219,6 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
         continuation,
     })
 }
-
 /// A failure of a history read or answer with `kind` and `message`.
 fn failure(kind: FailureKind, message: impl Into<String>) -> Failure {
     let message = message.into();
