@@ -226,6 +226,7 @@ const SECS_PER_MINUTE: u64 = 60;
 
 /// What a connection asks of the owner.
 #[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "one move per request, reply fixed by protocol")]
 pub(super) enum Message {
     /// A request, to answer.
     Request {
@@ -4863,7 +4864,7 @@ impl Owner {
     /// [`OwnerError`] when a request changes the state and it cannot be saved.
     async fn handle(&mut self, message: Message) -> Result<(), OwnerError> {
         let span = owner_request_span();
-        async move {
+        Box::pin(async move {
             match message {
                 Message::Request {
                     client,
@@ -4957,7 +4958,7 @@ impl Owner {
                 }
             }
             Ok(())
-        }
+        })
         .instrument(span)
         .await
     }
@@ -5019,7 +5020,7 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
-            Command::Subscribe(_) => Err(Failure {
+            Command::Subscribe(_) | Command::History(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a subscription is made by the connection, not asked of the owner".to_owned(),
             }),

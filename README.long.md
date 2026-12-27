@@ -1514,7 +1514,7 @@ agent accept <team>                   closes an accepting team as done, as if it
 agent unhold <agent|account>          lifts a provider's hold of an agent, or of every agent of an account, at once
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
-          [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
+          [--task|--run|--agent|--level|--event|--supervisor NAME|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
 agent log --models [--days N]         per agent and role: delivery, time per item, tokens and problems
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
@@ -2585,6 +2585,7 @@ Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with 
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
+A supervisor may always ask `history`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 

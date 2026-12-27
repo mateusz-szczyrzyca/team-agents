@@ -1,5 +1,6 @@
 //! Requests: what a client asks of the daemon.
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 
@@ -8,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use super::{EncodeError, MAX_REQUEST_BYTES, ProtocolError, ProtocolVersion, decode, encode};
 use crate::config::{AbsolutePath, CheckName, RepoName, TailscaleLogin};
 use crate::ids::{AgentName, RoundId, TaskId, TeamId};
+use crate::ids::{RunId, SupervisorName};
+use crate::log::{LogEvent, LogLevel};
 use crate::questions::Verdict;
+use crate::state::Timestamp;
 use crate::state::{MergeMode, TaskListText};
 
 /// Most agents one `run` may name.
@@ -198,6 +202,8 @@ pub enum Command {
     Unhold(UnholdRequest),
     /// A supervisor reports to the human: the daemon files it as a notification of that supervisor.
     Notify(NotifyRequest),
+    /// Read rows of the daemon's log from the history, read-only, with the filters of `agent log`.
+    History(HistoryRequest),
 }
 
 /// The task, the team or the round a command is about.
@@ -344,6 +350,87 @@ pub struct NotifyRequest {
     pub text: String,
 }
 
+/// `history`: the rows of the daemon's log that the query selects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRequest {
+    /// Which rows, and which window of them, to read.
+    pub query: HistoryQuery,
+}
+/// The filters and the window of one history query, as `agent log` takes them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    /// Literal phrase searched across recorded text.
+    pub grep: Option<String>,
+    /// Owning team.
+    pub team: Option<TeamId>,
+    /// Associated round.
+    pub round: Option<RoundId>,
+    /// Task that emitted the entry.
+    pub task: Option<TaskId>,
+    /// Run that emitted the entry.
+    pub run: Option<RunId>,
+    /// Agent of the recorded run.
+    pub agent: Option<AgentName>,
+    /// Exact severity, rather than a severity threshold.
+    pub level: Option<LogLevel>,
+    /// Exact event kind.
+    pub event: Option<LogEvent>,
+    /// Inclusive lower timestamp bound.
+    pub since: Option<Timestamp>,
+    /// Inclusive upper timestamp bound.
+    pub until: Option<Timestamp>,
+    /// Only the supervisor requests whose credential carried this supervisor's name.
+    pub supervisor: Option<SupervisorName>,
+    /// Which window of the selected rows to return.
+    pub window: HistoryWindow,
+    /// For each run, the number of the last step the client consumed; absent when no steps are wanted.
+    #[serde(default)]
+    pub steps: Option<BTreeMap<RunId, u32>>,
+    /// The first run not served by an earlier page, as its `continuation` named; absent starts at the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<RunId>,
+}
+impl HistoryQuery {
+    /// A query with no filter and the newest `limit` rows.
+    #[must_use]
+    pub fn newest(limit: u32) -> Self {
+        Self {
+            window: HistoryWindow::Newest { limit },
+            ..Self::default()
+        }
+    }
+}
+/// A bounded window of history rows, in insertion order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryWindow {
+    /// The newest rows, returned oldest first; zero returns none.
+    Newest {
+        /// Maximum rows in this window.
+        limit: u32,
+    },
+    /// Rows strictly after the durable ID, at most the given count.
+    After {
+        /// Last consumed ID; zero starts at the beginning.
+        id: i64,
+        /// Maximum rows in this page.
+        limit: u32,
+    },
+    /// The newest rows strictly before the durable ID, at most the given count.
+    Before {
+        /// Exclusive upper ID; rows with this ID or later are left out.
+        id: i64,
+        /// Maximum rows in this page.
+        limit: u32,
+    },
+}
+impl Default for HistoryWindow {
+    fn default() -> Self {
+        Self::Newest { limit: 0 }
+    }
+}
 /// `gate`: run the repository's gate in a task's worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -594,6 +681,7 @@ impl Command {
             Command::ResourceRun(_) => "resource_run",
             Command::Unhold(_) => "unhold",
             Command::Notify(_) => "notify",
+            Command::History(_) => "history",
         }
     }
 }

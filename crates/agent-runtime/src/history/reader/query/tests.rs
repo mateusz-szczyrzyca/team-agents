@@ -77,6 +77,7 @@ fn every_row_filter_and_pair_uses_an_index_with_a_hundred_thousand_steps() {
                 event: first.event.or(second.event),
                 since: first.since.or(second.since),
                 until: first.until.or(second.until),
+                supervisor: first.supervisor.clone().or_else(|| second.supervisor.clone()),
                 grep: first.grep.clone().or_else(|| second.grep.clone()),
             };
             for window in [LogWindow::Newest(100), LogWindow::After { id: 1, limit: 100 }] {

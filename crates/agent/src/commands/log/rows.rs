@@ -1,23 +1,32 @@
 //! CLI row predicates, separate from the preserved story command.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
 use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTime, Zone};
 use agent_core::log::{LogEvent, LogLevel, LogView};
+use agent_core::protocol::{Client, Command, HistoryQuery, HistoryRequest, HistoryWindow, Reply};
 use agent_core::state::Timestamp;
 use agent_core::story::StepView;
+use agent_core::{ids::SupervisorName, log::LogEntry};
 use agent_runtime::history::{CallQuery, CallWindow, LogFilter, LogWindow, Reader};
 use clap::Args;
 
 use super::follow::Feed;
 use super::wait::wait_line_in;
 use super::{Format, LogError};
+use crate::{client::Connection, commands::status::kind_of, environment::RunEnvironment};
+#[cfg(test)]
+mod tests;
 
 /// How long a follow waits before it reads the history again; shared by every follow of `agent log`.
 pub(super) const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How long a daemon follow waits between polls, so its audited requests stay rare.
+const DAEMON_FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How `agent log --calls` prints each call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallFormat {
@@ -31,6 +40,8 @@ pub(crate) enum CallFormat {
 /// The newest lines `agent log` prints when `-n` names none.
 const DEFAULT_LINES: u32 = 100;
 
+/// The most rows one daemon history page of a follow reads.
+const PAGE_ROWS: u32 = 1000;
 /// The round or the team a print is about: `agent log` names one of them, or none for the daemon's rows of all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Scope {
@@ -78,6 +89,9 @@ pub(crate) struct RowArgs {
     /// Exact daemon event name.
     #[arg(long)]
     event: Option<LogEvent>,
+    /// Only the requests of this configured supervisor on the supervisor socket.
+    #[arg(long, value_name = "NAME")]
+    supervisor: Option<SupervisorName>,
     /// Include timestamps at or after this time: RFC 3339 with its zone, or a date and a time in this machine's time
     /// zone (`2026-11-21 17:29`, `2026-11-21T17:29:53`).
     #[arg(long, value_name = "TIME")]
@@ -104,6 +118,7 @@ impl RowArgs {
             || self.agent.is_some()
             || self.level.is_some()
             || self.event.is_some()
+            || self.supervisor.is_some()
             || self.since.is_some()
             || self.until.is_some()
             || self.limit.is_some()
@@ -149,6 +164,14 @@ impl RowArgs {
         zones: LogZones,
         out: &mut impl Write,
     ) -> Result<(), LogError> {
+        let supervisor = RunEnvironment::from_process().supervisor;
+        if supervisor.is_some() && !path.exists() {
+            if self.show.is_none_or(|view| view == LogView::Log) && !self.stats {
+                return self.print_daemon(socket, scope, format, zones, out, supervisor.as_deref());
+            }
+            let (round, team) = (scope.round.as_ref(), scope.team.as_ref());
+            return Err(LogError::missing_local_history(round, team));
+        }
         let Scope { round, team } = scope;
         let reader = Reader::open(path)?;
         if self.stats {
@@ -185,6 +208,7 @@ impl RowArgs {
             event: self.event,
             since,
             until,
+            supervisor: self.supervisor.clone(),
         };
         let limit = self.limit.unwrap_or(DEFAULT_LINES);
         let runtime = if self.follow {
@@ -224,6 +248,163 @@ impl RowArgs {
             }
         }
     }
+    /// Prints a row query through the daemon's read-only `history` command, for a supervisor without a history file.
+    #[expect(clippy::too_many_lines, reason = "shared paging and follow loop")]
+    fn print_daemon(
+        &self,
+        socket: &Path,
+        Scope { round, team }: Scope,
+        format: Format,
+        zones: LogZones,
+        out: &mut impl Write,
+        supervisor: Option<&Path>,
+    ) -> Result<(), LogError> {
+        let base = HistoryQuery {
+            grep: self.grep.clone(),
+            team,
+            round,
+            task: self.task.clone(),
+            run: self.run.clone(),
+            agent: self.agent.clone(),
+            level: self.level,
+            event: self.event,
+            since: typed_time(self.since.as_ref(), "--since", zones.input)?,
+            until: typed_time(self.until.as_ref(), "--until", zones.input)?,
+            supervisor: self.supervisor.clone(),
+            ..HistoryQuery::default()
+        };
+        let limit = self.limit.unwrap_or(DEFAULT_LINES);
+        let steps_wanted = self.follow || self.run.is_some() || self.task.is_some() || self.agent.is_some();
+        let (step_view, prompts) = match format {
+            Format::Text(o) => (if steps_wanted { o.steps } else { StepView::LeftOut }, Some(o.prompts)),
+            Format::Json => (StepView::LeftOut, None),
+        };
+        let mut feed = prompts.map(|p| Feed::daemon(LogFilter::from(&base), step_view, zones.output, p));
+        let rows_only = self.level.is_some() || self.event.is_some() || self.supervisor.is_some();
+        let want_steps = feed.is_some() && step_view != StepView::LeftOut && !rows_only;
+        let own = supervisor.and_then(|dir| dir.file_name()?.to_str()?.parse().ok());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(LogError::FollowRuntime)?;
+        let mut connection = runtime.block_on(Connection::connect(socket))?;
+        let mut request = |window: HistoryWindow, steps: Option<BTreeMap<RunId, u32>>, after: Option<RunId>| {
+            let mut query = base.clone();
+            (query.window, query.steps, query.after) = (window, steps, after);
+            let reply =
+                runtime.block_on(connection.request(Client::Cli, Command::History(HistoryRequest { query })))?;
+            let Reply::History {
+                rows,
+                runs,
+                steps,
+                usage,
+                continuation,
+            } = reply
+            else {
+                return Err(LogError::UnexpectedReply(kind_of(&reply)));
+            };
+            let rows = rows.into_iter().map(LogEntry::try_new).collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, LogError>((rows, runs, steps, usage, continuation))
+        };
+        let (mut usage, mut id, mut step_cursors, mut initial) = (BTreeMap::new(), 0, BTreeMap::new(), true);
+        let mut remaining = if self.follow && limit == 0 { 1 } else { limit };
+        while initial || self.follow {
+            let mut runs = Vec::new();
+            if !initial {
+                runtime.block_on(async { tokio::time::sleep(DAEMON_FOLLOW_PAUSE).await });
+            }
+            let mut rows = Vec::new();
+            while !initial || remaining > 0 {
+                let ask = if initial { remaining.min(PAGE_ROWS) } else { PAGE_ROWS };
+                let window = match (initial, rows.first().map(LogEntry::id)) {
+                    (true, Some(id)) => HistoryWindow::Before { id, limit: ask },
+                    (true, None) => HistoryWindow::Newest { limit: ask },
+                    (false, _) => HistoryWindow::After { id, limit: ask },
+                };
+                let mut after = None;
+                let mut seen = BTreeSet::new();
+                let mut found: Option<Vec<LogEntry>> = None;
+                let mut page = loop {
+                    let pinned = found.as_ref().and_then(|rows| {
+                        let last = rows.last()?;
+                        Some(HistoryWindow::Before {
+                            id: last.id().saturating_add(1),
+                            limit: u32::try_from(rows.len()).unwrap_or(ask),
+                        })
+                    });
+                    let (page_rows, page_runs, _, page_usage, next) =
+                        request(pinned.unwrap_or(window), None, after.clone())?;
+                    runs.extend(page_runs);
+                    usage.extend(page_usage);
+                    if found.is_none() {
+                        found = Some(page_rows);
+                    }
+                    let Some(run) = next else {
+                        break found.unwrap_or_default();
+                    };
+                    if !seen.insert(run.clone()) {
+                        return Err(LogError::HistoryCut(run));
+                    }
+                    after = Some(run);
+                };
+                let got = u32::try_from(page.len()).unwrap_or(PAGE_ROWS);
+                id = page.iter().map(LogEntry::id).fold(id, i64::max);
+                if initial {
+                    remaining = remaining.saturating_sub(got);
+                    std::mem::swap(&mut rows, &mut page);
+                }
+                rows.append(&mut page);
+                if got < ask {
+                    break;
+                }
+            }
+            let (mut steps, mut after) = (Vec::new(), None);
+            if want_steps && (self.follow || limit > 0) {
+                loop {
+                    let (_, page_runs, batch, page_usage, next) =
+                        request(HistoryWindow::default(), Some(step_cursors.clone()), after.clone())?;
+                    runs.extend(page_runs);
+                    usage.extend(page_usage);
+                    let empty = batch.is_empty();
+                    step_cursors.extend(batch.iter().map(|step| (step.run.clone(), step.number.get())));
+                    steps.extend(batch);
+                    match next {
+                        Some(run) if Some(&run) != after.as_ref() || !empty => after = Some(run),
+                        Some(run) => return Err(LogError::HistoryCut(run)),
+                        None => break,
+                    }
+                }
+            }
+            rows.retain(|row| !self.follow || ((!initial || limit != 0) && !is_own_history_audit(row, own.as_ref())));
+            let wait = |round: &RoundId| runtime.block_on(wait_line_in(socket, round, zones.output));
+            let mut waits = BTreeMap::new();
+            if !initial {
+                for row in rows.iter().filter(|row| row.event() == LogEvent::RunEnded) {
+                    for round in row.rounds() {
+                        waits.entry(round.clone()).or_insert_with(|| wait(round));
+                    }
+                }
+            }
+            if let Some(feed) = &mut feed {
+                let timed = feed.apply_daemon(runs, steps);
+                let text = feed.daemon_text(&rows, timed, usage.clone(), waits, initial, limit);
+                out.write_all(text.as_bytes()).map_err(LogError::Output)?;
+            } else {
+                rows.iter()
+                    .try_for_each(|entry| print_row(entry, format, zones.output, out))?;
+            }
+            out.flush().map_err(LogError::Output)?;
+            initial = false;
+        }
+        Ok(())
+    }
+}
+/// Whether `row` is the daemon's audit row of this supervisor's own history request.
+fn is_own_history_audit(row: &LogEntry, own: Option<&SupervisorName>) -> bool {
+    let field = |key: &str| row.fields().get(key).and_then(serde_json::Value::as_str);
+    let own = own.map(SupervisorName::as_str);
+    row.event() == LogEvent::SupervisorRequested
+        && (field("command"), field("outcome"), field("name")) == (Some("history"), Some("served"), own)
 }
 
 /// The rows as JSON lines: the newest `limit`, then, when `runtime` is given, every row recorded after them.
