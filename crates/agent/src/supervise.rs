@@ -57,11 +57,15 @@ pub(crate) enum SuperviseError {
     /// A process path needed to launch the supervisor could not be resolved.
     #[error("cannot resolve {0}")]
     Path(&'static str, #[source] std::io::Error),
-    /// The supervisor's cgroup base could not be resolved for configured run limits.
-    #[error("cannot find the supervisor's cgroup base")]
+    /// The supervisor's cgroup base could not be resolved; no model run starts without a cgroup.
+    #[error(
+        "cannot find the supervisor's cgroup base; run it with a private cgroup namespace and a writable /sys/fs/cgroup (PodmanArgs=--cgroupns=private, Unmask=/sys/fs/cgroup)"
+    )]
     CgroupBase(#[source] agent_runtime::cgroup::CgroupBaseError),
-    /// The supervisor's cgroup tree could not be set up for configured run limits.
-    #[error("cannot set up the supervisor's cgroup tree")]
+    /// The supervisor's cgroup tree could not be set up; no model run starts without a cgroup.
+    #[error(
+        "cannot set up the supervisor's cgroup tree; run it with a private cgroup namespace and a writable /sys/fs/cgroup (PodmanArgs=--cgroupns=private, Unmask=/sys/fs/cgroup)"
+    )]
     Cgroup(#[source] agent_runtime::cgroup::SetupError),
     /// The runtime that drives the loop could not be built.
     #[error("cannot start the supervisor's runtime")]
@@ -85,7 +89,7 @@ pub(crate) fn execute_with_agent(
     execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, daemon_cgroup_base())
 }
 
-/// Runs the supervisor named in `args` with the given cgroup base result.
+/// Runs the supervisor named in `args` with the given cgroup base result, refusing to start when no cgroup tree can be set up.
 fn execute_with_agent_and_cgroup_base(
     home: &Home,
     prompts_dir: &Path,
@@ -119,20 +123,10 @@ fn execute_with_agent_and_cgroup_base(
     let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     readable_mounts.push(prompts_dir.parent().unwrap_or(prompts_dir).to_path_buf());
     let limits = config.limits().run_limits();
-    let cgroup_tree = match cgroup_base {
-        Ok(base) => match setup_tree_for_containment(&base, std::process::id(), limits) {
-            SetupOutcome::Applied(tree) => Some(Arc::new(tree)),
-            SetupOutcome::NotApplied(error) if limits.is_empty() => {
-                tracing::warn!(error = %error, "supervisor model runs start without a cgroup");
-                None
-            }
-            SetupOutcome::NotApplied(error) => return Err(SuperviseError::Cgroup(error)),
-        },
-        Err(error) if limits.is_empty() => {
-            tracing::warn!(error = %error, "cannot find the supervisor's cgroup; model runs start without one");
-            None
-        }
-        Err(error) => return Err(SuperviseError::CgroupBase(error)),
+    let cgroup_base = cgroup_base.map_err(SuperviseError::CgroupBase)?;
+    let cgroup_tree = match setup_tree_for_containment(&cgroup_base, std::process::id(), limits) {
+        SetupOutcome::Applied(tree) => Some(Arc::new(tree)),
+        SetupOutcome::NotApplied(error) => return Err(SuperviseError::Cgroup(error)),
     };
     let inv = &sup.investigator;
     let account_env = inv
