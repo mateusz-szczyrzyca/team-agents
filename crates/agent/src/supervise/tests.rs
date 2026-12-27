@@ -422,3 +422,41 @@ cli = \"claude\"\n";
         "expected NotImplementedRun after subscribing, got {error:?}"
     );
 }
+
+#[tokio::test]
+async fn an_item_marked_done_wakes_the_supervisor_as_a_merge() {
+    use agent_core::status::ItemStatus;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let at: Timestamp = "2026-12-27T00:00:00Z".parse().expect("a timestamp");
+    let make_item = |status| {
+        Frame::Event(Event::new(
+            at,
+            EventKind::ItemStatus {
+                team: "team-20261226-223629-74zz".parse().expect("team id"),
+                item: "1.1".parse().expect("item id"),
+                round: "round-20261226-223629-aaaa".parse().expect("round id"),
+                status,
+            },
+        ))
+    };
+    let daemon = serve_subscription(
+        &socket,
+        vec![make_item(ItemStatus::InReview), make_item(ItemStatus::Done)],
+    );
+    let runner = Arc::new(RecordingRunner::default());
+
+    wake_loop(
+        &socket,
+        ControlToken::new("token-alpha".to_owned()),
+        limits(),
+        Arc::clone(&runner),
+    )
+    .await
+    .expect("the loop ends when the daemon closes the connection");
+    daemon.await.expect("the fake daemon ends");
+
+    let runs = runner.runs.lock().expect("the runs lock").clone();
+    assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
+}
