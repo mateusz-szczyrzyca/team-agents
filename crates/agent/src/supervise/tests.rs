@@ -663,7 +663,7 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     write_executable(
         &fake_agent,
         &format!(
-            "#!/bin/sh\nset -eu\n[ \"$1\" = sandbox-exec ] && [ \"$2\" = --rules ] && [ \"$4\" = -- ]\ncp \"$3\" {}\nshift 4\nexec \"$@\"\n",
+            "#!/bin/sh\nset -eu\n[ \"$1\" = sandbox-exec ] || exit 2\nshift\nif [ \"$1\" = --cgroup ]; then shift 2; fi\n[ \"$1\" = --rules ] && [ \"$3\" = -- ] || exit 2\ncp \"$2\" {}\nshift 3\nexec \"$@\"\n",
             rules_capture.display()
         ),
     );
@@ -726,7 +726,7 @@ fn container_equivalent_mounts_start_the_supervisor_without_secrets() {
     let args = super::SuperviseArgs {
         name: "alpha".to_owned(),
         hostctl: hostctl_path,
-        cgroup_base: None,
+        cgroup_base: Some(fake_cgroup_base(dir.path())),
     };
     let error = super::execute_with_agent(&home, &prompts_dir, &args, fake_agent)
         .expect_err("fake CLI exits 7 after proving sandboxed execution");
