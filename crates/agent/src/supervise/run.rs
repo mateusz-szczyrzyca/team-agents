@@ -15,6 +15,7 @@ use agent_core::state::RoundEnd;
 use agent_core::status::ItemStatus;
 use agent_core::supervise::{Limits, Step, Supervision, WakeEvent};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::socket::{LinkError, SupervisorLink};
@@ -43,6 +44,9 @@ pub(crate) enum LoopError {
     /// A model run failed; the loop stops so the unit's restart shows the failure.
     #[error("the supervisor's model run failed")]
     Run(#[source] RunFailure),
+    /// A spawned model run task did not finish cleanly.
+    #[error("the supervisor's model run task ended abnormally")]
+    RunJoin(#[source] tokio::task::JoinError),
     /// The notifications directory could not be read.
     #[error("cannot read the notifications directory {0:?}")]
     Notifications(PathBuf, #[source] io::Error),
@@ -136,7 +140,7 @@ pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
     }
 }
 
-/// The supervision state of one supervisor and the model runs it starts.
+/// The supervision state of one supervisor and its active model run.
 struct Wakeups<R: ModelRun, N: Notify> {
     /// The queue, the limits and the runs of the last hour.
     supervision: Supervision,
@@ -146,6 +150,8 @@ struct Wakeups<R: ModelRun, N: Notify> {
     notifier: Arc<N>,
     /// The origin of the times `supervision` is given.
     clock: Instant,
+    /// The active model run, if one is in progress.
+    running: Option<JoinHandle<Result<(), RunFailure>>>,
 }
 
 impl<R: ModelRun, N: Notify> Wakeups<R, N> {
@@ -156,34 +162,56 @@ impl<R: ModelRun, N: Notify> Wakeups<R, N> {
             runner,
             notifier,
             clock: Instant::now(),
+            running: None,
         }
     }
 
-    /// Records a wake-up and runs every model run it starts.
+    /// Records a wake-up and starts a model run or sends the limit notice when required.
     async fn offer(&mut self, wake: WakeEvent) -> Result<(), LoopError> {
         let step = self.supervision.offer(self.clock.elapsed(), wake);
-        self.run(step).await
+        self.dispatch(step).await
     }
 
-    /// Runs the model for each start in `step` until a step no longer starts a run.
-    async fn run(&mut self, mut step: Step) -> Result<(), LoopError> {
-        loop {
-            match step {
-                Step::Start(events) => {
-                    self.runner.run(events).await.map_err(LoopError::Run)?;
-                    step = self.supervision.finish(self.clock.elapsed());
-                }
-                Step::Limited { notify: true } => {
-                    let sent = self.notifier.notify(LIMITED_TITLE, LIMITED_TEXT).await;
-                    let code = sent.map_err(LoopError::Notify)?;
-                    return if code == ExitCode::SUCCESS {
-                        Ok(())
-                    } else {
-                        Err(LoopError::NoticeRefused)
-                    };
-                }
-                Step::Limited { notify: false } | Step::Wait => return Ok(()),
+    /// Acts on `step`: spawns a run in the background, notifies the human once, or waits.
+    async fn dispatch(&mut self, step: Step) -> Result<(), LoopError> {
+        match step {
+            Step::Start(events) => {
+                let runner = Arc::clone(&self.runner);
+                self.running = Some(tokio::spawn(async move { runner.run(events).await }));
+                Ok(())
             }
+            Step::Limited { notify: true } => {
+                let code = self
+                    .notifier
+                    .notify(LIMITED_TITLE, LIMITED_TEXT)
+                    .await
+                    .map_err(LoopError::Notify)?;
+                if code == ExitCode::SUCCESS {
+                    Ok(())
+                } else {
+                    Err(LoopError::NoticeRefused)
+                }
+            }
+            Step::Limited { notify: false } | Step::Wait => Ok(()),
+        }
+    }
+
+    /// Waits for the active model run to finish and dispatches any queued events; pends when idle.
+    async fn next_finished(&mut self) -> Result<(), LoopError> {
+        let Some(handle) = self.running.as_mut() else {
+            return std::future::pending().await;
+        };
+        let result = handle.await;
+        self.running = None;
+        result.map_err(LoopError::RunJoin)?.map_err(LoopError::Run)?;
+        let step = self.supervision.finish(self.clock.elapsed());
+        self.dispatch(step).await
+    }
+
+    /// Aborts any in-flight model run task when the loop exits.
+    fn abort(&mut self) {
+        if let Some(handle) = self.running.take() {
+            handle.abort();
         }
     }
 }
@@ -204,10 +232,21 @@ pub(crate) async fn wake_loop<R: ModelRun>(
 ) -> Result<(), LoopError> {
     let mut link = SupervisorLink::open(socket, token).await.map_err(LoopError::Link)?;
     let mut wakeups = Wakeups::new(limits, runner, Arc::new(Quiet));
-    while let Some(event) = link.next_event().await.map_err(LoopError::Link)? {
-        if let Some(wake) = wake_of(&event.event) {
-            wakeups.offer(wake).await?;
+    loop {
+        tokio::select! {
+            done = wakeups.next_finished() => done?,
+            next = link.next_event() => match next.map_err(LoopError::Link)? {
+                Some(event) => {
+                    if let Some(wake) = wake_of(&event.event) {
+                        wakeups.offer(wake).await?;
+                    }
+                }
+                None => break,
+            },
         }
+    }
+    while wakeups.running.is_some() {
+        wakeups.next_finished().await?;
     }
     Ok(())
 }
@@ -314,13 +353,14 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
 ) -> Result<(), LoopError> {
     let (sender, mut receiver) = mpsc::channel(FEED_CAPACITY);
     let reader = tokio::spawn(feed(sources.socket, sources.token, sender));
+    let mut wakeups = Wakeups::new(limits, runner, notifier);
     let outcome = async {
-        let mut wakeups = Wakeups::new(limits, runner, notifier);
         let mut notices = NoticeWatch::start(sources.notifications).await?;
         let mut poll = tokio::time::interval(POLL_EVERY);
         let mut tick = tokio::time::interval_at(Instant::now() + TICK_EVERY, TICK_EVERY);
         loop {
             tokio::select! {
+                done = wakeups.next_finished() => done?,
                 item = receiver.recv() => match item {
                     Some(wake) => wakeups.offer(wake).await?,
                     None => return Ok(()),
@@ -331,12 +371,13 @@ pub(crate) async fn supervise<R: ModelRun, N: Notify>(
                         wakeups.offer(WakeEvent::Notice).await?;
                     }
                     let step = wakeups.supervision.poll(wakeups.clock.elapsed());
-                    wakeups.run(step).await?;
+                    wakeups.dispatch(step).await?;
                 }
             }
         }
     }
     .await;
+    wakeups.abort();
     reader.abort();
     outcome
 }
