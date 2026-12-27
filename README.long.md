@@ -519,6 +519,25 @@ allowed by that answer. The daemon prepares the notice before applying the answe
 notice body exceeds the notification limit, the question stays unanswered. The human can still answer it. Without
 configured supervisors, checks and human answers behave as before.
 
+### Supervisor wake-up limits
+
+Three keys of `[supervisors.NAME]` set when a supervisor is woken and how many model runs it may make. They are read
+now; the command that uses them, `agent supervise --name NAME`, comes with the next part of the supervisor task.
+
+| Key | Default | Bounds | Meaning |
+|---|---|---|---|
+| `stall_minutes` | `30` | a whole number of minutes, at least `1` | a round idle this long, with an agent as its owner, wakes the supervisor |
+| `runs_per_hour` | `6` | at least `1` | most model runs started in one hour; further wake-ups wait for the next hour |
+| `run_minutes` | `20` | a whole number of minutes, at least `1` | a model run that lasts this long is stopped |
+
+A value of `0` is refused when the configuration is read. The rules behind these keys (events that wait for the next
+run, one queued entry per kind of event, one notice per hour when the limit holds the queue back) are in place; the
+loop that feeds them with events is not yet.
+
+The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
+`team-agents-supervisor.volume`): copy it once per supervisor, as described in its header. Do not install it before
+`agent supervise` exists, or the unit restarts in a loop.
+
 ### GitHub tokens
 
 The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
@@ -753,7 +772,7 @@ repository.
 
    ```sh
    mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
-   cp config/quadlet/*.container config/quadlet/*.volume ~/.config/containers/systemd/
+   cp config/quadlet/team-agents-daemon.container config/quadlet/team-agents-web.container config/quadlet/team-agents-{cargo,home,local}.volume ~/.config/containers/systemd/
    cp config/systemd/team-agents.target ~/.config/systemd/user/
    ```
 

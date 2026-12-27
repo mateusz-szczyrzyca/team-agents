@@ -230,7 +230,7 @@ Configure that many outside each team.
 A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
 questions and allows what the agents may not decide themselves. It takes no task-list items and leads no team. The
 name is 1 to 40 bytes of `a-z`, `0-9` and `-`, starting with a letter; a supervisor name may not also be an agent or
-investigator name. The table has all keys of an investigator and two of its own:
+investigator name. The table has all keys of an investigator and these of its own:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
