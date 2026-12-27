@@ -37,6 +37,8 @@ pub enum Permission {
     Add,
     /// Accept a finding or answer.
     Accept,
+    /// File a notification that the daemon delivers to the human.
+    Notify,
     /// Start a run.
     Run,
 }
@@ -60,6 +62,7 @@ impl Permission {
             Self::Swap => "swap",
             Self::Add => "add",
             Self::Accept => "accept",
+            Self::Notify => "notify",
             Self::Run => "run",
         }
     }

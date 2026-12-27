@@ -19,8 +19,9 @@ use tokio::task::JoinError;
 use crate::process::{CaptureError, CaptureLimits, ExitReport, capture};
 use crate::store::Home;
 
-/// The longest title, in bytes: one line of a phone's notification.
-pub const MAX_TITLE_BYTES: usize = 200;
+/// The longest title, in bytes: every title that `agent hostctl` admits
+/// ([`agent_core::hostctl::TITLE_MAX_CHARS`] characters, at most four bytes each in UTF-8).
+pub const MAX_TITLE_BYTES: usize = 4 * agent_core::hostctl::TITLE_MAX_CHARS;
 
 /// The longest body, in bytes.
 pub const MAX_BODY_BYTES: usize = 64 << 10;

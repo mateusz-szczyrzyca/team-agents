@@ -763,4 +763,10 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 101,
         sql: include_str!("101-security-run-role.sql"),
     },
+    // Admits the daemon log event `supervisor_requested` while keeping every older row, its rounds and their search
+    // entries.
+    Migration {
+        version: 102,
+        sql: include_str!("102-supervisor-requested-event.sql"),
+    },
 ];

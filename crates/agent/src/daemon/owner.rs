@@ -128,7 +128,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::cli::SessionId as CliSessionId;
-use agent_core::config::{AbsolutePath, AccountName, Config, InvalidValue, Replacement, WorkerSettings};
+use agent_core::config::{
+    AbsolutePath, AccountName, Config, InvalidValue, Replacement, SupervisorName, WorkerSettings,
+};
 use agent_core::decide::account_slot::{AccountFull, AccountSlot, slot_of};
 use agent_core::decide::control::{Authority, DecidedBy};
 use agent_core::decide::ladder::{LadderStep, Renewals, Trouble, next_step};
@@ -139,6 +141,7 @@ use agent_core::decide::replacement::ReplacementMode;
 use agent_core::decide::slot::{Going, Queued, busy_run, limit_for, runs_going};
 use agent_core::decide::visible::RunPermit;
 use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
+use agent_core::hostctl::RateLimit;
 use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
@@ -840,6 +843,13 @@ struct PoolDispatch {
     waits_swept: bool,
 }
 
+/// Supervisor notification limits, kept off the owner's stack so that an owner held in a future does not grow.
+#[derive(Debug, Default)]
+struct SupervisorNotices {
+    /// How many notices each supervisor sent in the last hour, for the daemon's notify path.
+    by_name: HashMap<SupervisorName, RateLimit>,
+}
+
 /// The owner.
 pub(super) struct Owner {
     /// What it is made of. Boxed: an owner is held by value in the futures of its callers, and clippy's `large_futures` limit
@@ -896,6 +906,8 @@ pub(super) struct Owner {
     human_pauses: HashMap<TaskId, Option<Timestamp>>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
+    /// How many notices each supervisor sent in the last hour, for the daemon's notify path.
+    supervisor_notices: Box<SupervisorNotices>,
     /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
     /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
     bus_notices_told: HashSet<TaskId>,
@@ -1224,6 +1236,7 @@ impl Owner {
             wakes: HashMap::new(),
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
+            supervisor_notices: Box::default(),
             bus_notices_told: HashSet::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
@@ -4893,6 +4906,7 @@ impl Owner {
                         Command::Add(request) => self.add_request(request, decided_by).await?,
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
+                        Command::Notify(request) => self.notify_command(request, decided_by)?,
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -5024,6 +5038,12 @@ impl Owner {
             Command::Accept(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "an acceptance is carried out by the owner, not answered from the state".to_owned(),
+            }),
+            // The notification is filed in the request dispatch of `handle`, above this state-side arm: the notice
+            // goes to the notifier, not from the state. The arm remains for every dispatch path that reaches here.
+            Command::Notify(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "a notification is filed by the owner, not answered from the state".to_owned(),
             }),
             Command::RestartCheck => Ok(self.restart_check()),
         }
@@ -5781,9 +5801,11 @@ impl Owner {
     fn notify(&self, at: Timestamp, located: &Located, task: &TaskId, notification: Notification) {
         let delivery = Delivery {
             at,
-            team: located.team.clone(),
             rounds: self.rounds_of_tasks(std::slice::from_ref(task)),
-            task: task.clone(),
+            subject: super::notifier::DeliverySubject::Task {
+                team: located.team.clone(),
+                task: task.clone(),
+            },
             notification,
         };
         if let Err(error) = self.parts.notices.try_send(delivery) {

@@ -50,10 +50,10 @@ const NOTIFICATIONS_DIR: &str = "notifications";
 const SOCKET_FILE: &str = "agent.sock";
 
 /// The directory in the home that holds the supervisors' socket.
-const SUPERVISOR_SOCKET_DIR: &str = "supervisor-socket";
+pub const SUPERVISOR_SOCKET_DIR: &str = "supervisor-socket";
 
 /// The Unix socket the daemon listens on for configured supervisors, inside its private directory.
-const SUPERVISOR_SOCKET_FILE: &str = "supervisor.sock";
+pub const SUPERVISOR_SOCKET_FILE: &str = "supervisor.sock";
 
 /// The configuration file in the home.
 const CONFIG_FILE: &str = "agents.toml";

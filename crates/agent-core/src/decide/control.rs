@@ -158,6 +158,50 @@ pub enum Refusal {
     },
 }
 
+/// How a request on the supervisors' socket ended, as the daemon's audit history records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorRequestOutcome {
+    /// The request passed authorization and permissions and reached the dispatch.
+    Served,
+    /// The request did not carry a configured supervisor's token.
+    RefusedWithoutAToken,
+    /// The supervisor may not send the command: its permission is missing, or no supervisor may send it.
+    RefusedPermission,
+    /// The command asks for a decision only the human may make.
+    RefusedHumanOnly,
+    /// The control authorization refused the request for another reason.
+    Refused,
+}
+
+impl SupervisorRequestOutcome {
+    /// The stable `outcome` field of the `supervisor_requested` audit line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Served => "served",
+            Self::RefusedWithoutAToken => "refused_without_a_token",
+            Self::RefusedPermission => "refused_permission",
+            Self::RefusedHumanOnly => "refused_human_only",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+impl Refusal {
+    /// The audit outcome of this refusal on the supervisors' socket.
+    #[must_use]
+    pub const fn supervisor_request_outcome(&self) -> SupervisorRequestOutcome {
+        match self {
+            Self::InvalidOwnerToken | Self::RunOnlyOwnGate { .. } | Self::SupervisorTokenOnControl { .. } => {
+                SupervisorRequestOutcome::Refused
+            }
+            Self::NotASupervisor => SupervisorRequestOutcome::RefusedWithoutAToken,
+            Self::HumanOnly { .. } => SupervisorRequestOutcome::RefusedHumanOnly,
+            Self::NotPermitted { .. } => SupervisorRequestOutcome::RefusedPermission,
+        }
+    }
+}
+
 /// The end of the [`Refusal::NotPermitted`] message: the permission the command needs, or that no supervisor may send it.
 fn permission_clause(permission: Option<&Permission>) -> String {
     match permission {
@@ -199,6 +243,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         Command::Swap(_) => SupervisorRule::Needs(Permission::Swap),
         Command::Add(_) => SupervisorRule::Needs(Permission::Add),
         Command::Accept(_) => SupervisorRule::Needs(Permission::Accept),
+        Command::Notify(_) => SupervisorRule::Needs(Permission::Notify),
     }
 }
 
@@ -351,6 +396,7 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::Add(_)
         | Command::Accept(_)
         | Command::RestartCheck
-        | Command::Unhold(_) => false,
+        | Command::Unhold(_)
+        | Command::Notify(_) => false,
     }
 }

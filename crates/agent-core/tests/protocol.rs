@@ -71,6 +71,7 @@ mod protocol_lines {
                 Command::RestartCheck => "restart_check",
                 Command::ResourceRun(_) => "resource_run",
                 Command::Unhold(_) => "unhold",
+                Command::Notify(_) => "notify",
             })
             .collect();
 

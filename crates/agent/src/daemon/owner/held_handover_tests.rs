@@ -94,7 +94,7 @@ async fn a_queued_member_of_an_account_held_for_days_goes_to_a_free_agent() {
         found.member.status()
     );
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
     assert!(
         delivery.notification.body().contains("changed agent"),
         "unexpected notice body: {}",
@@ -128,7 +128,7 @@ async fn a_queued_lead_of_a_held_account_goes_to_a_free_agent() {
         found.member.status()
     );
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(1));
+    assert_eq!(delivery.subject.task(), Some(&task(1)));
     assert!(
         delivery.notification.body().contains("changed agent"),
         "unexpected notice body: {}",
@@ -201,7 +201,7 @@ async fn no_free_agent_leaves_the_task_queued_and_is_retried_after_ten_minutes()
         TaskStatus::Queued | TaskStatus::Running
     ));
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
 }
 
 #[tokio::test]
@@ -299,7 +299,7 @@ async fn a_queued_member_of_an_account_paused_past_wait_limit_goes_to_a_free_age
         TaskStatus::Queued | TaskStatus::Running
     ));
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
 }
 
 #[tokio::test]
@@ -401,7 +401,7 @@ async fn a_failing_held_handover_does_not_abort_the_rest_of_the_pass() {
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "codex-free");
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
 }
 
 #[tokio::test]
@@ -451,7 +451,7 @@ async fn overlapping_short_hold_and_long_pause_hands_over_with_pause_expiry() {
         TaskStatus::Queued | TaskStatus::Running
     ));
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
     let expected_end = owner.parts.zone.stamp_minute(at(TWO_DAYS));
     assert!(
         delivery.notification.body().contains(&expected_end),
@@ -481,7 +481,7 @@ async fn overlapping_long_hold_and_short_pause_hands_over_with_hold_expiry() {
         TaskStatus::Queued | TaskStatus::Running
     ));
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
     let expected_end = owner.parts.zone.stamp_minute(at(TWO_DAYS));
     assert!(
         delivery.notification.body().contains(&expected_end),

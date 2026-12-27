@@ -1785,7 +1785,7 @@ async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task(
     let delivery = deliveries
         .try_recv()
         .expect("the human is told that the question is missing");
-    assert_eq!(delivery.task, task(2));
+    assert_eq!(delivery.subject.task(), Some(&task(2)));
     assert!(
         delivery.notification.body().contains(&path.display().to_string()),
         "the notice names the questions file that cannot be written: {}",

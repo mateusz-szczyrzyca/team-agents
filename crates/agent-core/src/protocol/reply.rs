@@ -254,6 +254,11 @@ pub enum Reply {
         /// One summary for each team subscribed to.
         teams: Vec<TeamSummary>,
     },
+    /// `notify`: the daemon will file the notification for the human, with the sender it names.
+    Notified {
+        /// The sender of the notification, as `From:` names it.
+        from: String,
+    },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
     /// restart cuts nothing.
     RestartCheck {

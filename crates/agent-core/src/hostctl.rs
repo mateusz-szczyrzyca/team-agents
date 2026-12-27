@@ -234,6 +234,12 @@ pub const TITLE_MAX_CHARS: usize = 120;
 /// The most bytes a notification text may have.
 pub const TEXT_MAX_BYTES: usize = 8 * 1024;
 
+/// The most notifications admitted in an hour by `agent hostctl notify` and by the daemon for a supervisor.
+pub const NOTIFY_PER_HOUR: usize = 30;
+
+/// The period that [`NOTIFY_PER_HOUR`] counts in.
+pub const HOUR: Duration = Duration::from_secs(3600);
+
 /// Why a notification is refused: its title or its text is outside the bounds, or the title is not one line.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NotificationError {
