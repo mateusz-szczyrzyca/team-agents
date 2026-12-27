@@ -1,13 +1,16 @@
 //! CLI row predicates, separate from the preserved story command.
 
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
 
-use agent_core::ids::{AgentName, RoundId, RunId, SupervisorName, TaskId, TeamId};
+use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTime, Zone};
-use agent_core::log::{LogEntry, LogEvent, LogLevel, LogView};
+use agent_core::log::{LogEvent, LogLevel, LogView};
 use agent_core::protocol::{Client, Command, HistoryQuery, HistoryRequest, HistoryWindow, Reply};
 use agent_core::state::Timestamp;
 use agent_core::story::StepView;
+use agent_core::{ids::SupervisorName, log::LogEntry};
 use agent_runtime::history::{CallQuery, CallWindow, LogFilter, LogWindow, Reader};
 use clap::Args;
 
@@ -15,7 +18,6 @@ use super::follow::Feed;
 use super::wait::wait_line_in;
 use super::{Format, LogError};
 use crate::{client::Connection, commands::status::kind_of, environment::RunEnvironment};
-
 #[cfg(test)]
 mod tests;
 
@@ -166,10 +168,8 @@ impl RowArgs {
             if self.show.is_none_or(|view| view == LogView::Log) && !self.stats {
                 return self.print_daemon(socket, scope, format, zones, out, supervisor.as_deref());
             }
-            return Err(LogError::missing_local_history(
-                scope.round.as_ref(),
-                scope.team.as_ref(),
-            ));
+            let (round, team) = (scope.round.as_ref(), scope.team.as_ref());
+            return Err(LogError::missing_local_history(round, team));
         }
         let Scope { round, team } = scope;
         let reader = Reader::open(path)?;
@@ -289,9 +289,7 @@ impl RowArgs {
         let mut connection = runtime.block_on(Connection::connect(socket))?;
         let mut request = |window: HistoryWindow, steps: Option<BTreeMap<RunId, u32>>, after: Option<RunId>| {
             let mut query = base.clone();
-            query.window = window;
-            query.steps = steps;
-            query.after = after;
+            (query.window, query.steps, query.after) = (window, steps, after);
             let reply =
                 runtime.block_on(connection.request(Client::Cli, Command::History(HistoryRequest { query })))?;
             let Reply::History {
@@ -322,9 +320,17 @@ impl RowArgs {
                     (true, None) => HistoryWindow::Newest { limit: ask },
                     (false, _) => HistoryWindow::After { id, limit: ask },
                 };
-                let (mut page, page_runs, _, page_usage, _) = request(window, None, None)?;
-                runs.extend(page_runs);
-                usage.extend(page_usage);
+                let mut after = None;
+                let mut page = loop {
+                    let (found, page_runs, _, page_usage, next) = request(window, None, after.clone())?;
+                    runs.extend(page_runs);
+                    usage.extend(page_usage);
+                    match next {
+                        Some(run) if Some(&run) != after.as_ref() => after = Some(run),
+                        Some(run) => return Err(LogError::HistoryCut(run)),
+                        None => break found,
+                    }
+                };
                 let got = u32::try_from(page.len()).unwrap_or(PAGE_ROWS);
                 id = page.iter().map(LogEntry::id).fold(id, i64::max);
                 if initial {
@@ -353,10 +359,7 @@ impl RowArgs {
                     }
                 }
             }
-            if initial && self.follow && limit == 0 {
-                rows.clear();
-            }
-            rows.retain(|row| !self.follow || !is_own_history_audit(row, own.as_ref()));
+            rows.retain(|row| !self.follow || ((!initial || limit != 0) && !is_own_history_audit(row, own.as_ref())));
             let wait = |round: &RoundId| runtime.block_on(wait_line_in(socket, round, zones.output));
             let mut waits = BTreeMap::new();
             if !initial {
@@ -383,10 +386,9 @@ impl RowArgs {
 /// Whether `row` is the daemon's audit row of this supervisor's own history request.
 fn is_own_history_audit(row: &LogEntry, own: Option<&SupervisorName>) -> bool {
     let field = |key: &str| row.fields().get(key).and_then(serde_json::Value::as_str);
-    own.is_some()
-        && row.event() == LogEvent::SupervisorRequested
-        && (field("command"), field("outcome"), field("name"))
-            == (Some("history"), Some("served"), own.map(SupervisorName::as_str))
+    let own = own.map(SupervisorName::as_str);
+    row.event() == LogEvent::SupervisorRequested
+        && (field("command"), field("outcome"), field("name")) == (Some("history"), Some("served"), own)
 }
 
 /// The rows as JSON lines: the newest `limit`, then, when `runtime` is given, every row recorded after them.

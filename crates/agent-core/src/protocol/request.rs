@@ -388,7 +388,7 @@ pub struct HistoryQuery {
     /// For each run, the number of the last step the client consumed; absent when no steps are wanted.
     #[serde(default)]
     pub steps: Option<BTreeMap<RunId, u32>>,
-    /// The first covered run of this page, as an earlier answer's `continuation` named; absent starts at the first.
+    /// The first run not served by an earlier page, as its `continuation` named; absent starts at the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<RunId>,
 }

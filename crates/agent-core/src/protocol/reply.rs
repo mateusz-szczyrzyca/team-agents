@@ -145,16 +145,32 @@ pub enum Coverage {
     /// Only a row of the answer refers to the run; its steps are not part of the answer.
     RowOnly,
 }
-impl From<bool> for Coverage {
-    fn from(value: bool) -> Self {
-        if value { Self::Covered } else { Self::RowOnly }
-    }
+/// Implements the boolean wire encoding of a two-variant enum.
+macro_rules! bool_enum {
+    ($enum:ty, $yes:ident, $no:ident) => {
+        impl From<bool> for $enum {
+            fn from(value: bool) -> Self {
+                if value { Self::$yes } else { Self::$no }
+            }
+        }
+        impl From<$enum> for bool {
+            fn from(value: $enum) -> bool {
+                value == <$enum>::$yes
+            }
+        }
+    };
 }
-impl From<Coverage> for bool {
-    fn from(value: Coverage) -> bool {
-        value == Coverage::Covered
-    }
+bool_enum!(Coverage, Covered, RowOnly);
+/// Whether a run of a history answer has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum HistoryEnd {
+    /// The run ended; a covered run that ended is complete.
+    Ended,
+    /// The run has not ended.
+    Going,
 }
+bool_enum!(HistoryEnd, Ended, Going);
 /// One run of a history answer: its start, whether the query's scope covers it, and whether it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,7 +180,7 @@ pub struct HistoryRun {
     /// Whether the scope covers the run, so its steps and usage are part of the answer.
     pub covered: Coverage,
     /// Whether the run ended; a covered run that ended is complete.
-    pub ended: bool,
+    pub ended: HistoryEnd,
 }
 /// A run's stream context and cost; cost keeps its bits so the answer is `Eq`; a missing part stays `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,7 +352,7 @@ pub enum Reply {
         steps: Vec<Step>,
         /// What each run's stream told of its context and cost.
         usage: std::collections::BTreeMap<RunId, HistoryUsage>,
-        /// The first covered run not consumed by this answer, for the next page; absent when the scope is done.
+        /// The first run not served by this answer, for the next page; absent when the scope is done.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continuation: Option<RunId>,
     },

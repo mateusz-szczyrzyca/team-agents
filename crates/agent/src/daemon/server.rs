@@ -921,7 +921,6 @@ mod request_span_tests {
         assert_eq!(line, "pipelined\n");
     }
 }
-
 #[cfg(test)]
 mod history_owner_tests {
     use std::time::Duration;

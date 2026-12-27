@@ -3,7 +3,8 @@ use agent_core::ids::RunId;
 use agent_core::protocol::FailureKind::{Internal, Invalid, Refused};
 use agent_core::protocol::HistoryWindow::{After, Before, Newest};
 use agent_core::protocol::{
-    Coverage, Failure, FailureKind, HistoryQuery, HistoryRequest, HistoryRun, HistoryUsage, HistoryWindow, Reply,
+    Coverage, Failure, FailureKind, HistoryEnd, HistoryQuery, HistoryRequest, HistoryRun, HistoryUsage, HistoryWindow,
+    Reply,
 };
 use agent_runtime::history::{LogFilter, LogWindow, ReadError, Reader, RunRow};
 use agent_runtime::process::error_chain;
@@ -24,6 +25,8 @@ const MAX_HISTORY_WORK: usize = 4;
 const MAX_HISTORY_ANSWER_BYTES: usize = 4 << 20;
 /// The bytes kept free for the continuation and the closing punctuation.
 const CONTINUATION_BYTES: usize = 64;
+/// The most bytes one run's usage entry and its separator take in a history answer.
+const USAGE_RESERVE_BYTES: usize = 256;
 /// The bounded pool of history reads shared by every connection.
 #[derive(Clone)]
 pub(super) struct HistoryWork {
@@ -111,11 +114,11 @@ fn add(used: &mut usize, count: usize, len: usize) -> Res {
     *used = used.saturating_add(len).saturating_add(usize::from(count > 0));
     Ok(())
 }
-/// Adds `found` to `map` when its encoded run fits the answer budget; returns whether it was added.
+/// Adds `found` and reserves its usage entry in `used`; returns whether the run fits the budget.
 fn add_run(map: &mut BTreeMap<RunId, HistoryRun>, used: &mut usize, found: RunRow, covered: Coverage) -> Res<bool> {
-    let (start, ended) = (found.start.value, found.end.is_some());
+    let (start, ended) = (found.start.value, HistoryEnd::from(found.end.is_some()));
     let run = HistoryRun { start, covered, ended };
-    let len = encoded_len(|| serde_json::to_string(&run))?;
+    let len = encoded_len(|| serde_json::to_string(&run))? + USAGE_RESERVE_BYTES;
     if !fits(*used, map.len(), len) {
         return Ok(false);
     }
@@ -187,11 +190,13 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
         }
         continuation = continuation.or(next);
     }
-    for run in rows.iter().filter_map(|row| row.run()) {
+    let resume = query.steps.is_none().then_some(query.after.as_ref()).flatten();
+    let row_runs = rows.iter().filter_map(|row| row.run());
+    for run in row_runs.skip_while(|run| resume.is_some_and(|after| *run != after)) {
         cancel.check()?;
         if !runs.contains_key(run) {
             let estimated = reader.run_metadata_size(run).map_err(|error| read_failure(&error))?;
-            if estimated.is_some_and(|size| !fits(used, runs.len(), size)) {
+            if estimated.is_some_and(|size| !fits(used, runs.len(), size + USAGE_RESERVE_BYTES)) {
                 continuation.get_or_insert_with(|| run.clone());
                 break;
             }
@@ -206,10 +211,7 @@ fn read_reply(path: &Path, query: &HistoryQuery, cancel: &Cancel) -> Res<Reply> 
     let ids: Vec<RunId> = runs.keys().cloned().collect();
     for (run, value) in reader.run_usages(&ids).map_err(|error| read_failure(&error))? {
         cancel.check()?;
-        let value = HistoryUsage::from(value);
-        let len = encoded_len(|| serde_json::to_string(&run))? + 1 + encoded_len(|| serde_json::to_string(&value))?;
-        add(&mut used, usage.len(), len)?;
-        usage.insert(run, value);
+        usage.insert(run, HistoryUsage::from(value));
     }
     Ok(Reply::History {
         rows: out_rows,

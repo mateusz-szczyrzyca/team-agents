@@ -836,9 +836,8 @@ impl Reader {
         let snapshot = self.snapshot("runs")?;
         let sql = format!(
             "SELECT r.run, {RUN_METADATA_BYTES_SQL} FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
-             AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) \
-             AND (?3 IS NULL OR r.agent = ?3) AND (?5 IS NULL OR r.team = ?5) \
-             AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round = ?4)) \
+             AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) AND (?3 IS NULL OR r.agent = ?3) \
+             AND (?5 IS NULL OR r.team = ?5) AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round=?4)) \
              AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
              ORDER BY r.at, r.rowid LIMIT ?7"
         );
@@ -905,8 +904,7 @@ impl Reader {
     /// # Errors
     /// [`ReadError`].
     pub fn step_after(&self, run: &RunId, after: u32) -> Result<Option<Stored<Step>>, ReadError> {
-        let snapshot = self.snapshot("steps")?;
-        read_step_after(&snapshot, run, after)
+        read_step_after(&self.snapshot("steps")?, run, after)
     }
     /// The recorded steps of a task across all runs, ordered by run start and step number.
     ///
