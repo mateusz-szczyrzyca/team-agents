@@ -86,7 +86,6 @@ pub(crate) struct SandboxedRunConfig {
     /// Path to the `agent` executable used to invoke `agent sandbox-exec`.
     pub(crate) agent_bin: PathBuf,
     /// Maximum duration of one model run (`run_minutes`).
-    #[expect(dead_code, reason = "enforced in step 3.2")]
     pub(crate) run_timeout: Duration,
 }
 
@@ -166,7 +165,22 @@ impl SandboxedModelRun {
             program: self.config.agent_bin.clone(),
             source,
         })?;
-        let status = child.wait().await.map_err(ModelError::Wait)?;
+        let status = match tokio::time::timeout(self.config.run_timeout, child.wait()).await {
+            Ok(result) => result.map_err(ModelError::Wait)?,
+            Err(_elapsed) => {
+                if let Err(error) = child.kill().await
+                    && error.kind() != io::ErrorKind::InvalidInput
+                {
+                    tracing::warn!(%error, "cannot kill timed-out supervisor model process");
+                }
+                if let Err(error) = child.wait().await {
+                    tracing::warn!(%error, "cannot reap timed-out supervisor model process");
+                }
+                return Err(ModelError::TimedOut {
+                    limit: self.config.run_timeout,
+                });
+            }
+        };
         if !status.success() {
             return Err(ModelError::Exited { status });
         }
