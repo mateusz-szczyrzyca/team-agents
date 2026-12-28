@@ -668,7 +668,8 @@ which pages the entries after the one named by `--since` and polls while `--foll
 post wake no one. No turn exists in this release, so the supervisor's `agent room pass "reason"` is refused
 with "no turn is open". Every supervisor post counts against `posts_per_hour`; the rate is kept in memory
 and resets when the daemon restarts. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
-entries, oldest first, and redacts configured secrets before text is stored. The exact state and history
+entries, oldest first, and masks every `secrets.toml` value, `control.token` and
+supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
 
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
