@@ -673,6 +673,8 @@ entries, oldest first, and masks every `secrets.toml` value, `control.token` and
 supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
 
+The room context API can prepare a supervisor wake from retained history: the initiating message, every entry through the requested boundary, and up to 50 earlier entries. It reads bounded pages from one snapshot even when `room_keep` is 20, and reports unavailable history instead of returning a partial turn. The optional wake renderer keeps the recorded authors and metadata with Markdown as plain text in JSON lines. These APIs do not change current event wakes; live turn scheduling follows in a later part.
+
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
 image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
 once per supervisor and replace `alpha`, then `systemctl --user start team-agents-supervisor-alpha.service`). It has
