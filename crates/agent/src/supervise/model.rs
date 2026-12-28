@@ -118,7 +118,7 @@ impl SandboxedModelRun {
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
         let cfg = &self.config;
-        prepare_work_dir(&cfg.layout, events)?;
+        let (_wake_path, documents) = prepare_work_dir_staged(&cfg.layout, events)?;
         let run_dir = cli_home(cfg).join(".run");
         match fs::symlink_metadata(&run_dir) {
             Ok(meta) if meta.file_type().is_dir() => {}
@@ -199,7 +199,10 @@ impl SandboxedModelRun {
                 Err(original)
             }
             (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Ok(())) => {
+                documents.save_state()?;
+                Ok(())
+            }
         }
     }
 }
@@ -353,9 +356,15 @@ pub(crate) enum ModelError {
     },
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
+///
+/// Returns the wake file path and the document state to save once the run completes successfully.
+///
 /// # Errors
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
-pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
+fn prepare_work_dir_staged(
+    layout: &RunLayout,
+    events: &[WakeEvent],
+) -> Result<(PathBuf, super::documents::RenderedDocuments), ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
     ensure_real_dir(&layout.work_dir, "create work dir")?;
     ensure_temp_dir(&layout.work_dir)?;
@@ -373,8 +382,15 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
     }
     let wake_path = layout.work_dir.join("wake.md");
     let documents = super::documents::render_documents(layout)?;
-    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents);
+    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents.text);
     write_regular_file(&wake_path, &body, "write wake.md")?;
+    Ok((wake_path, documents))
+}
+/// Test helper that prepares the working directory and saves the document state as a successful run would.
+#[cfg(test)]
+pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
+    let (wake_path, documents) = prepare_work_dir_staged(layout, events)?;
+    documents.save_state()?;
     Ok(wake_path)
 }
 /// Ensures `path` is a real directory, refusing a symlink or other non-directory entry.

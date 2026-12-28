@@ -6,13 +6,17 @@ use serde::{Deserialize, Serialize};
 
 use super::ProtocolVersion;
 use super::request::RequestId;
+use crate::cli::RunUsage;
 use crate::config::{AbsolutePath, CheckName, Limits, RepoName, StageName};
 use crate::decide::control::DecidedBy;
 use crate::decide::restart::RestartBlocker;
 use crate::decide::slot::{Going, busy_run, limit_for};
 use crate::history::HistoryHealth;
+use crate::history::{RunStart, Step};
+use crate::ids::RunId;
 use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
+use crate::log::HistoryRow;
 use crate::plan::judge::JudgementState;
 use crate::state::{
     Acceptance, AcceptanceBy, ChecksRecord, GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member,
@@ -132,6 +136,85 @@ pub enum ResourceOutcome {
     },
 }
 
+/// Whether a history query's scope covers a run of the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum Coverage {
+    /// The scope covers the run, so its steps and usage are part of the answer.
+    Covered,
+    /// Only a row of the answer refers to the run; its steps are not part of the answer.
+    RowOnly,
+}
+/// Implements the boolean wire encoding of a two-variant enum.
+macro_rules! bool_enum {
+    ($enum:ty, $yes:ident, $no:ident) => {
+        impl From<bool> for $enum {
+            fn from(value: bool) -> Self {
+                if value { Self::$yes } else { Self::$no }
+            }
+        }
+        impl From<$enum> for bool {
+            fn from(value: $enum) -> bool {
+                value == <$enum>::$yes
+            }
+        }
+    };
+}
+bool_enum!(Coverage, Covered, RowOnly);
+/// Whether a run of a history answer has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum HistoryEnd {
+    /// The run ended; a covered run that ended is complete.
+    Ended,
+    /// The run has not ended.
+    Going,
+}
+bool_enum!(HistoryEnd, Ended, Going);
+/// One run of a history answer: its start, whether the query's scope covers it, and whether it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRun {
+    /// The start of the run.
+    pub start: RunStart,
+    /// Whether the scope covers the run, so its steps and usage are part of the answer.
+    pub covered: Coverage,
+    /// Whether the run ended; a covered run that ended is complete.
+    pub ended: HistoryEnd,
+}
+/// A run's stream context and cost; cost keeps its bits so the answer is `Eq`; a missing part stays `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryUsage {
+    /// Tokens of the context of the run's first model call; none when the stream does not show one.
+    pub first_context: Option<u64>,
+    /// Tokens of the context of the run's last model call; none when the stream does not show one.
+    pub last_context: Option<u64>,
+    /// Output tokens the model wrote over the run; none when the stream does not show one.
+    pub tokens_written: Option<u64>,
+    /// The bits of the cost in US dollars the CLI reported; none when it reports none.
+    pub cost_usd_bits: Option<u64>,
+}
+impl From<RunUsage> for HistoryUsage {
+    fn from(usage: RunUsage) -> Self {
+        Self {
+            first_context: usage.first_context,
+            last_context: usage.last_context,
+            tokens_written: usage.tokens_written,
+            cost_usd_bits: usage.cost_usd.map(f64::to_bits),
+        }
+    }
+}
+impl From<HistoryUsage> for RunUsage {
+    fn from(usage: HistoryUsage) -> Self {
+        Self {
+            first_context: usage.first_context,
+            last_context: usage.last_context,
+            tokens_written: usage.tokens_written,
+            cost_usd: usage.cost_usd_bits.map(f64::from_bits),
+        }
+    }
+}
 /// What a request that was carried out gives back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -258,6 +341,20 @@ pub enum Reply {
     Notified {
         /// The sender of the notification, as `From:` names it.
         from: String,
+    },
+    /// `history`: the selected rows, oldest first, and the runs, steps and usage of their scope.
+    History {
+        /// The selected rows.
+        rows: Vec<HistoryRow>,
+        /// The runs of the rows and the scope, and whether the scope covers and ended them.
+        runs: Vec<HistoryRun>,
+        /// The steps of the covered runs, oldest first.
+        steps: Vec<Step>,
+        /// What each run's stream told of its context and cost.
+        usage: std::collections::BTreeMap<RunId, HistoryUsage>,
+        /// The first run not served by this answer, for the next page; absent when the scope is done.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuation: Option<RunId>,
     },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
     /// restart cuts nothing.

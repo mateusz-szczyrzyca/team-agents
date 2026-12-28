@@ -539,7 +539,7 @@ A value of `0` is refused when the configuration is read.
 `agent supervise --name NAME --hostctl FILE` follows the daemon's events on `supervisor.sock` with the token of `AGENTS_HOME/supervisors/NAME`, and wakes the supervisor on a question, a merged round, a notification file, an open round idle past `stall_minutes` with an owner other than the harness (polled via `status`/`show`), a daemon that has not answered for two minutes, and every hour. Events that arrive during a run wait for the next one, and at most `runs_per_hour` runs start in an hour; the first time the limit holds the queue back, the human gets one notice through `agent hostctl notify` (the socket of `FILE`). On each wake-up, the configured CLI (`cli`, `model`, `account`) starts through `agent sandbox-exec` in `full` Landlock mode with `AGENT_SUPERVISOR_DIR` set to `AGENTS_HOME/supervisors/NAME`, inside a `work/` directory of the state volume holding symlinks to `skills/` (also under `.claude/skills/` and `.agents/skills/`) and `documents/`, persistent `notes.md` and `decisions.md`, and `wake.md` for that run's events, prompted from `prompts/supervisor/wake.md`. A run that lasts past `run_minutes` is stopped, as are the processes it started. Each run has its own cgroup (with `[limits] run_*` applied when set), and all its descendants are killed when it ends, times out or is cancelled; `--cgroup-base DIR` overrides the base derived from `/proc/self/cgroup` under `/sys/fs/cgroup`, and a base that is not a directory with a `cgroup.controllers` file is refused. If the cgroup base cannot be found or the tree cannot be set up, `agent supervise` refuses to start with an error naming the cause and the container settings needed (a private cgroup namespace with a writable `/sys/fs/cgroup`). Outside `AGENTS_HOME` the prompts and skills directories and each configured repository clone are readable; within it only the listed read-only entries and the supervisor's token directory are granted.
 Each configured repository's clone and its `skills/` directory are looked up at `<parent of AGENTS_HOME>/projects/<repository name>`.
 
-`wake.md` also lists the human's documents without copying them: every `*.md` file of `AGENTS_HOME/supervision/documents/` with `goals.md` first, the files named by `[supervisors.NAME] documents`, and the files a repository names in `[repo] supervisor_documents`, read from its clone. Each line has the path, the first heading, the size and a `changed` mark when the content hash differs from the last run; hashes are kept in the state volume as `document-hashes.json`. A missing document is named as missing and logged once, not fatal; a file over 256 KiB is listed with a warning. Team runs cannot read or write `AGENTS_HOME/supervision/`.
+`wake.md` also lists the human's documents without copying them: every `*.md` file of `AGENTS_HOME/supervision/documents/` with `goals.md` first, the files named by `[supervisors.NAME] documents`, and the files a repository names in `[repo] supervisor_documents`, read from its clone. Each line has the path, the first heading found in the first 4 MiB (or `(no heading)`), the size and a `changed` mark when the content hash of its first 256 KiB and its size differs from the last run; hashes are kept in the state volume as `document-hashes.json` and saved only after the run completes successfully, so a run whose preparation, launch or execution fails keeps the `changed` marks for the next run. A document is read only from its own directory and must be a regular file: a missing, unreadable or non-regular document (a directory or a symbolic link) is named as such in `wake.md` and logged once, not fatal; a file over 256 KiB is listed with a warning. Team runs cannot read or write `AGENTS_HOME/supervision/`.
 
 The container that runs a supervisor is `config/quadlet/team-agents-supervisor.container` (with
 `team-agents-supervisor.volume`): copy it once per supervisor, as described in its header.
@@ -1566,7 +1566,7 @@ agent accept <team>                   closes an accepting team as done, as if it
 agent unhold <agent|account>          lifts a provider's hold of an agent, or of every agent of an account, at once
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
-          [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
+          [--task|--run|--agent|--level|--event|--supervisor NAME|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
 agent log --models [--days N]         per agent and role: delivery, time per item, tokens and problems
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
@@ -2637,6 +2637,7 @@ Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with 
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
+A supervisor may always ask `history`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 
@@ -3288,6 +3289,13 @@ With `[security] check = "always"`, or `"paths"` for a pull request whose diff t
 daemon starts an investigator from outside the team on an approved pull request, at the reviewed tip, before it merges
 it. The checker is chosen from `[security] agents`, or from the free investigators; it is never a member of the team
 nor a reviewer of the last review pass. With `check = "off"` (the default) no check runs and nothing changes.
+
+An investigator with `security_only = true` in its `[investigators.NAME]` table is kept for this check alone: the daemon
+never asks it for a review, an investigation or a hand-over, `agent run` refuses it as a soloist, a member or a
+coordinator, and it does not count toward the investigators a team must leave outside it for `[review]
+min_first_full_reviews`. It is still listed by `agent status` and the account views. The configuration is refused when
+`[replacement] agents` names such an investigator, or when a non-empty `[security] agents` leaves it out (it could
+never be used); with an empty `[security] agents` it is one of the free investigators the checker is chosen from.
 
 The checker reads the threat document named by `[security] document` (relative paths start at `AGENTS_HOME`). The daemon
 copies it into the checker's own task directory, where no other run can read it; the source under `AGENTS_HOME` stays

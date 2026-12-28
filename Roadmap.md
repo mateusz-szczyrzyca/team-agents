@@ -12,19 +12,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - the harness raises the versions and writes `WhatsNew.md` right before the merge;
 - a team writes only its lines in `changes/next.md` (AGENTS.md, PR #633).
 
-## Squash merges by the harness
-
-Every merge to `main` is a squash merge (owner, 26.12). Team fbkp, started 26.12, gives the harness a `merge_method`
-per repository and finds merged work from the recorded merge instead of the git ancestry; an investigation of every
-"merged" check comes first.
-
-- the `merge_method` key (`merge` by default, `squash`) is in main (PR #1200);
-- part 1.2a, which records the final head and merge commit of every merged item and round, is in main (PR #1202);
-- part 1.2b, where delivery and publication count a recorded squash merge as merged, is in main (PR #1209);
-- part 1.2c, where removal and after-merge recovery read the record, is in main (PR #1215);
-- next: item 1.3 (the next item of a feature after a squash merge); after it `merge_method = "squash"` is set on the
-  live installation.
-
 ## Agent isolation, layers A–E
 
 | Layer | What it does | State |
@@ -74,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), and item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), are in main; next 2.2 (the history through the daemon, PR #1221 in review), 1.3 (the human's documents) and 3.1 |
+| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), item 2.2, the history's rows through the daemon (PR #1221), and item 1.3, the human's documents in `wake.md` (PR #1226), are in main; next 3.1 |
 | 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
@@ -85,6 +72,34 @@ the bug fixes, report to the human — without becoming a hole:
 - **The human:** is asked only through question files.
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
+
+## A task list produced by an item
+
+- task file: `task-research-produces-task-list.md` (4 items in 2 features, ~1,300 lines with the +50 %; owner 27.12);
+- beside supervisor task 4: a vague task goes to an investigator, whose item writes the task list (`Produces: task-list PATH`);
+- the harness checks that list with `agent run`'s own rules before review (`agent run --check -f FILE` too);
+- after the merge you are asked (`a`, `run: <agents>`, `b`), and on approval the list starts as a new team.
+
+## Changing a running team's task list
+
+- task file: `task-edit-running-task-list.md` (3 items in 2 features, ~1,150 lines with the +50 %; owner 27.12);
+- `agent edit <team> -f FILE` (`--check` to preview) changes only items no work has touched; the header, `Allow:`,
+  the brief, `## Acceptance` and every started item stay as they are;
+- a supervisor permission `edit`; a coordinator proposes with `EDIT: task-list`, approved by an answer (`a` / `b <reason>`).
+
+## Board items that are watched and rated
+
+- task file: `task-board-deadlines-and-ratings.md` (3 items in 2 features, ~1,000 lines with the +50 %; owner 27.12);
+- claims of a member that stopped, failed, was replaced or left go back to the board (live: two claims open for 32 and
+  40 days, seven items reserved for members who left);
+- `[limits] board_claim_minutes`: one reminder, then back to the board; the poster rates a result with `board_feedback`.
+
+## A supervisor reads every history view through the daemon
+
+- after supervisor task 3; no task file yet;
+- item 2.2 (#1221) sends only row queries, follow and `--show log` through the daemon;
+- story views (`--team`/`--round` without a row flag), the other `--show` views, `--stats`, `--calls`, `--models` and
+  `--reminders` still read the local file, so a supervisor gets an error naming the row form instead.
 
 ## `agent test`
 

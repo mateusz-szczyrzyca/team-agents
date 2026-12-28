@@ -846,7 +846,8 @@ pub enum InvalidLogEntry {
 }
 
 /// The raw columns of a stored `daemon_logs` row and its `daemon_log_rounds` rows, before validation into [`LogEntry`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LogEntryParts {
     /// The row's primary key (`id`).
     pub id: i64,
@@ -988,6 +989,28 @@ impl LogEntry {
     getter!("Which of `message` or `fields` were cut.", pub const fn cut(&self) -> &Cut = &self.cut);
 }
 
+/// One row of the daemon's log as the protocol carries it and `agent log` prints it.
+pub type HistoryRow = LogEntryParts;
+impl From<&LogEntry> for HistoryRow {
+    fn from(entry: &LogEntry) -> Self {
+        Self {
+            id: entry.id,
+            first_at: entry.first_at,
+            at: entry.at,
+            level: entry.level,
+            event: entry.event,
+            module: entry.module.clone(),
+            team: entry.team().cloned(),
+            rounds: entry.rounds().to_vec(),
+            task: entry.task().cloned(),
+            run: entry.run().cloned(),
+            message: entry.message.clone(),
+            fields: entry.fields.clone(),
+            count: entry.count,
+            cut: entry.cut.to_string(),
+        }
+    }
+}
 /// The single subject printed by a scoped history query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString, strum::VariantNames)]
 #[strum(parse_err_ty = UnknownKeyword, parse_err_fn = UnknownKeyword::of::<LogView>)]

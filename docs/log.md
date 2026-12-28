@@ -9,6 +9,7 @@ cannot be found is shown as UTC, marked `UTC`. `agent log --utc` prints the time
 works when the daemon is stopped, crashed or never started. Without arguments it prints the newest `100` daemon log
 rows, in write order. A single round or team argument retains the story described below. Search, following,
 focused views, statistics and retention use the same database.
+The exception is a supervisor whose environment names `AGENT_SUPERVISOR_DIR` and whose home has no `history.db`: its row queries (bare `agent log`, row filters and `--show log`) are answered by the daemon through the read-only `history` command, with the same filters, text and JSON rows, and `--follow` pages (polling the daemon every two seconds and hiding its own `history` audit rows). Other views and `--stats` stay local: with no `history.db` they fail with an error naming the row form, for example `agent log --team T -n 50`.
 
 ```sh
 agent log --round round-20261114-164520-ab12        # one round, from its item to its end
@@ -20,6 +21,7 @@ agent log --round <id> --json                       # the records as JSON lines
 agent log --json                                   # the newest daemon log rows as JSON lines
 agent log --round <id> --show log                   # only this round's daemon log rows
 agent log --team <id> --level warn -n 20            # this team's newest 20 warning rows
+agent log --supervisor alpha                        # everything the supervisor alpha asked the daemon
 agent log --reminders --days 7                      # the reminders of the harness, agent by agent
 agent log --models --days 7                         # delivery, time per item, tokens and problems, model by model
 ```
@@ -29,6 +31,7 @@ A lone `--round` or `--team`, with only `--prompts`, `--no-steps`, `--full` or `
 selects daemon log rows instead. Row filters are `--task`, `--run`, `--agent`, `--level`, `--event`, `--since`,
 `--until`, `--grep`, `-n` and `-f`. Tests of the round and team
 filters use explicit `--show log` so they compare the same kind of rows.
+The row filters also include `--supervisor NAME`: only `supervisor_requested` rows whose `name` field is `NAME`, every request that supervisor's token carried, served or refused, without the requests that carried no token.
 
 `--reminders [--days N]` (`7` days by default) prints a table instead: one line for each agent and model with the
 count of `commit_reminded` (`commit`), `context_reminded` (`context`), `commit_followed` (`followed`) and `commit_cut`
@@ -81,6 +84,7 @@ redacted text as the history. A read-only pre-search database returns no search 
 with future rows only. The reader polls every `100` ms without contacting the daemon, so a daemon restart does not
 interrupt following. The durable cursor survives retention even when every log row is deleted. Updates to an existing
 coalesced warning are not new rows and are not printed again. Stop following with Ctrl-C.
+A supervisor's row query polled through the daemon follows over its socket connection every two seconds and stops if the connection closes.
 
 ### Lines of the rows, and the steps of the runs
 

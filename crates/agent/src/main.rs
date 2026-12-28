@@ -111,7 +111,7 @@ use crate::commands::status::{
 use crate::commands::stop::stop;
 use crate::commands::swap::swap;
 use crate::commands::unpause::unpause;
-use crate::environment::{EditorError, Environment, EnvironmentError};
+use crate::environment::{EditorError, Environment, EnvironmentError, RunEnvironment};
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::process::error_chain;
 use agent_runtime::settings::{Settings, SettingsError};
@@ -513,7 +513,7 @@ struct LogArgs {
     #[arg(long)]
     reminders: bool,
     /// Print delivery, time, tokens and problems per model and role.
-    #[arg(long, conflicts_with_all = ["round", "team", "task", "run", "agent", "level", "event", "since", "until", "limit", "follow", "grep", "stats", "show", "reminders", "calls", "prompts", "no_steps", "full"])]
+    #[arg(long, conflicts_with_all = ["round", "team", "task", "run", "agent", "level", "event", "supervisor", "since", "until", "limit", "follow", "grep", "stats", "show", "reminders", "calls", "prompts", "no_steps", "full"])]
     models: bool,
     /// With `--reminders` or `--models`: how many days back to count.
     #[arg(long, requires = "counts", default_value_t = 7, value_name = "DAYS")]
@@ -524,7 +524,7 @@ struct LogArgs {
     #[arg(
         long,
         conflicts_with_all = [
-            "round", "team", "show", "grep", "level", "event", "reminders", "agent", "stats", "prompts", "no_steps", "full"
+            "round", "team", "show", "grep", "level", "event", "supervisor", "reminders", "agent", "stats", "prompts", "no_steps", "full"
         ]
     )]
     calls: bool,
@@ -1378,7 +1378,7 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
     Ok(())
 }
 
-/// Carries out `agent log`: reads the history in the home and prints the story; the daemon is not asked.
+/// Carries out `agent log`: reads the history in the home and prints the story; supervisor row queries use the daemon.
 ///
 /// # Errors
 /// [`CommandError`].
@@ -1388,6 +1388,13 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     use agent_core::story::{PromptView, StepView, StoryOptions};
 
     let home = environment.home()?;
+    let local_only = args.models
+        || args.reminders
+        || args.calls
+        || !args.rows.requested() && args.round.is_some() != args.team.is_some();
+    if RunEnvironment::from_process().supervisor.is_some() && !home.history_file().exists() && local_only {
+        return Err(LogError::missing_local_history(args.round.as_ref(), args.team.as_ref()).into());
+    }
     if args.models {
         let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
         let format = if args.json {

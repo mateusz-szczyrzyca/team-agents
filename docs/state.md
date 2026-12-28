@@ -919,6 +919,7 @@ of a task (`answer`, `question_asked`, `question_answered`) to `number`.
 | `worker_requests` | `task` (a run may ask for its own task only) | `worker_requests` (`requests`, empty when none) |
 | `restart_check` | — | `restart_check` (`blockers`: a list of `{"kind": "run" \| "pool_worker" \| "harness" \| "stage_job", …}`; empty when a restart would cut nothing) |
 | `subscribe` | `team?` | `subscribed`, then events |
+| `history` | `query`: the row filters of `agent log` (`grep?`, `team?`, `round?`, `task?`, `run?`, `agent?`, `level?`, `event?`, `since?`, `until?`, `supervisor?`), `window` (`{"kind":"newest"|"after"|"before","id?":N,"limit":N}`), `steps` (per-run last step cursor, absent when none are wanted) and `after?` (first run not served by an earlier page, from its `continuation`) | `history` (`rows`, `runs`, `steps` and `usage` of their scope, and `continuation?` for the first run not served, read-only from `history.db`; always allowed to a supervisor) |
 
 A `target` is `{"team": "team-…"}`, `{"task": "task-…"}` or `{"round": "round-…"}`; the controls (`stop`, `pause`, `unpause`,
 `resume`, `say`) take a team or a task and refuse a round with `invalid`. A `verdict` is a string: `ok` (any case) accepts the
@@ -994,6 +995,7 @@ read) and the connection goes on; a request over the limit is answered with `inv
 | `applied` | `tasks`: the tasks the command reached |
 | `gate_recorded` | `record`: a gate record — `tree` (`clean` \| `not_clean`) and `result`, a gate result |
 | `gate` | `result`: a gate result; read, but the daemon sends `gate_recorded` instead |
+| `history` | `rows`: selected daemon log rows, oldest first; `runs`: their runs and scope coverage; `steps`: steps of covered runs, oldest first; `usage`: per-run context and cost; `continuation?`: the first run not served, for the next page |
 | `subscribed` | `teams`: the summaries of the teams subscribed to (all, or the one asked for), as they are when the events start |
 
 `error.kind` is one of `invalid` (well-formed but asks for something that makes no sense: an unknown agent, a worker as

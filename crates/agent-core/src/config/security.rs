@@ -197,19 +197,21 @@ impl Security {
     /// Returns [`ConfigError::SecurityDocumentEmpty`] for an empty threat document path,
     /// [`ConfigError::SecurityAgentUnknown`] for an unconfigured name,
     /// [`ConfigError::SecurityAgentTwice`] for a duplicate, or
-    /// [`ConfigError::SecurityAgentNotInvestigator`] for a normal agent or worker.
+    /// [`ConfigError::SecurityAgentNotInvestigator`] for a normal agent or worker, then the errors of
+    /// [`Security::check_security_only`] against the `[replacement] agents` of `replacement`.
     pub(super) fn check_agents(
         &self,
         configured: &BTreeMap<AgentName, AgentConfig>,
         investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+        replacement: &[AgentName],
     ) -> Result<(), ConfigError> {
         if self.document.as_os_str().is_empty() {
             return Err(ConfigError::SecurityDocumentEmpty);
         }
-        let investigators: HashSet<_> = investigators.keys().map(InvestigatorName::as_str).collect();
+        let names: HashSet<_> = investigators.keys().map(InvestigatorName::as_str).collect();
         let mut seen = HashSet::new();
         for name in &self.agents {
-            let investigator = investigators.contains(name.as_str());
+            let investigator = names.contains(name.as_str());
             if !investigator && !configured.contains_key(name) {
                 return Err(ConfigError::SecurityAgentUnknown { name: name.clone() });
             }
@@ -218,6 +220,34 @@ impl Security {
             }
             if !investigator {
                 return Err(ConfigError::SecurityAgentNotInvestigator { name: name.clone() });
+            }
+        }
+        self.check_security_only(investigators, replacement)
+    }
+
+    /// Checks that every `security_only` investigator can be used, and only as a security checker. A new key, so no
+    /// file written before it is refused.
+    ///
+    /// # Errors
+    /// [`ConfigError::ReplacementSecurityOnly`] for one named in `[replacement] agents`, or
+    /// [`ConfigError::SecurityOnlyUnused`] for one a non-empty `[security] agents` does not name.
+    fn check_security_only(
+        &self,
+        investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+        replacement: &[AgentName],
+    ) -> Result<(), ConfigError> {
+        let named =
+            |list: &[AgentName], name: &InvestigatorName| list.iter().any(|agent| agent.as_str() == name.as_str());
+        for name in investigators
+            .iter()
+            .filter(|(_, investigator)| investigator.security_only)
+            .map(|(name, _)| name)
+        {
+            if named(replacement, name) {
+                return Err(ConfigError::ReplacementSecurityOnly { name: name.into() });
+            }
+            if !self.agents.is_empty() && !named(&self.agents, name) {
+                return Err(ConfigError::SecurityOnlyUnused { name: name.clone() });
             }
         }
         Ok(())

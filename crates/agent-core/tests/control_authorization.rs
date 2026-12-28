@@ -61,6 +61,7 @@ fn command_index(command: &Command) -> usize {
         Command::WorkerRequests(_) => 18,
         Command::Unhold(_) => 19,
         Command::Notify(_) => 20,
+        Command::History(_) => 21,
     }
 }
 
@@ -545,7 +546,7 @@ enum Rule {
 /// The supervisor policy of each command, one arm per variant.
 fn rule_of(command: &Command) -> Rule {
     match command {
-        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) => Rule::Always,
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) | Command::History(_) => Rule::Always,
         Command::Gate(_)
         | Command::ResourceRun(_)
         | Command::RestartCheck

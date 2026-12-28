@@ -1841,3 +1841,25 @@ async fn a_security_finding_is_marked_as_one_in_the_findings() {
     };
     assert_eq!(recorded.finding.rule, "security T2");
 }
+
+#[tokio::test]
+async fn a_security_only_investigator_is_a_security_checker_but_never_a_reviewer() {
+    let daemon = approved("always");
+    daemon.configure("[investigators.inv-guard]\ncli = \"claude\"\nsecurity_only = true\n");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let config = &owner.parts.settings.config;
+    let state = &owner.parts.state;
+
+    let reviewers: Vec<String> = crate::daemon::review::free_reviewers(state, config, &team_id(0))
+        .into_iter()
+        .map(|reviewer| reviewer.name.to_string())
+        .collect();
+    assert_eq!(reviewers, ["inv-1"], "only the general investigator reviews");
+
+    let failed: std::collections::BTreeSet<agent_core::ids::AgentName> =
+        std::collections::BTreeSet::from(["inv-1".parse().unwrap()]);
+    let checker =
+        crate::daemon::review::security_checker(state, config, &team_id(0), "1.1".parse().unwrap(), at(0), &failed)
+            .expect("the security-only investigator checks");
+    assert_eq!(checker.name.as_str(), "inv-guard");
+}
