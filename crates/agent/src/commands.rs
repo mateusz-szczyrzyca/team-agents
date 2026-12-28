@@ -19,6 +19,7 @@ pub(crate) mod renew;
 pub(crate) mod resource;
 pub(crate) mod restart_check;
 pub(crate) mod resume;
+pub(crate) mod room;
 pub(crate) mod run;
 pub(crate) mod sandbox_exec;
 pub(crate) mod say;

@@ -1,0 +1,336 @@
+//! CLI boundaries and output for the shared supervisors' room.
+use super::*;
+use crate::fixtures::at;
+use crate::testing::{Answer, FakeDaemon};
+use agent_core::protocol::{Command as Request, Frame, Reply, Response, RoomRequest};
+use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, RoomText};
+
+fn entry(id: &str, from: RoomAuthor, kind: RoomKind, text: &str) -> RoomEntry {
+    RoomEntry {
+        id: id.parse().unwrap(),
+        at: at(1),
+        from,
+        kind,
+        text: text.to_owned().try_into().unwrap(),
+        to: None,
+        reply_to: None,
+    }
+}
+fn line(request: &agent_core::protocol::Request, reply: Reply) -> Answer {
+    Answer::Lines(vec![
+        Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
+    ])
+}
+async fn execute(dir: &tempfile::TempDir, args: &[&str]) -> (Result<(), CommandError>, String) {
+    let Invocation::Steer(steer) = parse_invocation(std::iter::once("agent").chain(args.iter().copied())).unwrap()
+    else {
+        panic!("expected a steering command")
+    };
+    let environment = Environment::new(Some(dir.path().as_os_str().to_owned()));
+    let mut out = Vec::new();
+    let result = execute_steer(&environment, steer, &mut out).await;
+    (result, String::from_utf8(out).unwrap())
+}
+fn text(value: &str) -> RoomText {
+    value.to_owned().try_into().unwrap()
+}
+
+#[tokio::test]
+async fn agent_room_prints_since_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        assert_eq!(
+            request.command,
+            Request::Room(RoomRequest::Read {
+                since: Some("M-9".parse().unwrap())
+            })
+        );
+        line(
+            request,
+            Reply::Room {
+                entries: vec![entry(
+                    "M-10",
+                    RoomAuthor::Supervisor("alpha".parse().unwrap()),
+                    RoomKind::Action,
+                    "**quoted** <script>",
+                )],
+                more: false,
+            },
+        )
+    });
+    let (result, out) = execute(&dir, &["room", "--since", "M-9"]).await;
+    assert!(matches!(result, Ok(())), "{result:?}");
+    assert_eq!(
+        out,
+        format!("M-10 {} supervisor:alpha action\n**quoted** <script>\n", at(1))
+    );
+    assert_eq!(daemon.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn room_commands_send_validated_human_and_supervisor_requests() {
+    let cases = [
+        (
+            vec!["say", "--to-supervisor", "世界"],
+            RoomRequest::Say {
+                supervisor: None,
+                text: text("世界"),
+            },
+        ),
+        (
+            vec!["say", "--to-supervisor", "alpha", "hello"],
+            RoomRequest::Say {
+                supervisor: Some("alpha".parse().unwrap()),
+                text: text("hello"),
+            },
+        ),
+        (
+            vec!["room", "post", "reply", "--reply-to", "M-9"],
+            RoomRequest::Post {
+                text: text("reply"),
+                reply_to: Some("M-9".parse().unwrap()),
+            },
+        ),
+        (
+            vec!["room", "post", "reply"],
+            RoomRequest::Post {
+                text: text("reply"),
+                reply_to: None,
+            },
+        ),
+        (
+            vec!["room", "pass", "nothing to add"],
+            RoomRequest::Pass {
+                reason: text("nothing to add"),
+            },
+        ),
+    ];
+    for (args, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+            line(request, Reply::Applied { tasks: vec![] })
+        });
+        let (result, out) = execute(&dir, &args).await;
+        assert!(matches!(result, Ok(())), "{args:?}: {result:?}");
+        assert_eq!(out, "");
+        assert_eq!(
+            daemon
+                .requests()
+                .into_iter()
+                .map(|request| request.command)
+                .collect::<Vec<_>>(),
+            vec![Request::Room(expected)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn room_text_is_bounded_before_connecting_for_every_write() {
+    let too_large = "é".repeat(8192) + "x";
+    for args in [
+        vec!["say", "--to-supervisor", too_large.as_str()],
+        vec!["room", "post", too_large.as_str()],
+        vec!["room", "pass", too_large.as_str()],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (result, out) = execute(&dir, &args).await;
+        assert!(
+            matches!(
+                result,
+                Err(CommandError::RoomInput(commands::room::RoomInputError::Text(
+                    agent_core::state::InvalidRoomText
+                )))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(out, "");
+    }
+}
+
+#[tokio::test]
+async fn room_accepts_the_exact_unicode_text_limit() {
+    let full = "é".repeat(8192);
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(request, Reply::Applied { tasks: vec![] })
+    });
+    let (result, _) = execute(&dir, &["room", "post", &full]).await;
+    assert!(matches!(result, Ok(())), "{result:?}");
+    assert_eq!(
+        daemon
+            .requests()
+            .into_iter()
+            .map(|request| request.command)
+            .collect::<Vec<_>>(),
+        vec![Request::Room(RoomRequest::Post {
+            text: text(&full),
+            reply_to: None
+        })]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn room_follow_advances_its_cursor_and_propagates_disconnection() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| match &request.command {
+        Request::Room(RoomRequest::Read { since: None }) => line(
+            request,
+            Reply::Room {
+                entries: vec![entry(
+                    "M-1",
+                    RoomAuthor::Human {
+                        login: Some("owner@example.com".parse().unwrap()),
+                    },
+                    RoomKind::Message,
+                    "one",
+                )],
+                more: false,
+            },
+        ),
+        Request::Room(RoomRequest::Read { since: Some(id) }) if id.to_string() == "M-1" => line(
+            request,
+            Reply::Room {
+                entries: vec![entry("M-2", RoomAuthor::Daemon, RoomKind::Turn, "two")],
+                more: false,
+            },
+        ),
+        Request::Room(RoomRequest::Read { since: Some(id) }) if id.to_string() == "M-2" => Answer::Close,
+        other => panic!("unexpected request {other:?}"),
+    });
+    let (result, out) = execute(&dir, &["room", "--follow"]).await;
+    assert!(
+        matches!(
+            result,
+            Err(CommandError::Control(ControlError::Client(ClientError::Closed)))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        out,
+        format!(
+            "M-1 {} human:owner@example.com message\none\nM-2 {} daemon turn\ntwo\n",
+            at(1),
+            at(1)
+        )
+    );
+    assert_eq!(daemon.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn room_reads_every_page_without_follow_and_prints_an_empty_room() {
+    for empty in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| match &request.command {
+            Request::Room(RoomRequest::Read { since: None }) if !empty => line(
+                request,
+                Reply::Room {
+                    entries: vec![entry(
+                        "M-1",
+                        RoomAuthor::Human { login: None },
+                        RoomKind::Message,
+                        "one",
+                    )],
+                    more: true,
+                },
+            ),
+            Request::Room(RoomRequest::Read { .. }) => line(
+                request,
+                Reply::Room {
+                    entries: vec![],
+                    more: false,
+                },
+            ),
+            other => panic!("unexpected request {other:?}"),
+        });
+        let (result, out) = execute(&dir, &["room"]).await;
+        assert!(matches!(result, Ok(())), "{result:?}");
+        assert_eq!(
+            out,
+            if empty {
+                String::new()
+            } else {
+                format!("M-1 {} human message\none\n", at(1))
+            }
+        );
+        assert_eq!(daemon.requests().len(), if empty { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn room_parser_refuses_mixed_read_write_options_and_invalid_ids() {
+    for args in [
+        vec!["room", "--follow", "post", "text"],
+        vec!["room", "--since", "M-1", "pass", "reason"],
+        vec!["room", "--since", "M-0"],
+        vec!["room", "post", "text", "--reply-to", "M-0"],
+        vec!["say", "--to-supervisor"],
+        vec!["say"],
+        vec!["room", "pass"],
+    ] {
+        let error = parse_invocation(std::iter::once("agent").chain(args)).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            clap::error::ErrorKind::ArgumentConflict
+                | clap::error::ErrorKind::ValueValidation
+                | clap::error::ErrorKind::MissingRequiredArgument
+                | clap::error::ErrorKind::InvalidValue
+        ));
+    }
+}
+
+#[test]
+fn human_room_input_reports_invalid_names_and_argument_counts() {
+    assert!(matches!(
+        commands::room::human(&["bad name".to_owned(), "text".to_owned()]),
+        Err(commands::room::RoomInputError::Name(_))
+    ));
+    for parts in [vec![], vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]] {
+        assert!(matches!(
+            commands::room::human(&parts),
+            Err(commands::room::RoomInputError::Syntax)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn room_propagates_output_and_unexpected_reply_errors() {
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(
+            request,
+            Reply::Room {
+                entries: vec![],
+                more: false,
+            },
+        )
+    });
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let result = commands::room::run(
+        &mut connection,
+        RoomRequest::Read { since: None },
+        commands::room::ReadMode::Once,
+        &mut Broken,
+    )
+    .await;
+    assert!(matches!(result, Err(ControlError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe));
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(request, Reply::Applied { tasks: vec![] })
+    });
+    let (result, out) = execute(&dir, &["room"]).await;
+    assert!(matches!(
+        result,
+        Err(CommandError::Control(ControlError::UnexpectedReply { kind: "applied" }))
+    ));
+    assert_eq!(out, "");
+    assert_eq!(daemon.requests().len(), 1);
+}
