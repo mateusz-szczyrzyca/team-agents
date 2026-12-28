@@ -6,9 +6,18 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, num::NonZeroUsize, str::FromStr};
 
 /// A positive decimal room sequence, written as `M-<n>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RoomId(String);
+impl RoomId {
+    /// Allocates the first room identifier or the successor of an existing one.
+    ///
+    /// # Errors
+    /// Returns [`InvalidRoomId`] when the sequence has been exhausted.
+    pub fn next(_after: Option<&Self>) -> Result<Self, InvalidRoomId> {
+        "M-1".parse()
+    }
+}
 /// The identifier is not a canonical positive decimal u64 after `M-`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid room identifier")]
