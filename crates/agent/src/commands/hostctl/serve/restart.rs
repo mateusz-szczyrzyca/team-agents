@@ -33,8 +33,8 @@ const DAEMON_BACK_POLL: Duration = Duration::from_secs(1);
 const SYSTEMCTL_WITHIN: Duration = Duration::from_secs(60);
 /// The time the client allows beyond the wait for the blockers: the restarts and the wait for the daemon.
 pub(super) const CLIENT_MARGIN: Duration = Duration::from_mins(10);
-/// The `from` the client gives: the service logs it and notifies the human with it.
-const FROM: &str = "agent hostctl restart";
+/// The `from` the CLI gives: the service logs it and notifies the human with it.
+pub(in crate::commands::hostctl) const FROM: &str = "agent hostctl restart";
 
 /// What the service keeps for `restart`: the units, the wait for the blockers, whether `force` is accepted, and the
 /// hourly limit on the restarts it carries out.
@@ -434,20 +434,6 @@ fn mode_name(mode: RestartMode) -> &'static str {
     }
 }
 
-/// Sends a restart in `mode` to the service at `socket` as the CLI's requester [`FROM`], writing its answer to `out`.
-///
-/// # Errors
-/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
-/// cannot be written.
-pub(in crate::commands::hostctl) async fn send(
-    socket: &Path,
-    mode: RestartMode,
-    wait_minutes: u32,
-    out: &mut impl Write,
-) -> Result<ExitCode, HostctlError> {
-    send_as(socket, mode, wait_minutes, FROM, out).await
-}
-
 /// Sends a restart in `mode` asked by `from` to the service at `socket`, writes its answer to `out` and gives the exit
 /// status it earns. The answer may take as long as the configured wait for the blockers, plus the time the restart and
 /// the daemon take.
@@ -455,7 +441,7 @@ pub(in crate::commands::hostctl) async fn send(
 /// # Errors
 /// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
 /// cannot be written.
-pub(in crate::commands::hostctl) async fn send_as(
+pub(in crate::commands::hostctl) async fn send(
     socket: &Path,
     mode: RestartMode,
     wait_minutes: u32,

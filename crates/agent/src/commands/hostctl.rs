@@ -172,7 +172,8 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .enable_all()
                 .build()
                 .map_err(HostctlError::Runtime)?;
-            runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), out))
+            let from = serve::restart::FROM;
+            runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), from, out))
         }
         HostctlVerb::Rebuild(args) => {
             let config = read_config(&args.config)?;
@@ -223,7 +224,7 @@ pub(crate) async fn restart_daemon(
     from: &str,
     out: &mut impl Write,
 ) -> Result<ExitCode, HostctlError> {
-    serve::restart::send_as(socket, RestartMode::Wait, wait_minutes, from, out).await
+    serve::restart::send(socket, RestartMode::Wait, wait_minutes, from, out).await
 }
 
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a
