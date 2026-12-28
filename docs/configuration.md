@@ -250,6 +250,7 @@ will talk to the daemon only through a socket with a token of its own, in a full
 no owner token. See the [Roadmap](../Roadmap.md#supervisor-outside-the-daemon).
 
 Supervisor declaration order is retained independently of the name-sorted lookup map, including with repository rules. Sequential room turns are not active yet.
+
 ### `[supervision]`
 
 Global room limits shared by every supervisor; an absent table uses these defaults. The settings and room state/history

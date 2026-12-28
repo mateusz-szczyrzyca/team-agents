@@ -334,6 +334,7 @@ State
 - `kind`: type of entry (`message`, `action`, or `turn`)
 - `text`: content up to 16KiB, redacted with `***` for secrets
 - `reply_to`: optional reference to another entry's ID
+
 The optional `supervision.turn` field stores a turn foundation: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`. An absent turn is omitted on save, so state written before this field remains unchanged. This release does not create turns or wake supervisors from room messages.
 
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
