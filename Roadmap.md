@@ -61,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 4 | the supervisors' room and the `/supervisor` page | next; before 5 (owner, 26.12) |
+| 4 | the supervisors' room and the `/supervisor` page | in progress (team tezo since 28.12): item 1.1, the `[supervision]` keys, the room's entries in the state and the history (PR #1237), is in main; next 1.2 |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
 # Planned
