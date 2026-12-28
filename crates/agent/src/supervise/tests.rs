@@ -1060,6 +1060,82 @@ async fn a_refused_outage_notice_is_retried() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_outage_notice_refused_for_longer_than_the_first_retries_is_still_delivered() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    {
+        let mut notifies = host.notifies.lock().expect("the notifies lock");
+        for _ in 0..10 {
+            notifies.push_back(Ok(std::process::ExitCode::from(75)));
+        }
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(120), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on after the notice is delivered");
+    };
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "supervisor alpha: daemon silent");
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it."
+    );
+    assert_eq!(host.calls_of("notify"), 11);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_host_helper_that_answers_later_still_revives_the_daemon() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        host.statuses
+            .lock()
+            .expect("the statuses lock")
+            .push_back(Ok(std::process::ExitCode::from(75)));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(20), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.calls_of("status"), 12);
+    assert_eq!(host.calls_of("restart"), 1);
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper."
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_silent_daemon_wakes_the_supervisor_after_two_minutes() {
     let dir = tempfile::tempdir().expect("temp dir");
     let runner = Arc::new(RecordingRunner::default());
