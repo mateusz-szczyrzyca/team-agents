@@ -64,6 +64,8 @@ mod human_session_tests;
 mod lasting_stop_tests;
 #[cfg(test)]
 mod limit_tests;
+mod room;
+pub use room::{InvalidRoomAuthor, InvalidRoomId, InvalidRoomText, RoomAuthor, RoomEntry, RoomId, RoomKind, RoomText};
 mod renewal;
 #[cfg(test)]
 mod renewal_tests;

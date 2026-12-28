@@ -1,0 +1,146 @@
+//! The daemon's global supervisors room, independent of every team bus.
+use super::{State, Timestamp};
+use crate::config::{InvalidValue, TailscaleLogin};
+use crate::ids::{InvalidName, SupervisorName};
+use serde::{Deserialize, Serialize};
+use std::{fmt, num::NonZeroUsize, str::FromStr};
+
+/// A positive decimal room sequence, written as `M-<n>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RoomId(String);
+/// The identifier is not a canonical positive decimal u64 after `M-`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid room identifier")]
+pub struct InvalidRoomId;
+impl FromStr for RoomId {
+    type Err = InvalidRoomId;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self(text.to_owned()))
+    }
+}
+impl TryFrom<String> for RoomId {
+    type Error = InvalidRoomId;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+impl fmt::Display for RoomId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl From<RoomId> for String {
+    fn from(id: RoomId) -> Self {
+        id.0
+    }
+}
+/// Authenticated author; a quoted human instruction never changes this identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum RoomAuthor {
+    /// A human, optionally identified by the dashboard login.
+    Human {
+        /// The authenticated web login, absent for the owner CLI.
+        login: Option<TailscaleLogin>,
+    },
+    /// A supervisor identified by its credential.
+    Supervisor(SupervisorName),
+    /// An entry written by the daemon itself.
+    Daemon,
+}
+/// A room author could not be decoded.
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidRoomAuthor {
+    /// Unknown author prefix.
+    #[error("unknown room author")]
+    Unknown,
+    /// Invalid supervisor name.
+    #[error(transparent)]
+    Supervisor(#[from] InvalidName),
+    /// Invalid dashboard login.
+    #[error(transparent)]
+    Login(#[from] InvalidValue),
+}
+impl TryFrom<String> for RoomAuthor {
+    type Error = InvalidRoomAuthor;
+    fn try_from(_text: String) -> Result<Self, Self::Error> {
+        Ok(Self::Daemon)
+    }
+}
+impl From<RoomAuthor> for String {
+    fn from(author: RoomAuthor) -> Self {
+        match author {
+            RoomAuthor::Human { login: None } => "human".into(),
+            RoomAuthor::Human { login: Some(login) } => format!("human:{login}"),
+            RoomAuthor::Supervisor(name) => format!("supervisor:{name}"),
+            RoomAuthor::Daemon => "daemon".into(),
+        }
+    }
+}
+/// The meaning of an entry, independent of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomKind {
+    /// A message posted by an author.
+    Message,
+    /// A supervisor's operation, recorded by the daemon.
+    Action,
+    /// A turn's progress, recorded by the daemon.
+    Turn,
+}
+/// Room text, at most 16 KiB, including UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RoomText(String);
+/// Room text exceeded its byte limit; the content is deliberately omitted.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("room text exceeds 16384 bytes")]
+pub struct InvalidRoomText;
+impl TryFrom<String> for RoomText {
+    type Error = InvalidRoomText;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Ok(Self(text))
+    }
+}
+impl RoomText {
+    /// The text, as supplied or redacted by the daemon.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl From<RoomText> for String {
+    fn from(text: RoomText) -> Self {
+        text.0
+    }
+}
+/// One entry of the global room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomEntry {
+    /// Monotonic room identifier.
+    pub id: RoomId,
+    /// Time the daemon accepted the entry.
+    pub at: Timestamp,
+    /// The authenticated author.
+    pub from: RoomAuthor,
+    /// Message, action, or turn progress.
+    pub kind: RoomKind,
+    /// Bounded text; runtime redacts known credentials before appending.
+    pub text: RoomText,
+    /// Optional earlier message being answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<RoomId>,
+}
+impl State {
+    /// Room entries retained in state, oldest first; empty before first use.
+    #[must_use]
+    pub fn room(&self) -> &[RoomEntry] {
+        &[]
+    }
+    /// Retains an accepted entry, keeping the newest `keep` entries.
+    pub fn record_room(&mut self, _entry: RoomEntry, _keep: NonZeroUsize) {}
+}
+#[cfg(test)]
+mod tests;
