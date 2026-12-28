@@ -41,6 +41,7 @@ use session::{check_context, check_output};
 mod split;
 pub use split::Split;
 mod supervisor;
+mod supervisor_order;
 pub use supervisor::{
     ChecksPermission, InvalidChecksPermission, InvalidPermission, Permission, Revive, SupervisorConfig, SupervisorName,
 };
@@ -1744,6 +1745,8 @@ pub struct Config {
     investigators: BTreeMap<InvestigatorName, InvestigatorConfig>,
     /// The supervisors, by name; empty in a file without `[supervisors]`.
     supervisors: BTreeMap<SupervisorName, SupervisorConfig>,
+    /// Supervisor names in their declaration order, independent of the lookup map.
+    supervisor_order: Vec<SupervisorName>,
     /// The accounts, by name.
     accounts: BTreeMap<AccountName, Account>,
     /// The programs.
@@ -2079,6 +2082,7 @@ impl RawConfig {
             workers: worker_names,
             investigators,
             supervisors,
+            supervisor_order: Vec::new(),
             accounts,
             binaries,
             build,
@@ -2360,9 +2364,11 @@ impl Config {
         }
         let table: toml::Table = text.parse().map_err(ConfigError::Parse)?;
         refuse_repo_stages(&table)?;
-        toml::from_str::<RawConfig>(text)
+        let mut config = toml::from_str::<RawConfig>(text)
             .map_err(ConfigError::Parse)?
-            .validate()
+            .validate()?;
+        config.supervisor_order = supervisor_order::from_source(text)?;
+        Ok(config)
     }
 
     /// Parses `agents.toml` and lays the rules file of each repository over it.
@@ -2470,7 +2476,7 @@ impl Config {
     /// Supervisor names in their order of declaration in the configuration source.
     #[must_use]
     pub fn supervisor_order(&self) -> &[SupervisorName] {
-        &[]
+        &self.supervisor_order
     }
 
     /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.

@@ -175,12 +175,15 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
             overlay_repo_section(&mut global_table, repo, section)?;
         }
     }
-    let global = parse_table(global_table.clone())?;
+    let mut global = parse_table(global_table.clone())?;
+    global.supervisor_order = super::supervisor_order::from_source(text)?;
     let mut effective = BTreeMap::new();
     for (repo, validated) in &parsed {
         let mut table = global_table.clone();
         overlay(&mut table, &validated.project);
-        effective.insert(repo.clone(), parse_rules_table(repo, table)?);
+        let mut config = parse_rules_table(repo, table)?;
+        config.supervisor_order.clone_from(&global.supervisor_order);
+        effective.insert(repo.clone(), config);
     }
     Ok(RepoConfigs {
         global,
