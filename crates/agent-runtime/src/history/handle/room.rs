@@ -38,6 +38,10 @@ impl History {
             || redactor.contains(&entry.id.to_string())
             || redactor.contains(&author)
             || entry
+                .to
+                .as_ref()
+                .is_some_and(|recipient| redactor.contains(&format!("supervisor:{}", recipient.supervisor())))
+            || entry
                 .reply_to
                 .as_ref()
                 .is_some_and(|id| redactor.contains(&id.to_string()))
