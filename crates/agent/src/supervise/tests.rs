@@ -1281,7 +1281,7 @@ async fn review_cancelling_shutdown_must_stop_the_dead_watch() {
 
     tokio::select! {
         outcome = &mut looping => panic!("the loop ended before shutdown was cancelled: {outcome:?}"),
-        _ = tokio::time::sleep(std::time::Duration::from_mins(3)) => {}
+        () = tokio::time::sleep(std::time::Duration::from_mins(3)) => {}
     }
     drop(looping);
 
