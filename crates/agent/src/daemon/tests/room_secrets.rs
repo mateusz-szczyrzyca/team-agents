@@ -1,176 +1,184 @@
-//! Characterization tests proving actual daemon startup registers all secrets before room posts reach state/history/readers.
-//!
-//! Test-First: not possible — behavior already merged; characterization tests cover actual daemon startup
+//! Characterization coverage for secret registration during actual daemon startup.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 
-use agent_core::protocol::{Client, Command, ControlToken, Request, RequestId, RoomRequest};
-use agent_core::state::RoomText;
+use agent_core::log::LogEvent;
+use agent_core::protocol::{ControlToken, Frame, Outcome, Request, RequestId, RoomRequest};
+use agent_core::state::{RoomAuthor, RoomEntry, RoomKind};
+use agent_runtime::history::Reader;
 
 use super::*;
 
-/// Configuration with control token requirement and full sandbox mode, with supervisors.
-fn config_with_supervisors() -> String {
-    format!(
-        "[agents.claude-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n\
-         [control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\n",
-        fake_cli()
-    )
-}
-
-/// Creates a secrets.toml file with basic secrets.
-fn write_basic_secrets(home: &Home) -> Result<(), Box<dyn std::error::Error>> {
-    let secrets_content = r#"github_token = "ghp_secret_github_token_0123456789"
-github_read_token = "ghr_secret_read_token_abcdef"
-
+/// Invented values covering every secret source supported by secrets.toml.
+const SECRETS: &str = r#"github_token = "invented-github-value"
+github_read_token = "invented-read-value"
 [agent_env]
-CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-secret-agent-env-1"
-OPENROUTER_API_KEY = "or-secret-agent-env-2"
+MODEL_KEY = "invented-model-value"
+[account_env.example]
+ACCOUNT_KEY = "invented-account-value"
+[notification_env]
+NOTICE_KEY = "invented-notice-value"
+[stage_tokens]
+build = "invented-stage-value"
 "#;
 
-    fs::write(home.secrets_file(), secrets_content)?;
-    fs::set_permissions(home.secrets_file(), fs::Permissions::from_mode(0o600))?;
+/// Starts an empty daemon so no model CLI is launched.
+async fn setup() -> io::Result<Fixture> {
+    let mut fixture = Fixture::new(&State::new(), 3, "done");
+    fs::write(
+        fixture.home.config_file(),
+        format!(
+            "{}\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n",
+            config(3)
+        ),
+    )?;
+    fs::write(fixture.home.secrets_file(), SECRETS)?;
+    fs::set_permissions(fixture.home.secrets_file(), fs::Permissions::from_mode(0o600))?;
+    fixture.start().await;
+    Ok(fixture)
+}
+
+/// Connects to either authenticated socket using the existing raw test connection.
+async fn connect(path: &Path) -> io::Result<RawConnection> {
+    let stream = tokio::time::timeout(PATIENCE, tokio::net::UnixStream::connect(path))
+        .await
+        .map_err(io::Error::other)??;
+    let (reader, writer) = stream.into_split();
+    Ok(RawConnection {
+        reader: tokio::io::BufReader::new(reader),
+        writer,
+    })
+}
+
+/// Sends one authenticated request without inheriting the running agent's client environment.
+async fn request(connection: &mut RawConnection, token: &str, action: RoomRequest) -> io::Result<Outcome> {
+    let mut request = Request::new(RequestId(1), Client::Cli, Command::Room(action));
+    request.token = Some(ControlToken::new(token.to_owned()));
+    let line = request.to_line().map_err(io::Error::other)?;
+    crate::lines::write_line(&mut connection.writer, &line)
+        .await
+        .map_err(io::Error::other)?;
+    let line = tokio::time::timeout(PATIENCE, crate::lines::read_line(&mut connection.reader, 1 << 24))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "room response missing"))?;
+    let frame = Frame::from_line(&line).map_err(io::Error::other)?;
+    let Frame::Response(response) = frame else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected room event"));
+    };
+    assert_eq!(response.id, RequestId(1));
+    Ok(response.result)
+}
+
+/// Checks both writers and readers, the saved state, and the complete history entry.
+async fn check_masking(mut fixture: Fixture, text: &str, masked: &str) -> io::Result<()> {
+    let owner_token = fs::read_to_string(fixture.home.root().join("control.token"))?;
+    let supervisor_token = fs::read_to_string(fixture.home.root().join("supervisors/alpha/token"))?;
+    let mut human = connect(&fixture.home.socket_file()).await?;
+    let mut supervisor = connect(&fixture.home.supervisor_socket_file()).await?;
+    let say = RoomRequest::Say {
+        supervisor: None,
+        text: text.to_owned().try_into().map_err(io::Error::other)?,
+    };
+    let post = RoomRequest::Post {
+        text: text.to_owned().try_into().map_err(io::Error::other)?,
+        reply_to: None,
+    };
+    for (connection, token, action) in [
+        (&mut human, owner_token.trim(), say),
+        (&mut supervisor, supervisor_token.trim(), post),
+    ] {
+        assert_eq!(
+            request(connection, token, action).await?,
+            Outcome::Ok {
+                reply: Reply::Applied { tasks: vec![] }
+            }
+        );
+    }
+    let authors = [
+        RoomAuthor::Human { login: None },
+        RoomAuthor::Supervisor("alpha".parse().map_err(io::Error::other)?),
+    ];
+    let expected: Vec<RoomEntry> = authors
+        .into_iter()
+        .zip(["M-1", "M-2"])
+        .map(|(from, id)| {
+            Ok(RoomEntry {
+                id: id.parse().map_err(io::Error::other)?,
+                at: at(0),
+                from,
+                kind: RoomKind::Message,
+                text: masked.to_owned().try_into().map_err(io::Error::other)?,
+                to: None,
+                reply_to: None,
+            })
+        })
+        .collect::<io::Result<_>>()?;
+    for (connection, token) in [
+        (&mut human, owner_token.trim()),
+        (&mut supervisor, supervisor_token.trim()),
+    ] {
+        assert_eq!(
+            request(connection, token, RoomRequest::Read { since: None }).await?,
+            Outcome::Ok {
+                reply: Reply::Room {
+                    entries: expected.clone(),
+                    more: false
+                }
+            }
+        );
+    }
+    assert_eq!(fixture.state().room(), expected);
+    fixture.stop().await.map_err(io::Error::other)?;
+    assert_eq!(fixture.state().room(), expected);
+    let rows = Reader::open(&fixture.home.history_file())
+        .map_err(io::Error::other)?
+        .daemon_logs()
+        .map_err(io::Error::other)?;
+    let room_rows: Vec<_> = rows.iter().filter(|row| row.event() == LogEvent::RoomPosted).collect();
+    assert_eq!(room_rows.len(), expected.len());
+    for (row, entry) in room_rows.into_iter().zip(&expected) {
+        assert_eq!(row.message(), masked);
+        assert_eq!(
+            row.fields(),
+            &BTreeMap::from([(
+                "entry".to_owned(),
+                serde_json::to_value(entry).map_err(io::Error::other)?
+            )])
+        );
+    }
     Ok(())
 }
 
-/// Reads the control token from the daemon's home directory.
-fn read_control_token(home: &Home) -> Result<ControlToken, Box<dyn std::error::Error>> {
-    let token_path = home.root().join("control.token");
-    let token_text = fs::read_to_string(token_path)?;
-    Ok(ControlToken::new(token_text.trim().to_owned()))
-}
-
-/// Reads a supervisor token from the daemon's home directory.
-fn read_supervisor_token(home: &Home, supervisor: &str) -> Result<ControlToken, Box<dyn std::error::Error>> {
-    let token_path = home.root().join("supervisors").join(supervisor).join("token");
-    let token_text = fs::read_to_string(token_path)?;
-    Ok(ControlToken::new(token_text.trim().to_owned()))
-}
-
-/// A connection on which lines are written and read as they are, for what the client does not do.
-struct RawConnection {
-    reader: tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>,
-    writer: tokio::net::unix::OwnedWriteHalf,
-}
-
-impl RawConnection {
-    async fn open(socket_path: &Path) -> Self {
-        let (read, writer) = tokio::net::UnixStream::connect(socket_path).await.unwrap().into_split();
-        Self {
-            reader: tokio::io::BufReader::new(read),
-            writer,
-        }
-    }
-
-    async fn send(&mut self, line: &str) {
-        crate::lines::write_line(&mut self.writer, line).await.unwrap();
-    }
-
-    async fn frame(&mut self) -> Option<agent_core::protocol::Frame> {
-        let line = tokio::time::timeout(super::PATIENCE, crate::lines::read_line(&mut self.reader, 1 << 24))
-            .await
-            .unwrap()
-            .unwrap()?;
-        Some(agent_core::protocol::Frame::from_line(&line).unwrap())
-    }
-}
-
-/// Sends a room request through a raw connection and expects an Applied response.
-async fn send_room_request(
-    connection: &mut RawConnection,
-    id: u64,
-    request: RoomRequest,
-    token: Option<ControlToken>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let req = Request::new(RequestId(id), Client::Cli, Command::Room(request));
-    let mut req = req;
-    req.token = token;
-    let line = req
-        .to_line()
-        .map_err(|e| format!("Failed to serialize request: {:?}", e))?;
-    connection.send(&line).await;
-
-    // Wait for response
-    while let Some(frame) = connection.frame().await {
-        match frame {
-            agent_core::protocol::Frame::Response(response) if response.id.0 == id => match response.result {
-                agent_core::protocol::Outcome::Ok { .. } => return Ok(()),
-                agent_core::protocol::Outcome::Error { error } => {
-                    return Err(format!("Request failed: {:?}", error).into());
-                }
-            },
-            _ => continue,
-        }
-    }
-    Err("No response received".into())
+#[tokio::test]
+async fn a_github_token_in_a_post_is_masked() -> io::Result<()> {
+    let fixture = setup().await?;
+    check_masking(fixture,
+        "α invented-github-value invented-read-value invented-model-value invented-account-value invented-notice-value invented-stage-value β",
+        "α *** *** *** *** *** *** β").await
 }
 
 #[tokio::test]
-async fn a_github_token_in_a_post_is_masked() {
-    let mut f = Fixture::new(&solo_state(), 3, "done");
-
-    // Write basic secrets configuration
-    write_basic_secrets(&f.home).expect("Failed to write secrets");
-
-    // Update configuration to include supervisors
-    fs::write(f.home.config_file(), config_with_supervisors()).expect("Failed to write config");
-
-    f.start().await;
-
-    // Read the supervisor token
-    let supervisor_token = read_supervisor_token(&f.home, "alpha").expect("Should read supervisor token");
-
-    // Connect to supervisor socket
-    let supervisor_socket = f.home.supervisor_socket_file();
-    let mut connection = RawConnection::open(&supervisor_socket).await;
-
-    // Post text containing GitHub token
-    let post_text = RoomText::try_from("αghp_secret_github_token_0123456789 βsome other text".to_string())
-        .expect("Valid room text");
-    let post_request = RoomRequest::Post {
-        text: post_text,
-        reply_to: None,
-    };
-
-    send_room_request(&mut connection, 1, post_request, Some(supervisor_token))
-        .await
-        .expect("Room request should succeed");
-
-    f.stop().await.expect("Daemon should stop cleanly");
+async fn a_text_without_secrets_is_kept_as_it_is() -> io::Result<()> {
+    let fixture = setup().await?;
+    let text = "Zażółć 世界 **Markdown** [REDACTED] 🚀";
+    check_masking(fixture, text, text).await
 }
 
 #[tokio::test]
-async fn a_text_without_secrets_is_kept_as_it_is() {
-    let mut f = Fixture::new(&solo_state(), 3, "done");
+async fn the_control_token_in_a_post_is_masked() -> io::Result<()> {
+    let fixture = setup().await?;
+    let token = fs::read_to_string(fixture.home.root().join("control.token"))?;
+    check_masking(fixture, &format!("α {} β", token.trim()), "α *** β").await
+}
 
-    // Write basic secrets configuration
-    write_basic_secrets(&f.home).expect("Failed to write secrets");
-
-    // Update configuration to include supervisors
-    fs::write(f.home.config_file(), config_with_supervisors()).expect("Failed to write config");
-
-    f.start().await;
-
-    // Read the supervisor token
-    let supervisor_token = read_supervisor_token(&f.home, "alpha").expect("Should read supervisor token");
-
-    // Connect to supervisor socket
-    let supervisor_socket = f.home.supervisor_socket_file();
-    let mut connection = RawConnection::open(&supervisor_socket).await;
-
-    // Post text without secrets
-    let post_text = RoomText::try_from("Hello world! This is a test with **Markdown** and 🚀 emoji.".to_string())
-        .expect("Valid room text");
-    let post_request = RoomRequest::Post {
-        text: post_text,
-        reply_to: None,
-    };
-
-    send_room_request(&mut connection, 1, post_request, Some(supervisor_token))
-        .await
-        .expect("Room request should succeed");
-
-    f.stop().await.expect("Daemon should stop cleanly");
+#[tokio::test]
+async fn a_supervisor_token_in_a_post_is_masked() -> io::Result<()> {
+    let fixture = setup().await?;
+    let token = fs::read_to_string(fixture.home.root().join("supervisors/alpha/token"))?;
+    check_masking(fixture, &format!("α {} β", token.trim()), "α *** β").await
 }
