@@ -61,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 4 | the supervisors' room and the `/supervisor` page | in progress (team tezo since 28.12): item 1.1, the `[supervision]` keys, the room's entries in the state and the history (PR #1237), item 1.2, `agent say --to-supervisor`, `agent room post|pass` and `agent room` (PR #1239), and item 1.3, room text masked for every secret (tests, PR #1243), are in main; next 2.1 and 3.1 |
+| 4 | the supervisors' room and the `/supervisor` page | in progress (team tezo since 28.12): item 1.1, the `[supervision]` keys, the room's entries in the state and the history (PR #1237), item 1.2, `agent say --to-supervisor`, `agent room post|pass` and `agent room` (PR #1239), item 1.3, room text masked for every secret (tests, PR #1243), and item 3.1, the room's escaped Markdown subset (PR #1245), are in main; item 2.1 is split in three parts (2.1a in review), next 3.2 |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
 # Planned
