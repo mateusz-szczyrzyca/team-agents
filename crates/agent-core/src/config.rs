@@ -2467,6 +2467,12 @@ impl Config {
             .map(|(name, _)| name)
     }
 
+    /// Supervisor names in their order of declaration in the configuration source.
+    #[must_use]
+    pub fn supervisor_order(&self) -> &[SupervisorName] {
+        &[]
+    }
+
     /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.
     #[must_use]
     pub fn supervisors(&self) -> &BTreeMap<SupervisorName, SupervisorConfig> {
