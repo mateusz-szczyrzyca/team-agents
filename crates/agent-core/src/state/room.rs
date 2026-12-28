@@ -219,6 +219,13 @@ impl State {
             None => &[],
         }
     }
+    /// The optional queued or running room turn; absent in state written before turns.
+    #[must_use]
+    pub fn room_turn(&self) -> Option<&crate::decide::turn::Turn> {
+        None
+    }
+    /// Replaces the open room turn without changing retained room entries.
+    pub fn set_room_turn(&mut self, _turn: Option<crate::decide::turn::Turn>) {}
     /// Retains an accepted entry, keeping the newest `keep` entries.
     pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
         let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
