@@ -279,6 +279,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// A room message could not be retained before changing state.
+    #[error("cannot retain room message")]
+    Room(#[from] agent_runtime::history::RoomAppendError),
     /// The selected strict profile could not be retained with its run.
     #[error("cannot retain strict run profile")]
     StrictProfile(#[source] Box<agent_runtime::run::RunError>),
@@ -910,6 +913,8 @@ pub(super) struct Owner {
     hangs: HashMap<TaskId, u32>,
     /// How many notices each supervisor sent in the last hour, for the daemon's notify path.
     supervisor_notices: Box<SupervisorNotices>,
+    /// Successful outside-turn room posts in the last hour; resets on daemon restart.
+    room_posts: Box<HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>>,
     /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
     /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
     bus_notices_told: HashSet<TaskId>,
@@ -1239,6 +1244,7 @@ impl Owner {
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
             supervisor_notices: Box::default(),
+            room_posts: Box::default(),
             bus_notices_told: HashSet::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
