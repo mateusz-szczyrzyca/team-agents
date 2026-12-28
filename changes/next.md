@@ -1,2 +1,2 @@
 ### Enhancements
-- [agent] [agent-runtime] Prepare complete room context for supervisor wakes even when the recent room cache is small.
+- [agent] [agent-runtime] The daemon rejects ambiguous retained room context instead of using an old room with the same ID.
