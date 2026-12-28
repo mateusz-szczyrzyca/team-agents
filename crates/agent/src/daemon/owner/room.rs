@@ -80,9 +80,8 @@ impl Owner {
                 return Ok(Err(refused("say is human only; post and pass are supervisor only")));
             }
         };
-        let id = match RoomId::next(self.parts.state.room().iter().map(|entry| &entry.id).max()) {
-            Ok(id) => id,
-            Err(_) => return Ok(Err(refused("room identifiers are exhausted"))),
+        let Ok(id) = RoomId::next(self.parts.state.room().iter().map(|entry| &entry.id).max()) else {
+            return Ok(Err(refused("room identifiers are exhausted")));
         };
         let entry = RoomEntry {
             id,

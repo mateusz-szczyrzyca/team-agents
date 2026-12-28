@@ -914,7 +914,7 @@ pub(super) struct Owner {
     /// How many notices each supervisor sent in the last hour, for the daemon's notify path.
     supervisor_notices: Box<SupervisorNotices>,
     /// Successful outside-turn room posts in the last hour; resets on daemon restart.
-    room_posts: Box<HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>>,
+    room_posts: HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>,
     /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
     /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
     bus_notices_told: HashSet<TaskId>,
@@ -1244,7 +1244,7 @@ impl Owner {
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
             supervisor_notices: Box::default(),
-            room_posts: Box::default(),
+            room_posts: HashMap::new(),
             bus_notices_told: HashSet::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
