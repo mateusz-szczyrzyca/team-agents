@@ -20,6 +20,7 @@ mod html;
 mod info;
 mod instances;
 mod live;
+mod markdown;
 mod menu_counts;
 mod models;
 mod pool;
