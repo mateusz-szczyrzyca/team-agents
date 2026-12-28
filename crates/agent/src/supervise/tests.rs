@@ -1227,7 +1227,7 @@ async fn a_model_failure_does_not_hang_shutdown_when_status_stays_stuck() {
             super::run::Revive::Allowed,
         );
 
-        let outcome = tokio::time::timeout(std::time::Duration::from_mins(1440), looping).await;
+        let outcome = tokio::time::timeout(std::time::Duration::from_hours(24), looping).await;
 
         let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
             panic!("the model failure must end the loop even while status stays stuck");
@@ -1256,7 +1256,7 @@ async fn a_model_failure_does_not_hang_shutdown_when_notices_stay_refused() {
         super::run::Revive::Denied,
     );
 
-    let outcome = tokio::time::timeout(std::time::Duration::from_mins(1440), looping).await;
+    let outcome = tokio::time::timeout(std::time::Duration::from_hours(24), looping).await;
 
     let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
         panic!("the model failure must end the loop even while notices stay refused");
