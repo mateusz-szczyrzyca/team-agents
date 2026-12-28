@@ -243,9 +243,14 @@ async fn a_historical_turn_is_not_the_open_turn() -> Result<(), Box<dyn std::err
         entry("M-8", RoomKind::Turn, RoomAuthor::Daemon, "Rex passed")?,
     ];
     let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
     let (_status, html) = body(&home, "/supervisor").await?;
+    // The room is on the page, so the negative name is answered within the room: the finished turn
+    // entries are shown there, but none of them is the open turn.
+    assert!(html.contains("Rex passed"), "{html}");
     assert!(!html.contains("id=\"supervisor-turn\""), "{html}");
     let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(fragment.contains("Rex passed"), "{fragment}");
     assert!(!fragment.contains("id=\"supervisor-turn\""), "{fragment}");
     Ok(())
 }
