@@ -111,3 +111,22 @@ fn the_configured_turn_limit_is_used_at_both_bounds() {
         assert!(!turn.expired(before, config.supervision()));
     }
 }
+
+#[test]
+fn persisted_turns_cannot_reverse_messages_or_repeat_participants() {
+    let turn = Turn::open(&config(), "M-1".parse().unwrap(), None).unwrap();
+    let original = serde_json::to_value(&turn).unwrap();
+    for (field, invalid) in [
+        ("first", serde_json::json!("M-2")),
+        ("remaining", serde_json::json!(["zeta"])),
+        ("remaining", serde_json::json!(["alpha", "alpha"])),
+    ] {
+        let mut value = original.clone();
+        value[field] = invalid;
+        assert_eq!(
+            serde_json::from_value::<Turn>(value).map_err(|error| error.classify()),
+            Err(serde_json::error::Category::Data),
+            "{field}"
+        );
+    }
+}
