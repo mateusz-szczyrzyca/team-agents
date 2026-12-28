@@ -12,19 +12,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - the harness raises the versions and writes `WhatsNew.md` right before the merge;
 - a team writes only its lines in `changes/next.md` (AGENTS.md, PR #633).
 
-## Squash merges by the harness
-
-Every merge to `main` is a squash merge (owner, 26.12). Team fbkp, started 26.12, gives the harness a `merge_method`
-per repository and finds merged work from the recorded merge instead of the git ancestry; an investigation of every
-"merged" check comes first.
-
-- the `merge_method` key (`merge` by default, `squash`) is in main (PR #1200);
-- part 1.2a, which records the final head and merge commit of every merged item and round, is in main (PR #1202);
-- part 1.2b, where delivery and publication count a recorded squash merge as merged, is in main (PR #1209);
-- part 1.2c, where removal and after-merge recovery read the record, is in main (PR #1215);
-- next: item 1.3 (the next item of a feature after a squash merge); after it `merge_method = "squash"` is set on the
-  live installation.
-
 ## Agent isolation, layers A–E
 
 | Layer | What it does | State |
@@ -92,6 +79,20 @@ the bug fixes, report to the human — without becoming a hole:
 - beside supervisor task 4: a vague task goes to an investigator, whose item writes the task list (`Produces: task-list PATH`);
 - the harness checks that list with `agent run`'s own rules before review (`agent run --check -f FILE` too);
 - after the merge you are asked (`a`, `run: <agents>`, `b`), and on approval the list starts as a new team.
+
+## Changing a running team's task list
+
+- task file: `task-edit-running-task-list.md` (3 items in 2 features, ~1,150 lines with the +50 %; owner 27.12);
+- `agent edit <team> -f FILE` (`--check` to preview) changes only items no work has touched; the header, `Allow:`,
+  the brief, `## Acceptance` and every started item stay as they are;
+- a supervisor permission `edit`; a coordinator proposes with `EDIT: task-list`, approved by an answer (`a` / `b <reason>`).
+
+## Board items that are watched and rated
+
+- task file: `task-board-deadlines-and-ratings.md` (3 items in 2 features, ~1,000 lines with the +50 %; owner 27.12);
+- claims of a member that stopped, failed, was replaced or left go back to the board (live: two claims open for 32 and
+  40 days, seven items reserved for members who left);
+- `[limits] board_claim_minutes`: one reminder, then back to the board; the poster rates a result with `board_feedback`.
 
 ## A supervisor reads every history view through the daemon
 
