@@ -83,6 +83,7 @@ mod restart_check;
 #[cfg(test)]
 mod restart_check_tests;
 mod returned;
+mod room;
 mod round_limit;
 mod round_state;
 mod rounds;
@@ -4902,6 +4903,7 @@ impl Owner {
                         Command::Resume(request) => self.resume_request(&client, &request.target, decided_by).await?,
                         Command::Renew(request) => self.renew_request(&client, request, decided_by).await?,
                         Command::Say(request) => self.say_request(&client, request, decided_by).await?,
+                        Command::Room(request) => self.room_request(&client, request, decided_by).await?,
                         Command::Remove(request) => self.remove_reply(&client, request, decided_by).await?,
                         Command::Swap(request) => self.swap_request(&client, request, decided_by).await?,
                         Command::Add(request) => self.add_request(request, decided_by).await?,
