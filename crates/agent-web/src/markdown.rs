@@ -14,8 +14,9 @@
 use crate::html::{Html, Markup};
 
 /// Characters that end a link's address: an address is the run of every other character. A `)` also
-/// ends one, so a link stays inside its sentence.
-const LINK_STOPS: &[char] = &[' ', '\t', '\n', '`', '"', '\'', '<', '>', ')'];
+/// ends one, so a link stays inside its sentence; a `*` ends one too, so a bold that follows is
+/// still rendered.
+const LINK_STOPS: &[char] = &[' ', '\t', '\n', '`', '"', '\'', '<', '>', ')', '*'];
 
 /// Sentence punctuation that directly after an address is not part of the address.
 const TRAILING_PUNCTUATION: &[char] = &['.', ',', ';', ':', '!', '?'];
@@ -49,11 +50,11 @@ pub(crate) fn render(text: &str) -> Markup {
     let mut paragraph = String::new();
     let mut list_open = false;
     while let Some(line) = lines.next() {
-        if let Some(fence) = line.strip_prefix("```") {
+        if line.starts_with("```") {
             close_list(&mut html, &mut list_open);
             close_paragraph(&mut html, paragraph.as_str());
             paragraph.clear();
-            render_fence(&mut html, fence, &mut lines);
+            render_fence(&mut html, &mut lines);
         } else if let Some((level, rest)) = heading(line) {
             close_list(&mut html, &mut list_open);
             close_paragraph(&mut html, paragraph.as_str());
@@ -81,6 +82,8 @@ pub(crate) fn render(text: &str) -> Markup {
             close_paragraph(&mut html, paragraph.as_str());
             paragraph.clear();
         } else {
+            // A plain line ends the list before the paragraph that would land inside it.
+            close_list(&mut html, &mut list_open);
             if !paragraph.is_empty() {
                 paragraph.push('\n');
             }
@@ -100,16 +103,12 @@ fn close_list(html: &mut Html, list_open: &mut bool) {
     }
 }
 
-/// Renders a fenced code block opened by a line whose run of three backticks carries `fence` after
-/// those backticks: everything up to the next fence line, or to the end of the text, is inside, as
-/// escaped text only.
-fn render_fence<'a>(html: &mut Html, fence: &str, lines: &mut impl Iterator<Item = &'a str>) {
+/// Renders a fenced code block opened by a line of three backticks: everything up to the next fence
+/// line, or to the end of the text, is inside, as escaped text only. The fence is opened by the
+/// same three-backtick line that reached here, so its remainder after the backticks is dropped:
+/// the subset has no language annotation to render.
+fn render_fence<'a>(html: &mut Html, lines: &mut impl Iterator<Item = &'a str>) {
     html.raw("<pre><code>");
-    let language = fence.trim_end();
-    if !language.is_empty() {
-        html.text(language);
-        html.raw("\n");
-    }
     for rest in lines.by_ref() {
         if rest.starts_with("```") {
             break;
@@ -149,60 +148,94 @@ fn close_paragraph(html: &mut Html, plain: &str) {
     html.raw("</p>");
 }
 
-/// Renders one line's spans: each `**bold**` payload, then the code spans and addresses of the rest,
-/// finally the escaped text between them. Bold does not nest: a second `**` inside a payload stays
-/// escaped text in that payload.
-fn render_spans(html: &mut Html, mut rest: &str) {
-    while let Some((open, close)) = bold_span(rest) {
-        let (before, tail) = rest.split_at(open);
-        let (_, payload) = tail.split_at(2);
-        let (payload, after) = payload.split_at(close - open - 2);
-        html.text(before);
-        html.raw("<strong>");
-        render_leaves(html, payload);
-        html.raw("</strong>");
-        rest = after;
+/// Renders one line's spans: the construct that starts first in the text is rendered first, its
+/// delimiters are consumed with it, and a code span's payload stays opaque — nothing inside it
+/// renders. Bold does not nest: the first `**` after an opener closes it, and a nested `**` inside
+/// a payload stays escaped text in it.
+fn render_spans(html: &mut Html, rest: &str) {
+    let mut rest = rest;
+    loop {
+        let code = find_code_span(rest);
+        let code_open = code.as_ref().map_or(rest.len(), |(open, _)| *open);
+        let bold = bold_span(rest, code_open);
+        let bold_open = bold.as_ref().map_or(code_open, |(open, _)| *open);
+        let address = find_address(rest, bold_open);
+        if let Some(found) = address.filter(|found| {
+            bold.as_ref().is_none_or(|(open, _)| found.start < *open)
+                && code.as_ref().is_none_or(|(open, _)| found.start < *open)
+        }) {
+            let (before, tail) = rest.split_at(found.start);
+            let (address_text, after) = tail.split_at(found.end - found.start);
+            html.text(before);
+            anchor(html, address_text);
+            rest = after;
+        } else if let Some((open, close)) = bold {
+            let (before, tail) = rest.split_at(open);
+            let (_, payload) = tail.split_at(2);
+            let (payload, _) = payload.split_at(close - open - 2);
+            let (_, after) = rest.split_at(close + 2);
+            html.text(before);
+            html.raw("<strong>");
+            render_leaves(html, payload);
+            html.raw("</strong>");
+            rest = after;
+        } else if let Some((open, close)) = code {
+            let (before, tail) = rest.split_at(open);
+            let (_, payload) = tail.split_at(1);
+            let (payload, _) = payload.split_at(close - open - 1);
+            let (_, after) = rest.split_at(close + 1);
+            html.text(before);
+            html.raw("<code>");
+            html.text(payload);
+            html.raw("</code>");
+            rest = after;
+        } else {
+            html.text(rest);
+            break;
+        }
     }
-    render_leaves(html, rest);
 }
 
-/// Where a closed `**bold**` payload opens and closes in `line`: the first `**` and the first one
-/// after it. `None` when the line has no closed pair.
-fn bold_span(line: &str) -> Option<(usize, usize)> {
-    let open = line.find("**")?;
+/// Where a closed `**bold**` payload opens and closes in `line`: the first `**`, and the first one
+/// after it. The opener is searched only before `limit` — a code span that opens earlier keeps its
+/// text opaque — while the closer may lie past it, so a bold around a code span still renders.
+/// `None` when there is no closed pair.
+fn bold_span(line: &str, limit: usize) -> Option<(usize, usize)> {
+    let head = line.split_at(limit).0;
+    let open = head.find("**")?;
     let after = line.split_at(open).1.split_at(2).1;
     let close = open + 2 + after.find("**")?;
     Some((open, close))
 }
 
-/// Renders code spans, addresses, and the escaped text between them, until `rest` is spent. The
-/// construct that starts first in `rest` is rendered first.
-fn render_leaves(html: &mut Html, mut rest: &str) {
+/// Renders code spans and addresses of a payload, and the escaped text between them, until `rest`
+/// is spent. The construct that starts first is rendered first. Every pass over the line is bounded
+/// by the end of the segment between two constructs, so the whole line is searched once in total.
+fn render_leaves(html: &mut Html, rest: &str) {
+    let mut rest = rest;
     loop {
         let code = find_code_span(rest);
-        let address = find_address(rest);
-        let code_first = code
-            .as_ref()
-            .is_some_and(|(open, _)| address.as_ref().is_none_or(|found| *open <= found.start));
-        let Some((open, close)) = code.filter(|_| code_first) else {
-            let Some(found) = address else {
+        let code_open = code.as_ref().map_or(rest.len(), |(open, _)| *open);
+        let Some(found) = find_address(rest, code_open) else {
+            let Some((open, close)) = code else {
                 html.text(rest);
                 break;
             };
-            let (before, tail) = rest.split_at(found.start);
-            let (address, after) = tail.split_at(found.end - found.start);
+            let (before, tail) = rest.split_at(open);
+            let (_, payload) = tail.split_at(1);
+            let (payload, _) = payload.split_at(close - open - 1);
+            let (_, after) = rest.split_at(close + 1);
             html.text(before);
-            anchor(html, address);
+            html.raw("<code>");
+            html.text(payload);
+            html.raw("</code>");
             rest = after;
             continue;
         };
-        let (before, tail) = rest.split_at(open);
-        let (_, payload) = tail.split_at(1);
-        let (payload, after) = payload.split_at(close - open - 1);
+        let (before, tail) = rest.split_at(found.start);
+        let (address, after) = tail.split_at(found.end - found.start);
         html.text(before);
-        html.raw("<code>");
-        html.text(payload);
-        html.raw("</code>");
+        anchor(html, address);
         rest = after;
     }
 }
@@ -216,12 +249,16 @@ fn find_code_span(rest: &str) -> Option<(usize, usize)> {
     Some((open, close))
 }
 
-/// The first `http`/`https` address in `rest`, past a boundary: an alphanumeric word or one of `.` `/`
-/// `:` around it continues the word it is in, so a scheme inside a word is not an address.
-fn find_address(rest: &str) -> Option<Address> {
+/// The first `http`/`https` address in `rest`, past a boundary, before `limit`: an alphanumeric word
+/// or one of `.` `/` `:` around it continues the word it is in, so a scheme inside a word is not an
+/// address. The scan runs only up to `limit` — the start of a earlier construct — and every segment
+/// of a line is scanned once in total. An address wrapped by a labelled link or an image
+/// (`[text](address)`, `![text](address)`) is skipped: those forms are not in the subset, so the
+/// address stays part of their escaped text.
+fn find_address(rest: &str, limit: usize) -> Option<Address> {
     let mut previous: Option<char> = None;
     let mut offset = 0usize;
-    while offset <= rest.len() {
+    while offset <= limit {
         let head = rest.split_at(offset).1;
         let scheme = if head.starts_with(HTTPS_SCHEME) {
             Some(HTTPS_SCHEME)
@@ -232,14 +269,18 @@ fn find_address(rest: &str) -> Option<Address> {
         };
         let boundary = previous
             .is_none_or(|before| !(before.is_alphanumeric() || before == '.' || before == '/' || before == ':'));
-        if let (true, Some(scheme)) = (boundary, scheme) {
-            let body = head.strip_prefix(scheme)?;
-            if let Some(length) = address_length(body, scheme.len()) {
-                return Some(Address {
-                    start: offset,
-                    end: offset + length,
-                });
-            }
+        if let (true, Some(scheme)) = (boundary, scheme)
+            && let Some(body) = head.strip_prefix(scheme)
+            && let Some(length) = address_length(body, scheme.len())
+            && !rest.split_at(offset).0.ends_with("](")
+        {
+            return Some(Address {
+                start: offset,
+                end: offset + length,
+            });
+        }
+        if offset == limit {
+            break;
         }
         let Some(character) = head.chars().next() else {
             // The scan is over: offset has reached the end of `rest`.
