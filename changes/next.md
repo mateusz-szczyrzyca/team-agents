@@ -1,5 +1,0 @@
-### New features
-- [agent] [agent-core] A supervisor's `wake.md` lists the human's documents with their first heading, size and changed mark, reading a project's documents from its clone.
-
-### Configuration
-- [agent-core] new: `[repo] supervisor_documents` (default empty) in a rules file and `[supervisors.NAME] documents` (default empty) — Markdown files your supervisors read besides `AGENTS_HOME/supervision/documents/`.
