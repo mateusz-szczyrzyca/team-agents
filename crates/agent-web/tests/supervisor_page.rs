@@ -3,7 +3,7 @@
 
 use agent_core::config::AbsolutePath;
 use agent_core::ids::SupervisorName;
-use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, State};
+use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State};
 use agent_runtime::store::Home;
 use agent_web::server::router_with_home;
 
@@ -50,16 +50,16 @@ fn home_with(entries: &[RoomEntry], configured: bool) -> Result<(tempfile::TempD
     Ok((directory, home))
 }
 
-fn entry(id: &str, kind: RoomKind, from: RoomAuthor, text: &str) -> RoomEntry {
-    RoomEntry {
-        id: id.parse::<RoomId>().unwrap(),
-        at: "2026-12-28T12:00:00Z".parse().unwrap(),
+fn entry(id: &str, kind: RoomKind, from: RoomAuthor, text: &str) -> Result<RoomEntry, Box<dyn std::error::Error>> {
+    Ok(RoomEntry {
+        id: id.parse()?,
+        at: "2026-12-28T12:00:00Z".parse()?,
         from,
         kind,
-        text: text.to_owned().try_into().unwrap(),
+        text: text.to_owned().try_into()?,
         to: None,
         reply_to: None,
-    }
+    })
 }
 
 #[tokio::test]
@@ -70,13 +70,13 @@ async fn the_supervisor_page_lists_the_room() -> Result<(), Box<dyn std::error::
             RoomKind::Message,
             RoomAuthor::Human { login: None },
             "Hello **supervisors**",
-        ),
+        )?,
         entry(
             "M-2",
             RoomKind::Message,
             RoomAuthor::Supervisor("rex".parse()?),
             "The room <b>is</b> safe",
-        ),
+        )?,
     ];
     let (_directory, home) = home_with(&entries, true)?;
     let (status, html) = body(&home, "/supervisor").await?;
@@ -100,18 +100,18 @@ async fn the_supervisor_page_lists_the_room() -> Result<(), Box<dyn std::error::
 #[tokio::test]
 async fn the_page_shows_whose_part_it_is() -> Result<(), Box<dyn std::error::Error>> {
     let entries = [
-        entry("M-3", RoomKind::Turn, RoomAuthor::Daemon, "Rex answers"),
+        entry("M-3", RoomKind::Turn, RoomAuthor::Daemon, "Rex answers")?,
         entry(
             "M-4",
             RoomKind::Message,
             RoomAuthor::Supervisor("rex".parse()?),
             "My answer",
-        ),
+        )?,
     ];
     let (_directory, home) = home_with(&entries, true)?;
     let (_status, html) = body(&home, "/supervisor").await?;
     assert!(html.contains("id=\"supervisor-turn\""), "{html}");
-    let turn = html[html.find("id=\"supervisor-turn\"").unwrap()..].to_string();
+    let turn = html.split_once("id=\"supervisor-turn\"").map_or("", |suf| suf.1);
     assert!(turn.contains("Rex answers"), "{turn}");
     Ok(())
 }
@@ -123,7 +123,7 @@ async fn without_supervisors_the_page_says_so() -> Result<(), Box<dyn std::error
         RoomKind::Message,
         RoomAuthor::Human { login: None },
         "Anyone?",
-    )];
+    )?];
     let (_directory, home) = home_with(&entries, false)?;
     let (status, html) = body(&home, "/supervisor").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
