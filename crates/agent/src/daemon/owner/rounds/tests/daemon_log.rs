@@ -2,6 +2,9 @@
 //! span scopes, identical-warning coalescing, idle-tick silence, `stderr` fallback when `history.db` is unwritable, and
 //! coverage of every [`LogEvent`] variant).
 
+#[path = "daemon_log/room.rs"]
+mod room;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -962,6 +965,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::ResourceAcquired,
             LogEvent::ResourceReleased,
             LogEvent::SupervisorRequested,
+            LogEvent::RoomPosted,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1920,6 +1924,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_resource_device_missing(&mut observed).await;
     record_resource_lock_events(&mut observed).await;
     record_supervisor_request_events(&mut observed);
+    room::record_room_posted(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
