@@ -434,8 +434,7 @@ fn mode_name(mode: RestartMode) -> &'static str {
     }
 }
 
-/// Sends a restart in `mode` to the service at `socket`, writes its answer to `out` and gives the exit status it earns.
-/// The answer may take as long as the configured wait for the blockers, plus the time the restart and the daemon take.
+/// Sends a restart in `mode` to the service at `socket` as the CLI's requester [`FROM`], writing its answer to `out`.
 ///
 /// # Errors
 /// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
@@ -446,9 +445,26 @@ pub(in crate::commands::hostctl) async fn send(
     wait_minutes: u32,
     out: &mut impl Write,
 ) -> Result<ExitCode, HostctlError> {
+    send_as(socket, mode, wait_minutes, FROM, out).await
+}
+
+/// Sends a restart in `mode` asked by `from` to the service at `socket`, writes its answer to `out` and gives the exit
+/// status it earns. The answer may take as long as the configured wait for the blockers, plus the time the restart and
+/// the daemon take.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(in crate::commands::hostctl) async fn send_as(
+    socket: &Path,
+    mode: RestartMode,
+    wait_minutes: u32,
+    from: &str,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
     let request = HostRequest::Restart {
         mode,
-        from: FROM.to_owned(),
+        from: from.to_owned(),
     };
     let answer_within = Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
     notify::send_request(socket, &request, out, answer_within).await

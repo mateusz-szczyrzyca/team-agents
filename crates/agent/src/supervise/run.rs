@@ -24,7 +24,7 @@ use super::{
     model::ModelError,
     socket::{LinkError, SupervisorLink, parse_wait_line},
 };
-use crate::commands::hostctl::{self, HostctlError, notify};
+use crate::commands::hostctl::{self, EXIT_REFUSED, HostctlError, notify};
 
 /// How often the loop polls new notifications, checks a held-back queue, and probes or retries the daemon link.
 const POLL_EVERY: Duration = Duration::from_secs(30);
@@ -42,8 +42,16 @@ const LIMITED_TITLE: &str = "supervisor limited";
 const LIMITED_TEXT: &str = "The supervisor has used its runs for this hour; its events wait for the next one.";
 /// How long a silent daemon has for the systemd restart to bring it back before the supervisor revives it.
 const REVIVE_GRACE: Duration = Duration::from_mins(2);
-/// The title of the notice the human gets when the daemon stays silent after the grace.
-const DAEMON_SILENT_TITLE: &str = "supervisor daemon silent";
+/// How many times the supervisor asks the host helper for the daemon's status while it stays busy.
+const STATUS_BUSY_ATTEMPTS: usize = 10;
+/// How long the supervisor waits before asking a busy host helper for the daemon's status again.
+const STATUS_BUSY_RETRY: Duration = POLL_EVERY;
+/// How many times the supervisor tries to file the outage notice when the host helper refuses it for now.
+const NOTICE_ATTEMPTS: usize = 5;
+/// The first wait before retrying an outage notice the host helper refused for now.
+const NOTICE_RETRY_FIRST: Duration = Duration::from_secs(30);
+/// The longest wait between two tries of the outage notice.
+const NOTICE_RETRY_MAX: Duration = Duration::from_mins(5);
 /// The text of the notice when the supervisor restarted the silent daemon through the host helper.
 const REVIVED_TEXT: &str =
     "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper.";
@@ -166,6 +174,11 @@ impl HostClient {
             name,
         }
     }
+
+    /// The requester named in the host helper's restart log and the human's restart notice.
+    fn requester(&self) -> String {
+        format!("supervisor {}", self.name)
+    }
 }
 impl Host for HostClient {
     fn supervisor_name(&self) -> Option<&str> {
@@ -178,7 +191,7 @@ impl Host for HostClient {
         hostctl::status_daemon(&self.socket, &mut Vec::new()).await
     }
     async fn restart(&self) -> Result<ExitCode, HostctlError> {
-        hostctl::restart_daemon(&self.socket, self.wait_minutes, &mut Vec::new()).await
+        hostctl::restart_daemon(&self.socket, self.wait_minutes, &self.requester(), &mut Vec::new()).await
     }
 }
 /// The wake-up of a daemon event, or `None` when the event wakes no supervisor.
@@ -216,13 +229,19 @@ struct AbortOnDrop<T>(
 impl<T> AbortOnDrop<T> {
     /// Aborts the task if still owned and awaits its exit, logging any non-cancellation failure.
     async fn abort_and_join(&mut self, context: &'static str) {
-        if let Some(handle) = self.0.take() {
+        if let Some(handle) = self.0.as_ref() {
             handle.abort();
-            if let Err(err) = handle.await
-                && !err.is_cancelled()
-            {
-                tracing::warn!(error = %err, "{context}");
-            }
+        }
+        self.join(context).await;
+    }
+
+    /// Awaits the task's exit without aborting it, logging any non-cancellation failure.
+    async fn join(&mut self, context: &'static str) {
+        if let Some(handle) = self.0.take()
+            && let Err(err) = handle.await
+            && !err.is_cancelled()
+        {
+            tracing::warn!(error = %err, "{context}");
         }
     }
 }
@@ -481,28 +500,92 @@ pub(crate) async fn supervise_with_host<R: ModelRun, H: Host>(
 ) -> Result<(), LoopError> {
     supervise_loop(sources, limits, stall_after, runner, host, revive).await
 }
-/// Asks the host helper whether the daemon answers; logs a failed status request and treats it as silent.
-async fn daemon_answers<H: Host>(host: &H) -> bool {
+/// What one status request to the host helper said about the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DaemonStatus {
+    /// The daemon answered.
+    Answering,
+    /// The daemon did not answer.
+    Silent,
+    /// The host helper is busy or could not be asked; the daemon's state is unknown, so ask again.
+    Unknown,
+}
+/// Asks the host helper for the daemon's status once.
+async fn daemon_status<H: Host>(host: &H) -> DaemonStatus {
     match host.status().await {
-        Ok(ExitCode::SUCCESS) => true,
+        Ok(ExitCode::SUCCESS) => DaemonStatus::Answering,
+        Ok(code) if code == ExitCode::from(EXIT_REFUSED) => {
+            tracing::warn!("the host helper is busy; asking again for the daemon's status");
+            DaemonStatus::Unknown
+        }
         Ok(_) => {
             tracing::warn!("the host helper reports that the daemon does not answer");
-            false
+            DaemonStatus::Silent
         }
         Err(error) => {
             tracing::warn!(error = %error, "cannot ask the host helper for the daemon's status");
-            false
+            DaemonStatus::Unknown
+        }
+    }
+}
+/// Asks the host helper for the daemon's status, asking again while it is busy; `None` when it stayed unknown.
+async fn wait_for_status<H: Host>(host: &H) -> Option<DaemonStatus> {
+    let mut attempts = STATUS_BUSY_ATTEMPTS;
+    loop {
+        match daemon_status(host).await {
+            DaemonStatus::Unknown => {
+                attempts = attempts.saturating_sub(1);
+                if attempts == 0 {
+                    tracing::warn!("the host helper stays busy; the supervisor cannot tell whether the daemon answers");
+                    return None;
+                }
+                tokio::time::sleep(STATUS_BUSY_RETRY).await;
+            }
+            status => return Some(status),
+        }
+    }
+}
+/// The title of the notice the human gets when the daemon stays silent after the grace.
+fn daemon_silent_title(supervisor: Option<&str>) -> String {
+    match supervisor {
+        Some(name) => format!("supervisor {name}: daemon silent"),
+        None => "supervisor daemon silent".to_owned(),
+    }
+}
+/// Files the outage notice with the human, retrying with bounded backoff while the host helper refuses it for now.
+async fn deliver_notice<H: Host>(host: &H, title: &str, text: &str) {
+    let mut delay = NOTICE_RETRY_FIRST;
+    for attempt in 1..=NOTICE_ATTEMPTS {
+        match host.notify(title, text).await {
+            Ok(ExitCode::SUCCESS) => return,
+            Ok(code) if code == ExitCode::from(EXIT_REFUSED) => {
+                if attempt == NOTICE_ATTEMPTS {
+                    tracing::warn!("the host helper keeps refusing the notice about the silent daemon");
+                    return;
+                }
+                tracing::warn!(attempt, "the host helper refused the notice about the silent daemon for now; retrying");
+                tokio::time::sleep(delay).await;
+                delay = delay.saturating_mul(2).min(NOTICE_RETRY_MAX);
+            }
+            Ok(_) => {
+                tracing::warn!("the host helper did not file the notice about the silent daemon");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot notify the human about the silent daemon");
+                return;
+            }
         }
     }
 }
 /// Waits out the grace for the systemd restart and, if the daemon still does not answer, revives it when allowed
 /// and tells the human.
 async fn watch_dead_daemon<H: Host>(host: Arc<H>, revive: Revive) {
-    if daemon_answers(&*host).await {
+    if wait_for_status(&*host).await != Some(DaemonStatus::Silent) {
         return;
     }
     tokio::time::sleep(REVIVE_GRACE).await;
-    if daemon_answers(&*host).await {
+    if wait_for_status(&*host).await != Some(DaemonStatus::Silent) {
         return;
     }
     let text = match revive {
@@ -519,11 +602,8 @@ async fn watch_dead_daemon<H: Host>(host: Arc<H>, revive: Revive) {
         },
         Revive::Denied => NOT_REVIVED_TEXT,
     };
-    match host.notify(DAEMON_SILENT_TITLE, text).await {
-        Ok(ExitCode::SUCCESS) => {}
-        Ok(_) => tracing::warn!("the host helper did not file the notice about the silent daemon"),
-        Err(error) => tracing::warn!(error = %error, "cannot notify the human about the silent daemon"),
-    }
+    let title = daemon_silent_title(host.supervisor_name());
+    deliver_notice(&*host, &title, text).await;
 }
 /// Starts the watch of a silent daemon, replacing any previous watch task.
 async fn start_dead_watch<H: Host>(slot: &mut Option<AbortOnDrop<()>>, host: Arc<H>, revive: Revive) {
@@ -587,9 +667,7 @@ async fn supervise_loop<R: ModelRun, H: Host>(
     }
     .await;
     if let Some(mut watch) = dead_watch.take() {
-        watch
-            .abort_and_join("the daemon watch task failed during shutdown")
-            .await;
+        watch.join("the daemon watch task failed during shutdown").await;
     }
     wakeups
         .running

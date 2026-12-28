@@ -12,6 +12,9 @@ pub(crate) mod notify;
 pub(crate) mod serve;
 pub(crate) mod status;
 
+/// The exit status of a request that is refused for now: `EX_TEMPFAIL`, 75.
+pub(crate) const EXIT_REFUSED: u8 = 75;
+
 #[cfg(test)]
 mod tests;
 
@@ -208,7 +211,8 @@ pub(crate) async fn status_daemon(socket: &Path, out: &mut impl Write) -> Result
     status::send(socket, out).await
 }
 
-/// Asks the service at `socket` to restart the daemon's units in wait mode, writing its answer to `out`.
+/// Asks the service at `socket` to restart the daemon's units in wait mode, naming `from` as the requester in its
+/// log and notice, and writes its answer to `out`.
 ///
 /// # Errors
 /// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
@@ -216,9 +220,10 @@ pub(crate) async fn status_daemon(socket: &Path, out: &mut impl Write) -> Result
 pub(crate) async fn restart_daemon(
     socket: &Path,
     wait_minutes: u32,
+    from: &str,
     out: &mut impl Write,
 ) -> Result<ExitCode, HostctlError> {
-    serve::restart::send(socket, RestartMode::Wait, wait_minutes, out).await
+    serve::restart::send_as(socket, RestartMode::Wait, wait_minutes, from, out).await
 }
 
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a
