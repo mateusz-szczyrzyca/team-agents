@@ -34,7 +34,14 @@ impl History {
     ) -> Result<(), RoomAppendError> {
         let redactor = locked(&self.shared.redactor).clone();
         let author: String = entry.from.clone().into();
-        if redactor.contains("***") || redactor.contains(&entry.id.to_string()) || redactor.contains(&author) {
+        if redactor.contains("***")
+            || redactor.contains(&entry.id.to_string())
+            || redactor.contains(&author)
+            || entry
+                .reply_to
+                .as_ref()
+                .is_some_and(|id| redactor.contains(&id.to_string()))
+        {
             return Err(PersistLogError::SecretIdentity.into());
         }
         entry.text = redactor.room_text(entry.text.as_str()).try_into()?;
