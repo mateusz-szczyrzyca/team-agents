@@ -335,9 +335,28 @@ State
 - `text`: content up to 16KiB, redacted with `***` for secrets
 - `reply_to`: optional reference to another entry's ID
 
-State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. History migration 103
-admits `room_posted` while preserving existing rows and search entries; those entries use history retention independently
-of `room_keep`.
+State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
+`supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
+`[supervision] room_keep`, so adding room activity does not change the representation of installations that have not
+used the room. A state with `supervision` requires a daemon that understands the room field; keep the daemon and CLI
+from the same release and retain a backup before downgrading.
+
+The human appends a room entry with `agent say --to-supervisor [NAME] "text"`, where a present `NAME` is
+validated against the configured supervisors and stored on the entry as `to: supervisor:<name>` (an absent
+one means everyone), and the supervisor appends one with `agent room post "text" [--reply-to M-n]`; a say
+and a post wake no one. Both read the recent entries with `agent room [--since M-n] [--follow]`, which
+pages the entries after the one named by `--since` and polls while `--follow` is set. No turn exists in
+this release, so `agent room pass "reason"` is refused with "no turn is open", and every supervisor post
+counts against `[supervision] posts_per_hour` in a rate kept in memory that resets when the daemon restarts.
+Entry text is redacted before persistence and limited to 16 KiB; the source, kind, timestamp, increasing
+positive ID, optional `to` and optional `reply_to` are stored with it. The room limit bounds only entries
+in `state.json`.
+
+History migration 103 admits `room_posted` in `history.db` while preserving existing rows and search entries. A
+`room_posted` row contains the complete redacted entry and has no team, task or run scope; history retention is
+independent of `room_keep`. Opening history for writing migrates it forward, and an older daemon cannot read a newer
+history schema. See [history events](history.md#events) and
+[compatibility and upgrades](../README.long.md#compatibility-and-upgrades).
 
 **Refusals (optional, absent in a state written before the refusal rule).** `limit_refusals` maps a task to the number of
 provider refusals in a row (rate limit, overload or quota) that ended its runs paused; a run that ends any other way

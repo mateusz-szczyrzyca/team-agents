@@ -6,9 +6,18 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, num::NonZeroUsize, str::FromStr};
 
 /// A positive decimal room sequence, written as `M-<n>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct RoomId(String);
+pub struct RoomId(u64);
+impl RoomId {
+    /// Allocates the first room identifier or the successor of an existing one.
+    ///
+    /// # Errors
+    /// Returns [`InvalidRoomId`] when the sequence has been exhausted.
+    pub fn next(after: Option<&Self>) -> Result<Self, InvalidRoomId> {
+        after.map_or(0, |id| id.0).checked_add(1).map(Self).ok_or(InvalidRoomId)
+    }
+}
 /// The identifier is not a canonical positive decimal u64 after `M-`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid room identifier")]
@@ -30,7 +39,7 @@ impl FromStr for RoomId {
                 .and_then(|n| n.checked_add(u64::from(byte - b'0')))
                 .ok_or(InvalidRoomId)?;
         }
-        Ok(Self(text.to_owned()))
+        Ok(Self(value))
     }
 }
 impl TryFrom<String> for RoomId {
@@ -41,12 +50,12 @@ impl TryFrom<String> for RoomId {
 }
 impl fmt::Display for RoomId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        write!(f, "M-{}", self.0)
     }
 }
 impl From<RoomId> for String {
     fn from(id: RoomId) -> Self {
-        id.0
+        id.to_string()
     }
 }
 /// Authenticated author; a quoted human instruction never changes this identity.
@@ -106,6 +115,40 @@ impl From<RoomAuthor> for String {
         }
     }
 }
+/// A validated supervisor recipient, encoded as `supervisor:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RoomAuthor", into = "RoomAuthor")]
+pub struct RoomRecipient(SupervisorName);
+/// Room recipients must identify a supervisor.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("room recipient must be a supervisor")]
+pub struct InvalidRoomRecipient;
+impl From<SupervisorName> for RoomRecipient {
+    fn from(name: SupervisorName) -> Self {
+        Self(name)
+    }
+}
+impl TryFrom<RoomAuthor> for RoomRecipient {
+    type Error = InvalidRoomRecipient;
+    fn try_from(author: RoomAuthor) -> Result<Self, Self::Error> {
+        match author {
+            RoomAuthor::Supervisor(name) => Ok(Self(name)),
+            RoomAuthor::Human { .. } | RoomAuthor::Daemon => Err(InvalidRoomRecipient),
+        }
+    }
+}
+impl From<RoomRecipient> for RoomAuthor {
+    fn from(recipient: RoomRecipient) -> Self {
+        Self::Supervisor(recipient.0)
+    }
+}
+impl RoomRecipient {
+    /// The configured supervisor addressed by the human.
+    #[must_use]
+    pub fn supervisor(&self) -> &SupervisorName {
+        &self.0
+    }
+}
 /// The meaning of an entry, independent of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +203,9 @@ pub struct RoomEntry {
     pub kind: RoomKind,
     /// Bounded text; runtime redacts known credentials before appending.
     pub text: RoomText,
+    /// An optional supervisor addressed by the human; absent for a message to everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<RoomRecipient>,
     /// Optional earlier message being answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<RoomId>,

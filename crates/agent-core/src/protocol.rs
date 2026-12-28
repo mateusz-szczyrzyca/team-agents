@@ -45,7 +45,7 @@ pub use request::{
     NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText,
     ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest, WorkerRequestsRequest,
 };
-pub use request::{HistoryQuery, HistoryRequest, HistoryWindow};
+pub use request::{HistoryQuery, HistoryRequest, HistoryWindow, RoomRequest};
 
 /// The legacy protocol version, retained for strict clients predating split execution.
 pub const PROTOCOL_VERSION: u32 = 3;

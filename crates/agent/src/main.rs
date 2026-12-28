@@ -57,6 +57,9 @@ mod log_task_prompts_tests;
 #[path = "tests/requests_source.rs"]
 mod requests_source_tests;
 #[cfg(test)]
+#[path = "tests/room_commands.rs"]
+mod room_command_tests;
+#[cfg(test)]
 #[path = "tests/run_command.rs"]
 mod run_command_tests;
 mod split_context;
@@ -614,6 +617,8 @@ enum Steer {
     Resume(TargetArgs),
     /// Says something to a task or a team, through the bus: they read it when they next look at their messages.
     Say(SayArgs),
+    /// Reads the supervisors' shared room, posts a reply or passes a turn.
+    Room(commands::room::RoomArgs),
     /// Starts the next run of a task as a new session, briefed from its checkpoint, its commits and its unread messages.
     Renew(RenewArgs),
     /// Changes the agent holding a task.
@@ -705,11 +710,18 @@ struct AnswerArgs {
 #[derive(Debug, Args)]
 struct SayArgs {
     /// The team (`team-…`) or task (`task-…`) that is told.
-    #[arg(value_parser = parse_target)]
-    target: Target,
+    #[arg(value_parser = parse_target, required_unless_present = "to_supervisor", conflicts_with = "to_supervisor")]
+    target: Option<Target>,
     /// What is said: the words are joined with spaces.
-    #[arg(required = true, value_name = "WORDS")]
+    #[arg(
+        required_unless_present = "to_supervisor",
+        value_name = "WORDS",
+        conflicts_with = "to_supervisor"
+    )]
     words: Vec<String>,
+    /// Says quoted text to all supervisors, or NAME followed by quoted text to one.
+    #[arg(long, num_args = 1..=2)]
+    to_supervisor: Option<Vec<String>>,
 }
 
 /// The arguments of `agent daemon`.
@@ -887,6 +899,9 @@ enum OutputError {
 /// Why a command failed.
 #[derive(Debug, thiserror::Error)]
 enum CommandError {
+    /// Room input is invalid before the daemon is asked.
+    #[error(transparent)]
+    RoomInput(#[from] commands::room::RoomInputError),
     /// `AGENTS_HOME` cannot be used.
     #[error(transparent)]
     Environment(#[from] EnvironmentError),
@@ -1104,7 +1119,8 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
-                CommandError::Environment(_)
+                CommandError::RoomInput(_)
+                | CommandError::Environment(_)
                 | CommandError::Client(_)
                 | CommandError::Status(_)
                 | CommandError::Run(_)
@@ -1369,10 +1385,30 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
             accept(&mut Connection::connect(&socket).await?, args.team, out).await?;
         }
         Steer::Unhold(args) => unhold(&mut Connection::connect(&socket).await?, args.name, out).await?,
+        Steer::Room(args) => {
+            let mode = if args.follow {
+                commands::room::ReadMode::Follow
+            } else {
+                commands::room::ReadMode::Once
+            };
+            let request = args.request()?;
+            commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await?;
+        }
         Steer::Say(args) => {
-            // The words are checked before the daemon is asked.
-            let text = say_text(&args.words)?;
-            say(&mut Connection::connect(&socket).await?, args.target, text, out).await?;
+            if let Some(parts) = args.to_supervisor {
+                let request = commands::room::human(&parts)?;
+                commands::room::run(
+                    &mut Connection::connect(&socket).await?,
+                    request,
+                    commands::room::ReadMode::Once,
+                    out,
+                )
+                .await?;
+            } else {
+                let text = say_text(&args.words)?;
+                let target = args.target.ok_or(commands::room::RoomInputError::Syntax)?;
+                say(&mut Connection::connect(&socket).await?, target, text, out).await?;
+            }
         }
     }
     Ok(())

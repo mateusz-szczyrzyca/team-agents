@@ -8,6 +8,7 @@ fn entry(n: u64) -> RoomEntry {
         from: RoomAuthor::Human { login: None },
         kind: RoomKind::Message,
         text: "Zażółć **hello**".to_owned().try_into().unwrap(),
+        to: None,
         reply_to: None,
     }
 }

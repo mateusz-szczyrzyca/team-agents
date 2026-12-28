@@ -1,0 +1,137 @@
+//! The daemon's room is independent of every team bus and run queue.
+use super::{Client, DecidedBy, Failure, FailureKind, Owner, OwnerError, Reply};
+use agent_core::protocol::RoomRequest;
+use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp};
+use agent_runtime::history::{PersistLogError, RoomAppendError};
+use std::num::NonZeroUsize;
+
+/// A page stays below the protocol frame limit even when every text byte needs JSON escaping.
+const PAGE: usize = 100;
+/// Nanoseconds in a minute, for rounding the rate-limit wait upward.
+const MINUTE_NANOS: i128 = 60_000_000_000;
+
+fn refused(message: impl Into<String>) -> Failure {
+    Failure {
+        kind: FailureKind::Refused,
+        message: message.into(),
+    }
+}
+
+impl Owner {
+    /// Reads the room or retains a message under its authenticated author.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError`] if the clock, history or state persistence fails.
+    pub(super) async fn room_request(
+        &mut self,
+        client: &Client,
+        request: RoomRequest,
+        by: DecidedBy,
+    ) -> Result<Result<Reply, Failure>, OwnerError> {
+        if self.parts.settings.config.supervisors().is_empty() {
+            return Ok(Err(refused("no supervisor is configured")));
+        }
+        let author = match by {
+            DecidedBy::Human => RoomAuthor::Human {
+                login: match client {
+                    Client::Dashboard { login } => Some(login.clone()),
+                    Client::Cli | Client::Run { .. } => None,
+                },
+            },
+            DecidedBy::Supervisor { name } => RoomAuthor::Supervisor(name),
+            DecidedBy::Run { .. } => return Ok(Err(refused("team runs cannot reach the room"))),
+        };
+        let (text, to, reply_to) = match request {
+            RoomRequest::Read { since } => {
+                let mut entries = self
+                    .parts
+                    .state
+                    .room()
+                    .iter()
+                    .filter(|entry| since.as_ref().is_none_or(|id| entry.id > *id));
+                let page = entries.by_ref().take(PAGE).cloned().collect();
+                return Ok(Ok(Reply::Room {
+                    entries: page,
+                    more: entries.next().is_some(),
+                }));
+            }
+            RoomRequest::Say { supervisor, text } if matches!(author, RoomAuthor::Human { .. }) => {
+                if let Some(name) = &supervisor {
+                    let configured = self.parts.settings.config.supervisors();
+                    if !configured.contains_key(name) {
+                        return Ok(Err(refused(format!(
+                            "unknown supervisor {name}; configured supervisors: {}",
+                            configured
+                                .keys()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))));
+                    }
+                }
+                (text, supervisor.map(Into::into), None)
+            }
+            RoomRequest::Post { text, reply_to } if matches!(author, RoomAuthor::Supervisor(_)) => {
+                (text, None, reply_to)
+            }
+            RoomRequest::Pass { .. } if matches!(author, RoomAuthor::Supervisor(_)) => {
+                return Ok(Err(refused("no turn is open")));
+            }
+            RoomRequest::Say { .. } | RoomRequest::Post { .. } | RoomRequest::Pass { .. } => {
+                return Ok(Err(refused("say is human only; post and pass are supervisor only")));
+            }
+        };
+        let Ok(id) = RoomId::next(self.parts.state.room().iter().map(|entry| &entry.id).max()) else {
+            return Ok(Err(refused("room identifiers are exhausted")));
+        };
+        let entry = RoomEntry {
+            id,
+            at: Timestamp::now(&self.parts.clock)?,
+            from: author,
+            kind: RoomKind::Message,
+            text,
+            to,
+            reply_to,
+        };
+        self.post_room(entry).await
+    }
+
+    async fn post_room(&mut self, entry: RoomEntry) -> Result<Result<Reply, Failure>, OwnerError> {
+        let settings = self.parts.settings.config.supervision();
+        if let RoomAuthor::Supervisor(name) = &entry.from {
+            let posts = self.room_posts.entry(name.clone()).or_default();
+            posts.retain(|at| entry.at.as_utc() - at.as_utc() < time::Duration::hours(1));
+            if posts.len() >= usize::from(settings.posts_per_hour())
+                && let Some(oldest) = posts.first()
+            {
+                let remaining = time::Duration::hours(1) - (entry.at.as_utc() - oldest.as_utc());
+                let minutes = remaining.whole_nanoseconds().saturating_add(MINUTE_NANOS - 1) / MINUTE_NANOS;
+                return Ok(Err(refused(format!(
+                    "room posting limit reached; wait {minutes} minutes"
+                ))));
+            }
+        }
+        let Some(keep) = NonZeroUsize::new(usize::from(settings.room_keep())) else {
+            return Ok(Err(refused("invalid room retention limit")));
+        };
+        let posted = match &entry.from {
+            RoomAuthor::Supervisor(name) => Some((name.clone(), entry.at)),
+            RoomAuthor::Human { .. } | RoomAuthor::Daemon => None,
+        };
+        match self.history.append_room(&mut self.parts.state, entry, keep).await {
+            Ok(()) => {}
+            Err(RoomAppendError::Text(_) | RoomAppendError::History(PersistLogError::SecretIdentity)) => {
+                let message = "redacted room text exceeds 16 KiB or identity contains a credential";
+                return Ok(Err(refused(message)));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.save().await?;
+        if let Some((name, at)) = posted {
+            self.room_posts.entry(name).or_default().push(at);
+        }
+        Ok(Ok(Reply::Applied { tasks: vec![] }))
+    }
+}
+#[cfg(test)]
+mod tests;

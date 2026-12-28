@@ -62,6 +62,7 @@ fn command_index(command: &Command) -> usize {
         Command::Unhold(_) => 19,
         Command::Notify(_) => 20,
         Command::History(_) => 21,
+        Command::Room(_) => 22,
     }
 }
 
@@ -552,6 +553,12 @@ fn rule_of(command: &Command) -> Rule {
         | Command::RestartCheck
         | Command::WorkerRequests(_)
         | Command::Unhold(_) => Rule::Never,
+        Command::Room(request) => match request {
+            agent_core::protocol::RoomRequest::Say { .. } => Rule::Never,
+            agent_core::protocol::RoomRequest::Read { .. }
+            | agent_core::protocol::RoomRequest::Post { .. }
+            | agent_core::protocol::RoomRequest::Pass { .. } => Rule::Always,
+        },
         Command::Run(_) => Rule::Needs(Permission::Run),
         Command::Answer(_) => Rule::Needs(Permission::Answer),
         Command::Stop(_) => Rule::Needs(Permission::Stop),
