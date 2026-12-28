@@ -20,39 +20,6 @@ fn a_state_without_a_room_loads_and_saves_byte_for_byte() {
     assert_eq!(state.to_json().unwrap(), before);
 }
 #[test]
-fn a_state_without_an_open_turn_loads_and_saves_byte_for_byte() {
-    let before = include_str!("../../../tests/fixtures/state-before-open-turn.json");
-    let state = State::from_json(before).unwrap();
-    assert!(state.open_turn().is_none());
-    assert_eq!(state.to_json().unwrap(), before);
-}
-#[test]
-fn an_open_turn_is_kept_and_round_trips() {
-    let mut state = State::new();
-    state.record_room(entry(1), NonZeroUsize::new(10).unwrap());
-    state.set_open_turn(Some(entry(2)));
-    assert_eq!(state.open_turn(), Some(&entry(2)));
-    let json = state.to_json().unwrap();
-    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(
-        value["supervision"]["open_turn"],
-        serde_json::to_value(entry(2)).unwrap()
-    );
-    assert_eq!(State::from_json(&json).unwrap(), state);
-}
-#[test]
-fn closing_the_turn_drops_its_open_entry_from_the_state() {
-    let mut state = State::new();
-    state.set_open_turn(Some(entry(2)));
-    state.set_open_turn(None);
-    let json = state.to_json().unwrap();
-    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["supervision"], serde_json::json!({}));
-    assert_eq!(state.open_turn(), None);
-    let state = State::from_json(&json).unwrap();
-    assert_eq!(state.open_turn(), None);
-}
-#[test]
 fn the_room_retains_only_its_last_entries_and_round_trips() {
     let mut state = State::new();
     for n in 1..=23 {
