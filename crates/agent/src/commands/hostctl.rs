@@ -12,6 +12,9 @@ pub(crate) mod notify;
 pub(crate) mod serve;
 pub(crate) mod status;
 
+/// The exit status of a request that is refused for now: `EX_TEMPFAIL`, 75.
+pub(crate) const EXIT_REFUSED: u8 = 75;
+
 #[cfg(test)]
 mod tests;
 
@@ -169,7 +172,8 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .enable_all()
                 .build()
                 .map_err(HostctlError::Runtime)?;
-            runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), out))
+            let from = serve::restart::FROM;
+            runtime.block_on(serve::restart::send(&socket, mode, config.wait_minutes(), from, out))
         }
         HostctlVerb::Rebuild(args) => {
             let config = read_config(&args.config)?;
@@ -196,6 +200,31 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
             ))
         }
     }
+}
+
+/// Asks the service at `socket` for the daemon's status, writing its answer to `out`; 0 when the daemon answered, 1
+/// when it did not.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn status_daemon(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
+    status::send(socket, out).await
+}
+
+/// Asks the service at `socket` to restart the daemon's units in wait mode, naming `from` as the requester in its
+/// log and notice, and writes its answer to `out`.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn restart_daemon(
+    socket: &Path,
+    wait_minutes: u32,
+    from: &str,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
+    serve::restart::send(socket, RestartMode::Wait, wait_minutes, from, out).await
 }
 
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a

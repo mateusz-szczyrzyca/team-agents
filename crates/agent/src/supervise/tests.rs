@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_core::supervise::{Limits, WakeEvent};
 
@@ -530,6 +531,800 @@ async fn a_merged_round_wakes_the_supervisor() {
 
     let runs = runner.runs.lock().expect("the runs lock").clone();
     assert_eq!(runs, vec![vec![WakeEvent::Merge]]);
+}
+
+/// A host helper whose daemon never answers, counting status, restart and notify calls.
+#[derive(Default)]
+struct SilentDaemonHost {
+    /// How many times the loop asked the host helper for the daemon's status.
+    status_calls: AtomicUsize,
+    /// How many times the loop asked the host helper to restart the daemon.
+    restarts: AtomicUsize,
+    /// The notices the loop sent to the human.
+    notices: std::sync::Mutex<Vec<(String, String)>>,
+    /// Each call's kind and virtual time, oldest first.
+    events: std::sync::Mutex<Vec<(&'static str, tokio::time::Instant)>>,
+}
+
+impl SilentDaemonHost {
+    /// The virtual times at which calls of `kind` were made.
+    fn times_of(&self, kind: &str) -> Vec<tokio::time::Instant> {
+        self.events
+            .lock()
+            .expect("the events lock")
+            .iter()
+            .filter(|(seen, _)| *seen == kind)
+            .map(|(_, at)| *at)
+            .collect()
+    }
+}
+
+impl super::run::Host for SilentDaemonHost {
+    fn supervisor_name(&self) -> Option<&str> {
+        Some("alpha")
+    }
+
+    fn notify(
+        &self,
+        title: &str,
+        text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.events
+            .lock()
+            .expect("the events lock")
+            .push(("notify", tokio::time::Instant::now()));
+        self.notices
+            .lock()
+            .expect("the notices lock")
+            .push((title.to_owned(), text.to_owned()));
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+
+    fn status(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.events
+            .lock()
+            .expect("the events lock")
+            .push(("status", tokio::time::Instant::now()));
+        self.status_calls.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(std::process::ExitCode::FAILURE))
+    }
+
+    fn restart(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.events
+            .lock()
+            .expect("the events lock")
+            .push(("restart", tokio::time::Instant::now()));
+        self.restarts.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_daemon_is_revived_with_revive() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(SilentDaemonHost::default());
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        runner,
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.status_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.restarts.load(Ordering::SeqCst), 1);
+    let status_times = host.times_of("status");
+    assert_eq!(status_times.len(), 2);
+    assert_eq!(
+        status_times[1].duration_since(status_times[0]),
+        std::time::Duration::from_mins(2)
+    );
+    let restart_times = host.times_of("restart");
+    assert_eq!(restart_times.len(), 1);
+    assert!(
+        restart_times[0].duration_since(status_times[0]) >= std::time::Duration::from_mins(2),
+        "the restart must wait for the grace"
+    );
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "supervisor alpha: daemon silent");
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_revive_the_human_is_only_told() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(SilentDaemonHost::default());
+    let runner = Arc::new(RecordingRunner::default());
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        runner,
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.status_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.restarts.load(Ordering::SeqCst), 0);
+    let status_times = host.times_of("status");
+    assert_eq!(status_times.len(), 2);
+    assert_eq!(
+        status_times[1].duration_since(status_times[0]),
+        std::time::Duration::from_mins(2)
+    );
+    let notice_times = host.times_of("notify");
+    assert_eq!(notice_times.len(), 1);
+    assert!(
+        notice_times[0].duration_since(status_times[0]) >= std::time::Duration::from_mins(2),
+        "the notice must wait for the grace"
+    );
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "supervisor alpha: daemon silent");
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_restart_tells_the_human_it_failed() {
+    for use_error in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = ScriptedDaemonHost {
+            name: Some("alpha"),
+            ..Default::default()
+        };
+        let result = if use_error {
+            Err(crate::commands::hostctl::HostctlError::Output(std::io::Error::other(
+                "hostctl is down",
+            )))
+        } else {
+            Ok(std::process::ExitCode::FAILURE)
+        };
+        host.restarts.lock().expect("the restarts lock").push_back(result);
+        let host = Arc::new(host);
+        let looping = super::run::supervise_with_host(
+            sources_without_daemon(dir.path()),
+            limits(),
+            None,
+            Arc::new(RecordingRunner::default()),
+            Arc::clone(&host),
+            super::run::Revive::Allowed,
+        );
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+        let Err(_still_looping) = outcome else {
+            panic!("the loop goes on while the daemon is dead");
+        };
+        assert_eq!(host.calls_of("restart"), 1);
+        let notices = host.notices.lock().expect("the notices lock");
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "supervisor alpha: daemon silent");
+        assert_eq!(
+            notices[0].1,
+            "The daemon did not answer for two more minutes; the supervisor asked the host helper to restart it, and the request did not succeed."
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_answers_during_the_grace_is_not_restarted_or_announced() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    {
+        let mut statuses = host.statuses.lock().expect("the statuses lock");
+        statuses.push_back(Ok(std::process::ExitCode::FAILURE));
+        statuses.push_back(Ok(std::process::ExitCode::SUCCESS));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon stays open");
+    };
+    assert_eq!(host.calls_of("status"), 2);
+    assert_eq!(host.calls_of("restart"), 0);
+    assert!(host.notices.lock().expect("the notices lock").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_host_helper_then_a_silent_daemon_still_revives() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    {
+        let mut statuses = host.statuses.lock().expect("the statuses lock");
+        statuses.push_back(Ok(std::process::ExitCode::from(75)));
+        statuses.push_back(Ok(std::process::ExitCode::FAILURE));
+        statuses.push_back(Ok(std::process::ExitCode::FAILURE));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(6), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.calls_of("status"), 3);
+    assert_eq!(host.calls_of("restart"), 1);
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper."
+    );
+}
+
+/// A scripted host helper: each call takes the next scripted result or the default, and records what it did.
+#[derive(Default)]
+struct ScriptedDaemonHost {
+    /// The supervisor's name when the host reports one.
+    name: Option<&'static str>,
+    /// Scripted status results, popped oldest first; the default is a silent daemon.
+    statuses: std::sync::Mutex<
+        std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+    >,
+    /// Scripted restart results, popped oldest first; the default is success.
+    restarts: std::sync::Mutex<
+        std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+    >,
+    /// Scripted notify results, popped oldest first; the default is success.
+    notifies: std::sync::Mutex<
+        std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+    >,
+    /// Each call's kind and virtual time, oldest first.
+    calls: std::sync::Mutex<Vec<(&'static str, tokio::time::Instant)>>,
+    /// The notices that were filed successfully.
+    notices: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl ScriptedDaemonHost {
+    /// Records one call of `kind` and returns the next scripted result or `default`.
+    fn next(
+        &self,
+        kind: &'static str,
+        queue: &std::sync::Mutex<
+            std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+        >,
+        default: std::process::ExitCode,
+    ) -> Result<std::process::ExitCode, crate::commands::hostctl::HostctlError> {
+        self.calls
+            .lock()
+            .expect("the calls lock")
+            .push((kind, tokio::time::Instant::now()));
+        queue.lock().expect("the queue lock").pop_front().unwrap_or(Ok(default))
+    }
+
+    /// How many calls of `kind` were made.
+    fn calls_of(&self, kind: &str) -> usize {
+        self.calls
+            .lock()
+            .expect("the calls lock")
+            .iter()
+            .filter(|(seen, _)| *seen == kind)
+            .count()
+    }
+}
+
+impl super::run::Host for ScriptedDaemonHost {
+    fn supervisor_name(&self) -> Option<&str> {
+        self.name
+    }
+
+    fn notify(
+        &self,
+        title: &str,
+        text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        let result = self.next("notify", &self.notifies, std::process::ExitCode::SUCCESS);
+        if matches!(&result, Ok(code) if *code == std::process::ExitCode::SUCCESS) {
+            self.notices
+                .lock()
+                .expect("the notices lock")
+                .push((title.to_owned(), text.to_owned()));
+        }
+        std::future::ready(result)
+    }
+
+    fn status(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        std::future::ready(self.next("status", &self.statuses, std::process::ExitCode::FAILURE))
+    }
+
+    fn restart(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        std::future::ready(self.next("restart", &self.restarts, std::process::ExitCode::SUCCESS))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_revive_notice_names_the_supervisor() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "supervisor alpha: daemon silent");
+}
+
+#[tokio::test]
+async fn the_revive_restart_names_the_supervisor() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("hostctl.sock");
+    let listener = UnixListener::bind(&socket).expect("bind fake hostctl");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read, mut write) = stream.into_split();
+        let line = BufReader::new(read)
+            .lines()
+            .next_line()
+            .await
+            .expect("read")
+            .expect("request line");
+        let request: agent_core::hostctl::HostRequest = serde_json::from_str(&line).expect("request");
+        let reply = agent_core::hostctl::HostReply {
+            outcome: agent_core::hostctl::HostOutcome::Done,
+            text: "restarted".to_owned(),
+        };
+        let encoded = format!("{}\n", serde_json::to_string(&reply).expect("encode reply"));
+        write.write_all(encoded.as_bytes()).await.expect("write reply");
+        request
+    });
+    let host = super::run::HostClient::new(socket, 240, "alpha".to_owned());
+
+    let code = super::run::Host::restart(&host).await.expect("restart answer");
+
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let request = server.await.expect("the fake hostctl ends");
+    assert_eq!(
+        request,
+        agent_core::hostctl::HostRequest::Restart {
+            mode: agent_core::hostctl::RestartMode::Wait,
+            from: "supervisor alpha".to_owned(),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_host_helper_is_not_taken_for_a_dead_daemon() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    for _ in 0..20 {
+        host.statuses
+            .lock()
+            .expect("the statuses lock")
+            .push_back(Ok(std::process::ExitCode::from(75)));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the host helper is busy");
+    };
+    assert_eq!(host.calls_of("restart"), 0);
+    assert!(host.notices.lock().expect("the notices lock").is_empty());
+    assert!(host.calls_of("status") >= 2, "the busy helper must be asked again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_failure_during_the_grace_does_not_cancel_revive() {
+    struct FailingAfter {
+        delay: std::time::Duration,
+    }
+    impl ModelRun for FailingAfter {
+        async fn run(&self, _events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+            tokio::time::sleep(self.delay).await;
+            Err(RunFailure::NotImplemented)
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(FailingAfter {
+            delay: std::time::Duration::from_mins(1),
+        }),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(6), looping).await;
+
+    let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
+        panic!("the model failure ends the loop after the revive watch finishes");
+    };
+    assert_eq!(host.calls_of("restart"), 1);
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_outage_notice_is_retried() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    host.notifies
+        .lock()
+        .expect("the notifies lock")
+        .push_back(Ok(std::process::ExitCode::from(75)));
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on after the notice is delivered");
+    };
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it."
+    );
+    assert_eq!(host.calls_of("notify"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_notice_refused_for_longer_than_the_first_retries_is_still_delivered() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    {
+        let mut notifies = host.notifies.lock().expect("the notifies lock");
+        for _ in 0..10 {
+            notifies.push_back(Ok(std::process::ExitCode::from(75)));
+        }
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(120), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on after the notice is delivered");
+    };
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "supervisor alpha: daemon silent");
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it."
+    );
+    assert_eq!(host.calls_of("notify"), 11);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_host_helper_that_answers_later_still_revives_the_daemon() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        host.statuses
+            .lock()
+            .expect("the statuses lock")
+            .push_back(Ok(std::process::ExitCode::from(75)));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(20), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is dead");
+    };
+    assert_eq!(host.calls_of("status"), 12);
+    assert_eq!(host.calls_of("restart"), 1);
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper."
+    );
+}
+
+/// How a [`StuckHost`] answers status probes.
+#[derive(Clone, Copy)]
+enum StuckStatus {
+    /// The host helper cannot be run.
+    Unavailable,
+    /// The host helper is busy and refuses the request for now.
+    Busy,
+    /// The host helper reports that the daemon does not answer.
+    Silent,
+}
+
+/// A host whose status or notices never become available, for shutdown tests.
+struct StuckHost {
+    /// How the host answers status probes.
+    status: StuckStatus,
+    /// Whether every notice is refused with exit 75.
+    refuse_notices: bool,
+    /// How many status probes were made.
+    status_calls: AtomicUsize,
+    /// How many notices were attempted.
+    notify_calls: AtomicUsize,
+}
+
+impl super::run::Host for StuckHost {
+    fn notify(
+        &self,
+        _title: &str,
+        _text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.notify_calls.fetch_add(1, Ordering::SeqCst);
+        let code = if self.refuse_notices {
+            std::process::ExitCode::from(75)
+        } else {
+            std::process::ExitCode::SUCCESS
+        };
+        std::future::ready(Ok(code))
+    }
+
+    fn status(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.status_calls.fetch_add(1, Ordering::SeqCst);
+        match self.status {
+            StuckStatus::Unavailable => std::future::ready(Err(crate::commands::hostctl::HostctlError::Output(
+                std::io::Error::other("hostctl is down"),
+            ))),
+            StuckStatus::Busy => std::future::ready(Ok(std::process::ExitCode::from(75))),
+            StuckStatus::Silent => std::future::ready(Ok(std::process::ExitCode::FAILURE)),
+        }
+    }
+
+    fn restart(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+}
+
+/// A model run that fails after `delay`.
+struct FailsAfter {
+    /// How long the run takes before it fails.
+    delay: std::time::Duration,
+}
+
+impl ModelRun for FailsAfter {
+    async fn run(&self, _events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+        tokio::time::sleep(self.delay).await;
+        Err(RunFailure::NotImplemented)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_failure_does_not_hang_shutdown_when_status_stays_stuck() {
+    for status in [StuckStatus::Unavailable, StuckStatus::Busy] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = Arc::new(StuckHost {
+            status,
+            refuse_notices: false,
+            status_calls: AtomicUsize::new(0),
+            notify_calls: AtomicUsize::new(0),
+        });
+        let looping = super::run::supervise_with_host(
+            sources_without_daemon(dir.path()),
+            limits(),
+            None,
+            Arc::new(FailsAfter {
+                delay: std::time::Duration::from_mins(1),
+            }),
+            Arc::clone(&host),
+            super::run::Revive::Allowed,
+        );
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_mins(10), looping).await;
+
+        let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
+            panic!("the model failure must end the loop even while status stays stuck");
+        };
+        assert!(host.status_calls.load(Ordering::SeqCst) >= 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_failure_does_not_hang_shutdown_when_notices_stay_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(StuckHost {
+        status: StuckStatus::Silent,
+        refuse_notices: true,
+        status_calls: AtomicUsize::new(0),
+        notify_calls: AtomicUsize::new(0),
+    });
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(FailsAfter {
+            delay: std::time::Duration::from_mins(3),
+        }),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(10), looping).await;
+
+    let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
+        panic!("the model failure must end the loop even while notices stay refused");
+    };
+    assert!(host.notify_calls.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn review_cancelling_shutdown_must_stop_the_dead_watch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(SilentDaemonHost::default());
+    let mut looping = Box::pin(super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(FailsAfter {
+            delay: std::time::Duration::from_secs(30),
+        }),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    ));
+
+    tokio::select! {
+        outcome = &mut looping => panic!("the loop ended before shutdown was cancelled: {outcome:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_mins(3)) => {}
+    }
+    drop(looping);
+
+    tokio::time::sleep(std::time::Duration::from_mins(5)).await;
+    assert_eq!(host.restarts.load(Ordering::SeqCst), 0);
+    assert!(host.notices.lock().expect("the notices lock").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_notice_retries_when_the_host_helper_cannot_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    host.notifies
+        .lock()
+        .expect("the notifies lock")
+        .push_back(Err(crate::commands::hostctl::HostctlError::Output(
+            std::io::Error::other("hostctl is down"),
+        )));
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(10), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on after the notice is delivered");
+    };
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it."
+    );
+    assert_eq!(host.calls_of("notify"), 2);
 }
 
 #[tokio::test(start_paused = true)]

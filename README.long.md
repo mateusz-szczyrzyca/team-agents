@@ -44,6 +44,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 
 - [How it works](#how-it-works)
 - [Security](#security)
+- [Supervisors](#supervisors)
 - [Security level](#security-level)
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -642,6 +643,55 @@ hooks, and the hooks path of an outer run (a `cargo test` started by an agent) i
   once, and nothing starts until it runs again.
 - After an incident: stop everything, revoke the agents' keys and tokens (GitHub, providers, SSH), check the
   transcripts and the git history of the affected repositories, and rebuild the host if in doubt.
+
+
+## Supervisors
+
+A supervisor is a strong model that acts for the human outside the daemon: it watches the teams, answers their
+questions, allows what the agents may not decide themselves and reports to the human. It is not an agent, an
+investigator or a task: it takes no task-list items, leads no team, and its model runs are started by
+`agent supervise --name NAME`, not by the daemon. It talks to the daemon only through
+`AGENTS_HOME/supervisor-socket/supervisor.sock` with the token in `AGENTS_HOME/supervisors/NAME/token`, and may send
+only the commands its `permissions` grant; what only the human may decide (a security question) stays with the human.
+`[supervisors.NAME]` in `agents.toml` configures it with the keys of an investigator (`cli`, `model`, `account`,
+`args`, `max_context`, `context`, `output`, `capabilities`), `permissions` (the daemon command names plus `revive`),
+`checks`, `stall_minutes`, `runs_per_hour`, `run_minutes` and `documents`; see
+[the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
+`[control] require_token = true` and `[sandbox] mode = "full"`.
+
+**Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
+image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
+once per supervisor and replace `alpha`, then `systemctl --user start team-agents-supervisor-alpha.service`). It has
+its own network namespace and mounts only: the supervisor socket directory read-write to connect; its token
+directory, `tasks/`, `records/`, `notifications/`, `rules/`, `worktrees/`, `AGENTS_HOME/supervision/documents/`,
+`agents.toml` and the repository clones read-only; the hostctl socket directory read-write; a state volume of its own
+read-write at `/var/lib/team-agents-supervisor` (its `notes.md`, `decisions.md`, document hashes, `wake.md` and the
+CLI's home); and the CLI login directory of its account read-write. `agent.sock`, `control.token`, `secrets.toml`,
+`history.db` and other supervisors' tokens are not mounted. Each model run is started through `agent sandbox-exec` in
+`full` Landlock mode with `AGENT_SUPERVISOR_DIR` set to its token directory, in a working directory under the state
+volume where `skills/`, `.claude/skills/` and `.agents/skills/` link to the clone's skills and `documents/` to the
+human's documents, with persistent `notes.md` and `decisions.md` and the run's `wake.md`; a run past `run_minutes` is
+stopped with its processes and cgroup. [Supervisor tokens](#supervisor-tokens) describes the credential, the socket and
+the permissions; [Supervisor wake-up limits](#supervisor-wake-up-limits) the keys that pace its runs.
+
+**The human's documents.** `wake.md` lists the human's documents without copying them into the prompt: every `*.md`
+file in `AGENTS_HOME/supervision/documents/` (a host directory the human edits with any editor), with `goals.md`
+first; the files named by `[supervisors.NAME] documents` in the same directory; and each repository's
+`[repo] supervisor_documents` (for example `["Roadmap.md", "docs/goals.md"]` in `rules/<project>.toml` or
+`[repos.NAME]`), read from the repository's clone at `<parent of AGENTS_HOME>/projects/<repo>`. Each entry gives its
+path, its first heading, its size and a `changed` mark when its content hash differs from the last run (the hashes are
+kept in the state volume); a file over 256 KiB is listed with a warning, and a missing file is named in `wake.md` and
+logged once without failing the run. Team runs cannot read or write `AGENTS_HOME/supervision/`.
+
+**Audit and stopping.** Every request on `supervisor.sock`, refused ones too, is recorded in the history as
+`supervisor_requested` with the command, outcome and supervisor name; `agent log --supervisor NAME` shows them, and
+`agent log --event supervisor_requested` prints the raw rows. Stop one supervisor with
+`systemctl --user stop team-agents-supervisor-NAME.service` (or `podman stop team-agents-supervisor-NAME`); its
+in-flight model run is stopped with its cgroup. Removing `[supervisors.NAME]` and restarting the daemon removes its
+token, so a stopped supervisor cannot act again. With the `revive` permission, a supervisor whose daemon stays silent
+for two minutes asks the host helper for its status (`agent hostctl status`) and, after two more minutes for the
+systemd restart to bring the daemon back, restarts it through the host helper (`agent hostctl restart`). With or
+without `revive` it always tells the human through `agent hostctl notify`; without `revive` it only tells.
 
 
 ## Security level

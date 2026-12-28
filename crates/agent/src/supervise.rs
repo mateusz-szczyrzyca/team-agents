@@ -12,7 +12,8 @@ use std::{
     sync::Arc,
 };
 
-use agent_core::config::{Config, SupervisorName};
+use agent_core::config::{Config, SupervisorConfig, SupervisorName};
+use agent_core::hostctl::HostConfig;
 use agent_runtime::cgroup::{
     CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment, validate_cgroup_base,
 };
@@ -20,7 +21,7 @@ use agent_runtime::{control_tokens::SUPERVISORS_DIR, settings::Settings, store::
 
 use crate::commands::hostctl::{HostctlError, read_config};
 use model::{RunLayout, SandboxedModelRun, SandboxedRunConfig};
-use run::{HostNotifier, LoopError, Sources};
+use run::{HostClient, LoopError, Sources};
 use socket::{LinkError, read_token};
 
 /// Read-only entries under `AGENTS_HOME` mounted for a supervisor's model run.
@@ -180,7 +181,7 @@ fn execute_with_agent_and_cgroup_base(
         .unwrap_or_default();
     let runner = Arc::new(
         SandboxedModelRun::new(SandboxedRunConfig {
-            name,
+            name: name.clone(),
             cli: inv.cli,
             program: config.binaries().program(inv.cli).clone(),
             model: inv.model.clone(),
@@ -205,6 +206,18 @@ fn execute_with_agent_and_cgroup_base(
         })
         .with_cgroup_tree(cgroup_tree),
     );
+    run_loop(home, &hostctl, &name, sup, &supervisor_dir, runner)
+}
+
+/// Runs the supervisor's event loop on a new runtime, with the host client and the configured revive permission.
+fn run_loop(
+    home: &Home,
+    hostctl: &HostConfig,
+    name: &SupervisorName,
+    sup: &SupervisorConfig,
+    supervisor_dir: &Path,
+    runner: Arc<SandboxedModelRun>,
+) -> Result<(), SuperviseError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -212,12 +225,24 @@ fn execute_with_agent_and_cgroup_base(
     rt.block_on(async {
         let sources = Sources {
             socket: home.supervisor_socket_file(),
-            token: read_token(&supervisor_dir).await.map_err(SuperviseError::Token)?,
+            token: read_token(supervisor_dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
-        let notifier = Arc::new(HostNotifier(hostctl.socket().to_path_buf()));
-        run::supervise_with_stall(sources, sup.wake_limits(), Some(sup.stall_after()), runner, notifier)
-            .await
-            .map_err(SuperviseError::Loop)
+        let host = Arc::new(HostClient::new(
+            hostctl.socket().to_path_buf(),
+            hostctl.wait_minutes(),
+            name.as_str().to_owned(),
+        ));
+        let revive = sup.revive;
+        run::supervise_with_host(
+            sources,
+            sup.wake_limits(),
+            Some(sup.stall_after()),
+            runner,
+            host,
+            revive,
+        )
+        .await
+        .map_err(SuperviseError::Loop)
     })
 }

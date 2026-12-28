@@ -33,8 +33,8 @@ const DAEMON_BACK_POLL: Duration = Duration::from_secs(1);
 const SYSTEMCTL_WITHIN: Duration = Duration::from_secs(60);
 /// The time the client allows beyond the wait for the blockers: the restarts and the wait for the daemon.
 pub(super) const CLIENT_MARGIN: Duration = Duration::from_mins(10);
-/// The `from` the client gives: the service logs it and notifies the human with it.
-const FROM: &str = "agent hostctl restart";
+/// The `from` the CLI gives: the service logs it and notifies the human with it.
+pub(in crate::commands::hostctl) const FROM: &str = "agent hostctl restart";
 
 /// What the service keeps for `restart`: the units, the wait for the blockers, whether `force` is accepted, and the
 /// hourly limit on the restarts it carries out.
@@ -434,8 +434,9 @@ fn mode_name(mode: RestartMode) -> &'static str {
     }
 }
 
-/// Sends a restart in `mode` to the service at `socket`, writes its answer to `out` and gives the exit status it earns.
-/// The answer may take as long as the configured wait for the blockers, plus the time the restart and the daemon take.
+/// Sends a restart in `mode` asked by `from` to the service at `socket`, writes its answer to `out` and gives the exit
+/// status it earns. The answer may take as long as the configured wait for the blockers, plus the time the restart and
+/// the daemon take.
 ///
 /// # Errors
 /// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
@@ -444,11 +445,12 @@ pub(in crate::commands::hostctl) async fn send(
     socket: &Path,
     mode: RestartMode,
     wait_minutes: u32,
+    from: &str,
     out: &mut impl Write,
 ) -> Result<ExitCode, HostctlError> {
     let request = HostRequest::Restart {
         mode,
-        from: FROM.to_owned(),
+        from: from.to_owned(),
     };
     let answer_within = Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
     notify::send_request(socket, &request, out, answer_within).await

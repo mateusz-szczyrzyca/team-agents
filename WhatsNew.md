@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.472.0 · agent-core 0.402.0 — 28.12.2026 — PR #1235
+
+### New features
+- [agent] A supervisor with the permission `revive` restarts a daemon that stays silent, through the host helper, and always tells you.
+
+### Configuration
+- [agent-core] changed: `[supervisors.NAME] permissions` (default empty) also takes `revive` — lets the supervisor restart a silent daemon through the host helper.
+
 ## agent 0.471.0 · agent-core 0.401.0 — 28.12.2026 — PR #1226
 
 ### New features

@@ -12,13 +12,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
-use super::HostctlError;
+use super::{EXIT_REFUSED, HostctlError};
 
 /// How long the client waits for the answer. The service runs the notify command for at most 60 seconds, so the answer
 /// comes within this bound unless the service is stuck.
 pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
-/// The exit status of a notification that is refused for now (the hourly limit): `EX_TEMPFAIL`, 75.
-const EXIT_REFUSED: u8 = 75;
 /// The `from` the client gives: the service logs it and does nothing else with it.
 const FROM: &str = "agent hostctl notify";
 
