@@ -79,6 +79,7 @@ async fn the_supervisor_page_lists_the_room() -> Result<(), Box<dyn std::error::
         )?,
     ];
     let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
     let (status, html) = body(&home, "/supervisor").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
     // The menu links to the page.
@@ -99,20 +100,44 @@ async fn the_supervisor_page_lists_the_room() -> Result<(), Box<dyn std::error::
 
 #[tokio::test]
 async fn the_page_shows_whose_part_it_is() -> Result<(), Box<dyn std::error::Error>> {
+    // Two historical turn entries whose texts differ: the open turn comes from the state, not from
+    // the newest of them.
     let entries = [
-        entry("M-3", RoomKind::Turn, RoomAuthor::Daemon, "Rex answers")?,
+        entry("M-3", RoomKind::Turn, RoomAuthor::Daemon, "Rex passes the word")?,
         entry(
             "M-4",
             RoomKind::Message,
             RoomAuthor::Supervisor("rex".parse()?),
             "My answer",
         )?,
+        entry("M-9", RoomKind::Turn, RoomAuthor::Daemon, "Rex keeps the word")?,
     ];
     let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+    let open = RoomEntry {
+        id: "M-10".parse()?,
+        at: "2026-12-28T12:59:00Z".parse()?,
+        from: RoomAuthor::Daemon,
+        kind: RoomKind::Turn,
+        text: "Rex answers second".to_owned().try_into()?,
+        to: None,
+        reply_to: None,
+    };
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        state.set_open_turn(Some(open.clone()));
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
     let (_status, html) = body(&home, "/supervisor").await?;
-    assert!(html.contains("id=\"supervisor-turn\""), "{html}");
-    let turn = html.split_once("id=\"supervisor-turn\"").map_or("", |suf| suf.1);
-    assert!(turn.contains("Rex answers"), "{turn}");
+    // Only the open-turn block, up to its first end, not the room entries behind it.
+    let turn = html
+        .split_once("id=\"supervisor-turn\"")
+        .expect("the open turn block")
+        .1;
+    let block = turn.split_once("</div>").expect("the block's end").0;
+    assert!(block.contains("Rex answers second"), "{block}");
+    assert!(block.contains("data-id=\"M-10\""), "{block}");
+    assert!(!block.contains("Rex passes the word"), "{block}");
     Ok(())
 }
 
@@ -125,6 +150,7 @@ async fn without_supervisors_the_page_says_so() -> Result<(), Box<dyn std::error
         "Anyone?",
     )?];
     let (_directory, home) = home_with(&entries, false)?;
+    let _daemon = bind_daemon(&home)?;
     let (status, html) = body(&home, "/supervisor").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
     assert!(html.contains("No supervisor is configured"), "{html}");
@@ -134,13 +160,26 @@ async fn without_supervisors_the_page_says_so() -> Result<(), Box<dyn std::error
 
 #[tokio::test]
 async fn with_the_daemon_down_the_page_says_so() -> Result<(), Box<dyn std::error::Error>> {
-    let (_directory, home) = home_with(&[], true)?;
-    std::fs::write(home.state_file(), "not a state")?;
+    // An intact state and no telling socket: the outage name comes from the connect, not from the
+    // state's readability.
+    let entries = [entry(
+        "M-6",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "Anyone awake?",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
     let (status, html) = body(&home, "/supervisor").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
     assert!(
         html.contains("The daemon does not answer: the room cannot be read or written now"),
         "{html}"
+    );
+    // The outage lives inside the live block, so the page recovers when the daemon comes back.
+    assert!(html.contains("hx-get=\"/fragment/supervisor-room\""), "{html}");
+    assert!(
+        !html.contains("data-author=\"human\""),
+        "the room is not shown during the outage: {html}"
     );
     Ok(())
 }
