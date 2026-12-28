@@ -47,9 +47,8 @@ fn an_image_is_plain_text() {
 #[test]
 fn an_attribute_cannot_be_injected_through_a_link() {
     let markup = render("https://example.com/\"></a>").into_string();
-    assert!(
-        !markup.contains("rel=\"noopener noreferrer\"></a>"),
-        "the attribute escaped the anchor: {markup}"
+    assert_eq!(
+        markup,
+        "<p><a href=\"https://example.com/\" rel=\"noopener noreferrer\">https://example.com/</a>&quot;&gt;&lt;/a&gt;</p>"
     );
-    assert!(markup.contains("&quot;"), "the quote was not escaped: {markup}");
 }
