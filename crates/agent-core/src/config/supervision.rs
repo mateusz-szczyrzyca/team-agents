@@ -89,14 +89,30 @@ impl RawSupervision {
     ///
     /// # Errors
     /// Returns [`InvalidSupervision`] naming the first key outside its inclusive bounds.
-    #[expect(
-        clippy::unused_self,
-        clippy::unnecessary_wraps,
-        reason = "the stub of the RED step reads no value and refuses nothing; the GREEN step bounds them"
-    )]
     pub(super) fn validate(self) -> Result<SupervisionSettings, InvalidSupervision> {
-        Ok(SupervisionSettings::default())
+        Ok(SupervisionSettings {
+            turn_minutes: bounded(SupervisionKey::TurnMinutes, self.turn_minutes, 1..=60)?,
+            posts_per_hour: bounded(SupervisionKey::PostsPerHour, self.posts_per_hour, 1..=60)?,
+            room_keep: bounded(SupervisionKey::RoomKeep, self.room_keep, 20..=2000)?,
+        })
     }
+}
+
+/// Converts only numbers in the key's inclusive range, retaining conversion failures.
+fn bounded(key: SupervisionKey, value: i64, range: std::ops::RangeInclusive<u16>) -> Result<u16, InvalidSupervision> {
+    let number = u16::try_from(value).map_err(|source| InvalidSupervision {
+        key,
+        value,
+        source: Some(source),
+    })?;
+    if !range.contains(&number) {
+        return Err(InvalidSupervision {
+            key,
+            value,
+            source: None,
+        });
+    }
+    Ok(number)
 }
 
 #[cfg(test)]
