@@ -26,6 +26,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
+mod room_context;
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
 pub(crate) struct RunLayout {
@@ -322,6 +323,9 @@ pub(crate) enum ModelError {
     /// The Landlock sandbox rules could not be serialized to JSON.
     #[error("cannot serialize supervisor sandbox rules")]
     SerializeRules(#[source] serde_json::Error),
+    /// Room entries could not be encoded in the wake file.
+    #[error("cannot serialize supervisor room context")]
+    SerializeRoomContext(#[source] serde_json::Error),
     /// The sandboxed model run exited with a non-zero status.
     #[error("supervisor model run exited with {0}")]
     Exited(ExitStatus),
@@ -382,7 +386,8 @@ fn prepare_work_dir_staged(
     }
     let wake_path = layout.work_dir.join("wake.md");
     let documents = super::documents::render_documents(layout)?;
-    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents.text);
+    let body =
+        room_context::render_wake_contents(events, &documents.text, None).map_err(ModelError::SerializeRoomContext)?;
     write_regular_file(&wake_path, &body, "write wake.md")?;
     Ok((wake_path, documents))
 }
