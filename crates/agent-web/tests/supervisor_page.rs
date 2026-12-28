@@ -144,3 +144,69 @@ async fn with_the_daemon_down_the_page_says_so() -> Result<(), Box<dyn std::erro
     );
     Ok(())
 }
+
+/// Binds a daemon socket that accepts but answers nothing: the probe of the page connects to it and sees a
+/// running daemon.
+fn bind_daemon(home: &Home) -> Result<tokio::net::UnixListener, std::io::Error> {
+    tokio::net::UnixListener::bind(home.socket_file())
+}
+
+#[tokio::test]
+async fn an_unreadable_state_with_the_daemon_up_is_reported_with_its_reason() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_directory, home) = home_with(&[], true)?;
+    std::fs::write(home.state_file(), "not a state")?;
+    let _daemon = bind_daemon(&home)?;
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE, "{html}");
+    // The outage wording is the stopped daemon's, not a bad state's.
+    assert!(
+        !html.contains("The daemon does not answer: the room cannot be read or written now"),
+        "{html}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_fragment_answers_503_and_keeps_the_page_reloading() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(
+        &[entry(
+            "M-6",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Still there?",
+        )?],
+        true,
+    )?;
+    std::fs::write(home.state_file(), "not a state")?;
+    let _daemon = bind_daemon(&home)?;
+    let (status, html) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(html.is_empty(), "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fragment_keeps_the_live_block_when_the_daemon_is_down() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(&[], true)?;
+    let (status, html) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{html}");
+    assert!(html.contains("The daemon does not answer"), "{html}");
+    // The block still reloads itself, so the page recovers when the daemon comes back.
+    assert!(html.contains("hx-get=\"/fragment/supervisor-room\""), "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_historical_turn_is_not_the_open_turn() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry("M-7", RoomKind::Turn, RoomAuthor::Daemon, "Rex answers")?,
+        entry("M-8", RoomKind::Turn, RoomAuthor::Daemon, "Rex passed")?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert!(!html.contains("id=\"supervisor-turn\""), "{html}");
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(!fragment.contains("id=\"supervisor-turn\""), "{fragment}");
+    Ok(())
+}
