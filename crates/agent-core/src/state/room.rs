@@ -219,6 +219,24 @@ impl State {
             None => &[],
         }
     }
+    /// The optional queued or running room turn; absent in state written before turns.
+    #[must_use]
+    pub fn room_turn(&self) -> Option<&crate::decide::turn::Turn> {
+        self.supervision
+            .as_ref()
+            .and_then(|supervision| supervision.turn.as_ref())
+    }
+    /// Replaces the open room turn without changing retained room entries.
+    pub fn set_room_turn(&mut self, turn: Option<crate::decide::turn::Turn>) {
+        match turn {
+            Some(turn) => self.supervision.get_or_insert_with(RoomState::default).turn = Some(turn),
+            None => {
+                if let Some(supervision) = &mut self.supervision {
+                    supervision.turn = None;
+                }
+            }
+        }
+    }
     /// Retains an accepted entry, keeping the newest `keep` entries.
     pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
         let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
@@ -233,6 +251,9 @@ pub(super) struct RoomState {
     /// Recent room entries; absent before the first post.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     room: Vec<RoomEntry>,
+    /// Open turn progress; absent in state written before sequential turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<crate::decide::turn::Turn>,
 }
 #[cfg(test)]
 mod tests;

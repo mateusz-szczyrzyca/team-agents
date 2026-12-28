@@ -41,6 +41,7 @@ use session::{check_context, check_output};
 mod split;
 pub use split::Split;
 mod supervisor;
+mod supervisor_order;
 pub use supervisor::{
     ChecksPermission, InvalidChecksPermission, InvalidPermission, Permission, Revive, SupervisorConfig, SupervisorName,
 };
@@ -1744,6 +1745,8 @@ pub struct Config {
     investigators: BTreeMap<InvestigatorName, InvestigatorConfig>,
     /// The supervisors, by name; empty in a file without `[supervisors]`.
     supervisors: BTreeMap<SupervisorName, SupervisorConfig>,
+    /// Supervisor names in their declaration order, independent of the lookup map.
+    supervisor_order: Vec<SupervisorName>,
     /// The accounts, by name.
     accounts: BTreeMap<AccountName, Account>,
     /// The programs.
@@ -2063,8 +2066,6 @@ impl RawConfig {
         replacement::check(replacement.agents(), &agents, &investigators)?;
         security.check_agents(&agents, &investigators, replacement.agents())?;
         security.check_level(&agents, &investigators, &sandbox)?;
-        check_list(Tier::Normal, &normal, &agents)?;
-        check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
         supervisor::check(&supervisors, &agents, &investigators, &sandbox, control)?;
         // The key is checked after the lists, so that the first thing a file is refused for is a list that does not
@@ -2079,6 +2080,7 @@ impl RawConfig {
             workers: worker_names,
             investigators,
             supervisors,
+            supervisor_order: Vec::new(),
             accounts,
             binaries,
             build,
@@ -2255,14 +2257,15 @@ fn check_list(list: Tier, names: &[AgentName], agents: &BTreeMap<AgentName, Agen
     Ok(())
 }
 
-/// Checks that no name is in two lists, and that every agent is in one: in `normal` or in `workers`, and not also an
-/// investigator.
+/// Checks both tier lists in order, then requires each agent to belong to exactly one tier and no investigator.
 fn check_tiers(
     normal: &[AgentName],
     workers: &[AgentName],
     agents: &BTreeMap<AgentName, AgentConfig>,
     investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
 ) -> Result<(), ConfigError> {
+    check_list(Tier::Normal, normal, agents)?;
+    check_list(Tier::Worker, workers, agents)?;
     let normal: HashSet<&AgentName> = normal.iter().collect();
     let workers: HashSet<&AgentName> = workers.iter().collect();
     if let Some(name) = workers.iter().find(|name| normal.contains(**name)) {
@@ -2360,9 +2363,11 @@ impl Config {
         }
         let table: toml::Table = text.parse().map_err(ConfigError::Parse)?;
         refuse_repo_stages(&table)?;
-        toml::from_str::<RawConfig>(text)
+        let mut config = toml::from_str::<RawConfig>(text)
             .map_err(ConfigError::Parse)?
-            .validate()
+            .validate()?;
+        config.supervisor_order = supervisor_order::from_source(text)?;
+        Ok(config)
     }
 
     /// Parses `agents.toml` and lays the rules file of each repository over it.
@@ -2465,6 +2470,12 @@ impl Config {
             .iter()
             .filter(|(_, investigator)| !investigator.security_only)
             .map(|(name, _)| name)
+    }
+
+    /// Supervisor names in their order of declaration in the configuration source.
+    #[must_use]
+    pub fn supervisor_order(&self) -> &[SupervisorName] {
+        &self.supervisor_order
     }
 
     /// The supervisors of `[supervisors.NAME]`, by name; empty in a file without the table.
