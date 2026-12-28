@@ -81,7 +81,7 @@ async fn room_redacts_configured_and_runtime_credentials_before_state_and_histor
         .await
         .unwrap();
     let expected = entry(1, "α*** *** *** [REDACTED]");
-    assert_eq!(state.room(), [expected.clone()]);
+    assert_eq!(state.room(), std::slice::from_ref(&expected));
     let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].fields().get("entry"), Some(&json!(expected)));
