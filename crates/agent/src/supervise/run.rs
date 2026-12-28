@@ -42,12 +42,8 @@ const LIMITED_TITLE: &str = "supervisor limited";
 const LIMITED_TEXT: &str = "The supervisor has used its runs for this hour; its events wait for the next one.";
 /// How long a silent daemon has for the systemd restart to bring it back before the supervisor revives it.
 const REVIVE_GRACE: Duration = Duration::from_mins(2);
-/// How many times the supervisor asks the host helper for the daemon's status while it stays busy.
-const STATUS_BUSY_ATTEMPTS: usize = 10;
 /// How long the supervisor waits before asking a busy host helper for the daemon's status again.
 const STATUS_BUSY_RETRY: Duration = POLL_EVERY;
-/// How many times the supervisor tries to file the outage notice when the host helper refuses it for now.
-const NOTICE_ATTEMPTS: usize = 5;
 /// The first wait before retrying an outage notice the host helper refused for now.
 const NOTICE_RETRY_FIRST: Duration = Duration::from_secs(30);
 /// The longest wait between two tries of the outage notice.
@@ -490,9 +486,9 @@ pub(crate) async fn supervise_with_host<R: ModelRun, H: Host>(
 ) -> Result<(), LoopError> {
     supervise_loop(sources, limits, stall_after, runner, host, revive).await
 }
-/// Whether the daemon is silent, asking the host helper again while it is busy; false when it stays unknown.
+/// Whether the daemon is silent, asking the host helper again with a bounded delay while it is busy.
 async fn daemon_is_silent<H: Host>(host: &H) -> bool {
-    for attempt in 0..STATUS_BUSY_ATTEMPTS {
+    loop {
         match host.status().await {
             Ok(ExitCode::SUCCESS) => return false,
             Ok(code) if code == ExitCode::from(EXIT_REFUSED) => {}
@@ -504,17 +500,13 @@ async fn daemon_is_silent<H: Host>(host: &H) -> bool {
                 tracing::warn!(error = %error, "cannot ask the host helper for the daemon's status");
             }
         }
-        if attempt + 1 < STATUS_BUSY_ATTEMPTS {
-            tokio::time::sleep(STATUS_BUSY_RETRY).await;
-        }
+        tokio::time::sleep(STATUS_BUSY_RETRY).await;
     }
-    tracing::warn!("the host helper stays busy; the supervisor cannot tell whether the daemon answers");
-    false
 }
 /// Files the outage notice with the human, retrying with bounded backoff while the host helper refuses it for now.
 async fn deliver_notice<H: Host>(host: &H, title: &str, text: &str) {
     let mut delay = NOTICE_RETRY_FIRST;
-    for attempt in 1..=NOTICE_ATTEMPTS {
+    for attempt in 1usize.. {
         let code = match host.notify(title, text).await {
             Ok(code) => code,
             Err(error) => {
@@ -525,7 +517,7 @@ async fn deliver_notice<H: Host>(host: &H, title: &str, text: &str) {
         if code == ExitCode::SUCCESS {
             return;
         }
-        if code != ExitCode::from(EXIT_REFUSED) || attempt == NOTICE_ATTEMPTS {
+        if code != ExitCode::from(EXIT_REFUSED) {
             tracing::warn!(
                 attempt,
                 "the host helper did not file the notice about the silent daemon"
