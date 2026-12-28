@@ -1,8 +1,8 @@
 //! Validated room commands and plain-text paged output.
-use super::control::ControlError;
+use super::control::{self, ControlError};
 use crate::client::Connection;
-use agent_core::protocol::RoomRequest;
-use agent_core::state::{InvalidRoomText, RoomId};
+use agent_core::protocol::{Command, Reply, RoomRequest};
+use agent_core::state::{InvalidRoomText, RoomId, RoomKind};
 use clap::{Args, Subcommand};
 use std::io::Write;
 
@@ -64,25 +64,74 @@ impl RoomArgs {
     /// # Errors
     /// Returns [`RoomInputError::Text`] for text over 16 KiB.
     pub(crate) fn request(self) -> Result<RoomRequest, RoomInputError> {
-        Ok(RoomRequest::Read { since: self.since })
+        match self.action {
+            None => Ok(RoomRequest::Read { since: self.since }),
+            Some(RoomAction::Post { text, reply_to }) => Ok(RoomRequest::Post {
+                text: text.try_into()?,
+                reply_to,
+            }),
+            Some(RoomAction::Pass { reason }) => Ok(RoomRequest::Pass {
+                reason: reason.try_into()?,
+            }),
+        }
     }
 }
 /// Parses the human's optional recipient and quoted message.
 ///
 /// # Errors
 /// Returns [`RoomInputError`] for an invalid name, text or argument count.
-pub(crate) fn human(_parts: &[String]) -> Result<RoomRequest, RoomInputError> {
-    Err(RoomInputError::Syntax)
+pub(crate) fn human(parts: &[String]) -> Result<RoomRequest, RoomInputError> {
+    let (supervisor, text) = match parts {
+        [text] => (None, text),
+        [name, text] => (Some(name.parse()?), text),
+        _ => return Err(RoomInputError::Syntax),
+    };
+    Ok(RoomRequest::Say {
+        supervisor,
+        text: text.clone().try_into()?,
+    })
 }
 /// Sends a room operation and prints the room as plain text.
 ///
 /// # Errors
 /// Returns [`ControlError`] on connection, refusal, protocol or output failure.
 pub(crate) async fn run(
-    _connection: &mut Connection,
-    _request: RoomRequest,
-    _mode: ReadMode,
-    _out: &mut impl Write,
+    connection: &mut Connection,
+    request: RoomRequest,
+    mode: ReadMode,
+    out: &mut impl Write,
 ) -> Result<(), ControlError> {
-    Ok(())
+    let RoomRequest::Read { mut since } = request else {
+        return control::applied(connection, Command::Room(request), "", out).await;
+    };
+    loop {
+        let reply = connection
+            .request(
+                control::CLIENT,
+                Command::Room(RoomRequest::Read { since: since.clone() }),
+            )
+            .await?;
+        let Reply::Room { entries, more } = reply else {
+            return Err(control::unexpected(&reply));
+        };
+        for entry in entries {
+            let kind = match entry.kind {
+                RoomKind::Message => "message",
+                RoomKind::Action => "action",
+                RoomKind::Turn => "turn",
+            };
+            writeln!(out, "{} {} {} {kind}", entry.id, entry.at, String::from(entry.from))
+                .map_err(ControlError::Output)?;
+            writeln!(out, "{}", entry.text.as_str()).map_err(ControlError::Output)?;
+            since = Some(entry.id);
+        }
+        out.flush().map_err(ControlError::Output)?;
+        if more {
+            continue;
+        }
+        match mode {
+            ReadMode::Once => return Ok(()),
+            ReadMode::Follow => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+        }
+    }
 }
