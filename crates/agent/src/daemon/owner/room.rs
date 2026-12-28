@@ -2,6 +2,7 @@
 use super::{Client, DecidedBy, Failure, FailureKind, Owner, OwnerError, Reply};
 use agent_core::protocol::RoomRequest;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp};
+use agent_runtime::history::{PersistLogError, RoomAppendError};
 use std::num::NonZeroUsize;
 
 /// A page stays below the protocol frame limit even when every text byte needs JSON escaping.
@@ -117,7 +118,14 @@ impl Owner {
             RoomAuthor::Supervisor(name) => Some((name.clone(), entry.at)),
             RoomAuthor::Human { .. } | RoomAuthor::Daemon => None,
         };
-        self.history.append_room(&mut self.parts.state, entry, keep).await?;
+        match self.history.append_room(&mut self.parts.state, entry, keep).await {
+            Ok(()) => {}
+            Err(RoomAppendError::Text(_) | RoomAppendError::History(PersistLogError::SecretIdentity)) => {
+                let message = "redacted room text exceeds 16 KiB or identity contains a credential";
+                return Ok(Err(refused(message)));
+            }
+            Err(error) => return Err(error.into()),
+        }
         self.save().await?;
         if let Some((name, at)) = posted {
             self.room_posts.entry(name).or_default().push(at);
