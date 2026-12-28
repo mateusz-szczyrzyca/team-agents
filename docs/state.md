@@ -335,9 +335,24 @@ State
 - `text`: content up to 16KiB, redacted with `***` for secrets
 - `reply_to`: optional reference to another entry's ID
 
-State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. History migration 103
-admits `room_posted` while preserving existing rows and search entries; those entries use history retention independently
-of `room_keep`.
+State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
+`supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
+`[supervision] room_keep`, so adding room activity does not change the representation of installations that have not
+used the room. A state with `supervision` requires a daemon that understands the room field; keep the daemon and CLI
+from the same release and retain a backup before downgrading.
+
+Human and agent room commands append room entries: `agent room post` adds a human message, `agent say --to-supervisor`
+adds an agent message without passing a turn, and `agent room pass` passes an open turn (and is refused when none is
+open). `agent room` reads the recent entries. A supervisor post made outside a turn counts against
+`[supervision] posts_per_hour`. Entry text is redacted before persistence and limited to 16 KiB; the source, kind,
+timestamp, increasing positive ID and optional `reply_to` are stored with it. The room limit bounds only entries in
+`state.json`.
+
+History migration 103 admits `room_posted` in `history.db` while preserving existing rows and search entries. A
+`room_posted` row contains the complete redacted entry and has no team, task or run scope; history retention is
+independent of `room_keep`. Opening history for writing migrates it forward, and an older daemon cannot read a newer
+history schema. See [history events](history.md#events) and
+[compatibility and upgrades](../README.long.md#compatibility-and-upgrades).
 
 **Refusals (optional, absent in a state written before the refusal rule).** `limit_refusals` maps a task to the number of
 provider refusals in a row (rate limit, overload or quota) that ended its runs paused; a run that ends any other way
