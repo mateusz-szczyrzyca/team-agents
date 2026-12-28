@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.404.0 — 28.12.2026 — PR #1241
+
+### Bug fixes
+- [agent-core] A coordinator of a per-item team is told that it never hands out items of the task list on the board or in a message, and its members never start an item on a branch of their own: before, a coordinator could send a member to an item out of dependency order.
+
 ## agent-core 0.403.0 · agent-runtime 0.312.0 — 28.12.2026 — PR #1237
 
 ### Enhancements
