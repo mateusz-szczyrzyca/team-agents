@@ -35,7 +35,12 @@ fn the_room_retains_only_its_last_entries_and_round_trips() {
 fn room_ids_and_text_are_bounded_on_input_and_deserialization() {
     for value in ["", "M-0", "M--1", "M-01", "M-18446744073709551616", "M-１", "x-1"] {
         assert_eq!(value.parse::<RoomId>(), Err(InvalidRoomId), "{value}");
-        assert!(serde_json::from_value::<RoomId>(serde_json::json!(value)).is_err());
+        assert_eq!(
+            serde_json::from_value::<RoomId>(serde_json::json!(value))
+                .unwrap_err()
+                .classify(),
+            serde_json::error::Category::Data
+        );
     }
     for value in ["M-1", "M-18446744073709551615"] {
         let id: RoomId = value.parse().unwrap();
@@ -52,7 +57,12 @@ fn room_ids_and_text_are_bounded_on_input_and_deserialization() {
     }
     let too_long = "é".repeat(8192) + "x";
     assert_eq!(RoomText::try_from(too_long.clone()), Err(InvalidRoomText));
-    assert!(serde_json::from_value::<RoomText>(serde_json::json!(too_long)).is_err());
+    assert_eq!(
+        serde_json::from_value::<RoomText>(serde_json::json!(too_long))
+            .unwrap_err()
+            .classify(),
+        serde_json::error::Category::Data
+    );
 }
 #[test]
 fn authors_and_kinds_preserve_code_assigned_identity() {
