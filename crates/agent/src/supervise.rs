@@ -181,7 +181,7 @@ fn execute_with_agent_and_cgroup_base(
         .unwrap_or_default();
     let runner = Arc::new(
         SandboxedModelRun::new(SandboxedRunConfig {
-            name,
+            name: name.clone(),
             cli: inv.cli,
             program: config.binaries().program(inv.cli).clone(),
             model: inv.model.clone(),
@@ -206,13 +206,14 @@ fn execute_with_agent_and_cgroup_base(
         })
         .with_cgroup_tree(cgroup_tree),
     );
-    run_loop(home, &hostctl, sup, &supervisor_dir, runner)
+    run_loop(home, &hostctl, &name, sup, &supervisor_dir, runner)
 }
 
 /// Runs the supervisor's event loop on a new runtime, with the host client and the configured revive permission.
 fn run_loop(
     home: &Home,
     hostctl: &HostConfig,
+    name: &SupervisorName,
     sup: &SupervisorConfig,
     supervisor_dir: &Path,
     runner: Arc<SandboxedModelRun>,
@@ -227,7 +228,11 @@ fn run_loop(
             token: read_token(supervisor_dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
-        let host = Arc::new(HostClient::new(hostctl.socket().to_path_buf(), hostctl.wait_minutes()));
+        let host = Arc::new(HostClient::new(
+            hostctl.socket().to_path_buf(),
+            hostctl.wait_minutes(),
+            name.as_str().to_owned(),
+        ));
         let revive = sup.revive;
         run::supervise_with_host(
             sources,

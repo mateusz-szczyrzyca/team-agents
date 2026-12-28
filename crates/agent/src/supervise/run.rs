@@ -105,6 +105,10 @@ impl ModelRun for NotImplementedRun {
 pub(crate) use agent_core::config::Revive;
 /// The host side of the supervisor: the notification, status and restart verbs of `agent hostctl`.
 pub(crate) trait Host: Send + Sync + 'static {
+    /// The supervisor's name when the host knows it, for the human's notice and the host helper's log.
+    fn supervisor_name(&self) -> Option<&str> {
+        None
+    }
     /// Sends `title` and `text` to the human; success means the notice was filed.
     fn notify(&self, title: &str, text: &str) -> impl Future<Output = Result<ExitCode, HostctlError>> + Send;
     /// Asks the host helper for the daemon's status; success means the daemon answered.
@@ -150,14 +154,23 @@ pub(crate) struct HostClient {
     socket: PathBuf,
     /// How many minutes a restart waits for the blockers to clear.
     wait_minutes: u32,
+    /// The supervisor's name, named in the host helper's log and the human's notice.
+    name: String,
 }
 impl HostClient {
-    /// Creates a host client for `socket` and the configured restart wait.
-    pub(crate) fn new(socket: PathBuf, wait_minutes: u32) -> Self {
-        Self { socket, wait_minutes }
+    /// Creates a host client for `socket`, the configured restart wait and the supervisor `name`.
+    pub(crate) fn new(socket: PathBuf, wait_minutes: u32, name: String) -> Self {
+        Self {
+            socket,
+            wait_minutes,
+            name,
+        }
     }
 }
 impl Host for HostClient {
+    fn supervisor_name(&self) -> Option<&str> {
+        Some(&self.name)
+    }
     async fn notify(&self, title: &str, text: &str) -> Result<ExitCode, HostctlError> {
         notify::send(&self.socket, title, text, &mut Vec::new(), notify::ANSWER_TIMEOUT).await
     }
