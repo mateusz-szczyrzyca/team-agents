@@ -67,6 +67,7 @@ pub(super) fn from_v1(text: &str) -> Result<State, StateError> {
         pending_investigation_deliveries: std::collections::BTreeSet::new(),
         human_messages_cursor: None,
         outages: Vec::new(),
+        supervision: None,
     })?)
 }
 

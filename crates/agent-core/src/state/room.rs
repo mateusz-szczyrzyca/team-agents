@@ -16,6 +16,20 @@ pub struct InvalidRoomId;
 impl FromStr for RoomId {
     type Err = InvalidRoomId;
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let digits = text.strip_prefix("M-").ok_or(InvalidRoomId)?;
+        if digits.starts_with('0') || digits.is_empty() {
+            return Err(InvalidRoomId);
+        }
+        let mut value = 0_u64;
+        for byte in digits.bytes() {
+            if !byte.is_ascii_digit() {
+                return Err(InvalidRoomId);
+            }
+            value = value
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(u64::from(byte - b'0')))
+                .ok_or(InvalidRoomId)?;
+        }
         Ok(Self(text.to_owned()))
     }
 }
@@ -64,8 +78,22 @@ pub enum InvalidRoomAuthor {
 }
 impl TryFrom<String> for RoomAuthor {
     type Error = InvalidRoomAuthor;
-    fn try_from(_text: String) -> Result<Self, Self::Error> {
-        Ok(Self::Daemon)
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        match text.as_str() {
+            "human" => Ok(Self::Human { login: None }),
+            "daemon" => Ok(Self::Daemon),
+            other => {
+                if let Some(login) = other.strip_prefix("human:") {
+                    return Ok(Self::Human {
+                        login: Some(login.parse()?),
+                    });
+                }
+                if let Some(name) = other.strip_prefix("supervisor:") {
+                    return Ok(Self::Supervisor(name.parse()?));
+                }
+                Err(InvalidRoomAuthor::Unknown)
+            }
+        }
     }
 }
 impl From<RoomAuthor> for String {
@@ -100,6 +128,9 @@ pub struct InvalidRoomText;
 impl TryFrom<String> for RoomText {
     type Error = InvalidRoomText;
     fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.len() > 16 * 1024 {
+            return Err(InvalidRoomText);
+        }
         Ok(Self(text))
     }
 }
@@ -137,10 +168,25 @@ impl State {
     /// Room entries retained in state, oldest first; empty before first use.
     #[must_use]
     pub fn room(&self) -> &[RoomEntry] {
-        &[]
+        match &self.supervision {
+            Some(supervision) => &supervision.room,
+            None => &[],
+        }
     }
     /// Retains an accepted entry, keeping the newest `keep` entries.
-    pub fn record_room(&mut self, _entry: RoomEntry, _keep: NonZeroUsize) {}
+    pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
+        let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
+        room.push(entry);
+        room.drain(..room.len().saturating_sub(keep.get()));
+    }
+}
+/// Optional global supervision data, absent from state written before the room.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RoomState {
+    /// Recent room entries; absent before the first post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    room: Vec<RoomEntry>,
 }
 #[cfg(test)]
 mod tests;
