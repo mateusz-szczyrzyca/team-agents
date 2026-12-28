@@ -55,7 +55,10 @@ fn an_attribute_cannot_be_injected_through_a_link() {
 
 #[test]
 fn headings_render_at_each_level_up_to_three() {
-    assert_eq!(render("## Mid\n\n### Deep\n").into_string(), "<h2>Mid</h2><h3>Deep</h3>");
+    assert_eq!(
+        render("## Mid\n\n### Deep\n").into_string(),
+        "<h2>Mid</h2><h3>Deep</h3>"
+    );
 }
 
 #[test]
@@ -73,7 +76,10 @@ fn an_http_link_is_rendered() {
 
 #[test]
 fn a_scheme_inside_a_word_is_not_a_link() {
-    assert_eq!(render("xhttp://example.com/x").into_string(), "<p>xhttp://example.com/x</p>");
+    assert_eq!(
+        render("xhttp://example.com/x").into_string(),
+        "<p>xhttp://example.com/x</p>"
+    );
 }
 
 #[test]
@@ -100,7 +106,10 @@ fn a_literal_in_a_code_span_stays_text() {
 #[test]
 fn closing_delimiters_are_consumed() {
     assert_eq!(render("**one**").into_string(), "<p><strong>one</strong></p>");
-    assert_eq!(render("a `x` and `y` b").into_string(), "<p>a <code>x</code> and <code>y</code> b</p>");
+    assert_eq!(
+        render("a `x` and `y` b").into_string(),
+        "<p>a <code>x</code> and <code>y</code> b</p>"
+    );
 }
 
 #[test]
@@ -113,12 +122,18 @@ fn a_link_before_bold_is_rendered_first() {
 
 #[test]
 fn a_labelled_link_is_plain_text() {
-    assert_eq!(render("[a](https://example.com)").into_string(), "<p>[a](https://example.com)</p>");
+    assert_eq!(
+        render("[a](https://example.com)").into_string(),
+        "<p>[a](https://example.com)</p>"
+    );
 }
 
 #[test]
 fn a_fence_language_is_not_the_first_line_of_code() {
-    assert_eq!(render("```rust\nlet x = 1;\n```").into_string(), "<pre><code>let x = 1;\n</code></pre>");
+    assert_eq!(
+        render("```rust\nlet x = 1;\n```").into_string(),
+        "<pre><code>let x = 1;\n</code></pre>"
+    );
 }
 
 #[test]
