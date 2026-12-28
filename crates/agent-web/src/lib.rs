@@ -31,6 +31,7 @@ mod running_now;
 pub mod server;
 mod state_view;
 mod state_word;
+mod supervisor;
 mod task_log;
 mod task_order;
 mod tasks;
