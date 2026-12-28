@@ -33,6 +33,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 mod profile;
 pub(super) mod query;
 mod reminders;
+pub(super) mod room_context;
 mod run_facts;
 mod sequenced;
 mod stats;
