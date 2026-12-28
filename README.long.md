@@ -1697,18 +1697,20 @@ counts that come from it show `?` (the badge's title says the state cannot be re
 still counted. The Questions badge stays red.
 
 The Supervisor page (`/supervisor`) shows the supervision room the human and the supervisors share
-([Supervisors](#supervisors)): the entry the state keeps as the open turn, if one is open, shows under a `Turn`
-heading with its entry's ID, then every entry of the room, oldest first. A finished turn shows nothing: a pass
-or a non-answer is a `turn` entry of the room, never the open part. Each entry shows its kind (`message`,
-`action` or `turn`), its author (`human`, `human (<login>)`, `supervisor <name>` or `daemon`), an `in reply to <n>`
-mark and a `to <name>` mark where the entry carries them, the time, and the entry's text rendered as Markdown.
+([Supervisors](#supervisors)): the state's open turn, if one is open, shows under a `Turn` heading — the
+supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
+entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
+oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
+`human (<login>)`, `supervisor <name>` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark where the entry
+carries them, the time, and the entry's text rendered as Markdown.
 With no supervisor configured the page says `No supervisor is configured.`. The page asks the daemon for itself —
 a bounded connect to `agent.sock`, like the answers — so a daemon that is stopped never shows the room without a
 word: the page says `The daemon does not answer: the room cannot be read or written now.`, and so does the live
 block, so the page recovers on its own when the daemon comes back. A state that does not read while the daemon is
 running is reported with its reason, the way every other error page does. The page only reads; the room reloads on
-state changes from `/fragment/supervisor-room`, which answers 503 when its data cannot be read, so the page keeps
-reloading and the outage wording stays until the data is right again.
+state changes from `/fragment/supervisor-room`, which names the configuration again after an outage, and answers
+503 when its data cannot be read, so the page keeps reloading and the outage wording stays until the data is
+right again.
 
 The Stats page (`/stats`) plots the average prompt size per role by local day, in separate character and estimated
 token charts. Each chart has a folded table with the daily average, number of runs and longest prompt; hover over
