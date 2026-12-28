@@ -237,6 +237,21 @@ impl State {
             }
         }
     }
+    /// The entry that names the part of the open turn being answered, `None` while no turn is open.
+    ///
+    /// The daemon keeps the open turn beside the room's entries because a `turn` entry alone does
+    /// not say open from finished: closing entries (a pass, a non-answer) are `turn` entries too.
+    #[must_use]
+    pub fn open_turn(&self) -> Option<&RoomEntry> {
+        self.supervision
+            .as_ref()
+            .and_then(|supervision| supervision.open_turn.as_ref())
+    }
+    /// Keeps the entry that names the current part of the open turn, or drops it when the turn
+    /// (or the daemon's attention) ends: `None` closes the turn.
+    pub fn set_open_turn(&mut self, turn: Option<RoomEntry>) {
+        self.supervision.get_or_insert_with(RoomState::default).open_turn = turn;
+    }
     /// Retains an accepted entry, keeping the newest `keep` entries.
     pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
         let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
@@ -251,6 +266,10 @@ pub(super) struct RoomState {
     /// Recent room entries; absent before the first post.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     room: Vec<RoomEntry>,
+    /// The entry the daemon wrote for the part of the open turn; `None` once the turn ends. Optional in
+    /// state written before the open turn was tracked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open_turn: Option<RoomEntry>,
     /// Open turn progress; absent in state written before sequential turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<crate::decide::turn::Turn>,
