@@ -2,6 +2,8 @@
 //! list, and the two wordings for a room that cannot be read or is not configured.
 
 use agent_core::config::AbsolutePath;
+use agent_core::config::Config;
+use agent_core::decide::turn::Turn;
 use agent_core::ids::SupervisorName;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State};
 use agent_runtime::store::Home;
@@ -100,8 +102,8 @@ async fn the_supervisor_page_lists_the_room() -> Result<(), Box<dyn std::error::
 
 #[tokio::test]
 async fn the_page_shows_whose_part_it_is() -> Result<(), Box<dyn std::error::Error>> {
-    // Two historical turn entries whose texts differ: the open turn comes from the state, not from
-    // the newest of them.
+    // Two historical turn entries whose texts differ: the open turn comes from the state's turn,
+    // not from the newest of them.
     let entries = [
         entry("M-3", RoomKind::Turn, RoomAuthor::Daemon, "Rex passes the word")?,
         entry(
@@ -114,18 +116,13 @@ async fn the_page_shows_whose_part_it_is() -> Result<(), Box<dyn std::error::Err
     ];
     let (_directory, home) = home_with(&entries, true)?;
     let _daemon = bind_daemon(&home)?;
-    let open = RoomEntry {
-        id: "M-10".parse()?,
-        at: "2026-12-28T12:59:00Z".parse()?,
-        from: RoomAuthor::Daemon,
-        kind: RoomKind::Turn,
-        text: "Rex answers second".to_owned().try_into()?,
-        to: None,
-        reply_to: None,
-    };
     {
         let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
-        state.set_open_turn(Some(open.clone()));
+        let config = Config::from_toml_str(
+            "[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n[supervisors.rex]\ncli = 'claude'\n",
+        )?;
+        let download = Turn::open(&config, "M-10".parse()?, None).ok_or("no supervisor for the turn")?;
+        state.set_room_turn(Some(download));
         std::fs::write(home.state_file(), state.to_json()?)?;
     }
     let (_status, html) = body(&home, "/supervisor").await?;
@@ -135,8 +132,9 @@ async fn the_page_shows_whose_part_it_is() -> Result<(), Box<dyn std::error::Err
         .expect("the open turn block")
         .1;
     let block = turn.split_once("</div>").expect("the block's end").0;
-    assert!(block.contains("Rex answers second"), "{block}");
+    assert!(block.contains("rex answers"), "{block}");
     assert!(block.contains("data-id=\"M-10\""), "{block}");
+    assert!(block.contains(">queued<"), "{block}");
     assert!(!block.contains("Rex passes the word"), "{block}");
     Ok(())
 }

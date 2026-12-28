@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use crate::html::{Html, Markup};
 use crate::when;
+use agent_core::decide::turn::Phase;
 use agent_core::local_time::Zone;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
 
@@ -112,21 +113,32 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
     html.raw("</div></section>");
 }
 
-/// The state's open turn, which names whose part it is; the id in a `data-*` attribute so a later
-/// item can compare it with what a supervisor answers. The daemon drops the entry when the turn
-/// ends, so a retained `turn` entry never stands in for an open one.
+/// The state's open turn, which names whose part it is; the newest human entry's id in a `data-*`
+/// attribute so a later item can compare it with what a supervisor answers. The daemon drops the
+/// turn when it ends, so a retained `turn` entry never stands in for an open one.
 fn open_turn(html: &mut Html, view: &View<'_>) {
-    let Some(open) = view.state.open_turn() else {
+    let Some(open) = view.state.room_turn() else {
         return;
     };
     html.raw("<div id=\"supervisor-turn\" data-id=\"")
-        .attr(&open.id.to_string())
+        .attr(&open.latest().to_string())
         .raw("\"><h2>")
         .text("Turn")
-        .raw("</h2>");
-    when_line(html, view, open);
-    html.trusted(&crate::markdown::render(open.text.as_str()));
-    html.raw("</div>");
+        .raw("</h2><p class=\"room-meta\"><span class=\"from\">supervisor ");
+    html.text(open.current().as_str());
+    html.raw("</span><span class=\"when\">");
+    match open.phase() {
+        Phase::Queued => {
+            html.text("queued");
+        }
+        Phase::Running { started } => {
+            html.text(&when::shown(view.zone, started, view.now));
+        }
+    }
+    html.raw("</span></p><p>");
+    let part = format!("{} answers", open.current());
+    html.text(&part);
+    html.raw("</p></div>");
 }
 
 /// One entry: a line of time, kind and author, then its text through the room renderer.
@@ -210,12 +222,4 @@ fn author_wording(html: &mut Html, author: &RoomAuthor) {
             html.text("daemon");
         }
     }
-}
-
-/// The line of one entry's time — taken twice would print the same time again, so only the open
-/// turn's block keeps it, above its text.
-fn when_line(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
-    html.raw("<p class=\"room-when\">");
-    html.text(&when::shown(view.zone, entry.at, view.now));
-    html.raw("</p>");
 }

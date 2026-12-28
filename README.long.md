@@ -658,6 +658,7 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `checks`, `stall_minutes`, `runs_per_hour`, `run_minutes` and `documents`; see
 [the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
 `[control] require_token = true` and `[sandbox] mode = "full"`.
+The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. Sequential replies are not active yet.
 
 The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `posts_per_hour` (default 6, 1–60)
 and `room_keep` (default 200, 20–2000). The human adds a message with `agent say --to-supervisor [NAME] "text"`;
