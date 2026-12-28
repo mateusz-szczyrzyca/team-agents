@@ -691,8 +691,10 @@ async fn without_revive_the_human_is_only_told() {
 async fn a_failed_restart_tells_the_human_it_failed() {
     for use_error in [false, true] {
         let dir = tempfile::tempdir().expect("temp dir");
-        let mut host = ScriptedDaemonHost::default();
-        host.name = Some("alpha");
+        let host = ScriptedDaemonHost {
+            name: Some("alpha"),
+            ..Default::default()
+        };
         let result = if use_error {
             Err(crate::commands::hostctl::HostctlError::Output(std::io::Error::other(
                 "hostctl is down",
@@ -700,10 +702,7 @@ async fn a_failed_restart_tells_the_human_it_failed() {
         } else {
             Ok(std::process::ExitCode::FAILURE)
         };
-        host.restarts
-            .lock()
-            .expect("the restarts lock")
-            .push_back(result);
+        host.restarts.lock().expect("the restarts lock").push_back(result);
         let host = Arc::new(host);
         let looping = super::run::supervise_with_host(
             sources_without_daemon(dir.path()),
@@ -733,8 +732,10 @@ async fn a_failed_restart_tells_the_human_it_failed() {
 #[tokio::test(start_paused = true)]
 async fn a_daemon_that_answers_during_the_grace_is_not_restarted_or_announced() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut host = ScriptedDaemonHost::default();
-    host.name = Some("alpha");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
     {
         let mut statuses = host.statuses.lock().expect("the statuses lock");
         statuses.push_back(Ok(std::process::ExitCode::FAILURE));
@@ -763,8 +764,10 @@ async fn a_daemon_that_answers_during_the_grace_is_not_restarted_or_announced() 
 #[tokio::test(start_paused = true)]
 async fn a_busy_host_helper_then_a_silent_daemon_still_revives() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut host = ScriptedDaemonHost::default();
-    host.name = Some("alpha");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
     {
         let mut statuses = host.statuses.lock().expect("the statuses lock");
         statuses.push_back(Ok(std::process::ExitCode::from(75)));
@@ -802,14 +805,17 @@ struct ScriptedDaemonHost {
     /// The supervisor's name when the host reports one.
     name: Option<&'static str>,
     /// Scripted status results, popped oldest first; the default is a silent daemon.
-    statuses:
-        std::sync::Mutex<std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>>,
+    statuses: std::sync::Mutex<
+        std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+    >,
     /// Scripted restart results, popped oldest first; the default is success.
-    restarts:
-        std::sync::Mutex<std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>>,
+    restarts: std::sync::Mutex<
+        std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+    >,
     /// Scripted notify results, popped oldest first; the default is success.
-    notifies:
-        std::sync::Mutex<std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>>,
+    notifies: std::sync::Mutex<
+        std::collections::VecDeque<Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>>,
+    >,
     /// Each call's kind and virtual time, oldest first.
     calls: std::sync::Mutex<Vec<(&'static str, tokio::time::Instant)>>,
     /// The notices that were filed successfully.
@@ -849,11 +855,11 @@ impl super::run::Host for ScriptedDaemonHost {
         self.name
     }
 
-    async fn notify(
+    fn notify(
         &self,
         title: &str,
         text: &str,
-    ) -> Result<std::process::ExitCode, crate::commands::hostctl::HostctlError> {
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
         let result = self.next("notify", &self.notifies, std::process::ExitCode::SUCCESS);
         if matches!(&result, Ok(code) if *code == std::process::ExitCode::SUCCESS) {
             self.notices
@@ -861,27 +867,29 @@ impl super::run::Host for ScriptedDaemonHost {
                 .expect("the notices lock")
                 .push((title.to_owned(), text.to_owned()));
         }
-        result
+        std::future::ready(result)
     }
 
-    async fn status(
+    fn status(
         &self,
-    ) -> Result<std::process::ExitCode, crate::commands::hostctl::HostctlError> {
-        self.next("status", &self.statuses, std::process::ExitCode::FAILURE)
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        std::future::ready(self.next("status", &self.statuses, std::process::ExitCode::FAILURE))
     }
 
-    async fn restart(
+    fn restart(
         &self,
-    ) -> Result<std::process::ExitCode, crate::commands::hostctl::HostctlError> {
-        self.next("restart", &self.restarts, std::process::ExitCode::SUCCESS)
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        std::future::ready(self.next("restart", &self.restarts, std::process::ExitCode::SUCCESS))
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_revive_notice_names_the_supervisor() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut host = ScriptedDaemonHost::default();
-    host.name = Some("alpha");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
     let host = Arc::new(host);
     let looping = super::run::supervise_with_host(
         sources_without_daemon(dir.path()),
@@ -922,10 +930,7 @@ async fn the_revive_restart_names_the_supervisor() {
             text: "restarted".to_owned(),
         };
         let encoded = format!("{}\n", serde_json::to_string(&reply).expect("encode reply"));
-        write
-            .write_all(encoded.as_bytes())
-            .await
-            .expect("write reply");
+        write.write_all(encoded.as_bytes()).await.expect("write reply");
         request
     });
     let host = super::run::HostClient::new(socket, 240, "alpha".to_owned());
@@ -946,8 +951,10 @@ async fn the_revive_restart_names_the_supervisor() {
 #[tokio::test(start_paused = true)]
 async fn a_busy_host_helper_is_not_taken_for_a_dead_daemon() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut host = ScriptedDaemonHost::default();
-    host.name = Some("alpha");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
     for _ in 0..20 {
         host.statuses
             .lock()
@@ -987,8 +994,10 @@ async fn a_model_failure_during_the_grace_does_not_cancel_revive() {
     }
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut host = ScriptedDaemonHost::default();
-    host.name = Some("alpha");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
     let host = Arc::new(host);
     let looping = super::run::supervise_with_host(
         sources_without_daemon(dir.path()),
@@ -1018,8 +1027,10 @@ async fn a_model_failure_during_the_grace_does_not_cancel_revive() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_outage_notice_is_retried() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut host = ScriptedDaemonHost::default();
-    host.name = Some("alpha");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
     host.notifies
         .lock()
         .expect("the notifies lock")
