@@ -21,6 +21,7 @@ use crate::fixtures::{at, member, normal, repo, run as run_id, solo_state, task}
 use crate::testing::ManualClock;
 
 mod resources;
+mod room_secrets;
 
 /// The longest any wait of these tests lasts.
 const PATIENCE: Duration = Duration::from_secs(30);
