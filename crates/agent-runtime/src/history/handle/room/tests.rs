@@ -121,7 +121,7 @@ async fn unsafe_room_identity_or_marker_and_oversized_redaction_leave_no_entry()
         .unwrap();
         let mut state = State::new();
         let text = if value == "xx" {
-            "xx".repeat(8192)
+            "xx!".repeat(5461)
         } else {
             "hello".to_owned()
         };
