@@ -104,6 +104,11 @@ impl Redactor {
         self.matcher().text(text)
     }
 
+    /// Room entries use the protocol's marker rather than the diagnostic log marker.
+    pub(super) fn room_text(&self, text: &str) -> String {
+        self.matcher().replace(text, "***")
+    }
+
     /// Redacts free text and structured JSON fields in `record`; returns `false` if a credential occurs in an identity
     /// or the replacement marker itself.
     pub(super) fn log_record(&self, record: &mut LogRecord) -> bool {
@@ -131,6 +136,11 @@ impl Matcher {
 
     /// Replaces the union of overlapping matches, so a shorter match cannot hide a longer one.
     pub(super) fn text(&self, text: &str) -> String {
+        self.replace(text, MARKER)
+    }
+
+    /// Applies a caller's marker without losing overlapping credentials.
+    fn replace(&self, text: &str, marker: &str) -> String {
         let patterns = &self.patterns;
         if !patterns.iter().any(|pattern| text.contains(pattern)) {
             return text.to_owned();
@@ -149,7 +159,7 @@ impl Matcher {
                 .unwrap_or(at);
             if end > at {
                 if at >= covered {
-                    result.push_str(MARKER);
+                    result.push_str(marker);
                 }
                 covered = covered.max(end);
             }

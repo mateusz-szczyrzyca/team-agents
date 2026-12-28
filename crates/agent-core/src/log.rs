@@ -460,7 +460,7 @@ pub enum LogEvent {
     /// A supervisor's request arrived on `supervisor.sock`, or one was refused there. Fields: `command`,
     /// `outcome`, and `name` when the request carried a configured supervisor's credential.
     SupervisorRequested,
-    /// A redacted global room entry committed before its state copy. Field: `entry` (the complete RoomEntry).
+    /// A redacted global room entry committed before its state copy. Field: `entry` (the complete `RoomEntry`).
     RoomPosted,
 }
 

@@ -1,6 +1,9 @@
 //! Acknowledged, redacted appends to the daemon's global supervisors room.
-use super::{History, PersistLogError};
+use super::{History, PersistLogError, locked};
+use agent_core::history::Cut;
+use agent_core::log::{LogEvent, LogRecord};
 use agent_core::state::{InvalidRoomText, RoomEntry, State};
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 /// Why a room entry could not be accepted; state remains unchanged on failure.
@@ -25,11 +28,36 @@ impl History {
     /// Returns [`RoomAppendError`] for oversized redacted text, encoding or history failures.
     pub async fn append_room(
         &self,
-        _state: &mut State,
-        _entry: RoomEntry,
-        _keep: NonZeroUsize,
+        state: &mut State,
+        mut entry: RoomEntry,
+        keep: NonZeroUsize,
     ) -> Result<(), RoomAppendError> {
-        std::future::ready(Ok(())).await
+        let redactor = locked(&self.shared.redactor).clone();
+        let author: String = entry.from.clone().into();
+        if redactor.contains("***")
+            || redactor.contains(&entry.id.to_string())
+            || redactor.contains(&author)
+            || entry
+                .reply_to
+                .as_ref()
+                .is_some_and(|id| redactor.contains(&id.to_string()))
+        {
+            return Err(PersistLogError::SecretIdentity.into());
+        }
+        entry.text = redactor.room_text(entry.text.as_str()).try_into()?;
+        let record = LogRecord {
+            at: entry.at,
+            module: "agent::supervision".to_owned(),
+            event: LogEvent::RoomPosted,
+            team: None,
+            task: None,
+            message: entry.text.as_str().to_owned(),
+            fields: BTreeMap::from([("entry".to_owned(), serde_json::to_value(&entry)?)]),
+            cut: Cut::default(),
+        };
+        self.persist_log(record).await?;
+        state.record_room(entry, keep);
+        Ok(())
     }
 }
 #[cfg(test)]
