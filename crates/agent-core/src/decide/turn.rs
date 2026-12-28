@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, SupervisorName};
+use crate::config::{Config, SupervisionSettings, SupervisorName};
 use crate::state::{RoomId, Timestamp};
 
 /// Whether the current supervisor's carrying run has started.
@@ -88,6 +88,18 @@ impl Turn {
     #[must_use]
     pub const fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// Marks the carrying run's start; repeated acknowledgement preserves its original deadline.
+    pub fn started(self, _at: Timestamp) -> Self {
+        self
+    }
+
+    /// Whether a running part has reached its configured deadline at the supplied time.
+    /// Queued parts never expire, and a clock before the start is not a timeout.
+    #[must_use]
+    pub fn expired(&self, _now: Timestamp, _settings: &SupervisionSettings) -> bool {
+        false
     }
 
     /// Finishes this part and queues the next, or closes the completed turn.

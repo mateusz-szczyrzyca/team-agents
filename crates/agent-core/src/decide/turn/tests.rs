@@ -59,3 +59,55 @@ fn a_message_during_a_turn_joins_it() {
     assert_eq!(next.first(), &first);
     assert_eq!(next.current(), &"alpha".parse().unwrap());
 }
+
+#[test]
+fn a_silent_supervisor_is_passed_after_turn_minutes() {
+    let config = config();
+    let at = "2026-12-28T12:00:00Z".parse().unwrap();
+    let queued = Turn::open(&config, "M-1".parse().unwrap(), None).unwrap();
+    assert!(!queued.expired("2026-12-29T12:00:00Z".parse().unwrap(), config.supervision()));
+    let running = queued.started(at);
+    assert_eq!(running.phase(), Phase::Running { started: at });
+    let running = running.started("2026-12-28T12:05:00Z".parse().unwrap());
+    for (now, expected) in [
+        ("2026-12-28T11:59:59Z", false),
+        ("2026-12-28T12:09:59.999999999Z", false),
+        ("2026-12-28T12:10:00Z", true),
+        ("2026-12-28T12:10:01Z", true),
+    ] {
+        assert_eq!(
+            running.expired(now.parse().unwrap(), config.supervision()),
+            expected,
+            "{now}"
+        );
+    }
+    let next = running.advance().unwrap();
+    assert_eq!(next.current(), &"alpha".parse().unwrap());
+    assert_eq!(next.phase(), Phase::Queued);
+    assert!(!next.expired("2026-12-29T12:00:00Z".parse().unwrap(), config.supervision()));
+}
+
+#[test]
+fn joining_a_running_turn_preserves_the_carrying_run_start() {
+    let at = "2026-12-28T12:00:00Z".parse().unwrap();
+    let mut turn = Turn::open(&config(), "M-1".parse().unwrap(), None).unwrap().started(at);
+    turn.join("M-2".parse().unwrap());
+    assert_eq!(turn.phase(), Phase::Running { started: at });
+    assert_eq!(turn.latest(), &"M-2".parse().unwrap());
+}
+
+#[test]
+fn the_configured_turn_limit_is_used_at_both_bounds() {
+    for minutes in [1, 60] {
+        let text = format!(
+            "[supervision]\nturn_minutes = {minutes}\n[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n[supervisors.only]\ncli = 'codex'\n"
+        );
+        let config = Config::from_toml_str(&text).unwrap();
+        let at: Timestamp = "2026-12-28T12:00:00Z".parse().unwrap();
+        let turn = Turn::open(&config, "M-1".parse().unwrap(), None).unwrap().started(at);
+        let deadline = Timestamp::from_utc(at.as_utc() + time::SignedDuration::minutes(minutes)).unwrap();
+        assert!(turn.expired(deadline, config.supervision()));
+        let before = Timestamp::from_utc(deadline.as_utc() - time::SignedDuration::nanoseconds(1)).unwrap();
+        assert!(!turn.expired(before, config.supervision()));
+    }
+}
