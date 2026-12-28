@@ -51,7 +51,11 @@ impl Turn {
     }
 
     /// Joins a newer human entry without restarting the current part or changing participants.
-    pub fn join(&mut self, _message: RoomId) {}
+    pub fn join(&mut self, message: RoomId) {
+        if message > self.latest {
+            self.latest = message;
+        }
+    }
 
     /// Selects one named supervisor or all configured supervisors in declaration order.
     /// Returns `None` when no supervisor is selected, including an unknown name.
