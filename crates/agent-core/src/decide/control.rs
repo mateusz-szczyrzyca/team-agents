@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Permission;
 use crate::ids::{RunId, SupervisorName, TaskId};
-use crate::protocol::{Client, Command, ControlToken, Request};
+use crate::protocol::{Client, Command, ControlToken, Request, RoomRequest};
 
 #[cfg(test)]
 mod tests;
@@ -231,7 +231,10 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::WorkerRequests(_)
         | Command::RestartCheck
         | Command::Unhold(_) => SupervisorRule::Never,
-        Command::Room(_) => SupervisorRule::Never,
+        Command::Room(request) => match request {
+            RoomRequest::Say { .. } => SupervisorRule::Never,
+            RoomRequest::Read { .. } | RoomRequest::Post { .. } | RoomRequest::Pass { .. } => SupervisorRule::Always,
+        },
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
