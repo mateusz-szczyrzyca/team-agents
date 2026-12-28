@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 use super::{AgentConfig, ConfigError, Control, InvestigatorConfig, Minutes, Sandbox, SandboxMode};
 pub use crate::ids::SupervisorName;
@@ -156,8 +156,22 @@ impl TryFrom<String> for ChecksPermission {
     }
 }
 
+/// Whether a supervisor may ask the host helper to restart a daemon that stays silent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Revive {
+    /// The supervisor has the `revive` permission and may restart the daemon.
+    Allowed,
+    /// The supervisor has no `revive` permission: it may only tell the human.
+    #[default]
+    Denied,
+}
+
+/// The permission name in `[supervisors.NAME] permissions` that grants [`Revive::Allowed`].
+const REVIVE_PERMISSION: &str = "revive";
+
 /// One supervisor of `[supervisors.NAME]`: the keys of an investigator plus its permissions and checks policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawSupervisorConfig")]
 pub struct SupervisorConfig {
     /// The CLI, model, arguments, account, limits and sandbox shared with `[investigators.NAME]`.
     pub investigator: InvestigatorConfig,
@@ -174,7 +188,7 @@ pub struct SupervisorConfig {
     /// Files of the human's documents directory listed for this supervisor.
     pub documents: Vec<crate::repo_path::RepoPath>,
     /// Whether the supervisor may ask the host helper to restart a daemon that stays silent.
-    pub revive: bool,
+    pub revive: Revive,
 }
 
 /// The keys of a `[supervisors.NAME]` table as the file has them, before `revive` is separated from the command
@@ -205,20 +219,17 @@ struct RawSupervisorConfig {
     documents: Vec<crate::repo_path::RepoPath>,
 }
 
-impl<'de> Deserialize<'de> for SupervisorConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawSupervisorConfig::deserialize(deserializer)?;
+impl TryFrom<RawSupervisorConfig> for SupervisorConfig {
+    type Error = InvalidPermission;
+
+    fn try_from(raw: RawSupervisorConfig) -> Result<Self, Self::Error> {
         let mut permissions = Vec::with_capacity(raw.permissions.len());
-        let mut revive = false;
+        let mut revive = Revive::Denied;
         for name in raw.permissions {
-            if name == "revive" {
-                revive = true;
+            if name == REVIVE_PERMISSION {
+                revive = Revive::Allowed;
             } else {
-                let permission = name.parse::<Permission>().map_err(serde::de::Error::custom)?;
-                permissions.push(permission);
+                permissions.push(name.parse::<Permission>()?);
             }
         }
         Ok(Self {

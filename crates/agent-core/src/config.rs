@@ -40,7 +40,8 @@ mod split;
 pub use split::Split;
 mod supervisor;
 pub use supervisor::{
-    ChecksPermission, InvalidChecksPermission, InvalidPermission, Permission, SupervisorConfig, SupervisorName,
+    ChecksPermission, InvalidChecksPermission, InvalidPermission, Permission, Revive, SupervisorConfig,
+    SupervisorName,
 };
 mod control;
 mod prompts;

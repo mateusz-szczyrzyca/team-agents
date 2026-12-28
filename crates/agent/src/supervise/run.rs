@@ -102,14 +102,7 @@ impl ModelRun for NotImplementedRun {
         std::future::ready(Err(RunFailure::NotImplemented))
     }
 }
-/// Whether a supervisor may ask the host helper to restart a daemon that stays silent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Revive {
-    /// The supervisor has the `revive` permission and may restart the daemon.
-    Allowed,
-    /// The supervisor has no `revive` permission: it may only tell the human.
-    Denied,
-}
+pub(crate) use agent_core::config::Revive;
 /// The host side of the supervisor: the notification, status and restart verbs of `agent hostctl`.
 pub(crate) trait Host: Send + Sync + 'static {
     /// Sends `title` and `text` to the human; success means the notice was filed.
