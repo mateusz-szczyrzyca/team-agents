@@ -241,9 +241,6 @@ investigator name. The table has all keys of an investigator and these of its ow
 | `runs_per_hour` | integer, at least 1 | `6` | most model runs of this supervisor started in one hour; further wake-ups wait for the next hour and the human is notified once |
 | `run_minutes` | integer, at least 1 | `20` | minutes one model run of this supervisor may last before it is stopped |
 | `documents` | array of relative paths | `[]` | files of `AGENTS_HOME/supervision/documents/` listed in this supervisor's `wake.md` in addition to every `*.md` file there; each a relative path with no `.` or `..` segment |
-| `turn_minutes` | integer, at least 1 | `10` | worked minutes per supervisor before the daemon rotates to the next free supervisor; range 1-60 |
-| `posts_per_hour` | integer, at least 1 | `6` | maximum posts per hour a supervisor can make; range 1-60 |
-| `room_keep` | integer, at least 20 | `200` | maximum number of recent room entries to keep; range 20-2000 |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
 `[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting
@@ -251,6 +248,17 @@ The daemon reads and validates the table now: it requires `[control] require_tok
 supervisor's name need not start with the account's owner. A running supervisor is a roadmap item: a supervisor
 will talk to the daemon only through a socket with a token of its own, in a full sandbox, with no host shell and
 no owner token. See the [Roadmap](../Roadmap.md#supervisor-outside-the-daemon).
+
+### `[supervision]`
+
+Global room limits shared by every supervisor; an absent table uses these defaults. The settings and room state/history
+foundation are available; turn handling and room posting are wired in later items.
+
+| Key | Type and bounds | Default | Meaning |
+|---|---|---|---|
+| `turn_minutes` | integer, 1–60 | `10` | timeout from the start of the run carrying a supervisor's part of a turn |
+| `posts_per_hour` | integer, 1–60 | `6` | posts outside a supervisor's part, per hour; they wake no one |
+| `room_keep` | integer, 20–2000 | `200` | newest room entries kept in state; history has its own retention |
 
 ### `[accounts.NAME]`
 

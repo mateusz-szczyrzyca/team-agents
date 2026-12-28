@@ -655,9 +655,13 @@ investigator or a task: it takes no task-list items, leads no team, and its mode
 only the commands its `permissions` grant; what only the human may decide (a security question) stays with the human.
 `[supervisors.NAME]` in `agents.toml` configures it with the keys of an investigator (`cli`, `model`, `account`,
 `args`, `max_context`, `context`, `output`, `capabilities`), `permissions` (the daemon command names plus `revive`),
-`checks`, `stall_minutes`, `runs_per_hour`, `run_minutes`, `documents`, `turn_minutes`, `posts_per_hour` and `room_keep`; see
+`checks`, `stall_minutes`, `runs_per_hour`, `run_minutes` and `documents`; see
 [the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
 `[control] require_token = true` and `[sandbox] mode = "full"`.
+
+The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `posts_per_hour` (default 6, 1–60)
+and `room_keep` (default 200, 20–2000). This foundation validates the settings and provides optional room state
+and redacted history; room commands, turns and the page are added separately. Old state without a room keeps its format.
 
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
 image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
