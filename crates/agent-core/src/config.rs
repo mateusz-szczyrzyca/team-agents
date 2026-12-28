@@ -20,6 +20,8 @@ mod investigation_tests;
 pub use idle::IdleMinutes;
 mod findings;
 pub use findings::{Findings, FindingsKey, InvalidFindings};
+mod supervision;
+pub use supervision::{InvalidSupervision, SupervisionKey, SupervisionSettings};
 mod commit_reminder;
 pub use commit_reminder::{CommitReminder, DEFAULT_CONTEXT_PERCENT, DEFAULT_CUT_AFTER, DEFAULT_LINES, DEFAULT_MINUTES};
 mod security;
@@ -187,6 +189,9 @@ pub enum ConfigError {
     /// A findings configuration number is outside its bounds.
     #[error(transparent)]
     Findings(#[from] InvalidFindings),
+    /// A supervision configuration number is outside its bounds.
+    #[error(transparent)]
+    Supervision(#[from] InvalidSupervision),
     /// An explicit review count exceeds the configured investigator roster.
     #[error("min_first_full_reviews requires {required} investigators, but only {configured} are configured")]
     ReviewersUnavailable {
@@ -457,6 +462,7 @@ impl ConfigError {
             Self::StageTokenMissing(error) => Some(&error.repo),
             Self::Account(_)
             | Self::Findings(_)
+            | Self::Supervision(_)
             | Self::ReviewersUnavailable { .. }
             | Self::ContextPercentAbove { .. }
             | Self::AgentContextZero { .. }
@@ -1796,6 +1802,8 @@ pub struct Config {
     commit_reminder: CommitReminder,
     /// Validated findings limits for run messages.
     findings: Findings,
+    /// Validated limits of the supervisors' room.
+    supervision: SupervisionSettings,
     /// The `[sandbox]` section: default mode and extra allowed paths.
     sandbox: Sandbox,
     /// Isolation and cache policy for commit verification.
@@ -1985,6 +1993,9 @@ struct RawConfig {
     /// Unchecked findings limits; absent tables keep their defaults.
     #[serde(default)]
     findings: findings::RawFindings,
+    /// Unchecked supervision limits; absent tables keep their defaults.
+    #[serde(default)]
+    supervision: supervision::RawSupervision,
     /// See [`Config::sandbox`].
     #[serde(default)]
     sandbox: Sandbox,
@@ -2037,6 +2048,7 @@ impl RawConfig {
             serena,
             commit_reminder,
             findings,
+            supervision,
             sandbox,
             verify,
             control,
@@ -2094,6 +2106,7 @@ impl RawConfig {
             serena,
             commit_reminder,
             findings: findings.validate()?,
+            supervision: supervision.validate()?,
             sandbox,
             verify,
             control,
@@ -2664,6 +2677,12 @@ impl Config {
     #[must_use]
     pub const fn findings(&self) -> &Findings {
         &self.findings
+    }
+
+    /// Limits of the supervisors' room: `[supervision]`.
+    #[must_use]
+    pub const fn supervision(&self) -> &SupervisionSettings {
+        &self.supervision
     }
 
     /// When a run that holds uncommitted work is reminded to commit it: `[commit_reminder]`.
