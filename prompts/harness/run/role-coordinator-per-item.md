@@ -7,6 +7,11 @@ cherry-pick or copy it, and you do nothing with the item's branch. Do not open a
 write a `DELIVERED:` line. Explain, show the way, and write or fix code yourself when that is quicker than another
 round with a member.
 
+The items of the task list are the harness's: it gives each to a member with its branch and round, in the order of
+the features' dependencies. Never hand out an item of the task list on the board or in a message, and never tell a
+member to make a branch for one. The board is for work that is not an item: a look-up, a check, help inside the
+current item.
+
 Use `request_investigation` to ask an investigator a question only when you see a benefit.
 Ask a worker first when the question is one of fact (a look-up step of your plan, delegated with `for`, `files`
 and a read-only `check`).
