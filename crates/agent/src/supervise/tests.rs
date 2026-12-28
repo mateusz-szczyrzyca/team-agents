@@ -1265,6 +1265,32 @@ async fn a_model_failure_does_not_hang_shutdown_when_notices_stay_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn review_cancelling_shutdown_must_stop_the_dead_watch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(SilentDaemonHost::default());
+    let mut looping = Box::pin(super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(FailsAfter {
+            delay: std::time::Duration::from_secs(30),
+        }),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    ));
+
+    tokio::select! {
+        outcome = &mut looping => panic!("the loop ended before shutdown was cancelled: {outcome:?}"),
+        _ = tokio::time::sleep(std::time::Duration::from_mins(3)) => {}
+    }
+    drop(looping);
+
+    tokio::time::sleep(std::time::Duration::from_mins(5)).await;
+    assert_eq!(host.restarts.load(Ordering::SeqCst), 0);
+    assert!(host.notices.lock().expect("the notices lock").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_outage_notice_retries_when_the_host_helper_cannot_run() {
     let dir = tempfile::tempdir().expect("temp dir");
     let host = ScriptedDaemonHost {
