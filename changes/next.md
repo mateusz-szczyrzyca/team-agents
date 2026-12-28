@@ -1,2 +1,3 @@
-### New features
-- [agent-core] Your supervisors answer one after another, and each sees what the ones before it said and did.
+### Enhancements
+
+- [agent-core] Preserve supervisor declaration order when reading configuration.
