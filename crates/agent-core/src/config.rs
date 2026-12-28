@@ -605,6 +605,8 @@ pub struct RepoConfig {
     pub build_dirs: Vec<RepoPath>,
     /// The checks of the stages: the table `[repo.stages]` of the repository's rules file; empty when it lists none.
     stages: Stages,
+    /// Markdown documents of the repository listed in a supervisor's `wake.md`, read from its clone.
+    pub supervisor_documents: Vec<RepoPath>,
 }
 
 impl RepoConfig {
@@ -665,6 +667,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::stages`].
     #[serde(default)]
     stages: Stages,
+    /// See [`RepoConfig::supervisor_documents`].
+    #[serde(default)]
+    supervisor_documents: Vec<RepoPath>,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -753,6 +758,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             prompts: raw.prompts,
             build_dirs: raw.build_dirs,
             stages: raw.stages,
+            supervisor_documents: raw.supervisor_documents,
         })
     }
 }

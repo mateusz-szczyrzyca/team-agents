@@ -1,0 +1,397 @@
+//! Lists the human's supervision documents for `wake.md` and tracks their content hashes across runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use agent_core::config::RepoName;
+use agent_core::repo_path::RepoPath;
+use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+
+use super::model::{ModelError, RunLayout};
+
+/// Files larger than this are listed with a warning in `wake.md`.
+const MAX_DOCUMENT_BYTES: u64 = 256 * 1024;
+/// Bytes of a document hashed for the changed mark; must match [`MAX_DOCUMENT_BYTES`].
+const HASH_LIMIT_BYTES: usize = 256 * 1024;
+/// Longest line searched for a Markdown heading; longer lines are not headings.
+const MAX_HEADING_LINE_BYTES: usize = 64 * 1024;
+/// Bytes of a document searched for its first Markdown heading; later headings are not read.
+const MAX_HEADING_SEARCH_BYTES: usize = 4 * 1024 * 1024;
+/// FNV-1a offset basis of the 64-bit content hash.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a prime of the 64-bit content hash.
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+/// Name of the file under the supervisor's state volume holding the document hashes and problem list.
+const STATE_FILE: &str = "document-hashes.json";
+
+/// The project documents listed for one repository, read from its clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectDocuments {
+    /// Repository name, used in the document's stable key and missing path.
+    pub(crate) repo: RepoName,
+    /// Clone root of the repository under `<parent of AGENTS_HOME>/projects/`.
+    pub(crate) clone_dir: PathBuf,
+    /// Repository-relative document paths from `[repo] supervisor_documents`.
+    pub(crate) documents: Vec<RepoPath>,
+}
+
+/// One document listed in `wake.md`.
+#[derive(Debug)]
+struct DocumentEntry {
+    /// Stable identity across runs, used for the stored content hash and problem set.
+    key: String,
+    /// Path shown to the model in `wake.md`.
+    display: String,
+    /// Directory the document must stay inside.
+    base: PathBuf,
+    /// Path of the document relative to `base`.
+    relative: String,
+}
+
+/// What reading one document found.
+#[derive(Debug)]
+struct DocumentInfo {
+    /// Hex FNV-1a hash of the document's first 256 KiB and its size.
+    hash: String,
+    /// First Markdown heading, or `(no heading)` when there is none.
+    heading: String,
+    /// Size of the document in bytes.
+    size: u64,
+}
+
+/// Why a listed document could not be read.
+#[derive(Debug)]
+enum DocumentProblem {
+    /// The document does not exist.
+    Missing,
+    /// The document is a directory, a symlink or another non-regular file.
+    NotRegular,
+    /// The document exists but cannot be read.
+    Unreadable(io::Error),
+}
+
+/// Content hashes and problem documents remembered between runs.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct DocumentState {
+    /// Last content hash of each present document, by key.
+    #[serde(default)]
+    hashes: BTreeMap<String, String>,
+    /// Documents that were missing or unreadable at the last run, so each problem is logged once.
+    #[serde(default)]
+    missing: BTreeSet<String>,
+}
+
+/// The rendered document section of `wake.md` and the state to save once the run completes successfully.
+#[derive(Debug)]
+pub(crate) struct RenderedDocuments {
+    /// Markdown section listing the documents.
+    pub(crate) text: String,
+    /// Path of the document hash state file.
+    state_path: PathBuf,
+    /// Content hashes and problem documents for the next run.
+    state: DocumentState,
+}
+
+impl RenderedDocuments {
+    /// Writes the document hash state once the run has completed successfully.
+    ///
+    /// # Errors
+    /// [`ModelError`] when the state file cannot be serialized or replaced.
+    pub(crate) fn save_state(self) -> Result<(), ModelError> {
+        save_state(&self.state_path, &self.state)
+    }
+}
+
+/// Renders the document section of `wake.md` and computes the state to save once the run completes successfully.
+///
+/// # Errors
+/// [`ModelError`] when the documents directory or the stored hash state cannot be read.
+pub(crate) fn render_documents(layout: &RunLayout) -> Result<RenderedDocuments, ModelError> {
+    let entries = collect_entries(layout)?;
+    let state_path = document_state_path(layout);
+    let previous = load_state(&state_path)?;
+    let mut state = DocumentState::default();
+    let mut lines = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let problem = match read_document(&entry.base, &entry.relative) {
+            Ok(info) => {
+                let changed = previous.hashes.get(&entry.key) != Some(&info.hash);
+                let mut line = format!("- `{}` — {} — {} bytes", entry.display, info.heading, info.size);
+                if info.size > MAX_DOCUMENT_BYTES {
+                    line.push_str(" — warning: larger than 256 KiB");
+                }
+                if changed {
+                    line.push_str(" — changed");
+                }
+                lines.push(line);
+                state.hashes.insert(entry.key.clone(), info.hash);
+                continue;
+            }
+            Err(DocumentProblem::Missing) => ("missing", None),
+            Err(DocumentProblem::NotRegular) => ("not a regular file", None),
+            Err(DocumentProblem::Unreadable(source)) => ("unreadable", Some(source)),
+        };
+        log_problem_once(&previous, entry, problem.0, problem.1.as_ref());
+        state.missing.insert(entry.key.clone());
+        lines.push(format!("- `{}` — {}", entry.display, problem.0));
+    }
+    let mut text = String::from("## Documents\n\n");
+    if lines.is_empty() {
+        text.push_str("No documents.\n");
+    } else {
+        text.push_str(&lines.join("\n"));
+        text.push('\n');
+    }
+    Ok(RenderedDocuments {
+        text,
+        state_path,
+        state,
+    })
+}
+
+/// Logs a missing or unreadable document once per key across runs.
+fn log_problem_once(previous: &DocumentState, entry: &DocumentEntry, label: &str, source: Option<&io::Error>) {
+    if previous.missing.contains(&entry.key) {
+        return;
+    }
+    if let Some(source) = source {
+        tracing::warn!(document = %entry.display, reason = label, error = %source, "supervisor document cannot be read");
+    } else {
+        tracing::warn!(document = %entry.display, reason = label, "supervisor document cannot be read");
+    }
+}
+
+/// Collects the shared, supervisor-specific and project documents in display order.
+fn collect_entries(layout: &RunLayout) -> Result<Vec<DocumentEntry>, ModelError> {
+    let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |key: String, display: String, base: PathBuf, relative: String| {
+        if seen.insert(key.clone()) {
+            entries.push(DocumentEntry {
+                key,
+                display,
+                base,
+                relative,
+            });
+        }
+    };
+    for name in list_shared_documents(&layout.documents_dir)? {
+        let display = format!("documents/{name}");
+        push(display.clone(), display, layout.documents_dir.clone(), name);
+    }
+    for relative in &layout.supervisor_documents {
+        let display = format!("documents/{}", relative.as_str());
+        push(
+            display.clone(),
+            display,
+            layout.documents_dir.clone(),
+            relative.as_str().to_owned(),
+        );
+    }
+    for project in &layout.project_documents {
+        for relative in &project.documents {
+            let key = format!("repo:{}:{}", project.repo.as_str(), relative.as_str());
+            let display = project.clone_dir.join(relative.as_str()).display().to_string();
+            push(key, display, project.clone_dir.clone(), relative.as_str().to_owned());
+        }
+    }
+    Ok(entries)
+}
+
+/// Lists the `*.md` files of `directory` with `goals.md` first when it exists.
+fn list_shared_documents(directory: &Path) -> Result<Vec<String>, ModelError> {
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(ModelError::Io("read documents dir", directory.to_path_buf(), source)),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        let entry = entry.map_err(|source| ModelError::Io("read documents dir", directory.to_path_buf(), source))?;
+        let path = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    if let Some(position) = names.iter().position(|name| name == "goals.md") {
+        let goals = names.remove(position);
+        names.insert(0, goals);
+    }
+    Ok(names)
+}
+
+/// Classifies an error from opening a document path.
+fn open_error(errno: Errno) -> DocumentProblem {
+    match errno {
+        Errno::NOENT => DocumentProblem::Missing,
+        Errno::LOOP | Errno::NOTDIR | Errno::ISDIR => DocumentProblem::NotRegular,
+        _ => DocumentProblem::Unreadable(io::Error::from(errno)),
+    }
+}
+
+/// Opens `relative` inside `base` without following any symbolic link.
+fn open_confined(base: &Path, relative: &str) -> Result<File, DocumentProblem> {
+    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut directory = open(base, directory_flags, Mode::empty()).map_err(open_error)?;
+    let mut components = Path::new(relative).components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(DocumentProblem::NotRegular);
+        };
+        if components.peek().is_some() {
+            directory =
+                openat(&directory, name, directory_flags | OFlags::NOFOLLOW, Mode::empty()).map_err(open_error)?;
+        } else {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            return openat(&directory, name, flags, Mode::empty())
+                .map(File::from)
+                .map_err(open_error);
+        }
+    }
+    Err(DocumentProblem::NotRegular)
+}
+
+/// Reads one document's size, first heading and content hash without leaving its source directory.
+fn read_document(base: &Path, relative: &str) -> Result<DocumentInfo, DocumentProblem> {
+    let mut file = open_confined(base, relative)?;
+    let metadata = file.metadata().map_err(DocumentProblem::Unreadable)?;
+    if !metadata.file_type().is_file() {
+        return Err(DocumentProblem::NotRegular);
+    }
+    let size = metadata.len();
+    let mut hash = FNV_OFFSET;
+    let mut hashed = 0_usize;
+    let mut heading = None;
+    let mut line = Vec::new();
+    let mut line_overflow = false;
+    let mut scanned = 0_usize;
+    let mut reached_eof = false;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(0) => {
+                reached_eof = true;
+                break;
+            }
+            Ok(read) => read,
+            Err(source) if source.kind() == io::ErrorKind::Interrupted => continue,
+            Err(source) => return Err(DocumentProblem::Unreadable(source)),
+        };
+        let Some(chunk) = buffer.get(..read) else {
+            return Err(DocumentProblem::Unreadable(io::Error::other("invalid read size")));
+        };
+        if hashed < HASH_LIMIT_BYTES {
+            let take = HASH_LIMIT_BYTES.saturating_sub(hashed).min(chunk.len());
+            for byte in chunk.iter().take(take) {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(FNV_PRIME);
+            }
+            hashed = hashed.saturating_add(take);
+        }
+        if heading.is_none() && scanned < MAX_HEADING_SEARCH_BYTES {
+            let remaining = MAX_HEADING_SEARCH_BYTES.saturating_sub(scanned);
+            for byte in chunk.iter().take(remaining) {
+                if *byte == b'\n' {
+                    if !line_overflow && let Some(found) = heading_in_line(&line) {
+                        heading = Some(found);
+                        break;
+                    }
+                    line.clear();
+                    line_overflow = false;
+                } else if line.len() < MAX_HEADING_LINE_BYTES {
+                    line.push(*byte);
+                } else {
+                    line_overflow = true;
+                }
+            }
+        }
+        scanned = scanned.saturating_add(chunk.len());
+        if hashed >= HASH_LIMIT_BYTES && (heading.is_some() || scanned >= MAX_HEADING_SEARCH_BYTES) {
+            break;
+        }
+    }
+    if heading.is_none() && reached_eof && !line_overflow {
+        heading = heading_in_line(&line);
+    }
+    for byte in size.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    Ok(DocumentInfo {
+        hash: format!("{hash:016x}"),
+        heading: heading.unwrap_or_else(|| "(no heading)".to_owned()),
+        size,
+    })
+}
+
+/// Returns the first Markdown heading of one line, when it has one.
+fn heading_in_line(line: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(line).ok()?;
+    first_heading(text).map(str::to_owned)
+}
+
+/// Returns the first Markdown ATX heading of `text`, without its leading hashes.
+fn first_heading(text: &str) -> Option<&str> {
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let after = trimmed.trim_start_matches('#');
+        let hashes = trimmed.len() - after.len();
+        if !(1..=6).contains(&hashes) {
+            continue;
+        }
+        if !after.is_empty() && !after.starts_with([' ', '\t']) {
+            continue;
+        }
+        let heading = after.trim().trim_end_matches('#').trim();
+        if !heading.is_empty() {
+            return Some(heading);
+        }
+    }
+    None
+}
+
+/// The path of the document hash state in the supervisor's state volume.
+fn document_state_path(layout: &RunLayout) -> PathBuf {
+    layout.work_dir.parent().unwrap_or(&layout.work_dir).join(STATE_FILE)
+}
+
+/// Loads the stored document state; a missing file is an empty state.
+fn load_state(path: &Path) -> Result<DocumentState, ModelError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(DocumentState::default()),
+        Err(source) => return Err(ModelError::Io("read document hashes", path.to_path_buf(), source)),
+    };
+    serde_json::from_str(&text).map_err(|source| ModelError::DocumentState {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Writes the document state atomically into the supervisor's state volume.
+fn save_state(path: &Path, state: &DocumentState) -> Result<(), ModelError> {
+    let text = serde_json::to_string_pretty(state).map_err(|source| ModelError::DocumentState {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let err = |action: &'static str, source: io::Error| ModelError::Io(action, path.to_path_buf(), source);
+    fs::create_dir_all(parent).map_err(|s| err("create document hashes dir", s))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|s| err("create document hashes file", s))?;
+    temporary
+        .write_all(text.as_bytes())
+        .map_err(|s| err("write document hashes", s))?;
+    temporary.flush().map_err(|s| err("flush document hashes", s))?;
+    temporary
+        .persist(path)
+        .map_err(|e| err("replace document hashes", e.error))?;
+    Ok(())
+}

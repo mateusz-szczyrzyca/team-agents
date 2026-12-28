@@ -1,5 +1,6 @@
 //! `agent supervise --name NAME`: runs a configured supervisor loop on `supervisor.sock`.
 
+mod documents;
 mod model;
 mod run;
 mod socket;
@@ -11,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-use agent_core::config::SupervisorName;
+use agent_core::config::{Config, SupervisorName};
 use agent_runtime::cgroup::{
     CgroupBaseError, SetupOutcome, daemon_cgroup_base, setup_tree_for_containment, validate_cgroup_base,
 };
@@ -75,6 +76,29 @@ pub(crate) enum SuperviseError {
     #[error("the supervisor stopped")]
     Loop(#[source] LoopError),
 }
+/// Resolves the project documents of `config` from each repository's clone.
+pub(crate) fn project_documents(home: &Home, config: &Config) -> Vec<documents::ProjectDocuments> {
+    let projects = home
+        .root()
+        .parent()
+        .map_or_else(|| home.root().join("projects"), |parent| parent.join("projects"));
+    let mut resolved = Vec::new();
+    for repo in config.repo_names() {
+        let Some(configured) = config.repo(repo) else {
+            continue;
+        };
+        if configured.supervisor_documents.is_empty() {
+            continue;
+        }
+        resolved.push(documents::ProjectDocuments {
+            repo: repo.clone(),
+            clone_dir: projects.join(repo.as_str()),
+            documents: configured.supervisor_documents.clone(),
+        });
+    }
+    resolved
+}
+
 /// Runs the supervisor named in `args`, invoking its configured CLI in the full sandbox on each wake-up.
 pub(crate) fn execute(home: &Home, prompts_dir: &Path, args: &SuperviseArgs) -> Result<(), SuperviseError> {
     let agent_bin = std::env::current_exe().map_err(|e| SuperviseError::Path("agent executable", e))?;
@@ -135,6 +159,7 @@ fn execute_with_agent_and_cgroup_base(
     if let Some(projects) = projects {
         readable_mounts.extend(config.repo_names().map(|repo| projects.join(repo.as_str())));
     }
+    let project_documents = project_documents(home, &config);
     let limits = config.limits().run_limits();
     let cgroup_base = cgroup_base.map_err(SuperviseError::CgroupBase)?;
     let cgroup_tree = match setup_tree_for_containment(&cgroup_base, std::process::id(), limits) {
@@ -167,6 +192,8 @@ fn execute_with_agent_and_cgroup_base(
                 work_dir,
                 skills_dir,
                 documents_dir: home.root().join("supervision/documents"),
+                supervisor_documents: sup.documents.clone(),
+                project_documents,
             },
             agents_home: home.root().to_path_buf(),
             supervisor_dir: supervisor_dir.clone(),

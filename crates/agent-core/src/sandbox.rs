@@ -807,6 +807,7 @@ impl SafetyFilter {
         secrets.push(agents_home.join("records"));
         secrets.push(agents_home.join("supervisors"));
         secrets.push(agents_home.join("supervisor-socket"));
+        secrets.push(agents_home.join("supervision"));
         Self {
             secrets,
             shared_build_caches: shared_build_caches(&home),

@@ -275,6 +275,8 @@ fn sandboxed_config(
             work_dir,
             skills_dir,
             documents_dir,
+            supervisor_documents: Vec::new(),
+            project_documents: Vec::new(),
         },
         agents_home: dir.join("agents-rs"),
         supervisor_dir,
@@ -1350,6 +1352,8 @@ fn the_run_sees_the_skills_under_both_names() {
         work_dir: work_dir.clone(),
         skills_dir,
         documents_dir,
+        supervisor_documents: Vec::new(),
+        project_documents: Vec::new(),
     };
 
     let wake =
@@ -1473,6 +1477,8 @@ async fn the_run_cannot_read_outside_its_mounts() {
             work_dir: work_dir.clone(),
             skills_dir: skills_dir.clone(),
             documents_dir: documents_dir.clone(),
+            supervisor_documents: Vec::new(),
+            project_documents: Vec::new(),
         },
         agents_home: dir.path().join("agents-rs"),
         supervisor_dir: supervisor_dir.clone(),
@@ -1592,6 +1598,8 @@ async fn a_run_past_run_minutes_is_stopped() {
             work_dir,
             skills_dir,
             documents_dir,
+            supervisor_documents: Vec::new(),
+            project_documents: Vec::new(),
         },
         agents_home: dir.path().join("agents-rs"),
         supervisor_dir,
@@ -2063,6 +2071,8 @@ fn prepare_work_dir_refuses_symlinked_wake_file_and_skill_parents() {
             work_dir: work_dir.clone(),
             skills_dir,
             documents_dir,
+            supervisor_documents: Vec::new(),
+            project_documents: Vec::new(),
         };
 
         let error = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick])
@@ -2812,4 +2822,582 @@ fn a_cgroup_setup_failure_refuses_the_supervisor_run() {
         "message names the quadlet fix: {message:?}"
     );
     assert!(!marker.exists(), "the model run must not start without a cgroup");
+}
+
+/// Returns the `wake.md` line that names `needle`.
+fn wake_line<'a>(wake: &'a str, needle: &str) -> &'a str {
+    wake.lines()
+        .find(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("wake.md must list {needle}: {wake:?}"))
+}
+
+/// A tracing layer that counts warning events.
+#[derive(Clone, Default)]
+struct WarningCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl WarningCount {
+    /// The number of warnings recorded so far.
+    fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarningCount {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() == tracing::Level::WARN {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// A `RunLayout` for document tests with no project documents unless given.
+fn document_layout(
+    work_dir: PathBuf,
+    skills_dir: PathBuf,
+    documents_dir: PathBuf,
+    supervisor_documents: &[&str],
+    project_documents: Vec<super::documents::ProjectDocuments>,
+) -> super::model::RunLayout {
+    super::model::RunLayout {
+        work_dir,
+        skills_dir,
+        documents_dir,
+        supervisor_documents: supervisor_documents
+            .iter()
+            .map(|name| name.parse().expect("valid supervisor document path"))
+            .collect(),
+        project_documents,
+    }
+}
+
+#[test]
+fn the_documents_directory_is_listed_with_goals_first() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let goals_body = "# Goals\n\nbody\n";
+    std::fs::write(documents_dir.join("agenda.md"), "# Agenda\n\nbody\n").expect("agenda");
+    std::fs::write(documents_dir.join("roadmap.md"), "# Roadmap\n\nbody\n").expect("roadmap");
+    std::fs::write(documents_dir.join("goals.md"), goals_body).expect("goals");
+    std::fs::write(documents_dir.join("alpha-duties.md"), "# Duties\n\nbody\n").expect("duties");
+    std::fs::write(documents_dir.join("notes.txt"), "not a document\n").expect("txt");
+    let big_body = format!("# Big\n\n{}\n", "x".repeat(256 * 1024));
+    std::fs::write(documents_dir.join("big.md"), &big_body).expect("big document");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &["alpha-duties.md"], Vec::new());
+
+    let wake_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("prepare the run");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+
+    let goals_at = wake
+        .lines()
+        .position(|line| line.contains("documents/goals.md"))
+        .expect("goals listed");
+    let agenda_at = wake
+        .lines()
+        .position(|line| line.contains("documents/agenda.md"))
+        .expect("agenda listed");
+    let roadmap_at = wake
+        .lines()
+        .position(|line| line.contains("documents/roadmap.md"))
+        .expect("roadmap listed");
+    assert!(goals_at < agenda_at, "goals.md must be listed before agenda.md: {wake}");
+    assert!(goals_at < roadmap_at, "goals.md must be listed first: {wake}");
+    let goals = wake_line(&wake, "documents/goals.md");
+    assert!(goals.contains("Goals"), "first heading must be listed: {goals}");
+    assert!(
+        goals.contains(&goals_body.len().to_string()),
+        "size must be listed: {goals}"
+    );
+    assert!(wake_line(&wake, "documents/roadmap.md").contains("Roadmap"));
+    let duties = wake_line(&wake, "documents/alpha-duties.md");
+    assert!(
+        duties.contains("Duties"),
+        "supervisor document must be listed: {duties}"
+    );
+    assert!(!wake.contains("notes.txt"), "only Markdown files are listed: {wake}");
+    let big = wake_line(&wake, "documents/big.md");
+    assert!(big.contains("Big"), "first heading must be listed: {big}");
+    assert!(
+        big.contains("256 KiB"),
+        "oversized document must carry a warning: {big}"
+    );
+    assert!(big.contains(&big_body.len().to_string()), "size must be listed: {big}");
+}
+
+#[test]
+fn a_projects_documents_come_from_its_clone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home_root = dir.path().join("agents-rs");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = home_root.join("supervision/documents");
+    let clone = dir.path().join("projects/example");
+    for path in [
+        home_root.join("rules"),
+        documents_dir.clone(),
+        skills_dir.clone(),
+        clone.join("docs"),
+    ] {
+        std::fs::create_dir_all(&path).expect("create test dir");
+    }
+    let roadmap = "# Clone Roadmap\n\nplan\n";
+    let goals = "# Clone Goals\n\nwin\n";
+    std::fs::write(clone.join("Roadmap.md"), roadmap).expect("roadmap");
+    std::fs::write(clone.join("docs/goals.md"), goals).expect("goals");
+    std::fs::write(
+        home_root.join("agents.toml"),
+        "[agents.normal]\ncli = \"codex\"\n[investigators.inv]\ncli = \"claude\"\n[tiers]\nnormal = [\"normal\"]\n\
+         [control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+         [supervisors.alpha]\ncli = \"claude\"\n",
+    )
+    .expect("agents.toml");
+    std::fs::write(
+        home_root.join("rules/example.toml"),
+        "[repo]\nsupervisor_documents = [\"Roadmap.md\", \"docs/goals.md\"]\n",
+    )
+    .expect("rules file");
+    let abs_home =
+        agent_core::config::AbsolutePath::try_from(home_root.to_string_lossy().into_owned()).expect("absolute home");
+    let home = agent_runtime::store::Home::new(&abs_home);
+    let config = agent_runtime::settings::Settings::load_home_config_sync(&home)
+        .expect("read config")
+        .expect("config exists");
+    let projects = super::project_documents(&home, &config);
+    assert_eq!(projects.len(), 1, "one repository lists documents: {projects:?}");
+    assert_eq!(projects[0].repo.as_str(), "example");
+    assert_eq!(projects[0].clone_dir, clone);
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], projects);
+
+    let wake_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("prepare the run");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+
+    let roadmap_path = clone.join("Roadmap.md");
+    let roadmap_line = wake_line(&wake, &roadmap_path.display().to_string());
+    assert!(
+        roadmap_line.contains("Clone Roadmap"),
+        "clone heading must be listed: {roadmap_line}"
+    );
+    assert!(
+        roadmap_line.contains(&roadmap.len().to_string()),
+        "clone size must be listed: {roadmap_line}"
+    );
+    let goals_path = clone.join("docs/goals.md");
+    let goals_line = wake_line(&wake, &goals_path.display().to_string());
+    assert!(
+        goals_line.contains("Clone Goals"),
+        "clone heading must be listed: {goals_line}"
+    );
+    assert!(
+        goals_line.contains(&goals.len().to_string()),
+        "clone size must be listed: {goals_line}"
+    );
+}
+
+#[test]
+fn a_changed_document_is_marked_and_an_unchanged_one_is_not() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    std::fs::write(documents_dir.join("goals.md"), "# Goals\nv1\n").expect("goals");
+    std::fs::write(documents_dir.join("roadmap.md"), "# Roadmap\nv1\n").expect("roadmap");
+    let layout = document_layout(work_dir, skills_dir, documents_dir.clone(), &[], Vec::new());
+
+    let first_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("first run");
+    let first = std::fs::read_to_string(&first_path).expect("read first wake");
+    assert!(wake_line(&first, "documents/goals.md").contains("changed"));
+    assert!(wake_line(&first, "documents/roadmap.md").contains("changed"));
+
+    let second_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second run");
+    let second = std::fs::read_to_string(&second_path).expect("read second wake");
+    assert!(!wake_line(&second, "documents/goals.md").contains("changed"));
+    assert!(!wake_line(&second, "documents/roadmap.md").contains("changed"));
+
+    std::fs::write(documents_dir.join("roadmap.md"), "# Roadmap\nv2\n").expect("change roadmap");
+    let third_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("third run");
+    let third = std::fs::read_to_string(&third_path).expect("read third wake");
+    assert!(!wake_line(&third, "documents/goals.md").contains("changed"));
+    assert!(wake_line(&third, "documents/roadmap.md").contains("changed"));
+}
+
+#[test]
+fn a_missing_document_is_named_not_fatal() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &["alpha-duties.md"], Vec::new());
+
+    let wake_path =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("a missing document is not fatal");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let missing = wake_line(&wake, "documents/alpha-duties.md");
+    assert!(
+        missing.contains("missing"),
+        "missing document must be named as missing: {missing}"
+    );
+
+    let second_path =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("a missing document stays non-fatal");
+    let second = std::fs::read_to_string(second_path).expect("read second wake.md");
+    assert!(wake_line(&second, "documents/alpha-duties.md").contains("missing"));
+}
+
+#[test]
+fn a_missing_document_is_logged_once() {
+    use tracing_subscriber::prelude::*;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &["alpha-duties.md"], Vec::new());
+    agent_runtime::history::ensure_scoped_callsites();
+    let warnings = WarningCount::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("first missing run");
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second missing run");
+
+    assert_eq!(warnings.count(), 1, "a missing document must be logged once");
+}
+
+#[test]
+fn a_non_regular_document_is_named_not_fatal() {
+    use tracing_subscriber::prelude::*;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(documents_dir.join("sub")).expect("document directory");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &["sub"], Vec::new());
+    agent_runtime::history::ensure_scoped_callsites();
+    let warnings = WarningCount::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+
+    let wake_path =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("a directory document is not fatal");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/sub");
+    assert!(
+        line.contains("not a regular file"),
+        "a directory document must be named as not a regular file: {line}"
+    );
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second run stays non-fatal");
+    assert_eq!(warnings.count(), 1, "a non-regular document must be logged once");
+}
+
+#[test]
+fn an_unreadable_document_is_named_not_fatal() {
+    use tracing_subscriber::prelude::*;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let secret = documents_dir.join("secret.md");
+    std::fs::write(&secret, "# Secret\n").expect("write secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod secret");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+    agent_runtime::history::ensure_scoped_callsites();
+    let warnings = WarningCount::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+
+    let wake_path =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("an unreadable document is not fatal");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/secret.md");
+    assert!(
+        line.contains("unreadable"),
+        "an unreadable document must be named: {line}"
+    );
+    assert!(
+        !line.contains("missing"),
+        "an unreadable document is not missing: {line}"
+    );
+    super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("second run stays non-fatal");
+    assert_eq!(warnings.count(), 1, "an unreadable document must be logged once");
+}
+
+#[test]
+fn a_document_symlink_outside_its_directory_is_not_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    let clone_dir = dir.path().join("projects/example");
+    let outside = dir.path().join("outside");
+    for path in [&skills_dir, &documents_dir, &clone_dir, &outside] {
+        std::fs::create_dir_all(path).expect("create test dir");
+    }
+    let sentinel = outside.join("sentinel.md");
+    std::fs::write(&sentinel, "# Secret Sentinel\n\nnot for the supervisor\n").expect("sentinel");
+    std::os::unix::fs::symlink(&sentinel, clone_dir.join("escape.md")).expect("escape link");
+    std::os::unix::fs::symlink("/dev/zero", clone_dir.join("zero.md")).expect("zero link");
+    std::os::unix::fs::symlink(&sentinel, documents_dir.join("evil.md")).expect("shared link");
+    let projects = vec![super::documents::ProjectDocuments {
+        repo: "example".parse().expect("repo name"),
+        clone_dir,
+        documents: vec!["escape.md".parse().expect("path"), "zero.md".parse().expect("path")],
+    }];
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], projects);
+
+    let wake_path =
+        super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("symlinked documents are not fatal");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    assert!(
+        !wake.contains("Secret Sentinel"),
+        "an external document must not be read: {wake}"
+    );
+    for needle in ["escape.md", "zero.md", "evil.md"] {
+        let line = wake_line(&wake, needle);
+        assert!(
+            line.contains("not a regular file"),
+            "a symlinked document must be named as not a regular file: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_heading_late_in_the_document_is_found() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let late = format!("{}# Late Heading\n", "\n".repeat(8192));
+    std::fs::write(documents_dir.join("late.md"), late).expect("late document");
+    let after_hash = format!("{}# After Hash Cap\n", "\n".repeat(256 * 1024 + 10));
+    std::fs::write(documents_dir.join("huge.md"), after_hash).expect("huge document");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+
+    let wake_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("prepare the run");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let late_line = wake_line(&wake, "documents/late.md");
+    assert!(
+        late_line.contains("Late Heading"),
+        "a heading after 8 KiB must be found: {late_line}"
+    );
+    let huge_line = wake_line(&wake, "documents/huge.md");
+    assert!(
+        huge_line.contains("After Hash Cap"),
+        "a heading past the hash prefix must be found: {huge_line}"
+    );
+}
+
+#[test]
+fn a_heading_past_the_search_bound_is_not_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    let beyond = format!("{}# Beyond Search Bound\n", "\n".repeat(4 * 1024 * 1024 + 10));
+    std::fs::write(documents_dir.join("endless.md"), beyond).expect("endless document");
+    let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+
+    let wake_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("prepare the run");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/endless.md");
+    assert!(
+        line.contains("(no heading)"),
+        "a heading past the search bound must not be listed: {line}"
+    );
+}
+
+#[test]
+fn a_failed_preparation_keeps_the_changed_mark() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work_dir = dir.path().join("state/work");
+    let skills_dir = dir.path().join("repo/skills");
+    let documents_dir = dir.path().join("supervision/documents");
+    std::fs::create_dir_all(&skills_dir).expect("skills dir");
+    std::fs::create_dir_all(&documents_dir).expect("documents dir");
+    std::fs::create_dir_all(work_dir.join("wake.md")).expect("obstruct wake.md");
+    std::fs::write(documents_dir.join("goals.md"), "# Goals\nv1\n").expect("goals");
+    let layout = document_layout(work_dir.clone(), skills_dir, documents_dir, &[], Vec::new());
+
+    let failed = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]);
+    assert!(
+        matches!(failed, Err(super::model::ModelError::Io("write wake.md", _, _))),
+        "obstructed wake.md must fail preparation: {failed:?}"
+    );
+    std::fs::remove_dir(work_dir.join("wake.md")).expect("remove obstruction");
+    let wake_path = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick]).expect("retry preparation");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/goals.md");
+    assert!(
+        line.contains("changed"),
+        "a failed preparation must not consume the changed mark: {line}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_launch_keeps_the_changed_mark() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    std::fs::write(config.layout.documents_dir.join("goals.md"), "# Goals\nv1\n").expect("goals");
+    let wake_path = config.layout.work_dir.join("wake.md");
+    let mut failing = config.clone();
+    failing.agent_bin = dir.path().join("missing-agent");
+
+    let error = super::model::SandboxedModelRun::new(failing)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a missing agent binary must fail the launch");
+    assert!(
+        matches!(error, super::model::ModelError::Io("spawn sandbox-exec", _, _)),
+        "expected a spawn failure, got {error:?}"
+    );
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("retry launches");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/goals.md");
+    assert!(
+        line.contains("changed"),
+        "a failed launch must not consume the changed mark: {line}"
+    );
+}
+
+#[tokio::test]
+async fn a_wrapper_failure_before_the_cli_keeps_the_changed_mark() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        "#!/bin/sh\nexit 0\n",
+        std::time::Duration::from_secs(30),
+    );
+    std::fs::write(config.layout.documents_dir.join("goals.md"), "# Goals\nv1\n").expect("goals");
+    let wake_path = config.layout.work_dir.join("wake.md");
+    let wrapper_failure = dir.path().join("bin/failing-sandbox-exec");
+    write_executable(&wrapper_failure, "#!/bin/sh\nexit 3\n");
+    let mut failing = config.clone();
+    failing.agent_bin = wrapper_failure;
+
+    let error = super::model::SandboxedModelRun::new(failing)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a sandbox-exec failure before the CLI must fail the launch");
+    assert!(
+        matches!(&error, super::model::ModelError::Exited(status) if status.code() == Some(3)),
+        "expected the wrapper's exit status, got {error:?}"
+    );
+    super::model::SandboxedModelRun::new(config)
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect("retry launches");
+    let wake = std::fs::read_to_string(wake_path).expect("read wake.md");
+    let line = wake_line(&wake, "documents/goals.md");
+    assert!(
+        line.contains("changed"),
+        "a sandbox-exec failure before the CLI must not consume the changed mark: {line}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_state_save_after_a_successful_run_returns_the_error_and_kills_the_cgroup() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().join("cg");
+    let tree = fake_cgroup_tree(
+        &base,
+        RunLimits {
+            memory_max_mib: 64,
+            cpu_percent: 0,
+            tasks_max: 32,
+        },
+    );
+    let cgroup_capture = dir.path().join("cgroup.txt");
+    let state_path = dir.path().join("state/document-hashes.json");
+    let mut config = sandboxed_config(
+        dir.path(),
+        agent_core::kinds::CliKind::Claude,
+        claude_account_env(&dir.path().join("account")),
+        &format!(
+            "#!/bin/sh\nset -eu\nrm -f {} && mkdir {} && exit 0\n",
+            state_path.display(),
+            state_path.display()
+        ),
+        std::time::Duration::from_secs(30),
+    );
+    config.agent_bin = cgroup_fake_agent(&dir.path().join("bin"), &cgroup_capture);
+
+    let error = super::model::SandboxedModelRun::new(config)
+        .with_cgroup_tree(Some(tree))
+        .run_once(&[WakeEvent::Tick])
+        .await
+        .expect_err("a failed state save must fail the run");
+    assert!(
+        matches!(
+            &error,
+            super::model::ModelError::Io("replace document hashes", path, _) if *path == state_path
+        ),
+        "expected a document hash save error, got {error:?}"
+    );
+    let cg = PathBuf::from(
+        std::fs::read_to_string(&cgroup_capture)
+            .expect("cgroup path captured")
+            .trim(),
+    );
+    assert_eq!(
+        std::fs::read_to_string(cg.join("cgroup.kill")).expect("cgroup.kill"),
+        "1\n"
+    );
+}
+
+#[test]
+fn document_hash_state_errors_carry_the_path_and_cause() {
+    let cases = [
+        ("{ not json", serde_json::error::Category::Syntax),
+        (r#"{"hashes": [], "missing": []}"#, serde_json::error::Category::Data),
+        (r#"{"hashes": {}, "missing": {}}"#, serde_json::error::Category::Data),
+        (
+            r#"{"hashes": {"documents/goals.md": 7}, "missing": []}"#,
+            serde_json::error::Category::Data,
+        ),
+    ];
+    for (content, expected) in cases {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state_dir = dir.path().join("state");
+        let work_dir = state_dir.join("work");
+        let skills_dir = dir.path().join("repo/skills");
+        let documents_dir = dir.path().join("supervision/documents");
+        std::fs::create_dir_all(&skills_dir).expect("skills dir");
+        std::fs::create_dir_all(&documents_dir).expect("documents dir");
+        std::fs::create_dir_all(&state_dir).expect("state dir");
+        let state_path = state_dir.join("document-hashes.json");
+        std::fs::write(&state_path, content).expect("write state");
+        let layout = document_layout(work_dir, skills_dir, documents_dir, &[], Vec::new());
+
+        let error = super::model::prepare_work_dir(&layout, &[WakeEvent::Tick])
+            .expect_err("invalid document hash state must fail preparation");
+        match error {
+            super::model::ModelError::DocumentState { path, source } => {
+                assert_eq!(path, state_path, "the error must name the state file");
+                assert_eq!(source.classify(), expected, "the cause must be kept for {content:?}");
+                assert!(source.line() >= 1, "the cause must carry its location for {content:?}");
+            }
+            other => panic!("expected a document state error for {content:?}, got {other:?}"),
+        }
+    }
 }

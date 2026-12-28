@@ -240,6 +240,7 @@ investigator name. The table has all keys of an investigator and these of its ow
 | `stall_minutes` | integer, at least 1 | `30` | minutes a round may stay idle with an agent as its owner before the supervisor is woken about it; a round the harness works on is never a stall |
 | `runs_per_hour` | integer, at least 1 | `6` | most model runs of this supervisor started in one hour; further wake-ups wait for the next hour and the human is notified once |
 | `run_minutes` | integer, at least 1 | `20` | minutes one model run of this supervisor may last before it is stopped |
+| `documents` | array of relative paths | `[]` | files of `AGENTS_HOME/supervision/documents/` listed in this supervisor's `wake.md` in addition to every `*.md` file there; each a relative path with no `.` or `..` segment |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
 `[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting
@@ -763,6 +764,7 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 | `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 | `merge_method` | `"merge"` | how the harness merges a team's pull requests: `"merge"` creates a merge commit; `"squash"` combines the PR into one commit titled `<PR title> (#N)` with GitHub's default message. Read when a team is created; a running team keeps its method. May be set in `[repos.NAME]` of `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both; other values, including `"rebase"`, are refused |
 | `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `supervisor_documents` | `[]` | Markdown documents of this repository that a supervisor's `wake.md` lists, read from the repository's clone; each a relative path with no `.` or `..` segment; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.

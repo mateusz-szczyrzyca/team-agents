@@ -178,6 +178,9 @@ pub struct SupervisorConfig {
     /// Minutes one model run of this supervisor may last before it is stopped.
     #[serde(default = "default_run_minutes")]
     pub run_minutes: Minutes,
+    /// Files of the human's documents directory listed for this supervisor.
+    #[serde(default)]
+    pub documents: Vec<crate::repo_path::RepoPath>,
 }
 
 impl SupervisorConfig {

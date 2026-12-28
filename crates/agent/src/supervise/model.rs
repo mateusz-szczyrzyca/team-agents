@@ -28,7 +28,6 @@ use std::time::Duration;
 use tokio::process::Command;
 /// Directories that a supervisor's model run works in and links into its working directory.
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_field_names, reason = "directory fields name the mounts they hold")]
 pub(crate) struct RunLayout {
     /// Working directory inside the state volume (holds `notes.md`, `decisions.md`, `wake.md` and links).
     pub(crate) work_dir: PathBuf,
@@ -36,6 +35,10 @@ pub(crate) struct RunLayout {
     pub(crate) skills_dir: PathBuf,
     /// Directory of the human's supervision documents (`AGENTS_HOME/supervision/documents/`), linked as `documents/`.
     pub(crate) documents_dir: PathBuf,
+    /// Files of `documents_dir` named by `[supervisors.NAME] documents`.
+    pub(crate) supervisor_documents: Vec<agent_core::repo_path::RepoPath>,
+    /// Repository documents named by `[repo] supervisor_documents`, read from each repository's clone.
+    pub(crate) project_documents: Vec<super::documents::ProjectDocuments>,
 }
 /// Configuration for one sandboxed supervisor model runner.
 #[derive(Debug, Clone)]
@@ -115,7 +118,7 @@ impl SandboxedModelRun {
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
         let cfg = &self.config;
-        prepare_work_dir(&cfg.layout, events)?;
+        let (_wake_path, documents) = prepare_work_dir_staged(&cfg.layout, events)?;
         let run_dir = cli_home(cfg).join(".run");
         match fs::symlink_metadata(&run_dir) {
             Ok(meta) if meta.file_type().is_dir() => {}
@@ -196,7 +199,10 @@ impl SandboxedModelRun {
                 Err(original)
             }
             (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Ok(())) => {
+                documents.save_state()?;
+                Ok(())
+            }
         }
     }
 }
@@ -339,11 +345,26 @@ pub(crate) enum ModelError {
     /// The private run directory exists but is not a real directory.
     #[error("the supervisor run directory {0:?} is not a real directory")]
     RunDirNotDirectory(PathBuf),
+    /// The document hash state file could not be parsed or serialized.
+    #[error("cannot handle supervisor document state {path:?}")]
+    DocumentState {
+        /// Path of the state file.
+        path: PathBuf,
+        /// JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
 }
 /// Prepares the supervisor's working directory for one run: links `skills/` under `.claude/skills/`, `.agents/skills/` and `skills/`, links `documents/`, preserves `notes.md` and `decisions.md`, and writes `wake.md`.
+///
+/// Returns the wake file path and the document state to save once the run completes successfully.
+///
 /// # Errors
 /// [`ModelError`] when a directory, symlink, or file cannot be created or updated.
-pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
+fn prepare_work_dir_staged(
+    layout: &RunLayout,
+    events: &[WakeEvent],
+) -> Result<(PathBuf, super::documents::RenderedDocuments), ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
     ensure_real_dir(&layout.work_dir, "create work dir")?;
     ensure_temp_dir(&layout.work_dir)?;
@@ -360,8 +381,16 @@ pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Resu
         }
     }
     let wake_path = layout.work_dir.join("wake.md");
-    let body = format!("# Wake events\n\n{}", render_event_lines(events));
+    let documents = super::documents::render_documents(layout)?;
+    let body = format!("# Wake events\n\n{}\n\n{}", render_event_lines(events), documents.text);
     write_regular_file(&wake_path, &body, "write wake.md")?;
+    Ok((wake_path, documents))
+}
+/// Test helper that prepares the working directory and saves the document state as a successful run would.
+#[cfg(test)]
+pub(crate) fn prepare_work_dir(layout: &RunLayout, events: &[WakeEvent]) -> Result<PathBuf, ModelError> {
+    let (wake_path, documents) = prepare_work_dir_staged(layout, events)?;
+    documents.save_state()?;
     Ok(wake_path)
 }
 /// Ensures `path` is a real directory, refusing a symlink or other non-directory entry.
