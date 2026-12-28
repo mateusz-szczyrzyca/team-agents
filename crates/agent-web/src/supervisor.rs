@@ -51,9 +51,6 @@ impl<'a> View<'a> {
 pub(crate) fn page_markup(view: &View<'_>) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Supervisor").raw("</h1>");
-    if !view.configured {
-        html.raw("<p class=\"empty\">").text(NO_SUPERVISORS).raw("</p>");
-    }
     turn_and_room(&mut html, view);
     html.finish()
 }
@@ -105,6 +102,9 @@ fn live_section_open(html: &mut Html) {
 /// The open turn of the state, if any, and every entry of the room.
 fn turn_and_room(html: &mut Html, view: &View<'_>) {
     live_section_open(html);
+    if !view.configured {
+        html.raw("<p class=\"empty\">").text(NO_SUPERVISORS).raw("</p>");
+    }
     open_turn(html, view);
     html.raw("<div class=\"room\">");
     for entry in view.entries() {
