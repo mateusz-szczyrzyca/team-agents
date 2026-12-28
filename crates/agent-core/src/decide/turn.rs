@@ -40,8 +40,23 @@ pub struct Turn {
 impl Turn {
     /// Selects one named supervisor or all configured supervisors in declaration order.
     /// Returns `None` when no supervisor is selected, including an unknown name.
-    pub fn open(_config: &Config, _message: RoomId, _target: Option<&SupervisorName>) -> Option<Self> {
-        None
+    pub fn open(config: &Config, message: RoomId, target: Option<&SupervisorName>) -> Option<Self> {
+        let mut remaining: VecDeque<_> = match target {
+            Some(name) => config
+                .supervisor_order()
+                .iter()
+                .filter(|candidate| *candidate == name)
+                .cloned()
+                .collect(),
+            None => config.supervisor_order().iter().cloned().collect(),
+        };
+        Some(Self {
+            current: remaining.pop_front()?,
+            remaining,
+            first: message.clone(),
+            latest: message,
+            phase: Phase::Queued,
+        })
     }
 
     /// The supervisor whose part is queued or running.
@@ -57,8 +72,10 @@ impl Turn {
     }
 
     /// Finishes this part and queues the next, or closes the completed turn.
-    pub fn advance(self) -> Option<Self> {
-        None
+    pub fn advance(mut self) -> Option<Self> {
+        self.current = self.remaining.pop_front()?;
+        self.phase = Phase::Queued;
+        Some(self)
     }
 }
 
