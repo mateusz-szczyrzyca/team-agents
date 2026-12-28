@@ -563,7 +563,10 @@ async fn deliver_notice<H: Host>(host: &H, title: &str, text: &str) {
                     tracing::warn!("the host helper keeps refusing the notice about the silent daemon");
                     return;
                 }
-                tracing::warn!(attempt, "the host helper refused the notice about the silent daemon for now; retrying");
+                tracing::warn!(
+                    attempt,
+                    "the host helper refused the notice about the silent daemon for now; retrying"
+                );
                 tokio::time::sleep(delay).await;
                 delay = delay.saturating_mul(2).min(NOTICE_RETRY_MAX);
             }
