@@ -1135,6 +1135,172 @@ async fn a_busy_host_helper_that_answers_later_still_revives_the_daemon() {
     );
 }
 
+/// How a [`StuckHost`] answers status probes.
+#[derive(Clone, Copy)]
+enum StuckStatus {
+    /// The host helper cannot be run.
+    Unavailable,
+    /// The host helper is busy and refuses the request for now.
+    Busy,
+    /// The host helper reports that the daemon does not answer.
+    Silent,
+}
+
+/// A host whose status or notices never become available, for shutdown tests.
+struct StuckHost {
+    /// How the host answers status probes.
+    status: StuckStatus,
+    /// Whether every notice is refused with exit 75.
+    refuse_notices: bool,
+    /// How many status probes were made.
+    status_calls: AtomicUsize,
+    /// How many notices were attempted.
+    notify_calls: AtomicUsize,
+}
+
+impl super::run::Host for StuckHost {
+    fn notify(
+        &self,
+        _title: &str,
+        _text: &str,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.notify_calls.fetch_add(1, Ordering::SeqCst);
+        let code = if self.refuse_notices {
+            std::process::ExitCode::from(75)
+        } else {
+            std::process::ExitCode::SUCCESS
+        };
+        std::future::ready(Ok(code))
+    }
+
+    fn status(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        self.status_calls.fetch_add(1, Ordering::SeqCst);
+        match self.status {
+            StuckStatus::Unavailable => std::future::ready(Err(
+                crate::commands::hostctl::HostctlError::Output(std::io::Error::other("hostctl is down")),
+            )),
+            StuckStatus::Busy => std::future::ready(Ok(std::process::ExitCode::from(75))),
+            StuckStatus::Silent => std::future::ready(Ok(std::process::ExitCode::FAILURE)),
+        }
+    }
+
+    fn restart(
+        &self,
+    ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
+        std::future::ready(Ok(std::process::ExitCode::SUCCESS))
+    }
+}
+
+/// A model run that fails after `delay`.
+struct FailsAfter {
+    /// How long the run takes before it fails.
+    delay: std::time::Duration,
+}
+
+impl ModelRun for FailsAfter {
+    async fn run(&self, _events: Vec<WakeEvent>) -> Result<(), RunFailure> {
+        tokio::time::sleep(self.delay).await;
+        Err(RunFailure::NotImplemented)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_failure_does_not_hang_shutdown_when_status_stays_stuck() {
+    for status in [StuckStatus::Unavailable, StuckStatus::Busy] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = Arc::new(StuckHost {
+            status,
+            refuse_notices: false,
+            status_calls: AtomicUsize::new(0),
+            notify_calls: AtomicUsize::new(0),
+        });
+        let looping = super::run::supervise_with_host(
+            sources_without_daemon(dir.path()),
+            limits(),
+            None,
+            Arc::new(FailsAfter {
+                delay: std::time::Duration::from_mins(1),
+            }),
+            Arc::clone(&host),
+            super::run::Revive::Allowed,
+        );
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_mins(1440), looping).await;
+
+        let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
+            panic!("the model failure must end the loop even while status stays stuck");
+        };
+        assert!(host.status_calls.load(Ordering::SeqCst) >= 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_failure_does_not_hang_shutdown_when_notices_stay_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = Arc::new(StuckHost {
+        status: StuckStatus::Silent,
+        refuse_notices: true,
+        status_calls: AtomicUsize::new(0),
+        notify_calls: AtomicUsize::new(0),
+    });
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(FailsAfter {
+            delay: std::time::Duration::from_mins(3),
+        }),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(1440), looping).await;
+
+    let Ok(Err(super::run::LoopError::Run(RunFailure::NotImplemented))) = outcome else {
+        panic!("the model failure must end the loop even while notices stay refused");
+    };
+    assert!(host.notify_calls.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_notice_retries_when_the_host_helper_cannot_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    host.notifies
+        .lock()
+        .expect("the notifies lock")
+        .push_back(Err(crate::commands::hostctl::HostctlError::Output(
+            std::io::Error::other("hostctl is down"),
+        )));
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(10), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on after the notice is delivered");
+    };
+    let notices = host.notices.lock().expect("the notices lock");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].1,
+        "The daemon did not answer for two more minutes and the supervisor has no `revive` permission to restart it."
+    );
+    assert_eq!(host.calls_of("notify"), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_daemon_wakes_the_supervisor_after_two_minutes() {
     let dir = tempfile::tempdir().expect("temp dir");
