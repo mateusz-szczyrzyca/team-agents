@@ -48,6 +48,8 @@ const STATUS_BUSY_RETRY: Duration = POLL_EVERY;
 const NOTICE_RETRY_FIRST: Duration = Duration::from_secs(30);
 /// The longest wait between two tries of the outage notice.
 const NOTICE_RETRY_MAX: Duration = Duration::from_mins(5);
+/// How long shutdown waits for a pending dead-daemon watch before aborting it.
+const SHUTDOWN_WATCH_TIMEOUT: Duration = Duration::from_mins(3);
 /// The text of the notice when the supervisor restarted the silent daemon through the host helper.
 const REVIVED_TEXT: &str =
     "The daemon did not answer for two more minutes; the supervisor restarted it through the host helper.";
@@ -503,21 +505,20 @@ async fn daemon_is_silent<H: Host>(host: &H) -> bool {
         tokio::time::sleep(STATUS_BUSY_RETRY).await;
     }
 }
-/// Files the outage notice with the human, retrying with bounded backoff while the host helper refuses it for now.
+/// Files the outage notice with the human, retrying with bounded backoff while the host helper refuses or cannot run.
 async fn deliver_notice<H: Host>(host: &H, title: &str, text: &str) {
     let mut delay = NOTICE_RETRY_FIRST;
     for attempt in 1usize.. {
-        let code = match host.notify(title, text).await {
-            Ok(code) => code,
+        let retry = match host.notify(title, text).await {
+            Ok(ExitCode::SUCCESS) => return,
+            Ok(code) if code == ExitCode::from(EXIT_REFUSED) => true,
+            Ok(_) => false,
             Err(error) => {
-                tracing::warn!(error = %error, "cannot notify the human about the silent daemon");
-                return;
+                tracing::warn!(error = %error, "cannot notify the human about the silent daemon; retrying");
+                true
             }
         };
-        if code == ExitCode::SUCCESS {
-            return;
-        }
-        if code != ExitCode::from(EXIT_REFUSED) {
+        if !retry {
             tracing::warn!(
                 attempt,
                 "the host helper did not file the notice about the silent daemon"
@@ -526,7 +527,7 @@ async fn deliver_notice<H: Host>(host: &H, title: &str, text: &str) {
         }
         tracing::warn!(
             attempt,
-            "the host helper refused the notice about the silent daemon; retrying"
+            "the host helper did not file the notice about the silent daemon; retrying"
         );
         tokio::time::sleep(delay).await;
         delay = delay.saturating_mul(2).min(NOTICE_RETRY_MAX);
@@ -623,13 +624,6 @@ async fn supervise_loop<R: ModelRun, H: Host>(
         Ok(())
     }
     .await;
-    if let Some(mut watch) = dead_watch.take()
-        && let Some(handle) = watch.0.take()
-        && let Err(err) = handle.await
-        && !err.is_cancelled()
-    {
-        tracing::warn!(error = %err, "the daemon watch task failed during shutdown");
-    }
     wakeups
         .running
         .abort_and_join("the model run task failed during shutdown")
@@ -640,6 +634,25 @@ async fn supervise_loop<R: ModelRun, H: Host>(
             .await;
     } else if let Some(handle) = reader.0.take() {
         join_reader(handle).await?;
+    }
+    if let Some(mut watch) = dead_watch.take()
+        && let Some(mut handle) = watch.0.take()
+    {
+        match tokio::time::timeout(SHUTDOWN_WATCH_TIMEOUT, &mut handle).await {
+            Ok(Err(err)) if !err.is_cancelled() => {
+                tracing::warn!(error = %err, "the daemon watch task failed during shutdown");
+            }
+            Ok(_) => {}
+            Err(_) => {
+                tracing::warn!("the daemon watch task did not finish during shutdown; aborting it");
+                handle.abort();
+                if let Err(err) = handle.await
+                    && !err.is_cancelled()
+                {
+                    tracing::warn!(error = %err, "the daemon watch task failed after abort");
+                }
+            }
+        }
     }
     outcome
 }
