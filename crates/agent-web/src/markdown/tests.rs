@@ -17,9 +17,10 @@ fn the_subset_is_rendered() {
 
 #[test]
 fn raw_html_is_escaped() {
+    // A plain line renders as a paragraph; only its escape survives.
     assert_eq!(
-        render("hello <b>bold</b> & \"world\"").as_str(),
-        "hello &lt;b&gt;bold&lt;/b&gt; &amp; &quot;world&quot;"
+        render("hello <b>bold</b> & \"world\"").into_string(),
+        "<p>hello &lt;b&gt;bold&lt;/b&gt; &amp; &quot;world&quot;</p>"
     );
 }
 
