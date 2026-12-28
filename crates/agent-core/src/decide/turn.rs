@@ -1,6 +1,6 @@
 //! Pure supervisor turn selection and progress, without waking or running any supervisor.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,7 @@ pub enum Phase {
 
 /// An open turn with exactly one current supervisor and its remaining participants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "TurnWire")]
 #[must_use]
 pub struct Turn {
     /// The human entry that opened this turn.
@@ -35,6 +35,49 @@ pub struct Turn {
     remaining: VecDeque<SupervisorName>,
     /// Queueing or the start time of the carrying run.
     phase: Phase,
+}
+
+/// Serialized turn fields checked before creating a valid turn.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnWire {
+    /// Opening human entry.
+    first: RoomId,
+    /// Newest human entry, never older than the opening entry.
+    latest: RoomId,
+    /// Current participant, excluded from the remaining participants.
+    current: SupervisorName,
+    /// Distinct participants still to answer.
+    remaining: VecDeque<SupervisorName>,
+    /// Carrying run status.
+    phase: Phase,
+}
+
+/// Persisted turn bounds or participants violate the turn invariants.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid supervisor turn message order or repeated participant")]
+struct InvalidTurn;
+
+impl TryFrom<TurnWire> for Turn {
+    type Error = InvalidTurn;
+
+    fn try_from(raw: TurnWire) -> Result<Self, Self::Error> {
+        let mut participants = BTreeSet::new();
+        if raw.latest < raw.first
+            || !std::iter::once(&raw.current)
+                .chain(&raw.remaining)
+                .all(|name| participants.insert(name))
+        {
+            return Err(InvalidTurn);
+        }
+        Ok(Self {
+            first: raw.first,
+            latest: raw.latest,
+            current: raw.current,
+            remaining: raw.remaining,
+            phase: raw.phase,
+        })
+    }
 }
 
 impl Turn {
