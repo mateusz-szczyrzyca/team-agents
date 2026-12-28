@@ -1178,9 +1178,9 @@ impl super::run::Host for StuckHost {
     ) -> impl Future<Output = Result<std::process::ExitCode, crate::commands::hostctl::HostctlError>> + Send {
         self.status_calls.fetch_add(1, Ordering::SeqCst);
         match self.status {
-            StuckStatus::Unavailable => std::future::ready(Err(
-                crate::commands::hostctl::HostctlError::Output(std::io::Error::other("hostctl is down")),
-            )),
+            StuckStatus::Unavailable => std::future::ready(Err(crate::commands::hostctl::HostctlError::Output(
+                std::io::Error::other("hostctl is down"),
+            ))),
             StuckStatus::Busy => std::future::ready(Ok(std::process::ExitCode::from(75))),
             StuckStatus::Silent => std::future::ready(Ok(std::process::ExitCode::FAILURE)),
         }
