@@ -38,6 +38,18 @@ async fn setup() -> io::Result<Fixture> {
     fs::write(fixture.home.secrets_file(), SECRETS)?;
     fs::set_permissions(fixture.home.secrets_file(), fs::Permissions::from_mode(0o600))?;
     fixture.start().await;
+    // A successful read means both listeners are bound and serving requests.
+    let owner_token = fs::read_to_string(fixture.home.root().join("control.token"))?;
+    let mut human = connect(&fixture.home.socket_file()).await?;
+    assert_eq!(
+        request(&mut human, owner_token.trim(), RoomRequest::Read { since: None }).await?,
+        Outcome::Ok {
+            reply: Reply::Room {
+                entries: vec![],
+                more: false,
+            }
+        }
+    );
     Ok(fixture)
 }
 
