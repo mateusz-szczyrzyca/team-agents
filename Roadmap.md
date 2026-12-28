@@ -55,14 +55,13 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, and task 2, `agent restart-check` and the host helper `agent hostctl`, are in `WhatsNew.md`); the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, are in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), item 2.2, the history's rows through the daemon (PR #1221), and item 1.3, the human's documents in `wake.md` (PR #1226), are in main; next 3.1 |
-| 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
+| 4 | the supervisors' room and the `/supervisor` page | next; before 5 (owner, 26.12) |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
 # Planned
@@ -96,7 +95,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 ## A supervisor reads every history view through the daemon
 
-- after supervisor task 3; no task file yet;
+- supervisor task 3 is in main; no task file yet;
 - item 2.2 (#1221) sends only row queries, follow and `--show log` through the daemon;
 - story views (`--team`/`--round` without a row flag), the other `--show` views, `--stats`, `--calls`, `--models` and
   `--reminders` still read the local file, so a supervisor gets an error naming the row form instead.
