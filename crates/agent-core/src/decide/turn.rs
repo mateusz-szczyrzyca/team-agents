@@ -1,0 +1,66 @@
+//! Pure supervisor turn selection and progress, without waking or running any supervisor.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Config, SupervisorName};
+use crate::state::{RoomId, Timestamp};
+
+/// Whether the current supervisor's carrying run has started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Phase {
+    /// Waiting for an existing run to finish, or for a run slot.
+    Queued,
+    /// The run carrying this part has actually started.
+    Running {
+        /// Start of the carrying run, from which the response deadline is measured.
+        started: Timestamp,
+    },
+}
+
+/// An open turn with exactly one current supervisor and its remaining participants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[must_use]
+pub struct Turn {
+    /// The human entry that opened this turn.
+    first: RoomId,
+    /// The newest human entry joined to this turn.
+    latest: RoomId,
+    /// The only supervisor currently permitted to finish a part.
+    current: SupervisorName,
+    /// Supervisors still to answer, in declaration order.
+    remaining: VecDeque<SupervisorName>,
+    /// Queueing or the start time of the carrying run.
+    phase: Phase,
+}
+
+impl Turn {
+    /// Selects one named supervisor or all configured supervisors in declaration order.
+    /// Returns `None` when no supervisor is selected, including an unknown name.
+    pub fn open(_config: &Config, _message: RoomId, _target: Option<&SupervisorName>) -> Option<Self> {
+        None
+    }
+
+    /// The supervisor whose part is queued or running.
+    #[must_use]
+    pub fn current(&self) -> &SupervisorName {
+        &self.current
+    }
+
+    /// The current part's run status.
+    #[must_use]
+    pub const fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Finishes this part and queues the next, or closes the completed turn.
+    pub fn advance(self) -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;
