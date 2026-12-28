@@ -15,6 +15,7 @@ fn entry(n: u16, text: &str) -> RoomEntry {
         from: RoomAuthor::Supervisor("alpha".parse().unwrap()),
         kind: RoomKind::Message,
         text: text.to_owned().try_into().unwrap(),
+        to: None,
         reply_to: (n > 1).then(|| "M-1".parse().unwrap()),
     }
 }

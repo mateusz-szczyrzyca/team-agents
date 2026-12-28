@@ -106,6 +106,40 @@ impl From<RoomAuthor> for String {
         }
     }
 }
+/// A validated supervisor recipient, encoded as `supervisor:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RoomAuthor", into = "RoomAuthor")]
+pub struct RoomRecipient(SupervisorName);
+/// Room recipients must identify a supervisor.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("room recipient must be a supervisor")]
+pub struct InvalidRoomRecipient;
+impl From<SupervisorName> for RoomRecipient {
+    fn from(name: SupervisorName) -> Self {
+        Self(name)
+    }
+}
+impl TryFrom<RoomAuthor> for RoomRecipient {
+    type Error = InvalidRoomRecipient;
+    fn try_from(author: RoomAuthor) -> Result<Self, Self::Error> {
+        match author {
+            RoomAuthor::Supervisor(name) => Ok(Self(name)),
+            RoomAuthor::Human { .. } | RoomAuthor::Daemon => Err(InvalidRoomRecipient),
+        }
+    }
+}
+impl From<RoomRecipient> for RoomAuthor {
+    fn from(_recipient: RoomRecipient) -> Self {
+        Self::Daemon
+    }
+}
+impl RoomRecipient {
+    /// The configured supervisor addressed by the human.
+    #[must_use]
+    pub fn supervisor(&self) -> &SupervisorName {
+        &self.0
+    }
+}
 /// The meaning of an entry, independent of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +194,9 @@ pub struct RoomEntry {
     pub kind: RoomKind,
     /// Bounded text; runtime redacts known credentials before appending.
     pub text: RoomText,
+    /// An optional supervisor addressed by the human; absent for a message to everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<RoomRecipient>,
     /// Optional earlier message being answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<RoomId>,

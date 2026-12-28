@@ -19,6 +19,7 @@ pub(super) async fn record_room_posted(observed: &mut BTreeSet<LogEvent>) {
         from: agent_core::state::RoomAuthor::Daemon,
         kind: agent_core::state::RoomKind::Action,
         text: "supervisor alpha requested status".to_owned().try_into().unwrap(),
+        to: None,
         reply_to: None,
     };
     started
