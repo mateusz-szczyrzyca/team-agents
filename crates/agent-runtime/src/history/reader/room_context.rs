@@ -1,6 +1,9 @@
 //! Complete retained room context, independent of the bounded state cache.
-use super::{ReadError, Reader};
+use super::{ReadError, Reader, Row_, query};
+use agent_core::log::LogEvent;
 use agent_core::state::{RoomEntry, RoomId};
+use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::BTreeMap;
 
 /// One consistent history snapshot for a supervisor's part of a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +28,9 @@ impl RoomContext {
 /// Why a complete context cannot be supplied; partial turns are never returned.
 #[derive(Debug, thiserror::Error)]
 pub enum RoomContextError {
+    /// The persisted room sequence cannot advance to the requested boundary.
+    #[error(transparent)]
+    Sequence(#[from] agent_core::state::InvalidRoomId),
     /// The database or a persisted room entry cannot be read.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -45,11 +51,107 @@ impl Reader {
     /// Returns [`RoomContextError::Unavailable`] if required retained history is missing;
     /// returns [`RoomContextError::Read`] for invalid stored data or database failures.
     pub fn room_context(&self, first: &RoomId, through: &RoomId) -> Result<RoomContext, RoomContextError> {
-        Err(RoomContextError::Unavailable {
+        let unavailable = || RoomContextError::Unavailable {
             first: first.clone(),
             through: through.clone(),
-        })
+        };
+        if through < first {
+            return Err(unavailable());
+        }
+        let snapshot = self.snapshot("daemon_logs")?;
+        if super::version_of(&snapshot).map_err(query("daemon_logs"))? < super::DAEMON_LOGS_VERSION {
+            return Err(unavailable());
+        }
+        let Some(start) = anchor(&snapshot, first)? else {
+            return Err(unavailable());
+        };
+        let Some(end) = anchor(&snapshot, through)? else {
+            return Err(unavailable());
+        };
+        let mut preceding = page(&snapshot, Page::Before(start))?;
+        preceding.reverse();
+        let mut cursor = 0;
+        let mut wanted = first.clone();
+        let mut turn = Vec::new();
+        loop {
+            let entries = page(
+                &snapshot,
+                Page::Turn {
+                    start,
+                    end,
+                    after: cursor,
+                },
+            )?;
+            if entries.is_empty() {
+                return Err(unavailable());
+            }
+            for (row, entry) in entries {
+                if entry.id != wanted {
+                    return Err(unavailable());
+                }
+                cursor = row;
+                let complete = &entry.id == through;
+                turn.push(entry);
+                if complete {
+                    return Ok(RoomContext {
+                        preceding: preceding.into_iter().map(|(_, entry)| entry).collect(),
+                        turn,
+                    });
+                }
+                wanted = RoomId::next(Some(&wanted)).map_err(RoomContextError::Sequence)?;
+            }
+        }
     }
+}
+/// Reads the history row containing a room identifier without relying on lexical ID order.
+fn anchor(snapshot: &Transaction<'_>, id: &RoomId) -> Result<Option<i64>, ReadError> {
+    snapshot
+        .query_row(
+            "SELECT id FROM daemon_logs WHERE event = ? AND json_extract(fields, '$.entry.id') = ?",
+            params![LogEvent::RoomPosted.to_string(), id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(query("daemon_logs"))
+}
+/// Bounded pages, selected in the same read transaction as their anchor.
+#[derive(Clone, Copy)]
+enum Page {
+    /// At most fifty entries preceding the initiating message.
+    Before(i64),
+    /// At most sixty-four entries between the inclusive boundaries, after the cursor.
+    Turn { start: i64, end: i64, after: i64 },
+}
+/// Decodes complete entries rather than the separately bounded log message column.
+fn page(snapshot: &Transaction<'_>, position: Page) -> Result<Vec<(i64, RoomEntry)>, ReadError> {
+    let (sql, bounds) = match position {
+        Page::Before(start) => (
+            "SELECT id, fields FROM daemon_logs WHERE event = ?1 AND id < ?2 ORDER BY id DESC LIMIT 50",
+            vec![start],
+        ),
+        Page::Turn { start, end, after } => (
+            "SELECT id, fields FROM daemon_logs WHERE event = ?1 AND id >= ?2 AND id <= ?3 AND id > ?4 ORDER BY id LIMIT 64",
+            vec![start, end, after],
+        ),
+    };
+    let mut statement = snapshot.prepare(sql).map_err(query("daemon_logs"))?;
+    let values = std::iter::once(rusqlite::types::Value::Text(LogEvent::RoomPosted.to_string()))
+        .chain(bounds.into_iter().map(rusqlite::types::Value::Integer));
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values))
+        .map_err(query("daemon_logs"))?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next().map_err(query("daemon_logs"))? {
+        let id: i64 = row.get(0).map_err(query("daemon_logs"))?;
+        let here = Row_::of("daemon_logs", id.to_string());
+        let text: String = row.get(1).map_err(query("daemon_logs"))?;
+        let mut fields: BTreeMap<String, serde_json::Value> = here.value("fields", serde_json::from_str(&text))?;
+        let value = fields
+            .remove("entry")
+            .ok_or_else(|| here.rule("fields", "room_posted needs an entry"))?;
+        entries.push((id, here.value("fields", serde_json::from_value(value))?));
+    }
+    Ok(entries)
 }
 #[cfg(test)]
 mod tests;
