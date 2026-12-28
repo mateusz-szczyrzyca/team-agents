@@ -1,5 +1,6 @@
 //! `Reader::room_context` rejects ambiguous anchors after the daemon loses its room state
 //! and room identifiers restart from M-1.
+#![cfg(test)]
 
 use agent_core::history::MaxTextBytes;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, State};
