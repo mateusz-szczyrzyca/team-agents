@@ -660,12 +660,16 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 
 The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `posts_per_hour` (default 6, 1–60)
-and `room_keep` (default 200, 20–2000). Use `agent say --to-supervisor <words...>` from an agent run to add a
-message to the room; it appends only and does not pass a turn. The human can use `agent room` to read the recent
-entries, `agent room post <words...>` to add a message, and `agent room pass` to pass an open turn back to the
-supervisor; passing is refused when no turn is open. A supervisor's post outside a turn counts against
-`posts_per_hour`. The room keeps at most `room_keep` entries, oldest first, and redacts configured secrets before
-text is stored. The exact state and history compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
+and `room_keep` (default 200, 20–2000). The human adds a message with `agent say --to-supervisor [NAME] "text"`;
+a present `NAME` is validated against the configured supervisors and recorded on the entry as
+`to: supervisor:<name>`, an absent one means everyone. The supervisor adds one with `agent room post
+"text" [--reply-to M-n]`, and both read the recent entries with `agent room [--since M-n] [--follow]`,
+which pages the entries after the one named by `--since` and polls while `--follow` is set. A say and a
+post wake no one. No turn exists in this release, so the supervisor's `agent room pass "reason"` is refused
+with "no turn is open". Every supervisor post counts against `posts_per_hour`; the rate is kept in memory
+and resets when the daemon restarts. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
+entries, oldest first, and redacts configured secrets before text is stored. The exact state and history
+compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
 
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
 image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
