@@ -287,3 +287,110 @@ async fn pass_refuses_without_an_open_turn_and_exhausted_ids_refuse_writes() {
     assert_eq!(owner.parts.state, before);
     started.writer.close().unwrap();
 }
+
+async fn validation_request(owner: &mut Owner, request: RoomRequest, authority: Authority) -> Result<Reply, Failure> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let handled = owner
+        .handle(Message::Request {
+            client: Client::Cli,
+            command: agent_core::protocol::Command::Room(request),
+            authority,
+            reply,
+        })
+        .await;
+    assert!(matches!(handled, Ok(())), "request terminated the owner: {handled:?}");
+    result.await.unwrap()
+}
+
+#[tokio::test]
+async fn room_validation_refuses_redaction_expansion_and_keeps_serving_requests() {
+    for (secret, text) in [("x", "x".repeat(16_384)), ("ab", "ab".repeat(8_000))] {
+        for (request, authority) in [(human(&text), Authority::Owner), (post(&text), supervisor())] {
+            let (daemon, mut owner, _sinks, started) = setup(true).await;
+            started.writer.close().unwrap();
+            let started = History::start_with_secrets(
+                HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+                Setup {
+                    reporter: Arc::new(TracingReporter),
+                    capacity: DEFAULT_QUEUE,
+                },
+                agent_core::config::Secrets::parse(&format!("github_token = '{secret}'"), 0o600).unwrap(),
+            )
+            .unwrap();
+            owner.history = started.history.clone();
+            let before = owner.parts.state.clone();
+            assert_eq!(
+                validation_request(&mut owner, request, authority).await,
+                Err(Failure {
+                    kind: FailureKind::Refused,
+                    message: "redacted room text exceeds 16 KiB or identity contains a credential".into(),
+                })
+            );
+            assert_eq!(owner.parts.state, before);
+            assert!(owner.room_posts.values().all(Vec::is_empty));
+            assert_eq!(
+                agent_runtime::history::Reader::open(&daemon.home.history_file())
+                    .unwrap()
+                    .daemon_logs()
+                    .unwrap(),
+                []
+            );
+            assert_eq!(
+                validation_request(&mut owner, human("hello"), Authority::Owner).await,
+                Ok(Reply::Applied { tasks: vec![] })
+            );
+            assert_eq!(owner.parts.state.room().len(), 1);
+            started.writer.close().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn room_validation_refuses_secret_identities_and_keeps_serving_requests() {
+    for (request, authority) in [
+        (
+            RoomRequest::Say {
+                supervisor: Some("alpha".parse().unwrap()),
+                text: "hello".to_owned().try_into().unwrap(),
+            },
+            Authority::Owner,
+        ),
+        (post("hello"), supervisor()),
+    ] {
+        let (daemon, mut owner, _sinks, started) = setup(true).await;
+        started.writer.close().unwrap();
+        let started = History::start_with_secrets(
+            HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+            Setup {
+                reporter: Arc::new(TracingReporter),
+                capacity: DEFAULT_QUEUE,
+            },
+            agent_core::config::Secrets::parse("github_token = 'alpha'", 0o600).unwrap(),
+        )
+        .unwrap();
+        owner.history = started.history.clone();
+        let before = owner.parts.state.clone();
+        assert_eq!(
+            validation_request(&mut owner, request, authority).await,
+            Err(Failure {
+                kind: FailureKind::Refused,
+                message: "redacted room text exceeds 16 KiB or identity contains a credential".into(),
+            })
+        );
+        assert_eq!(owner.parts.state, before);
+        assert!(owner.room_posts.values().all(Vec::is_empty));
+        assert_eq!(
+            agent_runtime::history::Reader::open(&daemon.home.history_file())
+                .unwrap()
+                .daemon_logs()
+                .unwrap(),
+            []
+        );
+        assert_eq!(
+            validation_request(&mut owner, human("hello"), Authority::Owner).await,
+            Ok(Reply::Applied { tasks: vec![] })
+        );
+        assert_eq!(owner.parts.state.room().len(), 1);
+        started.writer.close().unwrap();
+    }
+}
