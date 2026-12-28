@@ -224,3 +224,26 @@ async fn room_history_migrates_the_previous_database_without_losing_its_rows() {
     assert_eq!(searched, 1);
     started.writer.close().unwrap();
 }
+#[tokio::test]
+async fn room_refuses_a_credential_in_its_reply_identifier() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let secrets = Secrets::parse("github_token = 'M-2'", 0o600).unwrap();
+    let started = History::start_with_secrets(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        setup(),
+        secrets,
+    )
+    .unwrap();
+    let mut state = State::new();
+    let mut value = entry(1, "hello");
+    value.reply_to = Some("M-2".parse().unwrap());
+    let result = started.history.append_room(&mut state, value, keep()).await;
+    assert!(matches!(
+        result,
+        Err(RoomAppendError::History(PersistLogError::SecretIdentity))
+    ));
+    assert_eq!(state.room(), []);
+    assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap(), []);
+    started.writer.close().unwrap();
+}
