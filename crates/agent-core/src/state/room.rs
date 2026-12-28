@@ -129,8 +129,8 @@ impl TryFrom<RoomAuthor> for RoomRecipient {
     }
 }
 impl From<RoomRecipient> for RoomAuthor {
-    fn from(_recipient: RoomRecipient) -> Self {
-        Self::Daemon
+    fn from(recipient: RoomRecipient) -> Self {
+        Self::Supervisor(recipient.0)
     }
 }
 impl RoomRecipient {
