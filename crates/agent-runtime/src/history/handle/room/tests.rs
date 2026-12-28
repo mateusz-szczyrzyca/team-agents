@@ -248,3 +248,30 @@ async fn room_refuses_a_credential_in_its_reply_identifier() {
     assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap(), []);
     started.writer.close().unwrap();
 }
+
+#[tokio::test]
+async fn a_room_recipient_matching_a_secret_is_refused_before_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let secrets = Secrets::parse("github_token = 'alpha'", 0o600).unwrap();
+    let started = History::start_with_secrets(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        setup(),
+        secrets,
+    )
+    .unwrap();
+    let mut state = State::new();
+    let mut value = entry(1, "hello supervisors");
+    value.from = RoomAuthor::Human { login: None };
+    value.to = Some(agent_core::state::RoomRecipient::from(
+        "alpha".parse::<agent_core::ids::SupervisorName>().unwrap(),
+    ));
+    let result = started.history.append_room(&mut state, value, keep()).await;
+    assert!(matches!(
+        result,
+        Err(RoomAppendError::History(PersistLogError::SecretIdentity))
+    ));
+    assert_eq!(state.room(), &[]);
+    assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap().len(), 0);
+    started.writer.close().unwrap();
+}
