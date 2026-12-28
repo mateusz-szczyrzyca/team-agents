@@ -625,8 +625,25 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
     }
 }
 
-/// The supervisors' room: the whole conversation the daemon keeps, up to its retained entries.
+/// How long connecting to `agent.sock` may take before the page takes the daemon for not answering.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The supervisors' room: the whole conversation the daemon keeps, up to its retained entries. The
+/// daemon is asked for itself: a connect to `agent.sock` with a bounded wait, the way the answers and
+/// the info page reach the daemon. A stopped daemon with a state that reads is still an outage: the
+/// room it keeps is not writable and no later word reaches it.
 async fn supervisor_route(State(home): State<Home>) -> Response {
+    if !daemon_available(&home).await {
+        return page_response(
+            StatusCode::OK,
+            crate::menu_counts::MenuBadges::StateUnreadable {
+                instances: crate::menu_counts::ANSWERING_HOSTS,
+            },
+            |html| {
+                html.trusted(&crate::supervisor::outage_page());
+            },
+        );
+    }
     match read_state(&home).await {
         Ok(state) => {
             let counts = counts_from(&home, &state).await;
@@ -640,15 +657,25 @@ async fn supervisor_route(State(home): State<Home>) -> Response {
                 html.trusted(&crate::supervisor::page_markup(&view));
             })
         }
-        Err(_) => page_response(
-            StatusCode::OK,
-            crate::menu_counts::MenuBadges::StateUnreadable {
-                instances: crate::menu_counts::ANSWERING_HOSTS,
-            },
-            |html| {
-                html.trusted(&crate::supervisor::unreachable_markup());
-            },
-        ),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Whether the daemon answers: one connect to `agent.sock`, bounded by
+/// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to
+/// connect is the outage itself — the wording is for the human, the
+/// reason of the connect goes to the log.
+async fn daemon_available(home: &Home) -> bool {
+    match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(home.socket_file())).await {
+        Ok(Ok(_stream)) => true,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, path = %home.socket_file().display(), "the daemon does not accept on agent.sock");
+            false
+        }
+        Err(elapsed) => {
+            tracing::debug!(%elapsed, path = %home.socket_file().display(), "connecting to agent.sock took too long");
+            false
+        }
     }
 }
 
@@ -665,14 +692,21 @@ async fn supervisors_configured(home: &Home) -> bool {
     }
 }
 
-/// The room's live block alone, for the htmx reload of the page.
+/// The room's live block alone, for the htmx reload of the page. The daemon is asked for itself like
+/// on the page, so the block never swaps the outage wording back out while the daemon is still away.
+/// A state that does not read with the daemon running answers 503 like the other error fragments do:
+/// htmx swaps nothing into `#supervisor-room` then, so the automatic reload lives on and the page
+/// recovers when the state reads again.
 async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
+    if !daemon_available(&home).await {
+        return ResponseHtml(crate::supervisor::outage_section().into_string()).into_response();
+    }
     match read_state(&home).await {
         Ok(state) => {
             let view = crate::supervisor::View::new(&state, machine_zone(), page_clock(), true);
             ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
         }
-        Err(_) => ResponseHtml(crate::supervisor::unreachable_markup().into_string()).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

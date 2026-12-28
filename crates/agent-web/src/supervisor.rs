@@ -12,7 +12,7 @@ use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
 /// The wording when no supervisor is configured, so there is no room to show.
 pub(crate) const NO_SUPERVISORS: &str = "No supervisor is configured.";
 
-/// The wording when the state cannot be read, so the room is neither shown nor writable.
+/// The pages' wording when the daemon does not answer, so the room is neither shown nor writable.
 pub(crate) const DAEMON_DOWN: &str = "The daemon does not answer: the room cannot be read or written now.";
 
 /// What the page needs to render one view of the room.
@@ -65,23 +65,45 @@ pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
     html.finish()
 }
 
-/// The wording of a room that cannot be read, inside the page's heading.
+/// The outage answer: the outage wording lives inside the section that reloads itself, so a stopped
+/// daemon is named on the page and the page recovers on its own when the daemon comes back — on a
+/// full load and through htmx both.
 #[must_use]
-pub(crate) fn unreachable_markup() -> Markup {
+pub(crate) fn outage_section() -> Markup {
     let mut html = Html::new();
-    html.raw("<h1>").text("Supervisor").raw("</h1><p>");
+    live_section_open(&mut html);
+    html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
-    html.raw("</p>");
+    html.raw("</p></section>");
     html.finish()
 }
 
-/// The open turn, if any, and every entry of the room, in the section that reloads itself on state
-/// changes with `hx-get` like the other live blocks.
-fn turn_and_room(html: &mut Html, view: &View<'_>) {
+/// The outage page: its heading and the live block that carries the outage wording.
+#[must_use]
+pub(crate) fn outage_page() -> Markup {
+    let mut html = Html::new();
+    html.raw("<h1>").text("Supervisor").raw("</h1>");
+    live_section_open(&mut html);
+    html.raw("<p class=\"empty\">");
+    html.text(DAEMON_DOWN);
+    html.raw("</p></section>");
+    html.finish()
+}
+
+/// The open tag of the live block, which reloads itself with `hx-get` like the other live blocks.
+///
+/// Both the room and the outage wording answer inside this block, so a page keeps its automatic
+/// reload whatever the room looks like at the moment.
+fn live_section_open(html: &mut Html) {
     html.raw(
         "<section id=\"supervisor-room\" hx-get=\"/fragment/supervisor-room\" \
          hx-trigger=\"sse:state, sse:tick\" hx-swap=\"outerHTML\">",
     );
+}
+
+/// The open turn of the state, if any, and every entry of the room.
+fn turn_and_room(html: &mut Html, view: &View<'_>) {
+    live_section_open(html);
     open_turn(html, view);
     html.raw("<div class=\"room\">");
     for entry in view.entries() {
@@ -90,10 +112,11 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
     html.raw("</div></section>");
 }
 
-/// The newest `turn` entry, which names whose part of the turn it is; the id in a `data-*` attribute
-/// so a later item can compare it with what a supervisor answers.
+/// The state's open turn, which names whose part it is; the id in a `data-*` attribute so a later
+/// item can compare it with what a supervisor answers. The daemon drops the entry when the turn
+/// ends, so a retained `turn` entry never stands in for an open one.
 fn open_turn(html: &mut Html, view: &View<'_>) {
-    let Some(open) = view.entries().iter().rev().find(|entry| entry.kind == RoomKind::Turn) else {
+    let Some(open) = view.state.open_turn() else {
         return;
     };
     html.raw("<div id=\"supervisor-turn\" data-id=\"")
@@ -101,7 +124,7 @@ fn open_turn(html: &mut Html, view: &View<'_>) {
         .raw("\"><h2>")
         .text("Turn")
         .raw("</h2>");
-    line_icon(html, view, open);
+    when_line(html, view, open);
     html.trusted(&crate::markdown::render(open.text.as_str()));
     html.raw("</div>");
 }
@@ -130,7 +153,6 @@ fn render_entry(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
             .raw("</span>");
     }
     html.raw("</p>");
-    line_icon(html, view, entry);
     html.trusted(&crate::markdown::render(entry.text.as_str()));
     html.raw("</article>");
 }
@@ -190,8 +212,9 @@ fn author_wording(html: &mut Html, author: &RoomAuthor) {
     }
 }
 
-/// The line of one entry's time, above its text.
-fn line_icon(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
+/// The line of one entry's time — taken twice would print the same time again, so only the open
+/// turn's block keeps it, above its text.
+fn when_line(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     html.raw("<p class=\"room-when\">");
     html.text(&when::shown(view.zone, entry.at, view.now));
     html.raw("</p>");
