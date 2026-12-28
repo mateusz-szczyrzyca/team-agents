@@ -1686,7 +1686,7 @@ the configured listen port). Tailscale terminates HTTPS and sets the identity he
 the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
 The start page shows the gauges and `Teams now`, and the menu: Dashboard, Activity, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Stats, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
+Questions, Worktrees, Supervisor, Stats, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
 (hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
 on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
 tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
@@ -1694,6 +1694,15 @@ tasks across open teams (workers and reviewers included); **Rounds** counts open
 and **Instances** counts hosts on `/instances` that answer (one today). When `state.json` cannot be read, the five
 counts that come from it show `?` (the badge's title says the state cannot be read), never a zero; Instances is
 still counted. The Questions badge stays red.
+
+The Supervisor page (`/supervisor`) shows the supervision room the human and the supervisors share
+([Supervisors](#supervisors)): the newest `turn` entry, if there is one, under a `Turn` heading, then every entry of
+the room, oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
+`human (<login>)`, `supervisor <name>` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark where the entry
+carries them, the time, and the entry's text rendered as Markdown. With no supervisor configured the page says
+`No supervisor is configured.`, and when the state cannot be read it says `The daemon does not answer: the room
+cannot be read or written now.`. The page only reads; the room reloads on state changes from
+`/fragment/supervisor-room`.
 
 The Stats page (`/stats`) plots the average prompt size per role by local day, in separate character and estimated
 token charts. Each chart has a folded table with the daily average, number of runs and longest prompt; hover over
