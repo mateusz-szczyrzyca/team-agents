@@ -91,15 +91,25 @@ impl Turn {
     }
 
     /// Marks the carrying run's start; repeated acknowledgement preserves its original deadline.
-    pub fn started(self, _at: Timestamp) -> Self {
+    pub fn started(mut self, at: Timestamp) -> Self {
+        match self.phase {
+            Phase::Queued => self.phase = Phase::Running { started: at },
+            Phase::Running { .. } => {}
+        }
         self
     }
 
     /// Whether a running part has reached its configured deadline at the supplied time.
     /// Queued parts never expire, and a clock before the start is not a timeout.
     #[must_use]
-    pub fn expired(&self, _now: Timestamp, _settings: &SupervisionSettings) -> bool {
-        false
+    pub fn expired(&self, now: Timestamp, settings: &SupervisionSettings) -> bool {
+        match self.phase {
+            Phase::Queued => false,
+            Phase::Running { started } => {
+                // Timestamp years are bounded to 0000..=9999 and turn minutes to 1..=60.
+                now.as_utc() - started.as_utc() >= time::SignedDuration::minutes(i64::from(settings.turn_minutes()))
+            }
+        }
     }
 
     /// Finishes this part and queues the next, or closes the completed turn.
