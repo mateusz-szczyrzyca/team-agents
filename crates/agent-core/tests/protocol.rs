@@ -73,6 +73,7 @@ mod protocol_lines {
                 Command::Unhold(_) => "unhold",
                 Command::Notify(_) => "notify",
                 Command::History(_) => "history",
+                Command::Room(_) => "room",
             })
             .collect();
 

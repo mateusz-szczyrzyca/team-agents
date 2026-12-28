@@ -12,8 +12,8 @@ use crate::ids::{AgentName, RoundId, TaskId, TeamId};
 use crate::ids::{RunId, SupervisorName};
 use crate::log::{LogEvent, LogLevel};
 use crate::questions::Verdict;
-use crate::state::Timestamp;
 use crate::state::{MergeMode, TaskListText};
+use crate::state::{RoomId, RoomText, Timestamp};
 
 /// Most agents one `run` may name.
 pub const MAX_RUN_AGENTS: usize = 16;
@@ -154,6 +154,36 @@ impl From<ClientWire> for Client {
     }
 }
 
+/// A room operation; authors are taken from the authenticated connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoomRequest {
+    /// Read a bounded page after an optional room identifier.
+    Read {
+        /// Entries at or before this identifier are omitted.
+        since: Option<RoomId>,
+    },
+    /// The human addresses all supervisors or one configured supervisor.
+    Say {
+        /// The recipient, absent for all supervisors.
+        supervisor: Option<SupervisorName>,
+        /// The human's bounded message.
+        text: RoomText,
+    },
+    /// A supervisor posts without waking another supervisor.
+    Post {
+        /// The supervisor's bounded message.
+        text: RoomText,
+        /// An optional earlier entry being answered.
+        reply_to: Option<RoomId>,
+    },
+    /// A supervisor passes its part of an open turn.
+    Pass {
+        /// The supervisor's bounded reason.
+        reason: RoomText,
+    },
+}
+
 /// What a client asks of the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -178,6 +208,8 @@ pub enum Command {
     Renew(ControlRequest),
     /// Say something to a task or a team.
     Say(SayRequest),
+    /// Read or write the global supervisors room.
+    Room(RoomRequest),
     /// Run the repository's gate for a task.
     Gate(GateRequest),
     /// Read the requests for workers that runs of a task made, for that task's commit guard.
@@ -670,6 +702,7 @@ impl Command {
             Command::Resume(_) => "resume",
             Command::Renew(_) => "renew",
             Command::Say(_) => "say",
+            Command::Room(_) => "room",
             Command::Subscribe(_) => "subscribe",
             Command::Remove(_) => "remove",
             Command::Swap(_) => "swap",

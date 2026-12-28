@@ -219,6 +219,13 @@ impl From<HistoryUsage> for RunUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    /// A room page, or the single entry just appended.
+    Room {
+        /// Entries in conversation order.
+        entries: Vec<crate::state::RoomEntry>,
+        /// Another read after the last entry can return more entries.
+        more: bool,
+    },
     /// `run`: the team that was started and the tasks of its crew.
     Started {
         /// The team.

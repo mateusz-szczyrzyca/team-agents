@@ -231,6 +231,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::WorkerRequests(_)
         | Command::RestartCheck
         | Command::Unhold(_) => SupervisorRule::Never,
+        Command::Room(_) => SupervisorRule::Never,
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
         Command::Stop(_) => SupervisorRule::Needs(Permission::Stop),
@@ -398,6 +399,7 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::RestartCheck
         | Command::Unhold(_)
         | Command::Notify(_)
-        | Command::History(_) => false,
+        | Command::History(_)
+        | Command::Room(_) => false,
     }
 }

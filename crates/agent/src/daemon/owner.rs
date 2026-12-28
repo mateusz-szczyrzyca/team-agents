@@ -5002,6 +5002,7 @@ impl Owner {
             | Command::Resume(_)
             | Command::Renew(_)
             | Command::Say(_)
+            | Command::Room(_)
             | Command::Unhold(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "the controls are carried out by the owner, not answered from the state".to_owned(),
