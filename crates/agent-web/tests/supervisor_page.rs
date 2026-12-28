@@ -235,6 +235,29 @@ async fn a_fragment_keeps_the_live_block_when_the_daemon_is_down() -> Result<(),
 }
 
 #[tokio::test]
+async fn the_recovered_fragment_says_when_no_supervisor_is_configured() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(
+        &[entry(
+            "M-11",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Anyone?",
+        )?],
+        false,
+    )?;
+    // The page at first cannot reach the daemon: the outage wording, not the no-supervisors one.
+    let (_status, page) = body(&home, "/supervisor").await?;
+    assert!(page.contains("The daemon does not answer"), "{page}");
+    // The daemon comes back and the live block re-renders: it must carry the no-supervisors wording
+    // now, not the outage of the first answer.
+    let _daemon = bind_daemon(&home)?;
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(fragment.contains("No supervisor is configured."), "{fragment}");
+    assert!(!fragment.contains("The daemon does not answer"), "{fragment}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_historical_turn_is_not_the_open_turn() -> Result<(), Box<dyn std::error::Error>> {
     let entries = [
         entry("M-7", RoomKind::Turn, RoomAuthor::Daemon, "Rex answers")?,
