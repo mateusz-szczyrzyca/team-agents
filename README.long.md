@@ -659,6 +659,10 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 [the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 
+The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `posts_per_hour` (default 6, 1–60)
+and `room_keep` (default 200, 20–2000). This foundation validates the settings and provides optional room state
+and redacted history; room commands, turns and the page are added separately. Old state without a room keeps its format.
+
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
 image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
 once per supervisor and replace `alpha`, then `systemctl --user start team-agents-supervisor-alpha.service`). It has

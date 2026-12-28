@@ -73,6 +73,12 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 # run_minutes = 20
 # documents = []
 
+# Global supervisors' room limits, shared by every supervisor.
+# [supervision]
+# turn_minutes = 10    # 1-60: timeout from the start of the run carrying a turn part
+# posts_per_hour = 6   # 1-60: posts outside a supervisor's part; they wake no one
+# room_keep = 200      # 20-2000: newest entries retained in state; history uses its own retention
+
 # --- Accounts (optional) ------------------------------------------------------------------------------------------
 # An account is one subscription or key. A run of an agent with an account gets the account's variables in its
 # environment (later wins: the daemon's, [agent_env], the account's env, the account's secrets); the quota is not shared

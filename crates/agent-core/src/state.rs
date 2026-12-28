@@ -64,6 +64,8 @@ mod human_session_tests;
 mod lasting_stop_tests;
 #[cfg(test)]
 mod limit_tests;
+mod room;
+pub use room::{InvalidRoomAuthor, InvalidRoomId, InvalidRoomText, RoomAuthor, RoomEntry, RoomId, RoomKind, RoomText};
 mod renewal;
 #[cfg(test)]
 mod renewal_tests;
@@ -288,6 +290,8 @@ pub struct State {
     human_messages_cursor: Option<u64>,
     /// Intervals when the daemon was not running, oldest first.
     outages: Vec<Outage>,
+    /// Global supervisors room, absent before its first entry.
+    supervision: Option<room::RoomState>,
 }
 
 /// An interval in which the daemon was not running.
@@ -361,6 +365,9 @@ struct StateOut<'a> {
     /// See [`State`]; omitted when no outage is recorded.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     outages: &'a Vec<Outage>,
+    /// See [`State`]; omitted before the first room entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supervision: &'a Option<room::RoomState>,
 }
 
 impl Serialize for State {
@@ -392,6 +399,7 @@ impl Serialize for State {
             pending_investigation_deliveries: &self.pending_investigation_deliveries,
             human_messages_cursor: self.human_messages_cursor,
             outages: &self.outages,
+            supervision: &self.supervision,
         }
         .serialize(serializer)
     }
@@ -418,6 +426,7 @@ impl PartialEq for State {
             && self.pending_investigation_deliveries == other.pending_investigation_deliveries
             && self.human_messages_cursor == other.human_messages_cursor
             && self.outages == other.outages
+            && self.supervision == other.supervision
             && self.effective_queued() == other.effective_queued()
     }
 }
@@ -484,6 +493,9 @@ struct StateWire {
     /// Optional in state written before daemon outages were recorded.
     #[serde(default)]
     outages: Vec<Outage>,
+    /// Optional in state written before the global supervisors room.
+    #[serde(default)]
+    supervision: Option<room::RoomState>,
 }
 
 /// Only the schema version of a state file, read before the rest.
@@ -892,6 +904,7 @@ impl State {
             pending_investigation_deliveries: BTreeSet::new(),
             human_messages_cursor: None,
             outages: Vec::new(),
+            supervision: None,
         }
     }
 
@@ -1787,6 +1800,7 @@ impl TryFrom<StateWire> for State {
             pending_investigation_deliveries: wire.pending_investigation_deliveries,
             human_messages_cursor: wire.human_messages_cursor,
             outages: wire.outages,
+            supervision: wire.supervision,
         };
         state.sync_queued();
         Ok(state)

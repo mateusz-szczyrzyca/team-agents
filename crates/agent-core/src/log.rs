@@ -460,6 +460,8 @@ pub enum LogEvent {
     /// A supervisor's request arrived on `supervisor.sock`, or one was refused there. Fields: `command`,
     /// `outcome`, and `name` when the request carried a configured supervisor's credential.
     SupervisorRequested,
+    /// A redacted global room entry committed before its state copy. Field: `entry` (the complete `RoomEntry`).
+    RoomPosted,
 }
 
 impl Keyword for LogEvent {
@@ -633,7 +635,8 @@ impl LogEvent {
             | Self::ShiftNoFreeAgent
             | Self::SandboxApplied
             | Self::RunLimitsApplied
-            | Self::SupervisorRequested => LogLevel::Info,
+            | Self::SupervisorRequested
+            | Self::RoomPosted => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }

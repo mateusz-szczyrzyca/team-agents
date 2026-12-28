@@ -249,6 +249,17 @@ supervisor's name need not start with the account's owner. A running supervisor 
 will talk to the daemon only through a socket with a token of its own, in a full sandbox, with no host shell and
 no owner token. See the [Roadmap](../Roadmap.md#supervisor-outside-the-daemon).
 
+### `[supervision]`
+
+Global room limits shared by every supervisor; an absent table uses these defaults. The settings and room state/history
+foundation are available; turn handling and room posting are wired in later items.
+
+| Key | Type and bounds | Default | Meaning |
+|---|---|---|---|
+| `turn_minutes` | integer, 1–60 | `10` | timeout from the start of the run carrying a supervisor's part of a turn |
+| `posts_per_hour` | integer, 1–60 | `6` | posts outside a supervisor's part, per hour; they wake no one |
+| `room_keep` | integer, 20–2000 | `200` | newest room entries kept in state; history has its own retention |
+
 ### `[accounts.NAME]`
 
 An account is one subscription or key of a provider. `[accounts.NAME]` of `agents.toml` describes it, `[account_env.NAME]`

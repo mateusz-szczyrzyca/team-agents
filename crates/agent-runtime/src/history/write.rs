@@ -14,7 +14,7 @@ use agent_core::history::{
     RoundOpening, RoundSubject, RunChanges, RunEndRecord, RunStart, RunWhy, SnapshotRecord, Step, StepKind, TeamStart,
 };
 use agent_core::ids::{AgentName, RunId};
-use agent_core::log::{LogLevel, LogRecord, LogTaskScope, LogTeamScope};
+use agent_core::log::{LogEvent, LogLevel, LogRecord, LogTaskScope, LogTeamScope};
 use agent_core::state::RunEnd;
 use rusqlite::types::ToSql;
 use rusqlite::{Transaction, params};
@@ -568,6 +568,12 @@ pub(super) fn insert_log(
         });
     }
     let level = record.level();
+    // A room entry is already bounded to 16 KiB and must remain complete in history.
+    let limit = if record.event == LogEvent::RoomPosted {
+        MaxTextBytes::default()
+    } else {
+        limit
+    };
     let record = record.clone().keep(limit);
     let fields_json =
         serde_json::to_string(&record.fields).map_err(|source| WriteError::Json { record: kind, source })?;
