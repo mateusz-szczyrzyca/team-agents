@@ -8,14 +8,14 @@ use std::{fmt, num::NonZeroUsize, str::FromStr};
 /// A positive decimal room sequence, written as `M-<n>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct RoomId(String);
+pub struct RoomId(u64);
 impl RoomId {
     /// Allocates the first room identifier or the successor of an existing one.
     ///
     /// # Errors
     /// Returns [`InvalidRoomId`] when the sequence has been exhausted.
-    pub fn next(_after: Option<&Self>) -> Result<Self, InvalidRoomId> {
-        "M-1".parse()
+    pub fn next(after: Option<&Self>) -> Result<Self, InvalidRoomId> {
+        after.map_or(0, |id| id.0).checked_add(1).map(Self).ok_or(InvalidRoomId)
     }
 }
 /// The identifier is not a canonical positive decimal u64 after `M-`.
@@ -39,7 +39,7 @@ impl FromStr for RoomId {
                 .and_then(|n| n.checked_add(u64::from(byte - b'0')))
                 .ok_or(InvalidRoomId)?;
         }
-        Ok(Self(text.to_owned()))
+        Ok(Self(value))
     }
 }
 impl TryFrom<String> for RoomId {
@@ -50,12 +50,12 @@ impl TryFrom<String> for RoomId {
 }
 impl fmt::Display for RoomId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        write!(f, "M-{}", self.0)
     }
 }
 impl From<RoomId> for String {
     fn from(id: RoomId) -> Self {
-        id.0
+        id.to_string()
     }
 }
 /// Authenticated author; a quoted human instruction never changes this identity.
