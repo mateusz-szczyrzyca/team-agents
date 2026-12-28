@@ -34,7 +34,7 @@ pub enum RoomContextError {
     /// The database or a persisted room entry cannot be read.
     #[error(transparent)]
     Read(#[from] ReadError),
-    /// Required entries are absent, or the requested boundary precedes its start.
+    /// Required entries are absent or ambiguous, or the boundary precedes its start.
     #[error("retained room history is unavailable for {first} through {through}")]
     Unavailable {
         /// The initiating room message.
@@ -48,7 +48,7 @@ impl Reader {
     /// Reads bounded pages in one SQLite snapshot, without consulting the room state cache.
     ///
     /// # Errors
-    /// Returns [`RoomContextError::Unavailable`] if required retained history is missing;
+    /// Returns [`RoomContextError::Unavailable`] if required retained history is missing or ambiguous;
     /// returns [`RoomContextError::Read`] for invalid stored data or database failures.
     pub fn room_context(&self, first: &RoomId, through: &RoomId) -> Result<RoomContext, RoomContextError> {
         let unavailable = || RoomContextError::Unavailable {
@@ -103,11 +103,11 @@ impl Reader {
         }
     }
 }
-/// Reads the history row containing a room identifier without relying on lexical ID order.
+/// Reads an unambiguous room identifier; repeated IDs cannot identify a room generation.
 fn anchor(snapshot: &Transaction<'_>, id: &RoomId) -> Result<Option<i64>, ReadError> {
     snapshot
         .query_row(
-            "SELECT id FROM daemon_logs WHERE event = ? AND json_extract(fields, '$.entry.id') = ?",
+            "SELECT MIN(id) FROM daemon_logs WHERE event = ? AND json_extract(fields, '$.entry.id') = ? HAVING COUNT(*) = 1",
             params![LogEvent::RoomPosted.to_string(), id.to_string()],
             |row| row.get(0),
         )
@@ -120,7 +120,14 @@ enum Page {
     /// At most fifty entries preceding the initiating message.
     Before(i64),
     /// At most sixty-four entries between the inclusive boundaries, after the cursor.
-    Turn { start: i64, end: i64, after: i64 },
+    Turn {
+        /// Inclusive history row bound for the initiating message.
+        start: i64,
+        /// Inclusive history row bound for the requested final entry.
+        end: i64,
+        /// Exclusive history row cursor from the preceding page.
+        after: i64,
+    },
 }
 /// Decodes complete entries rather than the separately bounded log message column.
 fn page(snapshot: &Transaction<'_>, position: Page) -> Result<Vec<(i64, RoomEntry)>, ReadError> {
