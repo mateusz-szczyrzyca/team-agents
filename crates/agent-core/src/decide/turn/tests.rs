@@ -41,3 +41,21 @@ fn no_participant_is_selected_for_empty_config_or_unknown_name() {
     );
     assert_eq!(Turn::open(&config(), message, Some(&"missing".parse().unwrap())), None);
 }
+
+#[test]
+fn a_message_during_a_turn_joins_it() {
+    let first: RoomId = "M-1".parse().unwrap();
+    let latest: RoomId = "M-5".parse().unwrap();
+    let mut turn = Turn::open(&config(), first.clone(), None).unwrap();
+    turn.join(latest.clone());
+    turn.join("M-2".parse().unwrap());
+
+    assert_eq!(turn.latest(), &latest);
+    assert_eq!(turn.first(), &first);
+    assert_eq!(turn.current(), &"zeta".parse().unwrap());
+    assert_eq!(turn.phase(), Phase::Queued);
+    let next = turn.advance().unwrap();
+    assert_eq!(next.latest(), &latest);
+    assert_eq!(next.first(), &first);
+    assert_eq!(next.current(), &"alpha".parse().unwrap());
+}

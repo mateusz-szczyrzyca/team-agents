@@ -38,6 +38,21 @@ pub struct Turn {
 }
 
 impl Turn {
+    /// The human entry that opened this turn.
+    #[must_use]
+    pub fn first(&self) -> &RoomId {
+        &self.first
+    }
+
+    /// The newest human entry joined to this turn.
+    #[must_use]
+    pub fn latest(&self) -> &RoomId {
+        &self.latest
+    }
+
+    /// Joins a newer human entry without restarting the current part or changing participants.
+    pub fn join(&mut self, _message: RoomId) {}
+
     /// Selects one named supervisor or all configured supervisors in declaration order.
     /// Returns `None` when no supervisor is selected, including an unknown name.
     pub fn open(config: &Config, message: RoomId, target: Option<&SupervisorName>) -> Option<Self> {
