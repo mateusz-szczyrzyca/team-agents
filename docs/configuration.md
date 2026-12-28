@@ -241,6 +241,9 @@ investigator name. The table has all keys of an investigator and these of its ow
 | `runs_per_hour` | integer, at least 1 | `6` | most model runs of this supervisor started in one hour; further wake-ups wait for the next hour and the human is notified once |
 | `run_minutes` | integer, at least 1 | `20` | minutes one model run of this supervisor may last before it is stopped |
 | `documents` | array of relative paths | `[]` | files of `AGENTS_HOME/supervision/documents/` listed in this supervisor's `wake.md` in addition to every `*.md` file there; each a relative path with no `.` or `..` segment |
+| `turn_minutes` | integer, at least 1 | `10` | worked minutes per supervisor before the daemon rotates to the next free supervisor; range 1-60 |
+| `posts_per_hour` | integer, at least 1 | `6` | maximum posts per hour a supervisor can make; range 1-60 |
+| `room_keep` | integer, at least 20 | `200` | maximum number of recent room entries to keep; range 20-2000 |
 
 The daemon reads and validates the table now: it requires `[control] require_token = true` and
 `[sandbox] mode = "full"` for a `[supervisors.NAME]` table, with no agent, investigator or supervisor setting

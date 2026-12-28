@@ -62,6 +62,9 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 #   runs_per_hour   optional: most model runs started in one hour; default 6
 #   run_minutes     optional: minutes one model run may last before it is stopped; default 20
 #   documents       optional: files of AGENTS_HOME/supervision/documents/ listed in its wake.md; default []
+#   turn_minutes    optional: worked minutes per supervisor before the daemon rotates to the next free supervisor; default 10, range 1-60
+#   posts_per_hour  optional: maximum posts per hour a supervisor can make; default 6, range 1-60
+#   room_keep       optional: maximum number of recent room entries to keep; default 200, range 20-2000
 # A supervisor requires [control] require_token = true and [sandbox] mode = "full".
 # [supervisors.sup-opus]
 # cli = "claude"
@@ -72,6 +75,9 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 # runs_per_hour = 6
 # run_minutes = 20
 # documents = []
+# turn_minutes = 10
+# posts_per_hour = 6
+# room_keep = 200
 
 # --- Accounts (optional) ------------------------------------------------------------------------------------------
 # An account is one subscription or key. A run of an agent with an account gets the account's variables in its

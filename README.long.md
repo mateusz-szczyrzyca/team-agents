@@ -655,7 +655,7 @@ investigator or a task: it takes no task-list items, leads no team, and its mode
 only the commands its `permissions` grant; what only the human may decide (a security question) stays with the human.
 `[supervisors.NAME]` in `agents.toml` configures it with the keys of an investigator (`cli`, `model`, `account`,
 `args`, `max_context`, `context`, `output`, `capabilities`), `permissions` (the daemon command names plus `revive`),
-`checks`, `stall_minutes`, `runs_per_hour`, `run_minutes` and `documents`; see
+`checks`, `stall_minutes`, `runs_per_hour`, `run_minutes`, `documents`, `turn_minutes`, `posts_per_hour` and `room_keep`; see
 [the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 

@@ -315,6 +315,7 @@ Older daemons cannot read a state saved with schema 12.
 
 ```text
 State
+├── supervision.room        optional SupervisionRoom  absent in old state, omitted until first use
 └── teams[]  Team            id, repo, created_at, merge, task_list (text), items[], rounds[], crew, reviewers[], acceptance?
     ├── items[]  ItemProgress    id, phase, fix_passes[], gate        one per item of the task list
     ├── rounds[] Round           id, item?, opened_at, state (open | closed: at, how)   the work on each item that has started
@@ -324,6 +325,16 @@ State
         ├── runs[]      Run          id, started_at, session, rounds[], state (running | ended: at, end)
         └── questions[] Question     number, file, asked_at, state (open | answered: at, via, by?)
 ```
+
+**Supervision room (optional, absent in old state, omitted until first use)**. The `supervision.room` field contains recent supervision room entries, ordered oldest-first and bounded by `room_keep`. Each entry is a `RoomEntry` with:
+- `id`: M-positive-u64 (monotonically increasing positive unsigned 64-bit integer)
+- `at`: timestamp when the entry was added
+- `from`: source of the entry (`human`, `human:login`, `supervisor:name`, or `daemon`)
+- `kind`: type of entry (`message`, `action`, or `turn`)
+- `text`: content up to 16KiB, redacted with `***` for secrets
+- `reply_to`: optional reference to another entry's ID
+
+The `room_posted` entries remain under standard history retention rules.
 
 **Refusals (optional, absent in a state written before the refusal rule).** `limit_refusals` maps a task to the number of
 provider refusals in a row (rate limit, overload or quota) that ended its runs paused; a run that ends any other way
