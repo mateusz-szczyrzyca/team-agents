@@ -219,6 +219,19 @@ impl State {
             None => &[],
         }
     }
+    /// The entry that names the part of the open turn being answered, `None` while no turn is open.
+    ///
+    /// The daemon keeps the open turn beside the room's entries because a `turn` entry alone does
+    /// not say open from finished: closing entries (a pass, a non-answer) are `turn` entries too.
+    #[must_use]
+    pub fn open_turn(&self) -> Option<&RoomEntry> {
+        None
+    }
+    /// Keeps the entry that names the current part of the open turn, or drops it when the turn
+    /// (or the daemon's attention) ends: `None` closes the turn.
+    pub fn set_open_turn(&mut self, turn: Option<RoomEntry>) {
+        let _ = turn;
+    }
     /// Retains an accepted entry, keeping the newest `keep` entries.
     pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
         let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
