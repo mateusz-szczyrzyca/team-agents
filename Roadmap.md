@@ -61,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), and item 2.2, the history's rows through the daemon (PR #1221), are in main; next 1.3 (the human's documents, in review) and 3.1 |
+| 3 | the supervisor runner `agent supervise` | in progress (team 74zz since 26.12): item 1.1, the loop with its wake-ups and limits (PR #1210), item 2.1, the client on `supervisor.sock` with a rate-limited `notify` (PR #1214), item 1.2, the model run in the full sandbox with a cgroup of its own (PR #1222), item 2.2, the history's rows through the daemon (PR #1221), and item 1.3, the human's documents in `wake.md` (PR #1226), are in main; next 3.1 |
 | 4 | the supervisors' room and the `/supervisor` page | after 3; before 5 (owner, 26.12) |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
