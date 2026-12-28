@@ -636,21 +636,16 @@ async fn supervise_loop<R: ModelRun, H: Host>(
         join_reader(handle).await?;
     }
     if let Some(mut watch) = dead_watch.take()
-        && let Some(mut handle) = watch.0.take()
+        && let Some(handle) = watch.0.as_mut()
     {
-        match tokio::time::timeout(SHUTDOWN_WATCH_TIMEOUT, &mut handle).await {
+        match tokio::time::timeout(SHUTDOWN_WATCH_TIMEOUT, handle).await {
             Ok(Err(err)) if !err.is_cancelled() => {
                 tracing::warn!(error = %err, "the daemon watch task failed during shutdown");
             }
             Ok(_) => {}
             Err(_) => {
                 tracing::warn!("the daemon watch task did not finish during shutdown; aborting it");
-                handle.abort();
-                if let Err(err) = handle.await
-                    && !err.is_cancelled()
-                {
-                    tracing::warn!(error = %err, "the daemon watch task failed after abort");
-                }
+                watch.abort_and_join("the daemon watch task failed after abort").await;
             }
         }
     }
