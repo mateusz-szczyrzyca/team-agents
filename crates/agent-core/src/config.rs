@@ -2066,8 +2066,6 @@ impl RawConfig {
         replacement::check(replacement.agents(), &agents, &investigators)?;
         security.check_agents(&agents, &investigators, replacement.agents())?;
         security.check_level(&agents, &investigators, &sandbox)?;
-        check_list(Tier::Normal, &normal, &agents)?;
-        check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
         supervisor::check(&supervisors, &agents, &investigators, &sandbox, control)?;
         // The key is checked after the lists, so that the first thing a file is refused for is a list that does not
@@ -2259,14 +2257,15 @@ fn check_list(list: Tier, names: &[AgentName], agents: &BTreeMap<AgentName, Agen
     Ok(())
 }
 
-/// Checks that no name is in two lists, and that every agent is in one: in `normal` or in `workers`, and not also an
-/// investigator.
+/// Checks both tier lists in order, then requires each agent to belong to exactly one tier and no investigator.
 fn check_tiers(
     normal: &[AgentName],
     workers: &[AgentName],
     agents: &BTreeMap<AgentName, AgentConfig>,
     investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
 ) -> Result<(), ConfigError> {
+    check_list(Tier::Normal, normal, agents)?;
+    check_list(Tier::Worker, workers, agents)?;
     let normal: HashSet<&AgentName> = normal.iter().collect();
     let workers: HashSet<&AgentName> = workers.iter().collect();
     if let Some(name) = workers.iter().find(|name| normal.contains(**name)) {

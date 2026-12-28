@@ -102,6 +102,7 @@ impl Turn {
 
     /// Selects one named supervisor or all configured supervisors in declaration order.
     /// Returns `None` when no supervisor is selected, including an unknown name.
+    #[must_use]
     pub fn open(config: &Config, message: RoomId, target: Option<&SupervisorName>) -> Option<Self> {
         let mut remaining: VecDeque<_> = match target {
             Some(name) => config
@@ -156,6 +157,7 @@ impl Turn {
     }
 
     /// Finishes this part and queues the next, or closes the completed turn.
+    #[must_use]
     pub fn advance(mut self) -> Option<Self> {
         self.current = self.remaining.pop_front()?;
         self.phase = Phase::Queued;
