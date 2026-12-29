@@ -158,6 +158,18 @@ impl From<ClientWire> for Client {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoomRequest {
+    /// Poll the authenticated supervisor's queued part, optionally including retained context.
+    PollTurn {
+        /// Fetch full context only immediately before launching a carrying run.
+        include_context: bool,
+    },
+    /// Acknowledge the actual launch of the carrying run; repeated acknowledgements are idempotent.
+    StartTurn {
+        /// The opening message identifies the assignment across retries.
+        first: RoomId,
+        /// The authenticated supervisor's actual launch time.
+        started: crate::state::Timestamp,
+    },
     /// Read a bounded page after an optional room identifier.
     Read {
         /// Entries at or before this identifier are omitted.
@@ -1132,4 +1144,16 @@ mod tests {
         assert_refused::<RequestId>(&json!(-1));
         assert_refused::<RequestId>(&json!("1"));
     }
+}
+
+/// A supervisor's queued assignment and the retained room snapshot for its carrying run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomTurnAssignment {
+    /// The turn's initiating message and stable assignment identity.
+    pub first: RoomId,
+    /// Up to fifty entries before the initiating message; empty on a lightweight poll.
+    pub preceding: Vec<crate::state::RoomEntry>,
+    /// Every retained entry from the initiating message through the snapshot boundary.
+    pub turn: Vec<crate::state::RoomEntry>,
 }

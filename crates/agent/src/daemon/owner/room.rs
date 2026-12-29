@@ -42,6 +42,9 @@ impl Owner {
             DecidedBy::Run { .. } => return Ok(Err(refused("team runs cannot reach the room"))),
         };
         let (text, to, reply_to) = match request {
+            RoomRequest::PollTurn { .. } | RoomRequest::StartTurn { .. } => {
+                return Ok(Ok(Reply::RoomTurn { assignment: None }));
+            }
             RoomRequest::Read { since } => {
                 let mut entries = self
                     .parts

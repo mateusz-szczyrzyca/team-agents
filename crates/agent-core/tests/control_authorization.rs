@@ -557,7 +557,9 @@ fn rule_of(command: &Command) -> Rule {
             agent_core::protocol::RoomRequest::Say { .. } => Rule::Never,
             agent_core::protocol::RoomRequest::Read { .. }
             | agent_core::protocol::RoomRequest::Post { .. }
-            | agent_core::protocol::RoomRequest::Pass { .. } => Rule::Always,
+            | agent_core::protocol::RoomRequest::Pass { .. }
+            | agent_core::protocol::RoomRequest::PollTurn { .. }
+            | agent_core::protocol::RoomRequest::StartTurn { .. } => Rule::Always,
         },
         Command::Run(_) => Rule::Needs(Permission::Run),
         Command::Answer(_) => Rule::Needs(Permission::Answer),

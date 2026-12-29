@@ -274,7 +274,8 @@ mod protocol_findings_maps {
                 | Reply::Unheld { .. }
                 | Reply::Notified { .. }
                 | Reply::History { .. }
-                | Reply::Room { .. } => {}
+                | Reply::Room { .. }
+                | Reply::RoomTurn { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

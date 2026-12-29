@@ -233,7 +233,11 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::Unhold(_) => SupervisorRule::Never,
         Command::Room(request) => match request {
             RoomRequest::Say { .. } => SupervisorRule::Never,
-            RoomRequest::Read { .. } | RoomRequest::Post { .. } | RoomRequest::Pass { .. } => SupervisorRule::Always,
+            RoomRequest::Read { .. }
+            | RoomRequest::Post { .. }
+            | RoomRequest::Pass { .. }
+            | RoomRequest::PollTurn { .. }
+            | RoomRequest::StartTurn { .. } => SupervisorRule::Always,
         },
         Command::Run(_) => SupervisorRule::Needs(Permission::Run),
         Command::Answer(_) => SupervisorRule::Needs(Permission::Answer),
