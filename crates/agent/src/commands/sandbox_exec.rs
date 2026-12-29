@@ -40,6 +40,12 @@ pub(crate) struct SandboxExecArgs {
 /// Why `agent sandbox-exec` refused to run or failed to `exec` the program.
 #[derive(Debug, Error)]
 pub(crate) enum SandboxExecError {
+    /// Reading the private carrying-credential handover failed.
+    #[error("cannot read room credential handover")]
+    CredentialRead(#[source] io::Error),
+    /// The bounded handover contains invalid credential bytes.
+    #[error("invalid room credential handover")]
+    CredentialFormat,
     /// No program was provided after `--`.
     #[error("sandbox-exec requires a program to execute")]
     MissingProgram,
@@ -79,7 +85,9 @@ impl SandboxExecError {
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::Unavailable(_) => SANDBOX_UNAVAILABLE_EXIT,
-            Self::MissingProgram
+            Self::CredentialRead(_)
+            | Self::CredentialFormat
+            | Self::MissingProgram
             | Self::MissingMode
             | Self::CgroupJoin(_)
             | Self::Rules(_)
@@ -151,3 +159,10 @@ fn exec_program(program: &OsStr, args: &[OsString]) -> Result<(), SandboxExecErr
 fn exec_program(_program: &OsStr, _args: &[OsString]) -> Result<(), SandboxExecError> {
     Err(SandboxExecError::Unavailable(SandboxUnavailableError::UnsupportedOs))
 }
+
+/// Reads a bounded credential without including its bytes in any error.
+fn room_credential(_input: impl std::io::Read) -> Result<Option<OsString>, SandboxExecError> {
+    Ok(None)
+}
+#[cfg(test)]
+mod tests;

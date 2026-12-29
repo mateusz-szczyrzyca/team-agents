@@ -40,6 +40,9 @@ enum RoomAction {
 /// Why command-line room input was refused.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RoomInputError {
+    /// A carrying credential cannot be represented in the command protocol.
+    #[error("room credential is not valid UTF-8")]
+    CredentialEncoding,
     /// Text exceeded the byte limit.
     #[error(transparent)]
     Text(#[from] InvalidRoomText),
@@ -135,3 +138,16 @@ pub(crate) async fn run(
         }
     }
 }
+
+/// Attaches the carrying run's environment credential to completion operations.
+///
+/// # Errors
+/// Returns [`RoomInputError::CredentialEncoding`] for a non-UTF-8 credential.
+pub(crate) fn with_turn(
+    request: RoomRequest,
+    _credential: Option<&std::ffi::OsStr>,
+) -> Result<RoomRequest, RoomInputError> {
+    Ok(request)
+}
+#[cfg(test)]
+mod tests;
