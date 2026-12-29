@@ -6,7 +6,7 @@ use super::*;
 use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::daemon::owner::teams::Look;
 use crate::fixtures::{LIST, at, member, normal, repo, run, task, team_id};
-use agent_core::state::{Crew, MergeMode, State, TaskListText, TeamMembers};
+use agent_core::state::{Crew, MergeMode, State, TaskListText, Team, TeamMembers};
 
 /// Three sleeping tasks, with a separate unfinished item for each member.
 fn sleeping_state(lead_end: RunOutcome, sibling_end: RunOutcome) -> State {

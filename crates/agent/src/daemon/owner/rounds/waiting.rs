@@ -698,6 +698,7 @@ impl Owner {
         if let Some(obligation) = self.watch.waits.get(round.id()) {
             return Some(*obligation);
         }
+        let holder = Self::round_holder(team, round, lead);
         match item.map(agent_core::state::ItemProgress::phase) {
             Some(ItemPhase::InReview { .. }) => Some(Obligation::Review),
             // The security check runs, or waits for the human: the round waits with it, and so does the merge.
@@ -739,15 +740,7 @@ impl Owner {
                 Some(Obligation::Worker)
             }
             Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }) | None
-                if !matches!(
-                    lead.runs().last().map(agent_core::state::Run::state),
-                    Some(agent_core::state::RunState::Ended {
-                        end: agent_core::state::RunEnd::Reported {
-                            outcome: agent_core::status::RunOutcome::Done
-                        },
-                        ..
-                    })
-                ) =>
+                if !super::completion::reported_done(team, round, holder.runs()) =>
             {
                 // The sleeping-team watchdog owns the wake or its bounded human escalation.
                 Some(Obligation::LeadCorrection)
@@ -756,6 +749,19 @@ impl Owner {
                 ItemPhase::Pending | ItemPhase::Done { .. } | ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. },
             )
             | None => None,
+        }
+    }
+
+    /// The per-item publisher, or the integration lead for rounds without a separate holder.
+    fn round_holder<'a>(team: &'a Team, round: &Round, lead: &'a Member) -> &'a Member {
+        if team.publication() == agent_core::config::PublicationMode::PerItem {
+            round
+                .item()
+                .and_then(|id| Self::holder_task_of_item(team, id))
+                .and_then(|task| team.find(&task))
+                .map_or(lead, |(_, member)| member)
+        } else {
+            lead
         }
     }
 
