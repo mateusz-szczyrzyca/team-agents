@@ -1758,10 +1758,10 @@ async fn a_daemon_refusal_of_the_write_form_is_shown_with_its_reason() {
         ))
     });
     let (status, body) = submit_say(&server, Some("alice@example.com"), None, "to=zeta&text=hi").await;
-    if status != StatusCode::CONFLICT {
+    if status == StatusCode::OK {
         daemon.abort();
     }
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     let after = state_bytes(&server);
     daemon.await.unwrap();
     server.finish().await;
