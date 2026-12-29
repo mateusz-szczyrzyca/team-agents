@@ -185,7 +185,7 @@ fn explanation_of(state: &State, item: &str, number: u32) -> Option<ExplanationS
 
 #[tokio::test]
 async fn a_start_repairs_the_evidence_with_one_event_and_the_refused_report_is_then_read_for_both_items() {
-    let (_daemon, owner, events) = recovered(&evidence()).await;
+    let (_daemon, owner, events) = Box::pin(recovered(&evidence())).await;
 
     assert_eq!(events.repaired(), vec!["28".to_owned()]);
     let state = &owner.parts.state;
@@ -207,7 +207,7 @@ async fn a_start_repairs_the_evidence_with_one_event_and_the_refused_report_is_t
 async fn a_start_whose_items_agree_repairs_nothing_and_logs_no_repair() {
     let state = repaired();
 
-    let (_daemon, owner, events) = recovered(&state).await;
+    let (_daemon, owner, events) = Box::pin(recovered(&state)).await;
 
     assert_eq!(events.repaired(), Vec::<String>::new());
     for item in ["1.1", "2.1"] {
@@ -221,7 +221,7 @@ async fn a_start_whose_items_agree_repairs_nothing_and_logs_no_repair() {
 
 #[tokio::test]
 async fn after_a_restart_a_reviewer_whose_report_was_not_taken_is_asked_again() {
-    let (_daemon, owner, _events) = recovered(&evidence()).await;
+    let (_daemon, owner, _events) = Box::pin(recovered(&evidence())).await;
 
     let status = |task: &TaskId| owner.parts.state.find_task(task).unwrap().member.status();
     assert_eq!(status(&refused()), TaskStatus::Queued);
