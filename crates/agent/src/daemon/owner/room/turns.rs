@@ -83,6 +83,7 @@ impl Owner {
             {
                 return Ok(Err(refused("room snapshot credential or boundary changed")));
             }
+            let initial = after.is_none();
             let end = through.unwrap_or_else(|| {
                 self.parts
                     .state
@@ -122,7 +123,7 @@ impl Owner {
                     return Ok(Ok(Reply::RoomTurn { assignment: None }));
                 }
             }
-            if token.is_some() && self.room_turn_lease.is_none() {
+            if token.is_some() && initial {
                 self.room_turn_lease = Some(super::RoomTurnLease {
                     first: turn.first().clone(),
                     supervisor: turn.current().clone(),
