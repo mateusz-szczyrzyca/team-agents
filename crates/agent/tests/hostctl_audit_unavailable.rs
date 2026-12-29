@@ -113,6 +113,36 @@ impl RunningService {
         }
         Ok(stderr)
     }
+
+    /// Waits until stderr contains `marker`, then stops the service and returns all stderr text.
+    async fn stop_after_stderr_contains(mut self, marker: &str) -> Result<String, TestError> {
+        let mut stderr = String::new();
+        let pipe = self
+            .child
+            .stderr
+            .take()
+            .ok_or_else(|| std::io::Error::other("the service has no stderr pipe"))?;
+        let mut reader = BufReader::new(pipe);
+        timeout(IO_TIMEOUT, async {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let read = reader.read_line(&mut line).await?;
+                if read == 0 {
+                    return Err("the service closed stderr before the expected log line".into());
+                }
+                stderr.push_str(&line);
+                if stderr.contains(marker) {
+                    return Ok::<(), TestError>(());
+                }
+            }
+        })
+        .await??;
+        self.child.start_kill()?;
+        timeout(IO_TIMEOUT, self.child.wait()).await??;
+        timeout(IO_TIMEOUT, reader.read_to_string(&mut stderr)).await??;
+        Ok(stderr)
+    }
 }
 
 /// Starts a real hostctl service with the fixture configuration, supervisor tokens and owner token.
@@ -197,7 +227,7 @@ async fn an_unavailable_room_is_logged_without_changing_the_notify_outcome_or_le
     let reply = ask(&service.socket, request).await?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
 
-    let stderr = service.stop_and_stderr().await?;
+    let stderr = service.stop_after_stderr_contains("hostctl room audit failed").await?;
     assert!(
         stderr.contains("hostctl room audit failed"),
         "the audit failure was not logged: {stderr}"
