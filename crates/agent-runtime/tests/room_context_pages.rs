@@ -239,3 +239,33 @@ async fn worst_case_pages_stay_below_the_protocol_frame_limit() {
     );
     assert!(collected.iter().all(|e| e.text.as_str().len() == 16 * 1024));
 }
+
+#[tokio::test]
+async fn ambiguous_in_range_history_cursor_returns_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    // Populate M-1..M-120
+    populate(&path, 120, TEXT).await;
+    let reader = Reader::open(&path).unwrap();
+    // With bounds M-61..M-120 and after M-100, first assert the unmodified reader returns a successful page whose first turn entry is M-101.
+    let page = reader.room_context_page(&id(61), &id(120), Some(&id(100))).unwrap();
+    assert_eq!(page.context().turn().first().unwrap().id, id(101));
+    // Now duplicate the in-range cursor M-100 by updating M-99's entry.id to M-100
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let changed = db.execute(
+        "UPDATE daemon_logs SET fields = json_set(fields, '$.entry.id', ?) WHERE json_extract(fields, '$.entry.id') = ? AND event = 'room_posted'",
+        rusqlite::params![id(100).to_string(), id(99).to_string()],
+    ).unwrap();
+    assert_eq!(changed, 1, "exactly one row changed");
+    drop(db);
+    // Open a new Reader to see the change
+    let reader = Reader::open(&path).unwrap();
+    // A new Reader must return the exact RoomContextError::Unavailable with first M-61 and through M-120.
+    assert!(
+        matches!(
+            reader.room_context_page(&id(61), &id(120), Some(&id(100))),
+            Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
+        ),
+        "the cursor anchor M-100 is ambiguous while its anchors M-61 and M-120 are unique"
+    );
+}
