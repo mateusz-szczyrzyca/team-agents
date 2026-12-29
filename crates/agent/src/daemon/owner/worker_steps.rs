@@ -87,11 +87,11 @@ struct Holder {
 }
 
 impl Owner {
-    /// Forgets the worker-step records of another item's plan before a run of `rounds` starts.
+    /// Forgets worker-step records when `rounds` starts another item or split part.
     ///
-    /// The records are keyed by step numbers that every item's plan reuses: kept, they would hand a new item's step
-    /// back at once or never give it to a worker. They belong to the item of the task's last run with a round. The
-    /// plan in the worktree is still that item's until the holder rewrites it or seeding replaces it, so its text is
+    /// The records are keyed by step numbers that every plan reuses: kept, they would hand a new scope's step
+    /// back at once or never give it to a worker. They belong to the item and part of the task's last run. The
+    /// plan in the worktree is still that scope's until the holder rewrites it or seeding replaces it, so its text is
     /// pinned as refused: its steps are not given out again while it stands unchanged.
     ///
     /// # Errors
@@ -106,18 +106,7 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        let now = found.team.scopes_of(rounds);
-        let Some(last) = found
-            .member
-            .runs()
-            .iter()
-            .rev()
-            .map(|run| found.team.scopes_of(run.rounds()))
-            .find(|scopes| !scopes.is_empty())
-        else {
-            return Ok(());
-        };
-        if now.is_empty() || last.iter().any(|old| now.iter().any(|scope| old.item == scope.item)) {
+        if !found.team.starts_another_item(task, rounds) {
             return Ok(());
         }
         let directory = self.parts.store.home().records_dir(task);
@@ -143,7 +132,7 @@ impl Owner {
             }
             None => remove_record(refusals).await?,
         }
-        // The earlier item's requests stay on the bus under step numbers the new plan reuses (#1007).
+        // Earlier scopes' requests stay on the bus under step numbers the new plan reuses (#1007, #1261).
         self.raise_request_floor(task, &directory).await?;
         // The claims go first: a claim left without its record would adopt the old plan's request again.
         for name in [
