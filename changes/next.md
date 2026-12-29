@@ -1,5 +1,5 @@
 ### New features
-- [agent] [agent-core] Your supervisors answer one after another, and each sees what the ones before it said and did.
+- [agent] [agent-core] [agent-runtime] Your supervisors answer one after another, and each sees what the ones before it said and did.
 
 ### Configuration
 - [agent] changed: `[supervision] turn_minutes` (default `10`, 1–60) — starts at the launch of the run carrying the part, excluding queued time.
