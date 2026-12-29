@@ -4,9 +4,9 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use agent_core::ids::{RoundId, TeamId};
+use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
-use agent_core::state::{ItemPhase, NewRun, RunEnd, State};
+use agent_core::state::{ItemPhase, RunEnd, State};
 use agent_core::status::{RunOutcome, TaskStatus};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
@@ -67,7 +67,7 @@ fn home_with_token(state: &State) -> Daemon {
 fn lead_round(end: RunEnd, status: TaskStatus) -> (State, TeamId) {
     let mut state = team_state();
     let team = team_id(0);
-    let round: RoundId = "round-20261111-153101-q1w2".parse().unwrap();
+    let round: agent_core::ids::RoundId = "round-20261111-153101-q1w2".parse().unwrap();
     {
         let mut sample = state.team_mut(&team).unwrap();
         sample
@@ -86,7 +86,7 @@ fn lead_round(end: RunEnd, status: TaskStatus) -> (State, TeamId) {
         sample
             .begin_run(
                 &task(1),
-                NewRun {
+                agent_core::state::NewRun {
                     id: crate::fixtures::run(1),
                     at: at(1),
                     session: None,
