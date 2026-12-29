@@ -7,13 +7,16 @@ use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, Program};
 use agent_core::decide::worker_steps::{WorkerStep, WorkerSteps};
+use agent_core::ids::RoundId;
+use agent_core::state::split::{PartDefinition, SplitPlan};
+use agent_core::state::{Crew, Member, MergeMode, NewRun, State, TaskListText, Team, TeamMembers};
 use agent_runtime::agentbus::{BusTier, DelegationStatus, DelegationUpdate, MemberState, NewMember, NewTeam};
 use agent_runtime::process::Supervisor;
 use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
 use crate::daemon::owner::{MAX_RUNS, Owner};
-use crate::fixtures::{repo, task, team_id};
+use crate::fixtures::{LIST, at, member, normal, repo, run, task, team_id};
 
 /// A permitted worker step with a machine-verifiable result.
 const PLAN: &str = "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n";
@@ -1375,5 +1378,237 @@ async fn the_steps_per_task_of_the_rules_file_let_the_look_give_the_worker_step(
         requests.len(),
         1,
         "the look gives one worker step when the rules file of the repository allows one"
+    );
+}
+
+/// The plan of the next part of a split: the same step number, another step.
+const NEXT_PART_PLAN: &str = "Write files.\n\n1. Work\n[ ] 1.1 Write the second file\n    By: worker\n    Files: second.txt\n    Check: exists second.txt\n";
+
+/// The round of the first part of the split of item 1.1.
+fn round_of_first_part() -> RoundId {
+    "round-20261111-153001-k3x9".parse().unwrap()
+}
+
+/// The round of the second part of the split of item 1.1.
+fn round_of_second_part() -> RoundId {
+    "round-20261111-153002-k3x9".parse().unwrap()
+}
+
+/// The round of item 1.2, the item after the split one.
+fn round_of_next_item() -> RoundId {
+    "round-20261111-153003-k3x9".parse().unwrap()
+}
+
+/// A state whose member works on the parts of a split of item 1.1 and on item 1.2.
+///
+/// The split and the rounds of its parts cannot be made by the checked operations of the state: a split needs an item
+/// in progress, and the next part needs the first one merged. They are written as the state writes them.
+fn split_state() -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST.to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .open_round(&team_id(0), round_of_first_part(), Some("1.1".parse().unwrap()), at(1))
+        .unwrap();
+    state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(1),
+                at: at(1),
+                session: None,
+                rounds: vec![round_of_first_part()],
+            },
+        )
+        .unwrap();
+    let mut value = serde_json::to_value(&state).unwrap();
+    let parts = ["First part", "Second part"]
+        .into_iter()
+        .map(|title| PartDefinition {
+            title: title.into(),
+            delivers: "A document".into(),
+            checks: "Review the document".into(),
+            depends_on: vec![],
+        })
+        .collect();
+    let split = SplitPlan::new("1.1".parse().unwrap(), parts).unwrap();
+    value["teams"][0]["splits"] = serde_json::to_value(vec![split]).unwrap();
+    let rounds = value["teams"][0]["rounds"].as_array_mut().unwrap();
+    let opened_at = rounds[0]["opened_at"].clone();
+    rounds[0]["part"] = serde_json::json!({"status": "working", "key": "a"});
+    rounds[0]["state"] = serde_json::json!({"status": "closed", "at": opened_at, "how": "abandoned"});
+    let mut second = rounds[0].clone();
+    second["id"] = serde_json::json!("round-20261111-153002-k3x9");
+    second["part"] = serde_json::json!({"status": "working", "key": "b"});
+    second["state"] = serde_json::json!({"status": "open"});
+    rounds.push(second);
+    let mut other = rounds[0].clone();
+    other["id"] = serde_json::json!("round-20261111-153003-k3x9");
+    other["item"] = serde_json::json!("1.2");
+    other["part"] = serde_json::json!(null);
+    other["state"] = serde_json::json!({"status": "open"});
+    rounds.push(other);
+    serde_json::from_value(value).unwrap()
+}
+
+/// Creates the real worktree of a team whose member works on the parts of a split, with the fake dispatcher.
+fn setup_split(pool: bool, limit: u32) -> (Daemon, Program) {
+    let daemon = Daemon::new(&split_state(), Some(agentbus_binary()));
+    let mut config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    if pool {
+        config = config.replace(
+            "[tiers]\n",
+            "[agents.glm-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\"]\n",
+        );
+    }
+    config = format!("{config}\n[workers]\nsteps_per_task = {limit}\n");
+    std::fs::write(daemon.home.config_file(), config).unwrap();
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    super::super::rig::git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+    std::fs::write(worktree.join(".agent/plan.md"), PLAN).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&task(2))).unwrap();
+    let dispatcher = daemon.home.root().join("agent");
+    std::fs::write(&dispatcher, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
+    std::fs::set_permissions(&dispatcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (daemon, dispatcher.to_str().unwrap().parse().unwrap())
+}
+
+/// The next part of a split numbers its steps as the item did: the step number an earlier part used must be free
+/// again, or the new part's step is never given to a worker.
+#[tokio::test]
+async fn the_next_part_gets_a_step_number_an_earlier_part_used() {
+    let (daemon, dispatcher) = setup_split(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+    assert_eq!(first.step, Some("1.1".parse().unwrap()));
+    // The worker of the first part is done and its result is rated: the next request is not refused.
+    owner
+        .parts
+        .bus
+        .helper_set(
+            first.id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Done),
+                task: None,
+                summary: Some("The first part's step is done".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    owner
+        .parts
+        .bus
+        .helper_rate(
+            first.id,
+            agent_runtime::agentbus::HelperVerdict::Used,
+            "Used as it came",
+        )
+        .await
+        .unwrap();
+
+    // The holder works on the next part of the split now.
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &[round_of_second_part()])
+        .await
+        .unwrap();
+    assert!(
+        !daemon.home.records_dir(&task(2)).join("worker-steps.json").exists(),
+        "the records of the part the holder leaves were kept"
+    );
+    // The holder writes the plan of the new part, whose steps are numbered as the old ones.
+    std::fs::write(
+        daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md"),
+        NEXT_PART_PLAN,
+    )
+    .unwrap();
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 2, "the new part's step was not given to a worker");
+    assert_eq!(requests[1].step, Some("1.1".parse().unwrap()));
+    assert!(
+        matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[1].id.number())
+    );
+}
+
+/// A run of the same part of a split works on the same steps: their records are kept.
+#[tokio::test]
+async fn a_new_run_of_the_same_part_keeps_the_worker_records() {
+    let (daemon, dispatcher) = setup_split(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let before = record(&daemon);
+
+    // The holder runs again for the same part: nothing is forgotten.
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &[round_of_first_part()])
+        .await
+        .unwrap();
+
+    assert_eq!(record(&daemon), before, "the records of the same part were forgotten");
+    assert!(
+        !daemon
+            .home
+            .records_dir(&task(2))
+            .join("worker-step-floor.json")
+            .exists(),
+        "the floor was raised for the same part"
+    );
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(
+        owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(),
+        1,
+        "the step of the part was given to a worker twice"
+    );
+}
+
+/// The records of an item's steps are forgotten when the holder moves to another item, and the floor rises above the
+/// requests of the item it leaves.
+#[tokio::test]
+async fn a_new_item_still_raises_the_floor() {
+    let (daemon, dispatcher) = setup_split(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+
+    // The holder works on the next item now.
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &[round_of_next_item()])
+        .await
+        .unwrap();
+
+    let floor = std::fs::read_to_string(daemon.home.records_dir(&task(2)).join("worker-step-floor.json")).unwrap();
+    assert_eq!(
+        floor,
+        format!(r#"{{"request":{}}}"#, first.id.number()),
+        "the floor was not raised"
+    );
+    assert!(
+        !daemon.home.records_dir(&task(2)).join("worker-steps.json").exists(),
+        "the records of the item the holder leaves were kept"
     );
 }
