@@ -107,7 +107,7 @@ async fn pagination_from_m_61_through_m_350_assembles_the_whole_turn_in_bounded_
                     .iter()
                     .map(|e| e.id.clone())
                     .collect::<Vec<_>>(),
-                (11..=60).map(id).collect::<Vec<_>>()
+                (11..=60).map(id).collect::<Vec<_>>() 
             );
         } else {
             assert!(
@@ -123,7 +123,7 @@ async fn pagination_from_m_61_through_m_350_assembles_the_whole_turn_in_bounded_
     );
     assert_eq!(
         collected.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
-        (61..=350).map(id).collect::<Vec<_>>()
+        (61..=350).map(id).collect::<Vec<_>>() 
     );
     assert!(collected.iter().all(|e| e.text.as_str() == TEXT));
     assert_eq!(collected.first().unwrap().from, RoomAuthor::Human { login: None });
@@ -190,13 +190,10 @@ async fn a_missing_cursor_anchor_returns_unavailable() {
     .unwrap();
     drop(db);
     let reader = Reader::open(&path).unwrap();
-    assert!(
-        matches!(
-            reader.room_context_page(&id(61), &id(120), Some(&id(100))),
-            Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
-        ),
-        "the cursor anchor M-100 is not retained"
-    );
+    assert!(matches!(
+        reader.room_context_page(&id(61), &id(120), Some(&id(100))),
+        Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
+    ), "the cursor anchor M-100 is not retained");
 }
 
 #[tokio::test]
@@ -206,13 +203,10 @@ async fn a_duplicated_cursor_anchor_returns_unavailable() {
     populate(&path, 120, TEXT).await;
     populate(&path, 50, "second generation").await;
     let reader = Reader::open(&path).unwrap();
-    assert!(
-        matches!(
-            reader.room_context_page(&id(61), &id(120), Some(&id(25))),
-            Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
-        ),
-        "the cursor anchor M-25 is ambiguous while its anchors are unique"
-    );
+    assert!(matches!(
+        reader.room_context_page(&id(61), &id(120), Some(&id(25))),
+        Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
+    ), "the cursor anchor M-25 is ambiguous while its anchors are unique");
 }
 
 #[tokio::test]
@@ -235,7 +229,7 @@ async fn worst_case_pages_stay_below_the_protocol_frame_limit() {
     }
     assert_eq!(
         collected.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
-        (1..=350).map(id).collect::<Vec<_>>()
+        (1..=350).map(id).collect::<Vec<_>>() 
     );
     assert!(collected.iter().all(|e| e.text.as_str().len() == 16 * 1024));
 }
@@ -261,11 +255,34 @@ async fn ambiguous_in_range_history_cursor_returns_unavailable() {
     // Open a new Reader to see the change
     let reader = Reader::open(&path).unwrap();
     // A new Reader must return the exact RoomContextError::Unavailable with first M-61 and through M-120.
-    assert!(
-        matches!(
-            reader.room_context_page(&id(61), &id(120), Some(&id(100))),
-            Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
-        ),
-        "the cursor anchor M-100 is ambiguous while its anchors M-61 and M-120 are unique"
-    );
+    assert!(matches!(
+        reader.room_context_page(&id(61), &id(120), Some(&id(100))),
+        Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
+    ), "the cursor anchor M-100 is ambiguous while its anchors M-61 and M-120 are unique");
+}
+
+#[tokio::test]
+async fn duplicated_cursor_anchor_via_insert_returns_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    // Populate M-1..M-120
+    populate(&path, 120, TEXT).await;
+    let reader = Reader::open(&path).unwrap();
+    // Verify normal page before duplication
+    let page = reader.room_context_page(&id(61), &id(120), Some(&id(100))).unwrap();
+    assert_eq!(page.context().turn().first().unwrap().id, id(101));
+    // Duplicate M-100 via INSERT SELECT
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let inserted = db.execute(
+        "INSERT INTO daemon_logs (first_at, at, level, module, event, team, task, run, message, fields, count, cut) SELECT first_at, at, level, module, event, team, task, run, message, fields, count, cut FROM daemon_logs WHERE event = 'room_posted' AND json_extract(fields, '$.entry.id') = ?",
+        rusqlite::params![id(100).to_string()],
+    ).unwrap();
+    assert_eq!(inserted, 1, "exactly one duplicate row inserted");
+    drop(db);
+    // New Reader should see ambiguity
+    let reader = Reader::open(&path).unwrap();
+    assert!(matches!(
+        reader.room_context_page(&id(61), &id(120), Some(&id(100))),
+        Err(RoomContextError::Unavailable { first, through }) if first == id(61) && through == id(120)
+    ), "the duplicated cursor anchor M-100 via insert makes it ambiguous");
 }
