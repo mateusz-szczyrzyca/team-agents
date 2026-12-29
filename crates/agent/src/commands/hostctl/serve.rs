@@ -355,14 +355,6 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
             Err(error) => failure(&error),
         }
     };
-    if let Some((name, request)) = audit_request
-        && let Err(error) =
-            super::audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
-    {
-        // Host recovery remains available while the daemon and its room are unavailable.
-        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
-            "hostctl room audit failed");
-    }
     tracing::info!(
         verb,
         from = requester.as_str(),
@@ -373,6 +365,15 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     if let Err(source) = writer.write_all(line.as_bytes()).await {
         // The client left before its answer: nobody is left to tell, and the request is in the log all the same.
         tracing::debug!(event = LogEvent::PeerGone.as_str(), error = %source, "the client left before its answer");
+    }
+    // The answer is written first so a hung daemon cannot delay the supervisor's hostctl reply.
+    if let Some((name, request)) = audit_request
+        && let Err(error) =
+            super::audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
+    {
+        // Host recovery remains available while the daemon and its room are unavailable.
+        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
+            "hostctl room audit failed");
     }
     Ok(())
 }
