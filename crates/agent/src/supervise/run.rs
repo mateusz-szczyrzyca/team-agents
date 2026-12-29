@@ -252,6 +252,10 @@ struct Wakeups<R: ModelRun, H: Host> {
     clock: Instant,
     /// The active model run, aborted on drop if the loop is cancelled.
     running: AbortOnDrop<Result<(), RunFailure>>,
+    /// The room assignment waiting for the event queue.
+    queued_turn: Option<agent_core::state::RoomId>,
+    /// The room assignment already carried by the active run.
+    active_turn: Option<agent_core::state::RoomId>,
 }
 impl<R: ModelRun, H: Host> Wakeups<R, H> {
     /// Creates supervision state with `limits`, `runner` and `host`.
@@ -262,6 +266,8 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
             host,
             clock: Instant::now(),
             running: AbortOnDrop(None),
+            queued_turn: None,
+            active_turn: None,
         }
     }
     /// Records a wake-up and acts on the resulting step.
@@ -270,13 +276,20 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
         self.dispatch(step).await
     }
     /// Offers a room assignment without bypassing the event queue.
-    async fn offer_turn(&mut self, _first: agent_core::state::RoomId) -> Result<(), LoopError> {
-        Ok(())
+    async fn offer_turn(&mut self, first: agent_core::state::RoomId) -> Result<(), LoopError> {
+        if self.active_turn.as_ref() == Some(&first) {
+            return Ok(());
+        }
+        self.queued_turn = Some(first);
+        self.offer(WakeEvent::Room).await
     }
     /// Acts on `step`: spawns a run in the background, notifies the human once, or waits.
     async fn dispatch(&mut self, step: Step) -> Result<(), LoopError> {
         match step {
             Step::Start(events) => {
+                if events.contains(&WakeEvent::Room) {
+                    self.active_turn = self.queued_turn.take();
+                }
                 let runner = Arc::clone(&self.runner);
                 self.running.0 = Some(tokio::spawn(async move { runner.run(events).await }));
                 Ok(())
@@ -304,6 +317,7 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
     /// Clears the finished run, propagates any error, and dispatches queued events.
     async fn complete_run(&mut self, result: Result<Result<(), RunFailure>, task::JoinError>) -> Result<(), LoopError> {
         self.running.0 = None;
+        self.active_turn = None;
         result.map_err(LoopError::RunJoin)?.map_err(LoopError::Run)?;
         let step = self.supervision.finish(self.clock.elapsed());
         self.dispatch(step).await
