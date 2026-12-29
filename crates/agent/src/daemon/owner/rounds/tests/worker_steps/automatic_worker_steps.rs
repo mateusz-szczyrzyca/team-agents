@@ -1679,3 +1679,156 @@ async fn worker_scope_reset_pins_the_plan_and_preserves_same_part_files() {
         }
     }
 }
+
+/// A roundless message wake cannot hide the last plan scope when worker records are reset or preserved.
+#[tokio::test]
+async fn a_roundless_wake_keeps_the_last_worker_plan_scope() {
+    use agent_core::decide::worker_steps::{RefusedSteps, RequestFloor, RequestId};
+
+    for next in [round_of_first_part(), round_of_second_part(), round_of_next_item()] {
+        let same_part = next == round_of_first_part();
+        let (daemon, dispatcher) = setup_split(true, 2);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        let request = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+        let directory = daemon.home.records_dir(&task(2));
+        std::fs::write(directory.join("worker-step-claims.json"), "[]").unwrap();
+        std::fs::write(directory.join("worker-step-returns.json"), r#"{"notices":{}}"#).unwrap();
+        let names = [
+            "worker-step-claims.json",
+            "worker-steps.json",
+            "worker-step-notices.json",
+            "worker-step-returns.json",
+            "worker-step-floor.json",
+            "worker-step-refusals.json",
+        ];
+        let floor = RequestFloor { request: None };
+        let refused = RefusedSteps {
+            plan: "An earlier plan".into(),
+            steps: std::collections::BTreeSet::default(),
+        };
+        std::fs::write(
+            directory.join("worker-step-floor.json"),
+            serde_json::to_vec(&floor).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("worker-step-refusals.json"),
+            serde_json::to_vec(&refused).unwrap(),
+        )
+        .unwrap();
+        let before: Vec<_> = names
+            .iter()
+            .map(|name| std::fs::read(directory.join(name)).unwrap())
+            .collect();
+
+        let wake_rounds = start_roundless_worker_wake(&mut owner).await;
+        let after_wake: Vec<_> = names
+            .iter()
+            .map(|name| std::fs::read(directory.join(name)).unwrap())
+            .collect();
+        assert_eq!(after_wake, before, "a roundless wake changed worker records");
+        finish_roundless_worker_wake(&mut owner, wake_rounds);
+
+        owner
+            .forget_worker_steps_of_another_item(&task(2), std::slice::from_ref(&next))
+            .await
+            .unwrap();
+
+        if same_part {
+            let after: Vec<_> = names
+                .iter()
+                .map(|name| std::fs::read(directory.join(name)).unwrap())
+                .collect();
+            assert_eq!(after, before, "same-part records changed after a roundless wake");
+        } else {
+            assert_eq!(
+                names
+                    .iter()
+                    .take(4)
+                    .map(|name| directory.join(name).exists())
+                    .collect::<Vec<_>>(),
+                vec![false; 4],
+                "records survived a roundless wake before {next}",
+            );
+            let actual: RequestFloor =
+                serde_json::from_slice(&std::fs::read(directory.join("worker-step-floor.json")).unwrap()).unwrap();
+            assert_eq!(
+                actual,
+                RequestFloor {
+                    request: Some(RequestId(request.id.number()))
+                }
+            );
+            let actual: RefusedSteps =
+                serde_json::from_slice(&std::fs::read(directory.join("worker-step-refusals.json")).unwrap()).unwrap();
+            assert_eq!(actual.plan, PLAN);
+            assert_eq!(actual.steps, ["1.1".parse().unwrap()].into());
+        }
+    }
+}
+
+/// Ends the scoped run and prepares the idle wake through the real round selector.
+async fn start_roundless_worker_wake(owner: &mut Owner) -> Vec<RoundId> {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(
+            at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    let wake_rounds = crate::daemon::owner::round_state::rounds_for(
+        &owner.parts.state,
+        &task(2),
+        Some(&crate::daemon::team::Why::Woken),
+    )
+    .unwrap();
+    assert_eq!(wake_rounds, Vec::<RoundId>::new());
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &wake_rounds)
+        .await
+        .unwrap();
+    wake_rounds
+}
+
+/// Records the idle message wake ending in SLEEPING before the next scoped run.
+fn finish_roundless_worker_wake(owner: &mut Owner, wake_rounds: Vec<RoundId>) {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(3),
+                session: None,
+                rounds: wake_rounds,
+            },
+        )
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(
+            at(4),
+            RunEnd::Reported {
+                outcome: RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+}
