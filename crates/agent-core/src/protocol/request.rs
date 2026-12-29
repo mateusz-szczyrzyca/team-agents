@@ -208,6 +208,22 @@ pub enum RoomRequest {
         /// An optional earlier entry being answered.
         reply_to: Option<RoomId>,
     },
+    /// A carrying run posts with the authority issued for its current room part.
+    CarriedPost {
+        /// The bounded response, redacted before retention.
+        text: RoomText,
+        /// An optional earlier entry being answered.
+        reply_to: Option<RoomId>,
+        /// Credential issued only to the carrying run.
+        turn: ControlToken,
+    },
+    /// A carrying run passes with the authority issued for its current room part.
+    CarriedPass {
+        /// The bounded reason, redacted before retention.
+        reason: RoomText,
+        /// Credential issued only to the carrying run.
+        turn: ControlToken,
+    },
     /// A supervisor passes its part of an open turn.
     Pass {
         /// The supervisor's bounded reason.

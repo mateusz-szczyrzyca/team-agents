@@ -87,6 +87,15 @@ impl Owner {
             DecidedBy::Supervisor { name } => RoomAuthor::Supervisor(name),
             DecidedBy::Run { .. } => return Ok(Err(refused("team runs cannot reach the room"))),
         };
+        let request = match request {
+            RoomRequest::CarriedPost {
+                text,
+                reply_to,
+                turn: _,
+            } => RoomRequest::Post { text, reply_to },
+            RoomRequest::CarriedPass { reason, turn: _ } => RoomRequest::Pass { reason },
+            other => other,
+        };
         let (text, to, reply_to) = match request {
             RoomRequest::PollTurn {
                 include_context,
@@ -136,7 +145,11 @@ impl Owner {
                 return self.pass_room_turn(&author, &reason).await;
             }
             RoomRequest::HostAction { .. } => return Ok(Err(refused("host actions require proven owner authority"))),
-            RoomRequest::Say { .. } | RoomRequest::Post { .. } | RoomRequest::Pass { .. } => {
+            RoomRequest::Say { .. }
+            | RoomRequest::Post { .. }
+            | RoomRequest::Pass { .. }
+            | RoomRequest::CarriedPost { .. }
+            | RoomRequest::CarriedPass { .. } => {
                 return Ok(Err(refused("say is human only; post and pass are supervisor only")));
             }
         };

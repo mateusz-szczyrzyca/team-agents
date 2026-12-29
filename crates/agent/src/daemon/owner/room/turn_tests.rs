@@ -341,3 +341,6 @@ mod recovery;
 
 mod context_failure;
 mod credentials;
+
+#[path = "tests/carrier.rs"]
+mod carrier;
