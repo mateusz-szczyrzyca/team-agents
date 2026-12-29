@@ -673,9 +673,25 @@ and resets when the daemon restarts. Entry text is limited to 16 KiB. The room k
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and
 supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
-The supervision room displays messages in a paginated page, with navigation via `--since` and `--follow`.
-A supervisor container never uses `Network=host` because it runs in its own network namespace, isolating its
-network stack from the host's for security.
+The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
+human and the supervisors share, as the CLI's `agent room` does — the same entries, oldest first. The
+room list keeps itself current: it reloads whenever the state changes and on the dashboard's slow tick,
+and it answers 503 when its data cannot be read so the outage wording stays until the data is right.
+
+The page offers the write form when supervisors are configured: a recipient select (one supervisor, or
+"all supervisors" when no name is picked) and the message field. Submitting is a `POST /supervisor/say`
+that the answer form's guard wraps: only the logins of `[web] allowed_logins` can write, and the request
+must carry the dashboard's own `Origin`, so a page a host script wrote alone can still not write.
+The body is limited to 16 KiB, the room's text bound. The dashboard sends the message to the daemon with
+the owner's `control.token` and the signed-in Tailscale login, which the entry records as its author
+(`human (<login>)`); a refused post writes no entry, and the form asks again with the daemon's reason.
+The form is an `hx-post` that swaps itself with the answer, and its draft is retained across the room's
+live reloads.
+
+A supervisor container never uses `Network=host`: the dashboard listens on the loopback of the host, and
+a process on the host's network could send the `Tailscale-User-Login` header to it itself. `tailscale
+serve` sets that header from the tailnet's own sign-in, so an own network namespace (the unit's
+`Network=slirp4netns`) keeps a supervisor container, like every team container, from writing as the human.
 
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
 image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
@@ -1711,10 +1727,9 @@ With no supervisor configured the page says `No supervisor is configured.`. The 
 a bounded connect to `agent.sock`, like the answers — so a daemon that is stopped never shows the room without a
 word: the page says `The daemon does not answer: the room cannot be read or written now.`, and so does the live
 block, so the page recovers on its own when the daemon comes back. A state that does not read while the daemon is
-running is reported with its reason, the way every other error page does. The page only reads; the room reloads on
-state changes from `/fragment/supervisor-room`, which names the configuration again after an outage, and answers
-503 when its data cannot be read, so the page keeps reloading and the outage wording stays until the data is
-right again.
+running is reported with its reason, the way every other error page does. The live block also carries the write
+form (`POST /supervisor/say`, wrapped so its draft survives the reloads); the room's commands and who may write
+are under [the commands of the room](#the-supervisors-room).
 
 The Stats page (`/stats`) plots the average prompt size per role by local day, in separate character and estimated
 token charts. Each chart has a folded table with the daily average, number of runs and longest prompt; hover over

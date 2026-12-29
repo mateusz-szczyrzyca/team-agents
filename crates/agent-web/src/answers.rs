@@ -193,7 +193,6 @@ pub(crate) async fn exchange(
 }
 
 /// Reads the current owner's credential; absence keeps requests compatible with legacy daemons.
-/// Reads the current owner's credential; absence keeps requests compatible with legacy daemons.
 pub(crate) async fn owner_token(home: &Home) -> Result<Option<ControlToken>, DaemonError> {
     let path = home.root().join("control.token");
     let file = match tokio::fs::File::open(&path).await {

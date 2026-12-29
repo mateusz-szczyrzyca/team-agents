@@ -803,20 +803,11 @@ async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
         Vec::new()
     };
     if !daemon_available(&home).await {
-        return ResponseHtml(
-            crate::supervisor::outage_section(configured, &names).into_string(),
-        )
-        .into_response();
+        return ResponseHtml(crate::supervisor::outage_section(configured, &names).into_string()).into_response();
     }
     match read_state(&home).await {
         Ok(state) => {
-            let view = crate::supervisor::View::new(
-                &state,
-                machine_zone(),
-                page_clock(),
-                configured,
-                names,
-            );
+            let view = crate::supervisor::View::new(&state, machine_zone(), page_clock(), configured, names);
             ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
         }
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),

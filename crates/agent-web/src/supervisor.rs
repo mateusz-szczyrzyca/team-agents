@@ -83,10 +83,7 @@ pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
 /// The outage answer: the outage wording and, when supervisors are configured, the form live inside
 /// the section that reloads itself, so the page is ready to write the moment the daemon is back.
 #[must_use]
-pub(crate) fn outage_section(
-    configured: bool,
-    supervisors: &[SupervisorName],
-) -> Markup {
+pub(crate) fn outage_section(configured: bool, supervisors: &[SupervisorName]) -> Markup {
     let mut html = Html::new();
     live_section_open(&mut html);
     html.raw("<p class=\"empty\">");
