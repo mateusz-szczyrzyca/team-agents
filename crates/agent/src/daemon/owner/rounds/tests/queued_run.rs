@@ -4,9 +4,9 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use agent_core::ids::TeamId;
+use agent_core::ids::{RoundId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{ItemPhase, RunEnd, State};
+use agent_core::state::{ItemPhase, NewRun, RunEnd, State};
 use agent_core::status::{RunOutcome, TaskStatus};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
@@ -67,14 +67,11 @@ fn home_with_token(state: &State) -> Daemon {
 fn lead_round(end: RunEnd, status: TaskStatus) -> (State, TeamId) {
     let mut state = team_state();
     let team = team_id(0);
+    let round: RoundId = "round-20261111-153101-q1w2".parse().unwrap();
     {
         let mut sample = state.team_mut(&team).unwrap();
         sample
-            .open_round(
-                "round-20261111-153101-q1w2".parse().unwrap(),
-                Some("1.1".parse().unwrap()),
-                at(1),
-            )
+            .open_round(round.clone(), Some("1.1".parse().unwrap()), at(1))
             .unwrap();
         sample
             .advance_item(
@@ -85,9 +82,19 @@ fn lead_round(end: RunEnd, status: TaskStatus) -> (State, TeamId) {
                 },
             )
             .unwrap();
-        let (_, mut member) = sample.find_mut(&task(1)).unwrap();
         // A run that starts and ends in the round, as the lead's does when it hand-overs.
-        member.begin_run(crate::fixtures::run(1), at(1), None).unwrap();
+        sample
+            .begin_run(
+                &task(1),
+                NewRun {
+                    id: crate::fixtures::run(1),
+                    at: at(1),
+                    session: None,
+                    rounds: vec![round],
+                },
+            )
+            .unwrap();
+        let (_, mut member) = sample.find_mut(&task(1)).unwrap();
         member.transition(TaskStatus::Running).unwrap();
         member.end_run(at(2), end).unwrap();
         if status == TaskStatus::Done {
