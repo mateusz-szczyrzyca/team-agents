@@ -44,5 +44,6 @@ pub use reader::{
 pub use usage::RunUsageRecord;
 
 pub use reader::query::{LogFilter, LogWindow};
+pub use reader::room_context::{RoomContext, RoomContextError};
 
 pub use retention::{RetainError, Retention};
