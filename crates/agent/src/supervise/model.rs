@@ -124,8 +124,20 @@ impl SandboxedModelRun {
         events: &[WakeEvent],
         room: Option<&super::socket::RoomTurnSession>,
     ) -> Result<(), ModelError> {
-        let assignment = room_assignment(room, events).await?;
-        if room.is_some() && assignment.is_none() && events == [WakeEvent::Room] {
+        let assignment = match room_assignment(room, events).await {
+            Ok(assignment) => assignment,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot obtain room context; keeping other supervisor events");
+                None
+            }
+        };
+        let retained: Vec<_> = events
+            .iter()
+            .copied()
+            .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
+            .collect();
+        let events = retained.as_slice();
+        if events.is_empty() {
             return Ok(());
         }
         let cfg = &self.config;
