@@ -2591,6 +2591,7 @@ open until all parts merge. Each part's pull request and a line in `agent status
 sibling pull requests so far, approval authority, requested tier and assigned agent. Historical executors remain
 visible after review and restart; facts missing from older states say `not recorded`. Definitions and progress
 survive restarts.
+For split items, reviewers and second-opinion investigators receive context about the entire item. First reviews and verifications of a split part see the whole item's sections, then the specific part's ID, title, deliverable, and checks, along with the title and state (merged with PR, open, or later) of every other part. Second opinions receive the same item and part context. Work assigned to other parts is not a finding of the current PR.
 
 ### Diagnostics: `agent debug`
 
