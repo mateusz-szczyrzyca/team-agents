@@ -45,3 +45,14 @@ fn the_debug_of_a_turn_hides_its_credential() {
     assert_eq!(turn.credential(), Some(&credential));
     assert!(!format!("{turn:?}").contains(credential.expose()));
 }
+
+#[test]
+fn a_queued_turn_cannot_deserialize_carrying_authority() {
+    let mut value = serde_json::to_value(legacy()).unwrap();
+    value["supervision"]["turn"]["phase"] = serde_json::json!({"status": "queued"});
+    value["supervision"]["turn"]["credential"] = serde_json::json!("invented-queued-authority");
+    assert!(matches!(
+        State::from_json(&value.to_string()),
+        Err(agent_core::state::StateError::Malformed { source }) if source.is_data()
+    ));
+}
