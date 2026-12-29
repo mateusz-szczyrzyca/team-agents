@@ -237,6 +237,13 @@ async fn a_done_for_another_round_does_not_finish_the_correction() {
             .unwrap()
             .record_rejection("Still missing the correction".to_owned(), at(41))
             .unwrap();
+        for other_round in &rounds {
+            state
+                .team_mut(&team)
+                .unwrap()
+                .open_round(other_round.clone(), Some("1.2".parse().unwrap()), at(42))
+                .unwrap();
+        }
         // Append a DONE run for member 2 in the given round context.
         append_run(&mut state, &team, 2, 3, rounds.clone(), RunOutcome::Done);
         // The obligation should still require a LeadCorrection.
