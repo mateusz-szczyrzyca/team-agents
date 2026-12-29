@@ -1,13 +1,13 @@
 //! A persisted carrying credential follows one running part and stays out of debug output.
 use agent_core::{decide::turn::Phase, protocol::ControlToken, state::State};
 
-fn legacy() -> State {
-    State::from_json(include_str!("fixtures/state-before-turn-credential.json")).unwrap()
+fn legacy() -> Result<State, agent_core::state::StateError> {
+    State::from_json(include_str!("fixtures/state-before-turn-credential.json"))
 }
 
 #[test]
 fn a_running_credential_survives_reload_and_is_cleared_on_advance() {
-    let mut state = legacy();
+    let mut state = legacy().unwrap();
     let credential = ControlToken::new("invented-carrier-secret".into());
     let running = state.room_turn().unwrap().clone().with_credential(credential.clone());
     assert_eq!(running.credential(), Some(&credential));
@@ -29,7 +29,7 @@ fn a_running_credential_survives_reload_and_is_cleared_on_advance() {
 #[test]
 fn a_legacy_running_turn_loads_and_saves_byte_for_byte() {
     let before = include_str!("fixtures/state-before-turn-credential.json");
-    let state = legacy();
+    let state = legacy().unwrap();
     assert_eq!(state.room_turn().unwrap().credential(), None);
     assert_eq!(state.to_json().unwrap(), before);
 }
@@ -38,6 +38,7 @@ fn a_legacy_running_turn_loads_and_saves_byte_for_byte() {
 fn the_debug_of_a_turn_hides_its_credential() {
     let credential = ControlToken::new("invented-debug-carrier-secret".into());
     let turn = legacy()
+        .unwrap()
         .room_turn()
         .unwrap()
         .clone()
@@ -48,7 +49,7 @@ fn the_debug_of_a_turn_hides_its_credential() {
 
 #[test]
 fn a_queued_turn_cannot_deserialize_carrying_authority() {
-    let mut value = serde_json::to_value(legacy()).unwrap();
+    let mut value = serde_json::to_value(legacy().unwrap()).unwrap();
     value["supervision"]["turn"]["phase"] = serde_json::json!({"status": "queued"});
     value["supervision"]["turn"]["credential"] = serde_json::json!("invented-queued-authority");
     assert!(matches!(
