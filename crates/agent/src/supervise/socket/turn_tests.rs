@@ -89,7 +89,10 @@ async fn a_stale_launch_acknowledgement_is_distinct_from_a_link_failure() {
             .await
             .unwrap()
     );
-    assert!(tokio::time::timeout(Duration::from_secs(1), server).await.is_ok());
+    tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         session(&dir.path().join("missing.sock"))
             .started("M-7".parse().unwrap(), "2026-12-29T02:00:00Z".parse().unwrap())

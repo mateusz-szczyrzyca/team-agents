@@ -73,219 +73,213 @@ fn supervisor(name: &str) -> Authority {
     }
 }
 
+fn assigned(reply: Reply) -> agent_core::protocol::RoomTurnAssignment {
+    match reply {
+        Reply::RoomTurn { assignment: Some(part) } => part,
+        other => panic!("expected a turn assignment, got {other:?}"),
+    }
+}
+async fn opening(owner: &mut Owner) -> agent_core::protocol::RoomTurnAssignment {
+    ask(owner, human("opening"), Authority::Owner).await.unwrap();
+    assigned(ask(owner, poll_turn(false), supervisor("zeta")).await.unwrap())
+}
 #[tokio::test]
 async fn the_supervisors_answer_in_table_order() {
     let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Send a human message
+    opening(&mut owner).await;
     assert_eq!(
-        ask(&mut owner, human("hello"), Authority::Owner).await,
-        Ok(Reply::Applied { tasks: vec![] })
+        ask(&mut owner, poll_turn(false), supervisor("alpha")).await.unwrap(),
+        Reply::RoomTurn { assignment: None }
     );
-
-    // zeta should get assignment first
-    let zeta_poll = ask(&mut owner, poll_turn(false), supervisor("zeta")).await;
-    // Expect Some assignment only to zeta
-    // This should fail since the stub returns None
-    todo!("Implement proper assignment logic");
-
+    ask(&mut owner, post("first reply"), supervisor("zeta")).await.unwrap();
+    assigned(ask(&mut owner, poll_turn(false), supervisor("alpha")).await.unwrap());
+    ask(&mut owner, post("second reply"), supervisor("alpha"))
+        .await
+        .unwrap();
+    assert!(owner.parts.state.room_turn().is_none());
     started.writer.close().unwrap();
 }
-
 #[tokio::test]
 async fn a_named_supervisor_answers_alone() {
     let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Send message to alpha specifically
-    let request = RoomRequest::Say {
-        supervisor: Some("alpha".parse().unwrap()),
-        text: "direct message".to_owned().try_into().unwrap(),
-    };
+    ask(
+        &mut owner,
+        RoomRequest::Say {
+            supervisor: Some("alpha".parse().unwrap()),
+            text: "direct".to_owned().try_into().unwrap(),
+        },
+        Authority::Owner,
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        ask(&mut owner, request, Authority::Owner).await,
-        Ok(Reply::Applied { tasks: vec![] })
+        ask(&mut owner, poll_turn(false), supervisor("zeta")).await.unwrap(),
+        Reply::RoomTurn { assignment: None }
     );
-
-    // Only alpha should receive an assignment
-    let alpha_poll = ask(&mut owner, poll_turn(false), supervisor("alpha")).await;
-    // Should get assignment, but currently returns None due to stub
-    todo!("Implement proper assignment logic");
-
+    assigned(ask(&mut owner, poll_turn(false), supervisor("alpha")).await.unwrap());
+    ask(&mut owner, post("reply"), supervisor("alpha")).await.unwrap();
+    assert!(owner.parts.state.room_turn().is_none());
     started.writer.close().unwrap();
 }
-
 #[tokio::test]
 async fn the_second_supervisor_sees_the_first_reply() {
     let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // zeta posts a reply
+    opening(&mut owner).await;
+    ask(&mut owner, post("first reply"), supervisor("zeta")).await.unwrap();
+    let part = assigned(ask(&mut owner, poll_turn(true), supervisor("alpha")).await.unwrap());
     assert_eq!(
-        ask(&mut owner, post("first reply"), supervisor("zeta")).await,
-        Ok(Reply::Applied { tasks: vec![] })
+        part.turn.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+        vec!["opening", "first reply"]
     );
-
-    // alpha's poll should include both initiating text and reply
-    let alpha_poll = ask(&mut owner, poll_turn(true), supervisor("alpha")).await;
-    // Check that turn entries include both initiating text and reply
-    todo!("Implement proper context inclusion logic");
-
     started.writer.close().unwrap();
 }
-
 #[tokio::test]
 async fn a_message_during_a_turn_joins_it() {
     let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Send two human messages
+    let first = opening(&mut owner).await.first;
+    ask(&mut owner, human("second"), Authority::Owner).await.unwrap();
+    ask(&mut owner, post("reply"), supervisor("zeta")).await.unwrap();
+    let part = assigned(ask(&mut owner, poll_turn(true), supervisor("alpha")).await.unwrap());
+    assert_eq!(part.first, first);
     assert_eq!(
-        ask(&mut owner, human("first"), Authority::Owner).await,
-        Ok(Reply::Applied { tasks: vec![] })
+        part.turn.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+        vec!["opening", "second", "reply"]
     );
-    assert_eq!(
-        ask(&mut owner, human("second"), Authority::Owner).await,
-        Ok(Reply::Applied { tasks: vec![] })
-    );
-
-    // Check that the same turn first ID and both messages are in the next supervisor's context
-    let alpha_poll = ask(&mut owner, poll_turn(true), supervisor("alpha")).await;
-    todo!("Verify turn ID consistency and message inclusion");
-
     started.writer.close().unwrap();
 }
-
 #[tokio::test]
 async fn a_silent_supervisor_is_passed_after_turn_minutes() {
     let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Poll zeta to get assignment
-    let zeta_poll = ask(&mut owner, poll_turn(false), supervisor("zeta")).await;
-    // Advance clock beyond default ten minutes
+    let first = opening(&mut owner).await.first;
     daemon.clock.advance(time::Duration::minutes(11));
-
-    // Confirm queued parts never expire
-    // Acknowledge actual current Timestamp
-    // Advance ten minutes, issue Read and confirm the daemon's turn entry says zeta did not answer and alpha is next
-    todo!("Implement turn timeout logic");
-
-    started.writer.close().unwrap();
-}
-
-#[tokio::test]
-async fn repeated_start_acknowledgement_preserves_the_original_deadline() {
-    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Acknowledge once
-    // Advance a minute
-    daemon.clock.advance(time::Duration::minutes(1));
-    // Acknowledge again
-    // Assert persisted turn phase retains its first start time
-    todo!("Implement start acknowledgment preservation logic");
-
-    started.writer.close().unwrap();
-}
-
-#[tokio::test]
-async fn stale_start_acknowledgement_is_refused() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Complete zeta's post
-    assert_eq!(
-        ask(&mut owner, post("reply"), supervisor("zeta")).await,
-        Ok(Reply::Applied { tasks: vec![] })
-    );
-
-    // Acknowledge zeta's old first ID and expect FailureKind::Conflict
-    let old_id: RoomId = "M-1".parse().unwrap();
-    let timestamp = crate::fixtures::at(0);
-    let start_request = start_turn(old_id, timestamp);
-    let result = ask(&mut owner, start_request, supervisor("zeta")).await;
-    // Should expect refusal with Conflict
-    todo!("Implement stale acknowledgment refusal logic");
-
-    started.writer.close().unwrap();
-}
-
-#[tokio::test]
-async fn another_supervisor_cannot_start_the_current_part() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Acknowledge as alpha while zeta is current
-    // Expect refusal or conflict
-    let current_id: RoomId = "M-1".parse().unwrap();
-    let timestamp = crate::fixtures::at(0);
-    let start_request = start_turn(current_id, timestamp);
-    let result = ask(&mut owner, start_request, supervisor("alpha")).await;
-    // Should be refused since alpha is not current
-    todo!("Implement current supervisor validation logic");
-
-    started.writer.close().unwrap();
-}
-
-#[tokio::test]
-async fn a_pass_records_a_turn_entry_and_advances() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Pass as zeta
-    let pass_request = RoomRequest::Pass {
-        reason: "no comment".to_owned().try_into().unwrap(),
-    };
-    assert_eq!(
-        ask(&mut owner, pass_request, supervisor("zeta")).await,
-        Ok(Reply::Applied { tasks: vec![] })
-    );
-
-    // Check RoomKind::Turn and RoomAuthor::Daemon and alpha's assignment
+    assigned(ask(&mut owner, poll_turn(false), supervisor("zeta")).await.unwrap());
+    let at = Timestamp::now(&daemon.clock).unwrap();
+    ask(&mut owner, start_turn(first, at), supervisor("zeta"))
+        .await
+        .unwrap();
+    daemon.clock.advance(time::Duration::minutes(10));
+    ask(&mut owner, RoomRequest::Read { since: None }, Authority::Owner)
+        .await
+        .unwrap();
     let entry = owner.parts.state.room().last().unwrap();
     assert_eq!(entry.kind, RoomKind::Turn);
     assert_eq!(entry.from, RoomAuthor::Daemon);
-
-    // Alpha should get assignment
-    let alpha_poll = ask(&mut owner, poll_turn(false), supervisor("alpha")).await;
-    todo!("Verify alpha gets assignment after pass");
-
+    assert!(entry.text.as_str().contains("zeta did not answer"));
+    assigned(ask(&mut owner, poll_turn(false), supervisor("alpha")).await.unwrap());
     started.writer.close().unwrap();
 }
-
 #[tokio::test]
-async fn a_reloaded_turn_keeps_its_assignment() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Check that stored State reload has the queued or running turn unchanged
-    let state_before = owner.parts.state.clone();
-
-    // TODO: Simulate state reload and verify turn assignment persistence
-    todo!("Implement state reload and assignment persistence check");
-
+async fn repeated_start_acknowledgement_preserves_the_original_deadline() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let first = opening(&mut owner).await.first;
+    let at = Timestamp::now(&daemon.clock).unwrap();
+    ask(&mut owner, start_turn(first.clone(), at), supervisor("zeta"))
+        .await
+        .unwrap();
+    daemon.clock.advance(time::Duration::minutes(1));
+    let later = Timestamp::now(&daemon.clock).unwrap();
+    ask(&mut owner, start_turn(first, later), supervisor("zeta"))
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.parts.state.room_turn().unwrap().phase(),
+        agent_core::decide::turn::Phase::Running { started: at }
+    );
     started.writer.close().unwrap();
 }
-
 #[tokio::test]
-async fn human_pollturn_and_startturn_requests_are_refused() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Human PollTurn and StartTurn requests must be refused
-    let poll_result = ask(&mut owner, poll_turn(false), Authority::Owner).await;
-    assert_eq!(poll_result.err().unwrap().kind, FailureKind::Refused);
-
-    let start_result = ask(
+async fn stale_start_acknowledgement_is_refused() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let first = opening(&mut owner).await.first;
+    ask(&mut owner, post("reply"), supervisor("zeta")).await.unwrap();
+    let result = ask(
         &mut owner,
-        start_turn("M-1".parse().unwrap(), crate::fixtures::at(0)),
-        Authority::Owner,
+        start_turn(first, Timestamp::now(&daemon.clock).unwrap()),
+        supervisor("zeta"),
     )
     .await;
-    assert_eq!(start_result.err().unwrap().kind, FailureKind::Refused);
-
+    assert_eq!(result.unwrap_err().kind, FailureKind::Conflict);
     started.writer.close().unwrap();
 }
-
+#[tokio::test]
+async fn another_supervisor_cannot_start_the_current_part() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let first = opening(&mut owner).await.first;
+    let result = ask(
+        &mut owner,
+        start_turn(first, Timestamp::now(&daemon.clock).unwrap()),
+        supervisor("alpha"),
+    )
+    .await;
+    assert_eq!(result.unwrap_err().kind, FailureKind::Conflict);
+    started.writer.close().unwrap();
+}
+#[tokio::test]
+async fn a_pass_records_a_turn_entry_and_advances() {
+    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    opening(&mut owner).await;
+    ask(
+        &mut owner,
+        RoomRequest::Pass {
+            reason: "no comment".to_owned().try_into().unwrap(),
+        },
+        supervisor("zeta"),
+    )
+    .await
+    .unwrap();
+    let entry = owner.parts.state.room().last().unwrap();
+    assert_eq!(entry.kind, RoomKind::Turn);
+    assert_eq!(entry.from, RoomAuthor::Daemon);
+    assert!(entry.text.as_str().contains("no comment"));
+    assigned(ask(&mut owner, poll_turn(false), supervisor("alpha")).await.unwrap());
+    started.writer.close().unwrap();
+}
+#[tokio::test]
+async fn a_reloaded_turn_keeps_its_assignment() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let first = opening(&mut owner).await.first;
+    let queued = owner.parts.store.load().await.unwrap();
+    assert_eq!(queued.room_turn(), owner.parts.state.room_turn());
+    ask(
+        &mut owner,
+        start_turn(first, Timestamp::now(&daemon.clock).unwrap()),
+        supervisor("zeta"),
+    )
+    .await
+    .unwrap();
+    let running = owner.parts.store.load().await.unwrap();
+    assert_eq!(running.room_turn(), owner.parts.state.room_turn());
+    assert!(running.room_turn().is_some());
+    started.writer.close().unwrap();
+}
+#[tokio::test]
+async fn human_pollturn_and_startturn_requests_are_refused() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    assert_eq!(
+        ask(&mut owner, poll_turn(false), Authority::Owner)
+            .await
+            .unwrap_err()
+            .kind,
+        FailureKind::Refused
+    );
+    assert_eq!(
+        ask(
+            &mut owner,
+            start_turn("M-1".parse().unwrap(), Timestamp::now(&daemon.clock).unwrap()),
+            Authority::Owner
+        )
+        .await
+        .unwrap_err()
+        .kind,
+        FailureKind::Refused
+    );
+    started.writer.close().unwrap();
+}
 #[tokio::test]
 async fn lightweight_polls_have_empty_preceding_and_turn_vectors() {
     let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
-
-    // Lightweight polls should have empty preceding and turn vectors
-    let poll_result = ask(&mut owner, poll_turn(false), supervisor("zeta")).await;
-    // Currently returns None due to stub
-    todo!("Verify empty vectors in lightweight polls");
-
+    let part = opening(&mut owner).await;
+    assert!(part.preceding.is_empty());
+    assert!(part.turn.is_empty());
     started.writer.close().unwrap();
 }
