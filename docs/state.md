@@ -350,7 +350,7 @@ opens a turn in supervisor declaration order when none is open and joins the ope
 only the turn's current supervisor is woken, by a queued room event behind an existing run. Both read the
 recent entries with `agent room [--since M-n] [--follow]`, which pages the entries after the one named by
 `--since` and polls while `--follow` is set. A post or pass by the supervisor whose part is open advances
-the turn, a pass or a timeout is recorded by the daemon as a `turn` entry, and every supervisor post
+the turn, a pass or a timeout is recorded by the daemon as a `turn` entry, and every supervisor post outside its part
 counts against `[supervision] posts_per_hour` in a rate kept in memory that resets when the daemon restarts.
 Entry text is redacted before persistence and limited to 16 KiB; the source, kind, timestamp, increasing
 positive ID, optional `to` and optional `reply_to` are stored with it. The room limit bounds only entries

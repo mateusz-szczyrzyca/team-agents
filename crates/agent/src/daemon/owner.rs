@@ -1571,6 +1571,7 @@ impl Owner {
                     self.retry_stage_observations().await?;
                     self.judge_refused_saves().await?;
                     self.check_lead_shifts().await?;
+                    self.expire_room_turn(now).await?;
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::Tick, started, ended);
                 }
