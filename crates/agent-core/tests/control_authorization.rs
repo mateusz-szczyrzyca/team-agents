@@ -554,8 +554,9 @@ fn rule_of(command: &Command) -> Rule {
         | Command::WorkerRequests(_)
         | Command::Unhold(_) => Rule::Never,
         Command::Room(request) => match request {
-            agent_core::protocol::RoomRequest::Say { .. } => Rule::Never,
-            agent_core::protocol::RoomRequest::HostAction { .. } => Rule::Never,
+            agent_core::protocol::RoomRequest::Say { .. } | agent_core::protocol::RoomRequest::HostAction { .. } => {
+                Rule::Never
+            }
             agent_core::protocol::RoomRequest::Read { .. }
             | agent_core::protocol::RoomRequest::Post { .. }
             | agent_core::protocol::RoomRequest::Pass { .. }
