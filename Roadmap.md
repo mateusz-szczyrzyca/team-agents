@@ -61,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| 4 | the supervisors' room and the `/supervisor` page | in progress (team tezo since 28.12): item 1.1, the `[supervision]` keys, the room's entries in the state and the history (PR #1237), item 1.2, `agent say --to-supervisor`, `agent room post|pass` and `agent room` (PR #1239), item 1.3, room text masked for every secret (tests, PR #1243), item 3.1, the room's escaped Markdown subset (PR #1245), and part 2.1a, the supervisors' order and the turn's decisions and state (PR #1246), are in main; next 2.1b (wake prompts with the room), then 2.1c (turns switched on), and 3.2 (the page) in review |
+| 4 | the supervisors' room and the `/supervisor` page | in progress (team tezo since 28.12): item 1.1, the `[supervision]` keys, the room's entries in the state and the history (PR #1237), item 1.2, `agent say --to-supervisor`, `agent room post|pass` and `agent room` (PR #1239), item 1.3, room text masked for every secret (tests, PR #1243), item 3.1, the room's escaped Markdown subset (PR #1245), part 2.1a, the supervisors' order and the turn's decisions and state (PR #1246), and part 2.1b, the room's context in a supervisor's wake prompt (PR #1253), are in main; next 2.1c (turns switched on), and 3.2 (the page) in review |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
 
 # Planned
