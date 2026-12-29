@@ -340,3 +340,4 @@ mod completion;
 mod recovery;
 
 mod context_failure;
+mod credentials;
