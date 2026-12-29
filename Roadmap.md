@@ -55,14 +55,15 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, are in `WhatsNew.md`); the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, and task 4, the supervisors' room, their turns one after another, their socket and `hostctl` actions in the room and the `/supervisor` page, are in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| 4 | the supervisors' room and the `/supervisor` page | in progress (team tezo since 28.12): item 1.1, the `[supervision]` keys, the room's entries in the state and the history (PR #1237), item 1.2, `agent say --to-supervisor`, `agent room post|pass` and `agent room` (PR #1239), item 1.3, room text masked for every secret (tests, PR #1243), item 3.1, the room's escaped Markdown subset (PR #1245), part 2.1a, the supervisors' order and the turn's decisions and state (PR #1246), part 2.1b, the room's context in a supervisor's wake prompt (PR #1253), item 3.2, the `/supervisor` page with the room (PR #1249), item 3.3, writing to the supervisors from the page (PR #1257), and part 2.1c, the supervisors answer one after another (PR #1258), and part 2.2a, what a supervisor does through the daemon socket is written in the room (PR #1264), are in main; next 2.2b, the supervisors' `hostctl` calls in the room (in progress), then a part of its own: a supervisor's part stays its own after a daemon restart, with that run's token masked in the room |
-| 5 | agreement of several supervisors with blind votes, shown in the room | after 4 |
+| 4b | a supervisor's part of a room turn is completed only by the run that carries it, also after a daemon restart, with that run's token masked in the room | in progress (team j66c since 29.12) |
+| pilot | one supervisor on its own subscription answers questions and posts in the room (no `hostctl`), its decisions compared with the human's helper's | after 4b |
+| 5 | agreement of several supervisors with blind votes, shown in the room | after the pilot |
 
 # Planned
 
