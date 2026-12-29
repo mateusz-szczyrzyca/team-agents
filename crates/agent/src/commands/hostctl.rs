@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use agent_core::hostctl::{HostConfig, HostConfigError, RestartMode};
 
+mod auth;
 pub(crate) mod notify;
 pub(crate) mod serve;
 pub(crate) mod status;

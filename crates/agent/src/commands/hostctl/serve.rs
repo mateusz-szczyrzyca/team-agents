@@ -23,7 +23,7 @@ use tokio::time::timeout;
 pub(super) mod rebuild;
 pub(super) mod restart;
 
-use super::status;
+use super::{auth, status};
 use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
 
@@ -65,6 +65,9 @@ const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 /// Why the service stopped.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ServeError {
+    /// Persistent host recovery authority could not be prepared.
+    #[error(transparent)]
+    Authentication(#[from] auth::AuthError),
     /// An I/O step on the socket, its directory or the log failed.
     #[error("cannot {action} {path:?}")]
     Socket {
@@ -170,6 +173,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     }
     let socket = config.socket();
     let listener = bind(socket).await?;
+    auth::prepare(config.agents_home())?;
     let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
     let service = Arc::new(Service {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
@@ -294,9 +298,28 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     let (reader, mut writer) = stream.into_split();
     let (verb, requester, carried) = match read_request(reader).await {
         Ok(None) => return Ok(()),
-        Ok(Some(request)) => {
-            let carried = carry_out(&request, &service).await;
-            (request.verb().name(), request.from().to_owned(), carried)
+        Ok(Some((mut request, token))) => {
+            match auth::authenticate(service.daemon_socket.parent().unwrap_or(Path::new("/")), token.as_ref()) {
+                Ok(identity) => {
+                    if let auth::Identity::Supervisor(name) = identity {
+                        match &mut request {
+                            HostRequest::Status { from }
+                            | HostRequest::Notify { from, .. }
+                            | HostRequest::Restart { from, .. }
+                            | HostRequest::Rebuild { from } => {
+                                *from = name.to_string();
+                            }
+                        }
+                    }
+                    let carried = carry_out(&request, &service).await;
+                    (request.verb().name(), request.from().to_owned(), carried)
+                }
+                Err(error) => (
+                    request.verb().name(),
+                    NO_REQUESTER.to_owned(),
+                    Carried::unlogged(failure(&error)),
+                ),
+            }
         }
         Err(error) => (
             INVALID_VERB,
@@ -340,7 +363,9 @@ fn failure(error: &dyn std::error::Error) -> HostReply {
 ///
 /// # Errors
 /// [`RequestError`] when no line comes in time, when it cannot be read, or when it is not a request.
-async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, RequestError> {
+async fn read_request(
+    reader: OwnedReadHalf,
+) -> Result<Option<(HostRequest, Option<agent_core::protocol::ControlToken>)>, RequestError> {
     let mut line = String::new();
     let mut lines = BufReader::new(reader.take(REQUEST_MAX_BYTES));
     let read = tokio::time::timeout(REQUEST_TIMEOUT, lines.read_line(&mut line))
@@ -355,7 +380,15 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
     if !line.ends_with('\n') && lines.get_ref().limit() == 0 {
         return Err(RequestError::TooLong { max: REQUEST_MAX_BYTES });
     }
-    serde_json::from_str(&line).map(Some).map_err(RequestError::Parse)
+    let mut value: serde_json::Value = serde_json::from_str(&line).map_err(RequestError::Parse)?;
+    let token = value
+        .as_object_mut()
+        .and_then(|object| object.remove("token"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(RequestError::Parse)?;
+    let request = serde_json::from_value(value).map_err(RequestError::Parse)?;
+    Ok(Some((request, token)))
 }
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.
