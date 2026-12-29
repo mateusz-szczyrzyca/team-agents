@@ -164,21 +164,24 @@ impl Turn {
         Some(self)
     }
 
-    /// Reconciles the turn with the current supervisor configuration, returning the
-    /// updated turn and any supervisors that were removed due to configuration changes.
-    ///
-    /// # Arguments
-    /// * `self` - The turn to reconcile
-    /// * `_config` - The current supervisor configuration (unused in this RED stub)
-    ///
-    /// Returns a tuple of (Option<Self>, Vec<SupervisorName>) where:
-    /// - The Option contains the updated turn if it should continue, or None if the turn should be closed
-    /// - The Vec contains the names of supervisors that were removed from the turn
-    pub fn reconcile_configured(self, _config: &Config) -> (Option<Self>, Vec<SupervisorName>) {
-        // RED: Return the turn unchanged and report no removals
-        (Some(self), Vec::new())
+    /// Drops participants absent from configuration, preserving a surviving current run's deadline.
+    pub fn reconcile_configured(mut self, config: &Config) -> (Option<Self>, Vec<SupervisorName>) {
+        let mut removed = Vec::new();
+        self.remaining.retain(|name| {
+            let keep = config.supervisors().contains_key(name);
+            if !keep {
+                removed.push(name.clone());
+            }
+            keep
+        });
+        if !config.supervisors().contains_key(&self.current) {
+            removed.insert(0, self.current.clone());
+            return (self.advance(), removed);
+        }
+        (Some(self), removed)
     }
 }
 
+#[cfg(test)]
+mod reconcile_tests;
 mod tests;
-#[cfg(test)] mod reconcile_tests;
