@@ -3681,7 +3681,9 @@ above, so a different item's description cannot supply these claims.
 Otherwise, if a member has reported DONE on another branch, the lead is told to merge that branch instead.
 If the fetch fails, publication waits for a retry.
 
-A member's DONE for a round remains valid after a run for an unrelated message ends SLEEPING. A later run for the same round must report DONE again, and a DONE from before the item was last sent back does not finish its correction.
+A member's DONE for a round remains valid after later runs end SLEEPING, including runs for the same round.
+Only a send-back asks for a new DONE: a DONE from before the item was last sent back does not finish its
+correction.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
