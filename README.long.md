@@ -685,6 +685,15 @@ budget resets on daemon restart. Entry text is limited to 16 KiB. The room keeps
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and
 supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
+
+Authenticated changes sent on `supervisor.sock` also add daemon `action` entries to the room: the
+supervisor's name, command, target and final outcome, including permission and operation refusals.
+The entry is retained before the response is sent, using the same secret masking and `room_keep`
+limit. Long summaries are masked before being shortened; they end with `[truncated]`. Actions leave
+an open room turn unchanged. `status`, `show`, `subscribe`, `history`, `restart-check` and `room`
+requests add no action entry, and an invalid or missing supervisor token earns no attribution.
+Owner-socket changes and hostctl calls do not add these entries; hostctl reporting follows separately.
+
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
 human and the supervisors share, as the CLI's `agent room` does — the same entries, oldest first. The
 room list keeps itself current: it reloads whenever the state changes and on the dashboard's slow tick,
