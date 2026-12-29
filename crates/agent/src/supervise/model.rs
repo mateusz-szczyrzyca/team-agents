@@ -645,3 +645,6 @@ fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
         .ok_or_else(|| ModelError::NonUtf8Path(path.to_path_buf()))?;
     AbsolutePath::try_from(text.to_owned()).map_err(|s| ModelError::InvalidPath(path.to_path_buf(), s))
 }
+
+#[cfg(test)]
+mod tests;
