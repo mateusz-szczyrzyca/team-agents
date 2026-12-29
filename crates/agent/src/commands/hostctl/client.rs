@@ -2,19 +2,19 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use agent_core::hostctl::{HostRequest, RestartMode};
 use agent_core::protocol::ControlToken;
 
-use super::{HostctlError, HostctlVerb, auth, notify, read_config};
+use super::{HostctlError, HostctlVerb, auth, notify, read_config, serve, status};
 
 /// Read the supervisor's current private credential, without falling back to host authority.
 pub(crate) fn supervisor_token(directory: &Path) -> Result<ControlToken, HostctlError> {
     Ok(auth::private_token(&directory.join("token"))?.ok_or(auth::AuthError::Denied)?)
 }
 
-/// Use the host socket when credentials exist; old hosts without them retain direct status reporting.
+/// Use the host socket when credentials exist; old hosts without them retain direct status reporting. A human's
+/// status invocation always asks the daemon directly, while a supervisor's status goes through the audited service.
 pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result<ExitCode, HostctlError>> {
     let path = match verb {
         HostctlVerb::Status(args) => &args.config,
@@ -23,26 +23,29 @@ pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result
         HostctlVerb::Rebuild(args) => &args.config,
         HostctlVerb::Serve { .. } => return None,
     };
+    let supervisor_directory = std::env::var_os("AGENT_SUPERVISOR_DIR");
+    if matches!(verb, HostctlVerb::Status(_)) && supervisor_directory.is_none() {
+        return None;
+    }
     let mut run = || -> Result<Option<ExitCode>, HostctlError> {
         let config = read_config(path)?;
-        let token = if let Some(directory) = std::env::var_os("AGENT_SUPERVISOR_DIR") {
-            Some(supervisor_token(Path::new(&directory))?)
+        let token = if let Some(directory) = &supervisor_directory {
+            Some(supervisor_token(Path::new(directory))?)
         } else {
             auth::private_token(&config.agents_home().join(auth::HOST_TOKEN))?
         };
         let Some(token) = token else { return Ok(None) };
-        let wait = Duration::from_secs(60 * u64::from(config.wait_minutes())) + Duration::from_mins(10);
         let (request, socket, within) = match verb {
             HostctlVerb::Status(_) => (
                 HostRequest::Status {
-                    from: "agent hostctl status".to_owned(),
+                    from: status::STATUS_FROM.to_owned(),
                 },
                 config.socket(),
-                Duration::from_secs(30),
+                status::STATUS_ANSWER_TIMEOUT,
             ),
             HostctlVerb::Notify(args) => (
                 HostRequest::Notify {
-                    from: "agent hostctl notify".to_owned(),
+                    from: notify::FROM.to_owned(),
                     title: args.title.clone(),
                     text: args.text.clone(),
                 },
@@ -51,7 +54,7 @@ pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result
             ),
             HostctlVerb::Restart(args) => (
                 HostRequest::Restart {
-                    from: "agent hostctl restart".to_owned(),
+                    from: serve::restart::FROM.to_owned(),
                     mode: if args.force {
                         RestartMode::Force
                     } else {
@@ -59,14 +62,14 @@ pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result
                     },
                 },
                 args.socket.as_deref().unwrap_or_else(|| config.socket()),
-                wait,
+                serve::restart::answer_within(config.wait_minutes()),
             ),
             HostctlVerb::Rebuild(args) => (
                 HostRequest::Rebuild {
-                    from: "agent hostctl rebuild".to_owned(),
+                    from: serve::rebuild::FROM.to_owned(),
                 },
                 args.socket.as_deref().unwrap_or_else(|| config.socket()),
-                wait + Duration::from_hours(2),
+                serve::rebuild::answer_within(config.wait_minutes()),
             ),
             HostctlVerb::Serve { .. } => return Ok(None),
         };

@@ -18,7 +18,7 @@ use super::{EXIT_REFUSED, HostctlError};
 /// comes within this bound unless the service is stuck.
 pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
 /// The `from` the client gives: the service logs it and does nothing else with it.
-const FROM: &str = "agent hostctl notify";
+pub(in crate::commands::hostctl) const FROM: &str = "agent hostctl notify";
 
 /// Why a notification could not be sent to the service or its answer could not be read.
 #[derive(Debug, thiserror::Error)]

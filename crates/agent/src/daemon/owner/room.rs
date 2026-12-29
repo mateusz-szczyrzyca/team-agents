@@ -32,7 +32,7 @@ impl Owner {
         if let RoomRequest::HostAction {
             supervisor,
             verb,
-            mode,
+            mode: _,
             outcome,
             detail,
         } = &request
@@ -49,16 +49,14 @@ impl Owner {
                 agent_core::hostctl::HostOutcome::Refused => "refused",
                 agent_core::hostctl::HostOutcome::Failed => "failed",
             };
-            let mode = match mode {
-                Some(agent_core::hostctl::RestartMode::Wait) => " mode=wait",
-                Some(agent_core::hostctl::RestartMode::Force) => " mode=force",
-                None => "",
+            let text = match detail {
+                Some(detail) => format!(
+                    "supervisor:{supervisor} hostctl {} daemon: {outcome}: {}",
+                    verb.name(),
+                    agent_core::state::RoomText::as_str(detail)
+                ),
+                None => format!("supervisor:{supervisor} hostctl {} daemon: {outcome}", verb.name()),
             };
-            let text = format!(
-                "supervisor={supervisor} hostctl {} target=daemon{mode} {outcome} {}",
-                verb.name(),
-                detail.as_ref().map_or("", agent_core::state::RoomText::as_str)
-            );
             // Host operations have already ended. Retention neither expires nor advances an open turn.
             return self.record_room_action(&text).await;
         }

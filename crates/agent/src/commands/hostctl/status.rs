@@ -73,9 +73,9 @@ pub(crate) async fn answer(socket: &Path) -> Answer {
 
 /// How long the client waits for the service's answer to the status verb: the service asks the daemon for up to
 /// [`DAEMON_TIMEOUT`].
-const STATUS_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::commands::hostctl) const STATUS_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// The `from` the status client gives: the service logs it and does nothing else with it.
-const STATUS_FROM: &str = "agent hostctl status";
+pub(in crate::commands::hostctl) const STATUS_FROM: &str = "agent hostctl status";
 
 /// Asks the service at `socket` for the daemon's status, writes its answer to `out` and gives the exit status it earns:
 /// 0 when the daemon answered, 1 when it did not or the service failed, 75 when another request holds the service.

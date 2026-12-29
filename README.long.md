@@ -2464,10 +2464,10 @@ run). Raise the key or give the task less to build at once (fewer `cargo` jobs).
 
 `agent hostctl status --config FILE` runs on the host, as the human, outside any sandbox. `FILE` is a `hostctl.toml` (the
 template is `config/hostctl.example.toml`): it names the `AGENTS_HOME` of the daemon, and it is read strictly. An unknown
-key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. The
-command authenticates to the host service when a host or supervisor credential is available. The service asks
-the daemon for its restart report and returns it. On legacy homes without a credential, the command asks
-the daemon directly through `agent.sock`, the same way `agent restart-check` does. It prints:
+key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. A
+human's status invocation asks the daemon directly through `agent.sock`, the same way `agent restart-check` does,
+whether or not `AGENTS_HOME/hostctl.token` exists. A supervisor's status invocation (with `AGENT_SUPERVISOR_DIR`) goes
+through the host service with the supervisor's credential, so it is recorded in the room as a host action. It prints:
 
 ```text
 daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · agent-web 0.153.0
@@ -2479,7 +2479,7 @@ running, no socket, a refused connection, no reply in time) is reported as `daem
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
 reports, it does not wait. A supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart` and `rebuild`;
-human host clients read `AGENTS_HOME/hostctl.token` for authentication, including when the daemon is down.
+human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
 
 ### `agent hostctl serve`
 

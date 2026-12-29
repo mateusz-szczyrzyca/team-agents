@@ -452,8 +452,12 @@ pub(in crate::commands::hostctl) async fn send(
         mode,
         from: from.to_owned(),
     };
-    let answer_within = Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
-    notify::send_request(socket, &request, out, answer_within).await
+    notify::send_request(socket, &request, out, answer_within(wait_minutes)).await
+}
+
+/// How long the client waits for the answer to a restart whose blocker wait is `wait_minutes`.
+pub(in crate::commands::hostctl) fn answer_within(wait_minutes: u32) -> Duration {
+    Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN
 }
 
 /// Sends a restart in `mode` asked by `from` with the supervisor `token` to the service at `socket`, writes its answer
@@ -474,6 +478,5 @@ pub(in crate::commands::hostctl) async fn send_authenticated(
         mode,
         from: from.to_owned(),
     };
-    let answer_within = Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
-    notify::send_authenticated(socket, &request, Some(token), out, answer_within).await
+    notify::send_authenticated(socket, &request, Some(token), out, answer_within(wait_minutes)).await
 }

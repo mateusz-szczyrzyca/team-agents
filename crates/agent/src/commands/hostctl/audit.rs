@@ -36,17 +36,25 @@ pub(super) enum AuditError {
     /// The daemon refused the request, or acknowledged another request or command.
     #[error("the daemon did not retain the host action")]
     Refused,
+    /// The blocking credential read task could not be joined.
+    #[error("cannot run the host action credential read")]
+    Blocking(#[source] tokio::task::JoinError),
 }
 
 /// Send only verified attribution, using the owner credential read after a possible restart.
 pub(super) async fn record(
+    home: &Path,
     socket: &Path,
     supervisor: SupervisorName,
     host_request: &HostRequest,
     reply: &HostReply,
 ) -> Result<(), AuditError> {
-    let home = socket.parent().ok_or(AuditError::Refused)?;
-    let token = auth::private_token(&home.join("control.token"))?.ok_or(auth::AuthError::Denied)?;
+    let token_path = home.join("control.token");
+    let token = tokio::task::spawn_blocking(move || auth::private_token(&token_path))
+        .await
+        .map_err(AuditError::Blocking)?
+        .map_err(AuditError::Credential)?
+        .ok_or(AuditError::Credential(auth::AuthError::Denied))?;
     // Never cut an unredacted credential in half. Oversized output gets an explicit summary;
     // ordinary detail is redacted by the daemon before it is retained.
     let detail = if reply.text.is_empty() {

@@ -127,6 +127,8 @@ enum RequestError {
 
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
 struct Service {
+    /// The `AGENTS_HOME` whose configuration and credentials authenticate requests.
+    agents_home: PathBuf,
     /// The daemon's socket: `agent.sock` in its `AGENTS_HOME`.
     daemon_socket: PathBuf,
     /// The log of the requests, beside the socket.
@@ -176,6 +178,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     auth::prepare(config.agents_home())?;
     let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
     let service = Arc::new(Service {
+        agents_home: config.agents_home().to_path_buf(),
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
@@ -299,7 +302,11 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     let (verb, requester, carried, audit_request) = match read_request(reader).await {
         Ok(None) => return Ok(()),
         Ok(Some((mut request, token))) => {
-            match auth::authenticate(service.daemon_socket.parent().unwrap_or(Path::new("/")), token.as_ref()) {
+            let home = service.agents_home.clone();
+            let identity = tokio::task::spawn_blocking(move || auth::authenticate(&home, token.as_ref()))
+                .await
+                .map_err(ServeError::Connection)?;
+            match identity {
                 Ok(identity) => {
                     let supervisor = match identity {
                         auth::Identity::Supervisor(name) => Some(name),
@@ -349,7 +356,8 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
         }
     };
     if let Some((name, request)) = audit_request
-        && let Err(error) = super::audit::record(&service.daemon_socket, name, &request, &reply).await
+        && let Err(error) =
+            super::audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
     {
         // Host recovery remains available while the daemon and its room are unavailable.
         tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
