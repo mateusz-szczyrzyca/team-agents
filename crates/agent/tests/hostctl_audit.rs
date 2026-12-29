@@ -265,6 +265,21 @@ async fn run_with_fake_owner(
     Ok((fixture, socket))
 }
 
+/// Waits until the fake owner has captured `expected` requests, bounded by [`IO_TIMEOUT`].
+async fn wait_for_captured(capture: &Mutex<Vec<CapturedRequest>>, expected: usize) -> Result<(), TestError> {
+    timeout(IO_TIMEOUT, async {
+        loop {
+            let count = capture.lock().map_err(|error| error.to_string())?.len();
+            if count >= expected {
+                return Ok::<(), TestError>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    Ok(())
+}
+
 /// Asserts that the captured request has the expected supervisor identity.
 fn assert_supervisor_identity(captured: &[CapturedRequest], expected: &str) {
     let [entry] = captured else {
@@ -321,6 +336,7 @@ async fn hostctl_audit_captures_status_request_as_alpha_host_action() -> Result<
     assert_auth_succeeded(&reply);
 
     // Verify the captured audit shows alpha identity, not spoofed beta
+    wait_for_captured(&capture, 1).await?;
     {
         let captured = capture.lock().unwrap();
         assert_supervisor_identity(&captured, "alpha");
@@ -361,6 +377,7 @@ async fn hostctl_audit_captures_notify_request_as_alpha_host_action() -> Result<
     assert_auth_succeeded(&reply);
 
     // Verify the captured audit shows alpha identity, not spoofed beta
+    wait_for_captured(&capture, 1).await?;
     {
         let captured = capture.lock().unwrap();
         assert_supervisor_identity(&captured, "alpha");
@@ -403,6 +420,7 @@ async fn hostctl_audit_refuses_force_restart_when_allow_force_is_false() -> Resu
     );
 
     // Verify the captured audit shows the refusal
+    wait_for_captured(&capture, 1).await?;
     {
         let captured = capture.lock().unwrap();
         assert_supervisor_identity(&captured, "alpha");
@@ -456,6 +474,7 @@ cli = "claude"
     );
 
     // Verify the captured audit shows the refusal
+    wait_for_captured(&capture, 1).await?;
     {
         let captured = capture.lock().unwrap();
         assert_supervisor_identity(&captured, "alpha");
