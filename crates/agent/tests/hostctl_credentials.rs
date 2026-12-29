@@ -77,7 +77,13 @@ async fn start_service(root: &Path, agents_home: &Path) -> Result<(Child, PathBu
         .kill_on_drop(true)
         .spawn()?;
     timeout(IO_TIMEOUT, async {
-        while !serves_privately(&socket).await || !host_token_ready(agents_home) {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    timeout(IO_TIMEOUT, async {
+        while !host_token_ready(agents_home) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
