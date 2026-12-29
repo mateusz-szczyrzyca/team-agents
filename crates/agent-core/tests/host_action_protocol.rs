@@ -1,7 +1,7 @@
-//! Tests for the host_action wire compatibility regressions.
+//! Tests for the `host_action` wire compatibility regressions.
 //!
-//! This test ensures that the RoomRequest enum can serialize and deserialize
-//! the host_action variant as specified, and that it rejects invalid inputs.
+//! This test ensures that the `RoomRequest` enum can serialize and deserialize
+//! the `host_action` variant as specified, and that it rejects invalid inputs.
 
 use agent_core::protocol::RoomRequest;
 use agent_core::state::RoomText;
