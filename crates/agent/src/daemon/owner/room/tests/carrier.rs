@@ -27,6 +27,30 @@ fn carried(text: &str, credential: ControlToken) -> RoomRequest {
 }
 
 #[tokio::test]
+async fn a_refused_pass_explains_the_required_room_credential() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    opening(&mut owner).await;
+    launch(&mut owner, &daemon).await;
+    for request in [
+        RoomRequest::Pass {
+            reason: "done".to_owned().try_into().unwrap(),
+        },
+        RoomRequest::CarriedPass {
+            reason: "done".to_owned().try_into().unwrap(),
+            turn: ControlToken::new("invented-wrong".into()),
+        },
+    ] {
+        let failure = ask(&mut owner, request, supervisor("zeta")).await.unwrap_err();
+        assert_eq!(failure.kind, agent_core::protocol::FailureKind::Refused);
+        assert_eq!(
+            failure.message,
+            "pass requires the current supervisor and its matching room credential"
+        );
+    }
+    started.writer.close().unwrap();
+}
+
+#[tokio::test]
 async fn a_launch_issues_one_credential_for_the_part() {
     let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
     opening(&mut owner).await;
