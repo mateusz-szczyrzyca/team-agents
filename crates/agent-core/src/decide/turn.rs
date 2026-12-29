@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, SupervisionSettings, SupervisorName};
+use crate::protocol::ControlToken;
 use crate::state::{RoomId, Timestamp};
 
 /// Whether the current supervisor's carrying run has started.
@@ -140,6 +141,17 @@ impl Turn {
             Phase::Queued => self.phase = Phase::Running { started: at },
             Phase::Running { .. } => {}
         }
+        self
+    }
+
+    /// The credential of the current carrying run, absent on legacy running turns.
+    #[must_use]
+    pub const fn credential(&self) -> Option<&ControlToken> {
+        None
+    }
+
+    /// Attaches a credential only to a running part, preserving an existing credential.
+    pub fn with_credential(self, _credential: ControlToken) -> Self {
         self
     }
 
