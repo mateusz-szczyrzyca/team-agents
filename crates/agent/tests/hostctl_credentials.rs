@@ -116,9 +116,9 @@ fn write_supervisor_tokens(agents_home: &Path, tokens: &BTreeMap<SupervisorName,
     }
     std::fs::create_dir_all(&supervisors_dir)?;
     for (name, token) in tokens {
-        let supervisor_dir = supervisors_dir.join(name.as_str());
-        std::fs::create_dir_all(&supervisor_dir)?;
-        let token_file = supervisor_dir.join("token");
+        let credential_dir = supervisors_dir.join(name.as_str());
+        std::fs::create_dir_all(&credential_dir)?;
+        let token_file = credential_dir.join("token");
         std::fs::write(&token_file, token)?;
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))?;
     }
@@ -147,7 +147,9 @@ fn assert_no_notification_files(service_dir: &Path) -> Result<(), TestError> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("notification-") {
-            return Err(std::io::Error::other(format!("unexpected notification file: {:?}", entry.path())).into());
+            return Err(
+                std::io::Error::other(format!("unexpected notification file: {}", entry.path().display())).into(),
+            );
         }
     }
     Ok(())
@@ -157,7 +159,7 @@ fn assert_no_notification_files(service_dir: &Path) -> Result<(), TestError> {
 fn assert_no_secret_in_log(log_content: &str) {
     // The log should not contain the actual token values
     // We check that it doesn't contain our invented tokens
-    assert!(!log_content.contains("token-"), "secret found in log: {}", log_content);
+    assert!(!log_content.contains("token-"), "secret found in log: {log_content}");
 }
 
 #[tokio::test]
@@ -316,10 +318,8 @@ async fn valid_alpha_token_permits_notify_and_log_names_alpha() -> Result<(), Te
     let (_service, socket) = start_service(&root, &home).await?;
 
     // Test notify with valid alpha token
-    let notify_request = format!(
-        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
-        alpha_token
-    );
+    let notify_request =
+        format!(r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{alpha_token}"}}"#);
     let reply = ask(&socket, &notify_request).await?;
     assert_auth_succeeded(&reply);
 
@@ -327,13 +327,11 @@ async fn valid_alpha_token_permits_notify_and_log_names_alpha() -> Result<(), Te
     let log_content = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     assert!(
         log_content.contains(r#"from="alpha""#),
-        "log should name alpha supervisor: {}",
-        log_content
+        "log should name alpha supervisor: {log_content}"
     );
     assert!(
         !log_content.contains("beta"),
-        "log should not mention beta supervisor: {}",
-        log_content
+        "log should not mention beta supervisor: {log_content}"
     );
     assert_no_secret_in_log(&log_content);
 
@@ -360,10 +358,8 @@ async fn rotating_alpha_disk_token_rejects_old_and_permits_new() -> Result<(), T
     let (_service, socket) = start_service(&root, &home).await?;
 
     // Request with old token should succeed
-    let notify_request_old = format!(
-        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
-        old_token
-    );
+    let notify_request_old =
+        format!(r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{old_token}"}}"#);
     let reply = ask(&socket, &notify_request_old).await?;
     assert_auth_succeeded(&reply);
 
@@ -377,10 +373,8 @@ async fn rotating_alpha_disk_token_rejects_old_and_permits_new() -> Result<(), T
     assert_auth_failed(&reply);
 
     // New token should be accepted
-    let notify_request_new = format!(
-        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
-        new_token
-    );
+    let notify_request_new =
+        format!(r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{new_token}"}}"#);
     let reply = ask(&socket, &notify_request_new).await?;
     assert_auth_succeeded(&reply);
 
@@ -513,10 +507,8 @@ async fn second_service_failing_to_bind_cannot_replace_token() -> Result<(), Tes
     assert_eq!(std::fs::read(home.join("hostctl.token"))?, token_before);
 
     // First service should still work
-    let notify_request = format!(
-        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
-        alpha_token
-    );
+    let notify_request =
+        format!(r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{alpha_token}"}}"#);
     let reply = ask(&socket, &notify_request).await?;
     assert_auth_succeeded(&reply);
 
