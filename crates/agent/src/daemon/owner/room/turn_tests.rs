@@ -342,3 +342,4 @@ mod recovery;
 
 mod context_failure;
 mod credentials;
+mod redaction;
