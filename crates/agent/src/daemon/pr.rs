@@ -316,19 +316,39 @@ fn holder_of<'m>(roster: &[(Role, &'m Member)], assignee: &AgentName) -> Option<
         .map(|(_, member)| *member)
 }
 
-/// Whether the last run reported `STATUS: DONE` after the gate request or reviews that asked for the fix.
+/// Whether the newest run that did not end SLEEPING reported DONE after the gate request or reviews asking for the fix.
+/// A message-only sleeping run leaves the completed fix ready for publication.
 fn fix_run_is_over(item: &ItemProgress, member: &Member) -> bool {
-    reported_done(member)
-        && member.runs().last().is_some_and(|run| {
-            if let Some(cause) = item.active_base_gate_fix() {
-                return cause.requested_at <= run.started_at();
+    let Some(run) = member.runs().iter().rfind(|run| {
+        !matches!(
+            run.state(),
+            RunState::Ended {
+                end: RunEnd::Reported {
+                    outcome: RunOutcome::Sleeping
+                },
+                ..
             }
-            item.fix_passes().last().is_some_and(|pass| {
-                pass.requested_by
-                    .iter()
-                    .all(|review| review.requested_at <= run.started_at())
-            })
+        )
+    }) else {
+        return false;
+    };
+    matches!(
+        run.state(),
+        RunState::Ended {
+            end: RunEnd::Reported {
+                outcome: RunOutcome::Done
+            },
+            ..
+        }
+    ) && if let Some(cause) = item.active_base_gate_fix() {
+        cause.requested_at <= run.started_at()
+    } else {
+        item.fix_passes().last().is_some_and(|pass| {
+            pass.requested_by
+                .iter()
+                .all(|review| review.requested_at <= run.started_at())
         })
+    }
 }
 
 /// The task whose worktree publishes `pr` in `team`, if the team has one.
