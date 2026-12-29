@@ -3,10 +3,8 @@
 //! This test ensures that the RoomRequest enum can serialize and deserialize
 //! the host_action variant as specified, and that it rejects invalid inputs.
 
-use agent_core::hostctl::{HostOutcome, HostVerb};
-use agent_core::ids::SupervisorName;
-use agent_core::protocol::{RoomRequest};
-use agent_core::state::{RoomText, Timestamp};
+use agent_core::protocol::RoomRequest;
+use agent_core::state::RoomText;
 
 use serde_json::json;
 
@@ -17,10 +15,7 @@ fn existing_room_actions_round_trip() {
     let read_request = RoomRequest::Read { since: None };
     let read_json = json!({ "action": "read", "since": null });
     assert_eq!(serde_json::to_value(&read_request).unwrap(), read_json);
-    assert_eq!(
-        serde_json::from_value::<RoomRequest>(read_json).unwrap(),
-        read_request
-    );
+    assert_eq!(serde_json::from_value::<RoomRequest>(read_json).unwrap(), read_request);
 
     // Test Post action
     let post_request = RoomRequest::Post {
@@ -29,29 +24,23 @@ fn existing_room_actions_round_trip() {
     };
     let post_json = json!({ "action": "post", "text": "hello", "reply_to": null });
     assert_eq!(serde_json::to_value(&post_request).unwrap(), post_json);
-    assert_eq!(
-        serde_json::from_value::<RoomRequest>(post_json).unwrap(),
-        post_request
-    );
+    assert_eq!(serde_json::from_value::<RoomRequest>(post_json).unwrap(), post_request);
 }
 
-/// Test that host_action JSON is rejected because the variant is not yet defined.
-// This test will pass until the host_action variant is added to RoomRequest.
+/// Every valid structured host audit action round-trips exactly.
 #[test]
-fn host_action_is_rejected_when_variant_missing() {
-    let host_action_json = json!({
-        "action": "host_action",
-        "supervisor": "alpha",
-        "verb": "restart",
-        "mode": "wait",
-        "outcome": "done",
-        "detail": null
-    });
-
-    // Deserialization should fail because the variant is not defined.
-    let err = serde_json::from_value::<RoomRequest>(host_action_json).unwrap_err();
-    // We expect an unknown variant error.
-    assert_eq!(err.classify(), serde_json::error::Category::Data);
+fn host_action_round_trips_with_typed_results() {
+    for (verb, mode, outcome) in [
+        ("restart", Some("wait"), "done"),
+        ("status", None, "done"),
+        ("notify", None, "refused"),
+        ("rebuild", None, "failed"),
+    ] {
+        let value = json!({"action":"host_action", "supervisor":"alpha", "verb":verb,
+            "mode":mode, "outcome":outcome, "detail":null});
+        let request = serde_json::from_value::<RoomRequest>(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+    }
 }
 
 /// Test that unknown verb is rejected.

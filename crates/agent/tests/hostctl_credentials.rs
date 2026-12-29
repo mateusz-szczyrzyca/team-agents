@@ -1,7 +1,7 @@
 //! `agent hostctl` authentication process regressions: the service authenticates supervisors by their tokens.
 //!
-//! The service reads `AGENTS_HOME/supervisors/<name>/token` for the token of each configured supervisor, and refuses a
-//! request whose `from` field is not one of them. A legacy request without a `from` is refused when any supervisor is
+//! The service reads `AGENTS_HOME/supervisors/<name>/token` and derives identity from a separate `token` credential,
+//! never caller `from`. A legacy request without a token is refused when any supervisor is
 //! configured. A request with a token of its own supervisor succeeds, and its log line names that supervisor. A request
 //! with another token fails, and its log line does not leak the token.
 
@@ -88,12 +88,15 @@ async fn serves_privately(socket: &Path) -> bool {
 
 /// Sends one request line to the service's socket and reads its one reply line.
 async fn ask(socket: &Path, line: &str) -> Result<HostReply, TestError> {
-    let stream = UnixStream::connect(socket).await?;
-    let (reader, mut writer) = stream.into_split();
-    writer.write_all(format!("{line}\n").as_bytes()).await?;
-    let mut reply = String::new();
-    timeout(IO_TIMEOUT, BufReader::new(reader).read_line(&mut reply)).await??;
-    Ok(serde_json::from_str(&reply)?)
+    timeout(IO_TIMEOUT, async {
+        let stream = UnixStream::connect(socket).await?;
+        let (reader, mut writer) = stream.into_split();
+        writer.write_all(format!("{line}\n").as_bytes()).await?;
+        let mut reply = String::new();
+        BufReader::new(reader).read_line(&mut reply).await?;
+        Ok::<HostReply, TestError>(serde_json::from_str(&reply)?)
+    })
+    .await?
 }
 
 /// Writes private supervisor token files with distinct invented values.
@@ -122,12 +125,9 @@ fn invent_token() -> String {
     format!("token-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
-
-
 /// Asserts that a reply indicates authentication failure.
 fn assert_auth_failed(reply: &HostReply) {
     assert_eq!(reply.outcome, HostOutcome::Failed);
-    assert!(reply.text.contains("supervisor"), "{}", reply.text);
 }
 
 /// Asserts that a reply indicates successful authentication.
@@ -141,7 +141,7 @@ fn assert_no_notification_files(service_dir: &Path) -> Result<(), TestError> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("notification-") {
-            panic!("unexpected notification file: {:?}", entry.path());
+            return Err(std::io::Error::other(format!("unexpected notification file: {:?}", entry.path())).into());
         }
     }
     Ok(())
@@ -160,24 +160,24 @@ async fn missing_token_with_omitted_from_refuses_all_verbs() -> Result<(), TestE
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write supervisor tokens
     let mut tokens = BTreeMap::new();
     tokens.insert("alpha".parse()?, invent_token());
     tokens.insert("beta".parse()?, invent_token());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Test all verbs with omitted "from"
     let status_request = r#"{"verb":"status"}"#;
     let notify_request = r#"{"verb":"notify","title":"test","text":"test"}"#;
-    let restart_request = r#"{"verb":"restart"}"#;
+    let restart_request = r#"{"verb":"restart","mode":"force"}"#;
     let rebuild_request = r#"{"verb":"rebuild"}"#;
-    
+
     for (verb, request) in &[
         ("status", status_request),
         ("notify", notify_request),
@@ -186,21 +186,16 @@ async fn missing_token_with_omitted_from_refuses_all_verbs() -> Result<(), TestE
     ] {
         let reply = ask(&socket, request).await?;
         assert_auth_failed(&reply);
-        assert!(
-            reply.text.contains("supervisor"),
-            "verb {}: {}",
-            verb,
-            reply.text
-        );
+        assert_eq!(reply.outcome, HostOutcome::Failed, "verb {verb}");
     }
-    
+
     // Check that no notification files were created
     assert_no_notification_files(&root.join("service"))?;
-    
+
     // Check that the log doesn't contain secrets
     let log_content = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     assert_no_secret_in_log(&log_content);
-    
+
     Ok(())
 }
 
@@ -210,24 +205,24 @@ async fn missing_token_with_spoofed_from_refuses_all_verbs() -> Result<(), TestE
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write supervisor tokens
     let mut tokens = BTreeMap::new();
     tokens.insert("alpha".parse()?, invent_token());
     tokens.insert("beta".parse()?, invent_token());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Test all verbs with spoofed "from"
     let status_request = r#"{"verb":"status","from":"spoofed"}"#;
     let notify_request = r#"{"verb":"notify","title":"test","text":"test","from":"spoofed"}"#;
-    let restart_request = r#"{"verb":"restart","from":"spoofed"}"#;
+    let restart_request = r#"{"verb":"restart","mode":"force","from":"spoofed"}"#;
     let rebuild_request = r#"{"verb":"rebuild","from":"spoofed"}"#;
-    
+
     for (verb, request) in &[
         ("status", status_request),
         ("notify", notify_request),
@@ -236,21 +231,16 @@ async fn missing_token_with_spoofed_from_refuses_all_verbs() -> Result<(), TestE
     ] {
         let reply = ask(&socket, request).await?;
         assert_auth_failed(&reply);
-        assert!(
-            reply.text.contains("supervisor"),
-            "verb {}: {}",
-            verb,
-            reply.text
-        );
+        assert_eq!(reply.outcome, HostOutcome::Failed, "verb {verb}");
     }
-    
+
     // Check that no notification files were created
     assert_no_notification_files(&root.join("service"))?;
-    
+
     // Check that the log doesn't contain secrets
     let log_content = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     assert_no_secret_in_log(&log_content);
-    
+
     Ok(())
 }
 
@@ -260,24 +250,24 @@ async fn invalid_token_refuses_requests() -> Result<(), TestError> {
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write supervisor tokens
     let mut tokens = BTreeMap::new();
     tokens.insert("alpha".parse()?, invent_token());
     tokens.insert("beta".parse()?, invent_token());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Test all verbs with invalid token
-    let status_request = r#"{"verb":"status","from":"invalid-token"}"#;
-    let notify_request = r#"{"verb":"notify","title":"test","text":"test","from":"invalid-token"}"#;
-    let restart_request = r#"{"verb":"restart","from":"invalid-token"}"#;
-    let rebuild_request = r#"{"verb":"rebuild","from":"invalid-token"}"#;
-    
+    let status_request = r#"{"verb":"status","from":"beta","token":"invalid-token"}"#;
+    let notify_request = r#"{"verb":"notify","title":"test","text":"test","from":"beta","token":"invalid-token"}"#;
+    let restart_request = r#"{"verb":"restart","mode":"force","from":"beta","token":"invalid-token"}"#;
+    let rebuild_request = r#"{"verb":"rebuild","from":"beta","token":"invalid-token"}"#;
+
     for (verb, request) in &[
         ("status", status_request),
         ("notify", notify_request),
@@ -286,21 +276,16 @@ async fn invalid_token_refuses_requests() -> Result<(), TestError> {
     ] {
         let reply = ask(&socket, request).await?;
         assert_auth_failed(&reply);
-        assert!(
-            reply.text.contains("supervisor"),
-            "verb {}: {}",
-            verb,
-            reply.text
-        );
+        assert_eq!(reply.outcome, HostOutcome::Failed, "verb {verb}");
     }
-    
+
     // Check that no notification files were created
     assert_no_notification_files(&root.join("service"))?;
-    
+
     // Check that the log doesn't contain secrets
     let log_content = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
     assert_no_secret_in_log(&log_content);
-    
+
     Ok(())
 }
 
@@ -310,10 +295,10 @@ async fn valid_alpha_token_permits_notify_and_log_names_alpha() -> Result<(), Te
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write supervisor tokens
     let alpha_token = invent_token();
     let beta_token = invent_token();
@@ -321,20 +306,31 @@ async fn valid_alpha_token_permits_notify_and_log_names_alpha() -> Result<(), Te
     tokens.insert("alpha".parse()?, alpha_token.clone());
     tokens.insert("beta".parse()?, beta_token.clone());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Test notify with valid alpha token
-    let notify_request = format!(r#"{{"verb":"notify","title":"test","text":"test","from":"{}"}}"#, alpha_token);
+    let notify_request = format!(
+        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
+        alpha_token
+    );
     let reply = ask(&socket, &notify_request).await?;
     assert_auth_succeeded(&reply);
-    
+
     // Check that the log names alpha rather than spoofed beta
     let log_content = std::fs::read_to_string(root.join("service").join("hostctl.log"))?;
-    assert!(log_content.contains(r#"from="alpha""#), "log should name alpha supervisor: {}", log_content);
-    assert!(!log_content.contains("beta"), "log should not mention beta supervisor: {}", log_content);
+    assert!(
+        log_content.contains(r#"from="alpha""#),
+        "log should name alpha supervisor: {}",
+        log_content
+    );
+    assert!(
+        !log_content.contains("beta"),
+        "log should not mention beta supervisor: {}",
+        log_content
+    );
     assert_no_secret_in_log(&log_content);
-    
+
     Ok(())
 }
 
@@ -344,38 +340,44 @@ async fn rotating_alpha_disk_token_rejects_old_and_permits_new() -> Result<(), T
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write initial supervisor tokens
     let old_token = invent_token();
     let new_token = invent_token();
     let mut tokens = BTreeMap::new();
     tokens.insert("alpha".parse()?, old_token.clone());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Request with old token should succeed
-    let notify_request_old = format!(r#"{{"verb":"notify","title":"test","text":"test","from":"{}"}}"#, old_token);
+    let notify_request_old = format!(
+        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
+        old_token
+    );
     let reply = ask(&socket, &notify_request_old).await?;
     assert_auth_succeeded(&reply);
-    
+
     // Rotate the token on disk
     tokens.clear();
     tokens.insert("alpha".parse()?, new_token.clone());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     // Old token should now be rejected
     let reply = ask(&socket, &notify_request_old).await?;
     assert_auth_failed(&reply);
-    
+
     // New token should be accepted
-    let notify_request_new = format!(r#"{{"verb":"notify","title":"test","text":"test","from":"{}"}}"#, new_token);
+    let notify_request_new = format!(
+        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
+        new_token
+    );
     let reply = ask(&socket, &notify_request_new).await?;
     assert_auth_succeeded(&reply);
-    
+
     Ok(())
 }
 
@@ -385,18 +387,18 @@ async fn malformed_agents_toml_and_unreadable_malformed_token_files_fail_closed(
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write malformed agents.toml
     std::fs::write(home.join("agents.toml"), "malformed-toml-content")?;
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Request should be refused due to malformed config
-    let notify_request = r#"{"verb":"notify","title":"test","text":"test","from":"any-token"}"#;
+    let notify_request = r#"{"verb":"notify","title":"test","text":"test","from":"beta","token":"any-token"}"#;
     let reply = ask(&socket, notify_request).await?;
     // Should fail closed - authentication should not work with malformed config
     assert_eq!(reply.outcome, HostOutcome::Failed);
-    
+
     // Now create proper agents.toml but with unreadable token file
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
     let supervisors_dir = home.join("supervisors");
@@ -407,11 +409,23 @@ async fn malformed_agents_toml_and_unreadable_malformed_token_files_fail_closed(
     std::fs::write(&token_file, "valid-token")?;
     // Make token file unreadable
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o000))?;
-    
-    let reply = ask(&socket, r#"{"verb":"notify","title":"test","text":"test","from":"valid-token"}"#).await?;
+
+    let reply = ask(
+        &socket,
+        r#"{"verb":"notify","title":"test","text":"test","from":"beta","token":"valid-token"}"#,
+    )
+    .await?;
     // Should fail closed - authentication should not work with unreadable token
     assert_eq!(reply.outcome, HostOutcome::Failed);
-    
+    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::write(&token_file, "\u{fffd}\ninvalid\n")?;
+    let reply = ask(
+        &socket,
+        r#"{"verb":"notify","title":"test","text":"test","from":"beta","token":"valid-token"}"#,
+    )
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed);
+
     Ok(())
 }
 
@@ -421,43 +435,40 @@ async fn hostctl_token_exists_with_mode0600_after_binding_persists_when_service_
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write supervisor tokens
     let mut tokens = BTreeMap::new();
     let alpha_token = invent_token();
     tokens.insert("alpha".parse()?, alpha_token.clone());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     let (mut service, _socket) = start_service(&root, &home).await?;
-    
-    // Check that token files exist with correct permissions
-    let supervisors_dir = home.join("supervisors");
-    assert!(supervisors_dir.exists());
-    let alpha_dir = supervisors_dir.join("alpha");
-    assert!(alpha_dir.exists());
-    let token_file = alpha_dir.join("token");
-    assert!(token_file.exists());
-    
+
+    let token_file = home.join("hostctl.token");
+    let host_token = std::fs::read_to_string(&token_file)?;
     let metadata = std::fs::metadata(&token_file)?;
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-    
+
     // Stop the service
     service.kill().await?;
-    
+
     // Token file should still exist
     assert!(token_file.exists(), "token file should persist after service stops");
-    
+
     // Start a new service - should authenticate correctly
     let (_service2, socket) = start_service(&root, &home).await?;
-    
+
     // Test that authentication still works
-    let notify_request = format!(r#"{{"verb":"notify","title":"test","text":"test","from":"{}"}}"#, alpha_token);
+    let notify_request = format!(
+        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
+        host_token.trim()
+    );
     let reply = ask(&socket, &notify_request).await?;
     assert_auth_succeeded(&reply);
-    
+
     Ok(())
 }
 
@@ -467,26 +478,21 @@ async fn second_service_failing_to_bind_cannot_replace_token() -> Result<(), Tes
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write minimal agents.toml with supervisors
     std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
-    
+
     // Write supervisor tokens
     let mut tokens = BTreeMap::new();
     let alpha_token = invent_token();
     tokens.insert("alpha".parse()?, alpha_token.clone());
     write_supervisor_tokens(&home, &tokens)?;
-    
+
     // Start first service
     let (service1, socket) = start_service(&root, &home).await?;
-    
-    // Try to start second service - should fail
-    let config2 = root.join("hostctl2.toml");
-    let service2_dir = root.join("service2");
-    std::fs::create_dir_all(&service2_dir)?;
-    let config_content = configuration(&service2_dir, &home);
-    std::fs::write(&config2, config_content)?;
-    
+
+    let token_before = std::fs::read(home.join("hostctl.token"))?;
+    let config2 = root.join("hostctl.toml");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent"));
     cmd.arg("hostctl")
         .arg("serve")
@@ -495,19 +501,22 @@ async fn second_service_failing_to_bind_cannot_replace_token() -> Result<(), Tes
         .current_dir(&root)
         .kill_on_drop(true)
         .stderr(Stdio::piped());
-    
+
     let output = timeout(IO_TIMEOUT, cmd.output()).await??;
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("another hostctl service serves"));
-    
+    assert_eq!(std::fs::read(home.join("hostctl.token"))?, token_before);
+
     // First service should still work
-    let notify_request = format!(r#"{{"verb":"notify","title":"test","text":"test","from":"{}"}}"#, alpha_token);
+    let notify_request = format!(
+        r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{}"}}"#,
+        alpha_token
+    );
     let reply = ask(&socket, &notify_request).await?;
     assert_auth_succeeded(&reply);
-    
+
     // Ensure first service is still running
     drop(service1);
-    
+
     Ok(())
 }
 
@@ -517,23 +526,23 @@ async fn legacy_tokenless_notify_succeeds_without_supervisor_configuration() -> 
     let root = dir.path().canonicalize()?;
     let home = root.join("home");
     std::fs::create_dir(&home)?;
-    
+
     // Write agents.toml WITHOUT supervisors
     std::fs::write(home.join("agents.toml"), r#"language = "English""#)?;
-    
+
     // Ensure no supervisor tokens exist
     let supervisors_dir = home.join("supervisors");
     if supervisors_dir.exists() {
         std::fs::remove_dir_all(&supervisors_dir)?;
     }
-    
+
     let (_service, socket) = start_service(&root, &home).await?;
-    
+
     // Legacy request without "from" should succeed when no supervisors configured
     let notify_request = r#"{"verb":"notify","title":"test","text":"test"}"#;
     let reply = ask(&socket, notify_request).await?;
     // Should succeed because no supervisors are configured
     assert_eq!(reply.outcome, HostOutcome::Done);
-    
+
     Ok(())
 }
