@@ -402,7 +402,7 @@ async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<FeedIte
                             Ok(()) => {
                                 (since, notified) = (None, false);
                                 let room = RoomTurnSession { socket: socket.clone(), token: token.clone() };
-                                match room.assignment(false).await {
+                                match room.assignment(super::socket::RoomPollMode::Summary).await {
                                     Ok(Some(part)) => if events.send(FeedItem::Room(part.first)).await.is_err() { return; },
                                     Ok(None) => {},
                                     Err(error) => tracing::warn!(error = %error, "cannot poll the supervisor room"),

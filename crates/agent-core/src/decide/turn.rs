@@ -165,6 +165,7 @@ impl Turn {
     }
 
     /// Drops participants absent from configuration, preserving a surviving current run's deadline.
+    #[must_use]
     pub fn reconcile_configured(mut self, config: &Config) -> (Option<Self>, Vec<SupervisorName>) {
         let mut removed = Vec::new();
         self.remaining.retain(|name| {

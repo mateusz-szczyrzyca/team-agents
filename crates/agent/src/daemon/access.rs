@@ -74,11 +74,12 @@ impl AccessGate {
         let authorized = authorize(request, listener, self.requirement, &self.owner, &live, &supervisors);
         // Keep the name the credential proved before the permission check turns the authority into a refusal, so a
         // refused request is still attributed to its supervisor in the history.
-        let carried_name = if let Ok(Authority::Supervisor { name }) = &authorized {
-            Some(name.clone())
-        } else {
-            None
-        };
+        let carried_name =
+            if let Ok(Authority::Supervisor { name } | Authority::SupervisorTurn { name, .. }) = &authorized {
+                Some(name.clone())
+            } else {
+                None
+            };
         let decision = authorized.and_then(|authority| self.permit(authority, request));
         if let Err(refusal) = &decision {
             log_refusal(listener, request, refusal);
@@ -92,7 +93,7 @@ impl AccessGate {
 
     /// Applies the supervisor's permissions to an authority that `authorize` granted; other authorities pass unchanged.
     fn permit(&self, authority: Authority, request: &Request) -> Result<Authority, Refusal> {
-        let Authority::Supervisor { name } = &authority else {
+        let (Authority::Supervisor { name } | Authority::SupervisorTurn { name, .. }) = &authority else {
             return Ok(authority);
         };
         // `authorize` grants a supervisor only for a name of this gate's registry; a name missing from it is refused,

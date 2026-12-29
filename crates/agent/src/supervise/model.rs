@@ -124,18 +124,7 @@ impl SandboxedModelRun {
         events: &[WakeEvent],
         room: Option<&super::socket::RoomTurnSession>,
     ) -> Result<(), ModelError> {
-        let assignment = match room_assignment(room, events).await {
-            Ok(assignment) => assignment,
-            Err(error) => {
-                tracing::warn!(error = %error, "cannot obtain room context; keeping other supervisor events");
-                None
-            }
-        };
-        let retained: Vec<_> = events
-            .iter()
-            .copied()
-            .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
-            .collect();
+        let (assignment, retained) = room_assignment(room, events).await;
         let events = retained.as_slice();
         if events.is_empty() {
             return Ok(());
@@ -196,6 +185,10 @@ impl SandboxedModelRun {
             .env("HOME", cli_home(cfg))
             .process_group(0)
             .kill_on_drop(true);
+        command.env_remove("AGENT_ROOM_TURN_TOKEN");
+        if let Some(token) = assignment.as_ref().and_then(|part| part.turn_token.as_ref()) {
+            command.env("AGENT_ROOM_TURN_TOKEN", token.expose());
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(source) => {
@@ -246,11 +239,23 @@ fn prepare_run_directory(cfg: &SandboxedRunConfig) -> Result<PathBuf, ModelError
 async fn room_assignment(
     room: Option<&super::socket::RoomTurnSession>,
     events: &[WakeEvent],
-) -> Result<Option<agent_core::protocol::RoomTurnAssignment>, ModelError> {
-    match room.filter(|_| events.contains(&WakeEvent::Room)) {
-        Some(session) => session.assignment(true).await.map_err(ModelError::RoomLink),
-        None => Ok(None),
-    }
+) -> (Option<agent_core::protocol::RoomTurnAssignment>, Vec<WakeEvent>) {
+    let assignment = match room.filter(|_| events.contains(&WakeEvent::Room)) {
+        Some(session) => match session.assignment(super::socket::RoomPollMode::Context).await {
+            Ok(assignment) => assignment,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot obtain room context; keeping other supervisor events");
+                None
+            }
+        },
+        None => None,
+    };
+    let retained = events
+        .iter()
+        .copied()
+        .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
+        .collect();
+    (assignment, retained)
 }
 /// Records the carrying run's launch without delaying its process timeout.
 async fn acknowledge_room(
@@ -259,10 +264,15 @@ async fn acknowledge_room(
 ) -> Result<(), ModelError> {
     if let (Some(session), Some(assignment)) = (room, assignment) {
         let started = agent_core::state::Timestamp::now(&SystemClock).map_err(ModelError::Clock)?;
-        session
-            .started(assignment.first.clone(), started)
-            .await
-            .map_err(ModelError::RoomLink)?;
+        match &assignment.turn_token {
+            Some(token) => {
+                session
+                    .started_with_token(assignment.first.clone(), started, Some(token.clone()))
+                    .await
+            }
+            None => session.started(assignment.first.clone(), started).await,
+        }
+        .map_err(ModelError::RoomLink)?;
     }
     Ok(())
 }

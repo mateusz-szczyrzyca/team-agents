@@ -39,6 +39,9 @@ pub struct Request {
     /// The owner's or run's credential, kept out of recorded and broadcast client identities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<ControlToken>,
+    /// Credential of the carrying room run, absent for unrelated runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_token: Option<ControlToken>,
     /// What is asked.
     #[serde(rename = "request")]
     pub command: Command,
@@ -162,6 +165,12 @@ pub enum RoomRequest {
     PollTurn {
         /// Fetch full context only immediately before launching a carrying run.
         include_context: bool,
+        /// Exclusive cursor of the previous context page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<RoomId>,
+        /// Inclusive snapshot boundary pinned by the initial page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<RoomId>,
     },
     /// Acknowledge the actual launch of the carrying run; repeated acknowledgements are idempotent.
     StartTurn {
@@ -740,6 +749,7 @@ impl Request {
             id,
             client,
             token: None,
+            turn_token: None,
             command,
         }
     }
@@ -1156,4 +1166,13 @@ pub struct RoomTurnAssignment {
     pub preceding: Vec<crate::state::RoomEntry>,
     /// Every retained entry from the initiating message through the snapshot boundary.
     pub turn: Vec<crate::state::RoomEntry>,
+    /// Inclusive boundary shared by every page of this assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<RoomId>,
+    /// Whether another bounded context page follows this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// Carrying-run completion credential; never rendered in the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_token: Option<ControlToken>,
 }

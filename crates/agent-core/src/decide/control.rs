@@ -68,6 +68,13 @@ pub enum Authority {
         /// The run whose credential authenticated the request.
         run: RunId,
     },
+    /// A supervisor request also carrying its room-run completion credential.
+    SupervisorTurn {
+        /// Configured authenticated supervisor.
+        name: SupervisorName,
+        /// Opaque credential checked by the room owner.
+        turn_token: ControlToken,
+    },
     /// A configured supervisor authenticated a request on its socket.
     Supervisor {
         /// The configured supervisor whose credential authenticated the request.
@@ -108,7 +115,9 @@ impl From<&Authority> for DecidedBy {
         match authority {
             Authority::Owner | Authority::Legacy => Self::Human,
             Authority::Run { task, .. } => Self::Run { task: task.clone() },
-            Authority::Supervisor { name } => Self::Supervisor { name: name.clone() },
+            Authority::Supervisor { name } | Authority::SupervisorTurn { name, .. } => {
+                Self::Supervisor { name: name.clone() }
+            }
         }
     }
 }
@@ -276,7 +285,11 @@ pub fn permit_supervisor(
     request: &Request,
     permissions: &[Permission],
 ) -> Result<Authority, Refusal> {
-    if !matches!(authority, Authority::Supervisor { .. }) || supervisor_may(&request.command, permissions) {
+    if !matches!(
+        authority,
+        Authority::Supervisor { .. } | Authority::SupervisorTurn { .. }
+    ) || supervisor_may(&request.command, permissions)
+    {
         return Ok(authority);
     }
     let permission = match supervisor_rule(&request.command) {
@@ -326,8 +339,14 @@ pub fn authorize(
             supervisors
                 .iter()
                 .find(|supervisor| supervisor.token.authenticates(token))
-                .map(|supervisor| Authority::Supervisor {
-                    name: supervisor.name.clone(),
+                .map(|supervisor| match &request.turn_token {
+                    Some(turn_token) => Authority::SupervisorTurn {
+                        name: supervisor.name.clone(),
+                        turn_token: turn_token.clone(),
+                    },
+                    None => Authority::Supervisor {
+                        name: supervisor.name.clone(),
+                    },
                 })
                 .ok_or(Refusal::NotASupervisor)
         }
