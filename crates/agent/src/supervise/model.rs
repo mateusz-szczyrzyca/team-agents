@@ -272,8 +272,13 @@ async fn acknowledge_room(
             .launch(assignment.first.clone(), started)
             .await
             .map_err(ModelError::RoomLink)?
-            && let Some(mut handover) = handover
         {
+            let mut handover = handover.ok_or_else(|| {
+                ModelError::RoomHandover(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "room handover pipe is missing",
+                ))
+            })?;
             handover
                 .write_all(credential.expose().as_bytes())
                 .await

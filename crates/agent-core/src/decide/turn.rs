@@ -71,6 +71,7 @@ impl TryFrom<TurnWire> for Turn {
     fn try_from(raw: TurnWire) -> Result<Self, Self::Error> {
         let mut participants = BTreeSet::new();
         if raw.latest < raw.first
+            || (raw.phase == Phase::Queued && raw.credential.is_some())
             || !std::iter::once(&raw.current)
                 .chain(&raw.remaining)
                 .all(|name| participants.insert(name))
