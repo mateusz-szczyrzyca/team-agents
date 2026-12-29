@@ -163,7 +163,22 @@ impl Turn {
         self.phase = Phase::Queued;
         Some(self)
     }
+
+    /// Reconciles the turn with the current supervisor configuration, returning the
+    /// updated turn and any supervisors that were removed due to configuration changes.
+    ///
+    /// # Arguments
+    /// * `self` - The turn to reconcile
+    /// * `_config` - The current supervisor configuration (unused in this RED stub)
+    ///
+    /// Returns a tuple of (Option<Self>, Vec<SupervisorName>) where:
+    /// - The Option contains the updated turn if it should continue, or None if the turn should be closed
+    /// - The Vec contains the names of supervisors that were removed from the turn
+    pub fn reconcile_configured(self, _config: &Config) -> (Option<Self>, Vec<SupervisorName>) {
+        // RED: Return the turn unchanged and report no removals
+        (Some(self), Vec::new())
+    }
 }
 
-#[cfg(test)]
 mod tests;
+#[cfg(test)] mod reconcile_tests;
