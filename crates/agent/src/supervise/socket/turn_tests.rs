@@ -46,12 +46,19 @@ async fn room_poll_carries_the_supervisor_token_and_context_choice() {
             },
         ),
     );
-    assert_eq!(session(&socket).assignment(RoomPollMode::Context).await.unwrap(), Some(assignment));
+    assert_eq!(
+        session(&socket).assignment(RoomPollMode::Context).await.unwrap(),
+        Some(assignment)
+    );
     let request = server.await.unwrap();
     assert_eq!(request.token, Some(session(&socket).token));
     assert_eq!(
         request.command,
-        Command::Room(RoomRequest::PollTurn { include_context: true, after: None, through: None })
+        Command::Room(RoomRequest::PollTurn {
+            include_context: true,
+            after: None,
+            through: None
+        })
     );
 }
 #[tokio::test]

@@ -47,7 +47,11 @@ fn server(
                 panic!("expected room request")
             };
             let reply = match &room {
-                RoomRequest::PollTurn { include_context: true, after: None, through: None } => Reply::RoomTurn {
+                RoomRequest::PollTurn {
+                    include_context: true,
+                    after: None,
+                    through: None,
+                } => Reply::RoomTurn {
                     assignment: assignment.clone(),
                 },
                 RoomRequest::StartTurn { .. } => Reply::Applied { tasks: Vec::new() },
@@ -119,7 +123,11 @@ async fn a_failed_spawn_leaves_the_room_part_unacknowledged() {
     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(matches!(
         requests.as_slice(),
-        [RoomRequest::PollTurn { include_context: true, after: None, through: None }]
+        [RoomRequest::PollTurn {
+            include_context: true,
+            after: None,
+            through: None
+        }]
     ));
 }
 
@@ -130,6 +138,10 @@ async fn a_stale_room_assignment_does_not_launch_a_model() {
     assert!(!dir.path().join("state/work/launched").exists());
     assert!(matches!(
         requests.as_slice(),
-        [RoomRequest::PollTurn { include_context: true, after: None, through: None }]
+        [RoomRequest::PollTurn {
+            include_context: true,
+            after: None,
+            through: None
+        }]
     ));
 }
