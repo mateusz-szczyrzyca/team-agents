@@ -6,9 +6,9 @@ use agent_core::{decide::turn::Phase, protocol::RoomTurnAssignment};
 use agent_runtime::history::Reader;
 
 impl Owner {
-    /// Whether this authenticated author owns the open part, including while its launch is being acknowledged.
+    /// Whether this authenticated author owns a part whose carrying run has started.
     pub(super) fn owns_room_part(&self, author: &RoomAuthor) -> bool {
-        matches!(author, RoomAuthor::Supervisor(name) if self.parts.state.room_turn().is_some_and(|turn| turn.current() == name))
+        matches!(author, RoomAuthor::Supervisor(name) if self.parts.state.room_turn().is_some_and(|turn| turn.current() == name && matches!(turn.phase(), Phase::Running { .. })))
     }
 
     /// Returns complete retained context only to the queued part's authenticated supervisor.
@@ -16,12 +16,9 @@ impl Owner {
         if !matches!(author, RoomAuthor::Supervisor(_)) {
             return Err(refused("turn assignments are supervisor only"));
         }
-        let Some(turn) = self
-            .parts
-            .state
-            .room_turn()
-            .filter(|turn| self.owns_room_part(author) && turn.phase() == Phase::Queued)
-        else {
+        let Some(turn) = self.parts.state.room_turn().filter(|turn| {
+            matches!(author, RoomAuthor::Supervisor(name) if turn.current() == name) && turn.phase() == Phase::Queued
+        }) else {
             return Ok(Reply::RoomTurn { assignment: None });
         };
         let mut part = RoomTurnAssignment {
@@ -74,7 +71,9 @@ impl Owner {
             .parts
             .state
             .room_turn()
-            .filter(|turn| self.owns_room_part(author) && turn.first() == first)
+            .filter(|turn| {
+                matches!(author, RoomAuthor::Supervisor(name) if turn.current() == name) && turn.first() == first
+            })
             .cloned()
         else {
             return Ok(Err(Failure {
