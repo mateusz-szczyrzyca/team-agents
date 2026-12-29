@@ -21,6 +21,9 @@ fn assignment() -> RoomTurnAssignment {
             entry("M-1", RoomAuthor::Human { login: None }, "opening message"),
             entry("M-2", RoomAuthor::Supervisor("zeta".parse().unwrap()), "earlier reply"),
         ],
+        through: None,
+        more: false,
+        turn_token: None,
     }
 }
 
@@ -44,7 +47,7 @@ fn server(
                 panic!("expected room request")
             };
             let reply = match &room {
-                RoomRequest::PollTurn { include_context: true } => Reply::RoomTurn {
+                RoomRequest::PollTurn { include_context: true, after: None, through: None } => Reply::RoomTurn {
                     assignment: assignment.clone(),
                 },
                 RoomRequest::StartTurn { .. } => Reply::Applied { tasks: Vec::new() },
@@ -101,7 +104,7 @@ async fn a_room_run_receives_the_snapshot_and_acknowledges_its_launch() {
     assert!(wake.contains("earlier reply"));
     assert!(wake.contains("supervisor:zeta"));
     assert!(
-        matches!(requests.as_slice(), [RoomRequest::PollTurn { include_context: true }, RoomRequest::StartTurn { first, started }] if first.to_string() == "M-1" && *started >= before)
+        matches!(requests.as_slice(), [RoomRequest::PollTurn { include_context: true, after: None, through: None }, RoomRequest::StartTurn { first, started }] if first.to_string() == "M-1" && *started >= before)
     );
 }
 
@@ -116,7 +119,7 @@ async fn a_failed_spawn_leaves_the_room_part_unacknowledged() {
     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(matches!(
         requests.as_slice(),
-        [RoomRequest::PollTurn { include_context: true }]
+        [RoomRequest::PollTurn { include_context: true, after: None, through: None }]
     ));
 }
 
@@ -127,6 +130,6 @@ async fn a_stale_room_assignment_does_not_launch_a_model() {
     assert!(!dir.path().join("state/work/launched").exists());
     assert!(matches!(
         requests.as_slice(),
-        [RoomRequest::PollTurn { include_context: true }]
+        [RoomRequest::PollTurn { include_context: true, after: None, through: None }]
     ));
 }

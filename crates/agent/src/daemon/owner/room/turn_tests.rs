@@ -53,7 +53,7 @@ fn human(text: &str) -> RoomRequest {
 }
 
 fn poll_turn(include_context: bool) -> RoomRequest {
-    RoomRequest::PollTurn { include_context }
+    RoomRequest::PollTurn { include_context, after: None, through: None }
 }
 
 fn start_turn(first: RoomId, started: Timestamp) -> RoomRequest {
