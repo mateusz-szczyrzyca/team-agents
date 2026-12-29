@@ -20,6 +20,13 @@ pub enum RoomAppendError {
     History(#[from] PersistLogError),
 }
 impl History {
+    /// Redacts an action summary before bounding its excerpt for the room.
+    /// # Errors
+    /// Returns [`InvalidRoomText`] if the bounded excerpt exceeds the room limit.
+    pub fn bounded_room_text(&self, text: &str) -> Result<agent_core::state::RoomText, InvalidRoomText> {
+        text.to_owned().try_into()
+    }
+
     /// Redacts and persists an entry before retaining it in state.
     ///
     /// The daemon supplies its authenticated author and configured retention bound.
