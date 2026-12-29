@@ -30,6 +30,8 @@ use super::owner::Message;
 use super::resources::Board;
 use crate::lines::{LineError, read_line_into, write_line};
 
+mod actions;
+
 /// How many connections are served at once; a client over the limit waits in the kernel's backlog.
 pub(super) const MAX_CONNECTIONS: usize = 64;
 
@@ -587,16 +589,9 @@ async fn answer_gated(
         };
         let id = request.id;
         tracing::Span::current().record("request_id", id.0);
-        let authority = match access.check(listener_kind, &request) {
-            Ok(authority) => authority,
-            Err(refusal) => {
-                return send_for(
-                    write,
-                    &Frame::Response(Response::error(id, refused(&request, &refusal))),
-                    format,
-                )
-                .await;
-            }
+        let (authority, action) = match actions::authorize(access, listener_kind, &request, inbox).await {
+            Ok(authorized) => authorized,
+            Err(failure) => return send_for(write, &Frame::Response(Response::error(id, failure)), format).await,
         };
         let client = request.client;
         // The answer to a status request tells the daemon's versions: the command shows them before the teams.
@@ -644,6 +639,7 @@ async fn answer_gated(
                 Err(failure) => Err(failure),
             },
         };
+        let result = actions::finish(inbox, action, result).await;
         let response = match result {
             Ok((reply, split)) => {
                 let mut response = Response::ok(id, reply);
