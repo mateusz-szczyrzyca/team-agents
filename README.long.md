@@ -674,8 +674,12 @@ Its `wake.md` includes the initiating message, all entries through the snapshot 
 entries from history, even with `room_keep = 20`. Missing retained context or a supervisor no longer
 configured skips that part with a daemon `turn` entry.
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
-`agent room post "text"` or `agent room pass "reason"` advances to the next supervisor; pass and timeout
-add daemon `turn` entries. Queued and running turns survive daemon restarts, including the carrying run’s completion credential; failed spawns stay queued.
+`agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
+posts before launch leave the queued part open. Pass and timeout add daemon `turn` entries.
+Queued and running turns survive daemon restarts; failed spawns stay queued. Completion is authenticated
+by supervisor name and does not distinguish separate runs of that same supervisor once the part is running.
+Strict carrying-run completion authority across restarts and its credential masking are deferred to the
+next part, before item 2.2.
 Posts outside the supervisor's part wake nobody and count against `posts_per_hour`, whose in-memory
 budget resets on daemon restart. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and

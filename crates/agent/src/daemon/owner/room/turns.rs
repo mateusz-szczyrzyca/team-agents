@@ -4,7 +4,7 @@ use super::{
 };
 use agent_core::{
     decide::turn::{Phase, Turn},
-    protocol::{ControlToken, RoomTurnAssignment},
+    protocol::RoomTurnAssignment,
 };
 use agent_runtime::history::Reader;
 
@@ -20,28 +20,12 @@ impl From<bool> for ContextMode {
     }
 }
 impl Owner {
-    /// A credential binds fast completion to its issued part, including a post before launch acknowledgement.
-    pub(super) fn owns_room_part(&self, author: &RoomAuthor, token: Option<&ControlToken>) -> bool {
-        let Some(turn) = self.parts.state.room_turn() else {
-            return false;
-        };
-        if !matches!(author, RoomAuthor::Supervisor(name) if turn.current() == name) {
-            return false;
-        }
-        match &self.room_turn_lease {
-            Some(lease) => {
-                lease.first == *turn.first()
-                    && lease.supervisor == *turn.current()
-                    && token.is_some_and(|token| lease.token.authenticates(token))
-            }
-            None => {
-                matches!(turn.phase(), Phase::Running { .. })
-                    && match turn.carrier() {
-                        Some(expected) => token.is_some_and(|token| expected.authenticates(token)),
-                        None => token.is_none(),
-                    }
-            }
-        }
+    /// Only the current supervisor's running part accepts completion.
+    pub(super) fn owns_room_part(&self, author: &RoomAuthor) -> bool {
+        self.parts.state.room_turn().is_some_and(|turn| {
+            matches!(author, RoomAuthor::Supervisor(name) if turn.current() == name)
+                && matches!(turn.phase(), Phase::Running { .. })
+        })
     }
 
     /// Reads a bounded page pinned to the initial snapshot; missing history skips this part.
@@ -51,7 +35,6 @@ impl Owner {
         mode: ContextMode,
         after: Option<RoomId>,
         through: Option<RoomId>,
-        token: Option<&ControlToken>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if !matches!(author, RoomAuthor::Supervisor(_)) {
             return Ok(Err(refused("turn assignments are supervisor only")));
@@ -74,22 +57,11 @@ impl Owner {
             turn: Vec::new(),
             through: None,
             more: false,
-            turn_token: None,
         };
         if mode == ContextMode::Page {
             if after.is_some() != through.is_some() {
                 return Ok(Err(refused("a continuation needs both room cursors")));
             }
-            if after.is_some()
-                && (!self.owns_room_part(author, token)
-                    || self
-                        .room_turn_lease
-                        .as_ref()
-                        .is_none_or(|lease| through.as_ref() != Some(&lease.through)))
-            {
-                return Ok(Err(refused("room snapshot credential or boundary changed")));
-            }
-            let initial = after.is_none();
             let end = through.unwrap_or_else(|| {
                 self.parts
                     .state
@@ -119,7 +91,6 @@ impl Owner {
                 }
                 Err(error) => {
                     tracing::warn!(first = %bounds.0, through = %bounds.1, error, "cannot read retained room context");
-                    self.room_turn_lease = None;
                     if let Err(failure) = self
                         .room_turn_note(format!("{} skipped: retained room context unavailable", turn.current()))
                         .await?
@@ -129,15 +100,6 @@ impl Owner {
                     return Ok(Ok(Reply::RoomTurn { assignment: None }));
                 }
             }
-            if token.is_some() && initial {
-                self.room_turn_lease = Some(super::RoomTurnLease {
-                    first: turn.first().clone(),
-                    supervisor: turn.current().clone(),
-                    through: bounds.1,
-                    token: crate::control_tokens::generate()?,
-                });
-            }
-            part.turn_token = self.room_turn_lease.as_ref().map(|lease| lease.token.clone());
         }
         Ok(Ok(Reply::RoomTurn { assignment: Some(part) }))
     }
@@ -148,7 +110,6 @@ impl Owner {
         author: &RoomAuthor,
         first: &RoomId,
         started: Timestamp,
-        token: Option<&ControlToken>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if !matches!(author, RoomAuthor::Supervisor(_)) {
             return Ok(Err(refused("turn assignments are supervisor only")));
@@ -167,21 +128,11 @@ impl Owner {
                 message: "room assignment has advanced or belongs to another supervisor".into(),
             }));
         };
-        if (token.is_some() || self.room_turn_lease.is_some() || turn.carrier().is_some())
-            && !self.owns_room_part(author, token)
-        {
-            return Ok(Err(Failure {
-                kind: FailureKind::Conflict,
-                message: "room carrying-run credential does not match".into(),
-            }));
-        }
         if started > Timestamp::now(&self.parts.clock)? {
             return Ok(Err(refused("a room launch cannot start in the future")));
         }
         if turn.phase() == Phase::Queued {
-            self.parts
-                .state
-                .set_room_turn(Some(turn.started(started).carried_by(token.cloned())));
+            self.parts.state.set_room_turn(Some(turn.started(started)));
             self.save().await?;
         }
         Ok(Ok(Reply::Applied { tasks: vec![] }))
@@ -192,12 +143,11 @@ impl Owner {
         &mut self,
         author: &RoomAuthor,
         reason: &agent_core::state::RoomText,
-        token: Option<&ControlToken>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let Some(turn) = self.parts.state.room_turn() else {
             return Ok(Err(refused("no turn is open")));
         };
-        if !self.owns_room_part(author, token) {
+        if !self.owns_room_part(author) {
             return Ok(Err(refused("the current part belongs to another supervisor")));
         }
         self.room_turn_note(format!("{} passed: {}", turn.current(), reason.as_str()))
@@ -231,7 +181,7 @@ impl Owner {
             to: None,
             reply_to: None,
         };
-        self.post_room(entry, None, next).await
+        self.post_room(entry, next).await
     }
 
     /// Reconciles saved participants without advancing an unaffected current run.

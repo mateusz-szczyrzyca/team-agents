@@ -166,16 +166,7 @@ impl SupervisorLink {
     }
     /// Retains typed refusals for assignment acknowledgements that may have become stale.
     async fn request_outcome(&mut self, command: Command) -> Result<Outcome, LinkError> {
-        self.request_with_turn_token(command, None).await
-    }
-    /// Sends a carrying-run credential without exposing it in client identities.
-    async fn request_with_turn_token(
-        &mut self,
-        command: Command,
-        turn_token: Option<ControlToken>,
-    ) -> Result<Outcome, LinkError> {
         let mut req = Request::new(REQUEST_ID, Client::Cli, command);
-        req.turn_token = turn_token;
         req.token = Some(self.token.clone());
         let line = req.to_line().map_err(LinkError::Encode)?;
         let Ok(outcome) = tokio::time::timeout(REQUEST_TIMEOUT, async {
@@ -236,23 +227,14 @@ impl RoomTurnSession {
         let mut combined: Option<agent_core::protocol::RoomTurnAssignment> = None;
         let mut after = None;
         let mut through = None;
-        // Opt in to carrying-run authentication; older clients remain on their legacy launch lifecycle.
-        let mut turn_token = if mode == RoomPollMode::Context {
-            Some(crate::control_tokens::generate().map_err(|error| LinkError::Refused(error.to_string()))?)
-        } else {
-            None
-        };
         loop {
             let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
             let outcome = link
-                .request_with_turn_token(
-                    Command::Room(agent_core::protocol::RoomRequest::PollTurn {
-                        include_context: mode == RoomPollMode::Context,
-                        after: after.clone(),
-                        through: through.clone(),
-                    }),
-                    turn_token.clone(),
-                )
+                .request_outcome(Command::Room(agent_core::protocol::RoomRequest::PollTurn {
+                    include_context: mode == RoomPollMode::Context,
+                    after: after.clone(),
+                    through: through.clone(),
+                }))
                 .await?;
             let page = match outcome {
                 Outcome::Ok {
@@ -267,7 +249,6 @@ impl RoomTurnSession {
             if let Some(full) = &mut combined {
                 if page.first != full.first
                     || page.through != full.through
-                    || page.turn_token != full.turn_token
                     || !page.preceding.is_empty()
                     || page
                         .turn
@@ -286,7 +267,6 @@ impl RoomTurnSession {
             }
             after = page.turn.last().map(|entry| entry.id.clone());
             through = page.through;
-            turn_token = page.turn_token;
             if after.is_none() || through.is_none() {
                 return Err(LinkError::Refused("room context page made no progress".into()));
             }
@@ -298,21 +278,12 @@ impl RoomTurnSession {
         first: agent_core::state::RoomId,
         started: Timestamp,
     ) -> Result<bool, LinkError> {
-        self.started_with_token(first, started, None).await
-    }
-    /// Acknowledges launch using the completion credential issued with the snapshot.
-    pub(crate) async fn started_with_token(
-        &self,
-        first: agent_core::state::RoomId,
-        started: Timestamp,
-        token: Option<ControlToken>,
-    ) -> Result<bool, LinkError> {
         let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
         match link
-            .request_with_turn_token(
-                Command::Room(agent_core::protocol::RoomRequest::StartTurn { first, started }),
-                token,
-            )
+            .request_outcome(Command::Room(agent_core::protocol::RoomRequest::StartTurn {
+                first,
+                started,
+            }))
             .await?
         {
             Outcome::Ok {

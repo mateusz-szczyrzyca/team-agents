@@ -1,19 +1,8 @@
 //! The daemon's room is independent of every team bus and run queue.
 use super::{Client, DecidedBy, Failure, FailureKind, Owner, OwnerError, Reply};
 use agent_core::decide::turn::Turn;
-use agent_core::protocol::{ControlToken, RoomRequest};
+use agent_core::protocol::RoomRequest;
 
-/// Completion authority issued only to the carrying run of the current part.
-pub(super) struct RoomTurnLease {
-    /// Opening message and supervisor prevent reuse after advancement.
-    first: RoomId,
-    /// Supervisor receiving the assignment.
-    supervisor: agent_core::ids::SupervisorName,
-    /// Last entry pinned for context continuation.
-    through: RoomId,
-    /// Unprinted completion credential, copied into the turn at launch acknowledgement.
-    token: ControlToken,
-}
 mod turns;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp};
 use agent_runtime::history::{PersistLogError, RoomAppendError};
@@ -32,21 +21,14 @@ fn refused(message: impl Into<String>) -> Failure {
 }
 
 impl Owner {
-    /// Keeps carrying-run credentials separate from the recorded author.
+    /// Converts the authenticated authority into the room entry's author.
     pub(super) async fn authorized_room_request(
         &mut self,
         client: &Client,
         request: RoomRequest,
         authority: &agent_core::decide::control::Authority,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
-        let by = DecidedBy::from(authority);
-        match authority {
-            agent_core::decide::control::Authority::SupervisorTurn { turn_token, .. } => {
-                self.room_request_with_token(client, request, by, Some(turn_token))
-                    .await
-            }
-            _ => self.room_request(client, request, by).await,
-        }
+        self.room_request(client, request, DecidedBy::from(authority)).await
     }
 
     /// Reads the room or retains a message under its authenticated author.
@@ -58,17 +40,6 @@ impl Owner {
         client: &Client,
         request: RoomRequest,
         by: DecidedBy,
-    ) -> Result<Result<Reply, Failure>, OwnerError> {
-        self.room_request_with_token(client, request, by, None).await
-    }
-
-    /// Dispatches a room operation with its optional carrying-run credential.
-    pub(super) async fn room_request_with_token(
-        &mut self,
-        client: &Client,
-        request: RoomRequest,
-        by: DecidedBy,
-        token: Option<&ControlToken>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         self.expire_room_turn(Timestamp::now(&self.parts.clock)?).await?;
         if self.parts.settings.config.supervisors().is_empty() {
@@ -91,17 +62,11 @@ impl Owner {
                 through,
             } => {
                 return self
-                    .poll_room_turn(
-                        &author,
-                        turns::ContextMode::from(include_context),
-                        after,
-                        through,
-                        token,
-                    )
+                    .poll_room_turn(&author, turns::ContextMode::from(include_context), after, through)
                     .await;
             }
             RoomRequest::StartTurn { first, started } => {
-                return self.start_room_turn(&author, &first, started, token).await;
+                return self.start_room_turn(&author, &first, started).await;
             }
             RoomRequest::Read { since } => {
                 let mut entries = self
@@ -136,7 +101,7 @@ impl Owner {
                 (text, None, reply_to)
             }
             RoomRequest::Pass { reason } if matches!(author, RoomAuthor::Supervisor(_)) => {
-                return self.pass_room_turn(&author, &reason, token).await;
+                return self.pass_room_turn(&author, &reason).await;
             }
             RoomRequest::Say { .. } | RoomRequest::Post { .. } | RoomRequest::Pass { .. } => {
                 return Ok(Err(refused("say is human only; post and pass are supervisor only")));
@@ -154,12 +119,12 @@ impl Owner {
             to,
             reply_to,
         };
-        let next_turn = self.next_room_turn(&entry, token);
-        self.post_room(entry, token, next_turn).await
+        let next_turn = self.next_room_turn(&entry);
+        self.post_room(entry, next_turn).await
     }
 
     /// Selects the saved turn after a human message or authenticated completion.
-    fn next_room_turn(&self, entry: &RoomEntry, token: Option<&ControlToken>) -> Option<Turn> {
+    fn next_room_turn(&self, entry: &RoomEntry) -> Option<Turn> {
         match &entry.from {
             RoomAuthor::Human { .. } => match self.parts.state.room_turn().cloned() {
                 Some(mut turn) => {
@@ -173,7 +138,7 @@ impl Owner {
                 ),
             },
             RoomAuthor::Supervisor(_) | RoomAuthor::Daemon
-                if self.owns_room_part(&entry.from, token) || entry.kind == RoomKind::Turn =>
+                if self.owns_room_part(&entry.from) || entry.kind == RoomKind::Turn =>
             {
                 self.parts.state.room_turn().cloned().and_then(Turn::advance)
             }
@@ -184,12 +149,11 @@ impl Owner {
     async fn post_room(
         &mut self,
         entry: RoomEntry,
-        token: Option<&ControlToken>,
         next_turn: Option<Turn>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let settings = self.parts.settings.config.supervision();
         if let RoomAuthor::Supervisor(name) = &entry.from
-            && !self.owns_room_part(&entry.from, token)
+            && !self.owns_room_part(&entry.from)
         {
             let posts = self.room_posts.entry(name.clone()).or_default();
             posts.retain(|at| entry.at.as_utc() - at.as_utc() < time::Duration::hours(1));
@@ -207,7 +171,7 @@ impl Owner {
             return Ok(Err(refused("invalid room retention limit")));
         };
         let posted = match &entry.from {
-            RoomAuthor::Supervisor(name) if !self.owns_room_part(&entry.from, token) => Some((name.clone(), entry.at)),
+            RoomAuthor::Supervisor(name) if !self.owns_room_part(&entry.from) => Some((name.clone(), entry.at)),
             RoomAuthor::Human { .. } | RoomAuthor::Daemon | RoomAuthor::Supervisor(_) => None,
         };
         match self.history.append_room(&mut self.parts.state, entry, keep).await {
@@ -217,11 +181,6 @@ impl Owner {
                 return Ok(Err(refused(message)));
             }
             Err(error) => return Err(error.into()),
-        }
-        if self.parts.state.room_turn().map(|turn| (turn.first(), turn.current()))
-            != next_turn.as_ref().map(|turn| (turn.first(), turn.current()))
-        {
-            self.room_turn_lease = None;
         }
         self.parts.state.set_room_turn(next_turn);
         self.save().await?;

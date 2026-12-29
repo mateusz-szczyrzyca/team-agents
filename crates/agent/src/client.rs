@@ -97,8 +97,6 @@ pub(crate) enum ClientError {
 pub(crate) struct Connection {
     /// Inherited run variables, retained across reconnects.
     run: RunEnvironment,
-    /// Inherited only by the model carrying a room assignment.
-    room_turn_token: Option<agent_core::protocol::ControlToken>,
     /// What the daemon sends.
     reader: BufReader<OwnedReadHalf>,
     /// What is sent to it.
@@ -175,13 +173,6 @@ impl Connection {
         };
         let (read, writer) = stream.into_split();
         Ok(Self {
-            room_turn_token: if run.supervisor.is_some() {
-                std::env::var("AGENT_ROOM_TURN_TOKEN")
-                    .ok()
-                    .map(agent_core::protocol::ControlToken::new)
-            } else {
-                None
-            },
             run,
             reader: BufReader::new(read),
             writer,
@@ -583,14 +574,6 @@ impl Connection {
         let (client, token) = credentials::select(home, &self.run, client).await?;
         let mut request = Request::new(id, client, command);
         request.token = token;
-        if matches!(
-            request.command,
-            Command::Room(
-                agent_core::protocol::RoomRequest::Post { .. } | agent_core::protocol::RoomRequest::Pass { .. }
-            )
-        ) {
-            request.turn_token = self.room_turn_token.clone();
-        }
         let line = request.to_line_for(format)?;
         let conversation = async {
             write_line(&mut self.writer, &line).await?;

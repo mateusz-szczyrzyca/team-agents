@@ -916,8 +916,6 @@ pub(super) struct Owner {
     hangs: HashMap<TaskId, u32>,
     /// How many notices each supervisor sent in the last hour, for the daemon's notify path.
     supervisor_notices: Box<SupervisorNotices>,
-    /// In-memory completion authority for the carrying run.
-    room_turn_lease: Option<room::RoomTurnLease>,
     /// Successful outside-turn posts in the last hour; resets on restart.
     room_posts: HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>,
     /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
@@ -1250,7 +1248,6 @@ impl Owner {
             hangs: HashMap::new(),
             supervisor_notices: Box::default(),
             room_posts: HashMap::new(),
-            room_turn_lease: None,
             bus_notices_told: HashSet::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),

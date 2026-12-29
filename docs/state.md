@@ -337,9 +337,6 @@ State
 
 The optional `supervision.turn` field stores the open turn: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`, with `started` the launch of the run that carries the current part and the start of its turn deadline. An absent turn is omitted on save, so state written before this field remains unchanged. A queued or running turn survives a daemon restart; a part whose spawn failed stays queued for a retry.
 
-Running turns optionally store `carrier`, a redacted-debug completion credential cleared when the part advances.
-Old turns without it still round-trip unchanged. Finish an active turn before downgrading to a daemon that rejects this field.
-
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
 `[supervision] room_keep`, so adding room activity does not change the representation of installations that have not
@@ -352,8 +349,10 @@ one means everyone), and the supervisor appends one with `agent room post "text"
 opens a turn in supervisor declaration order when none is open and joins the open turn when there is one;
 only the turn's current supervisor is woken, by a queued room event behind an existing run. Both read the
 recent entries with `agent room [--since M-n] [--follow]`, which pages the entries after the one named by
-`--since` and polls while `--follow` is set. A post or pass by the supervisor whose part is open advances
-the turn, a pass or a timeout is recorded by the daemon as a `turn` entry, and every supervisor post outside its part
+`--since` and polls while `--follow` is set. A post or pass by the current supervisor advances
+only a running part; completion uses the authenticated supervisor name and does not distinguish its separate runs.
+Strict carrying-run completion authority and credential masking are deferred to the next part before item 2.2.
+Queued posts leave the part open, a pass or a timeout is recorded by the daemon as a `turn` entry, and every supervisor post outside its part
 counts against `[supervision] posts_per_hour` in a rate kept in memory that resets when the daemon restarts.
 Entry text is redacted before persistence and limited to 16 KiB; the source, kind, timestamp, increasing
 positive ID, optional `to` and optional `reply_to` are stored with it. The room limit bounds only entries

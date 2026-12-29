@@ -39,9 +39,6 @@ pub struct Request {
     /// The owner's or run's credential, kept out of recorded and broadcast client identities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<ControlToken>,
-    /// Credential of the carrying room run, absent for unrelated runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_token: Option<ControlToken>,
     /// What is asked.
     #[serde(rename = "request")]
     pub command: Command,
@@ -749,7 +746,6 @@ impl Request {
             id,
             client,
             token: None,
-            turn_token: None,
             command,
         }
     }
@@ -1172,7 +1168,4 @@ pub struct RoomTurnAssignment {
     /// Whether another bounded context page follows this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
-    /// Carrying-run completion credential; never rendered in the prompt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_token: Option<ControlToken>,
 }

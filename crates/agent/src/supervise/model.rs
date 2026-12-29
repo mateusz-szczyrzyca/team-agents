@@ -185,10 +185,6 @@ impl SandboxedModelRun {
             .env("HOME", cli_home(cfg))
             .process_group(0)
             .kill_on_drop(true);
-        command.env_remove("AGENT_ROOM_TURN_TOKEN");
-        if let Some(token) = assignment.as_ref().and_then(|part| part.turn_token.as_ref()) {
-            command.env("AGENT_ROOM_TURN_TOKEN", token.expose());
-        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(source) => {
@@ -264,15 +260,10 @@ async fn acknowledge_room(
 ) -> Result<(), ModelError> {
     if let (Some(session), Some(assignment)) = (room, assignment) {
         let started = agent_core::state::Timestamp::now(&SystemClock).map_err(ModelError::Clock)?;
-        match &assignment.turn_token {
-            Some(token) => {
-                session
-                    .started_with_token(assignment.first.clone(), started, Some(token.clone()))
-                    .await
-            }
-            None => session.started(assignment.first.clone(), started).await,
-        }
-        .map_err(ModelError::RoomLink)?;
+        session
+            .started(assignment.first.clone(), started)
+            .await
+            .map_err(ModelError::RoomLink)?;
     }
     Ok(())
 }
