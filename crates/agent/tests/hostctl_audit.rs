@@ -510,6 +510,7 @@ async fn hostctl_audit_rotates_control_token_between_calls() -> Result<(), TestE
     let request = format!(r#"{{"verb":"status","from":"beta","token":"{old_token}"}}"#);
     let reply1 = ask(&socket, &request).await?;
     assert_auth_succeeded(&reply1);
+    wait_for_captured(&capture, 1).await?;
     {
         let first = capture.lock().unwrap();
         assert_supervisor_identity(&first, "alpha");
@@ -518,6 +519,7 @@ async fn hostctl_audit_rotates_control_token_between_calls() -> Result<(), TestE
     write_token(&home.join("control.token"), &new_token)?;
     let reply2 = ask(&socket, &request).await?;
     assert_auth_succeeded(&reply2);
+    wait_for_captured(&capture, 2).await?;
     {
         let both = capture.lock().unwrap();
         assert_eq!(both.len(), 2);
@@ -571,6 +573,7 @@ async fn hostctl_audit_old_token_after_rotation_fails() -> Result<(), TestError>
         "old token should be rejected after rotation"
     );
 
+    wait_for_captured(&capture, 1).await?;
     {
         let retained = capture.lock().unwrap();
         assert_supervisor_identity(&retained, "alpha");
@@ -656,8 +659,9 @@ async fn hostctl_reply_is_written_before_a_hung_owner_audit_completes() -> Resul
         }
     })
     .await?;
-    let status_request = format!(r#"{{"verb":"status","from":"beta","token":"{alpha_token}"}}"#);
-    let reply = timeout(REPLY_BEFORE_AUDIT_TIMEOUT, ask(&socket, &status_request)).await??;
+    let notify_request =
+        format!(r#"{{"verb":"notify","title":"test","text":"test","from":"beta","token":"{alpha_token}"}}"#);
+    let reply = timeout(REPLY_BEFORE_AUDIT_TIMEOUT, ask(&socket, &notify_request)).await??;
     assert_auth_succeeded(&reply);
     fixture.shutdown().await?;
     Ok(())
