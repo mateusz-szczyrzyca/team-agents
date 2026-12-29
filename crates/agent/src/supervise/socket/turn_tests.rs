@@ -25,6 +25,8 @@ fn session(path: &Path) -> RoomTurnSession {
         token: ControlToken::new("invented-supervisor-token".into()),
     }
 }
+
+mod paging;
 #[tokio::test]
 async fn room_poll_carries_the_supervisor_token_and_context_choice() {
     let dir = tempfile::tempdir().unwrap();
