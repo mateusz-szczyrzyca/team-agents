@@ -90,7 +90,7 @@ impl Owner {
     /// Forgets worker-step records when `rounds` starts another item or split part.
     ///
     /// The records are keyed by step numbers that every plan reuses: kept, they would hand a new scope's step
-    /// back at once or never give it to a worker. They belong to the item and part of the task's last run. The
+    /// back at once or never give it to a worker. They belong to the item and part of the task's last run with a round. The
     /// plan in the worktree is still that scope's until the holder rewrites it or seeding replaces it, so its text is
     /// pinned as refused: its steps are not given out again while it stands unchanged.
     ///
@@ -106,7 +106,18 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        if !found.team.starts_another_item(task, rounds) {
+        let now = found.team.scopes_of(rounds);
+        let Some(last) = found
+            .member
+            .runs()
+            .iter()
+            .rev()
+            .map(|run| found.team.scopes_of(run.rounds()))
+            .find(|scopes| !scopes.is_empty())
+        else {
+            return Ok(());
+        };
+        if !agent_core::decide::plan::another_item(&last, &now) {
             return Ok(());
         }
         let directory = self.parts.store.home().records_dir(task);

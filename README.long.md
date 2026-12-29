@@ -4539,8 +4539,9 @@ replaced atomically. Missing files mean empty records, so
 existing tasks retain empty defaults; existing files are moved at the first upgraded daemon start. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
 These records belong to one plan scope: the item and, for a split, its part. When a run starts on a different scope
-than the task's last run (another item, another split part, or a return to an earlier scope), the harness removes
-them, because each plan numbers its steps anew. If the worktree still holds the old plan, its text and steps are kept in `worker-step-refusals.json`,
+than the task's last run with a round (another item, another split part, or a return to an earlier scope), the harness
+removes them, because each plan numbers its steps anew. A wake without rounds keeps the previous scope for this
+comparison. If the worktree still holds the old plan, its text and steps are kept in `worker-step-refusals.json`,
 so its steps are not given to a worker again until the holder rewrites the plan or the new item's steps replace it.
 The previous scope's worker requests stay on the bus under the same step numbers, so the harness also keeps the task's
 highest request number in `worker-step-floor.json`: requests at or below it are not counted for the new plan, and a
