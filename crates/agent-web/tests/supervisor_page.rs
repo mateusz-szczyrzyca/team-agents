@@ -235,6 +235,39 @@ async fn a_fragment_keeps_the_live_block_when_the_daemon_is_down() -> Result<(),
 }
 
 #[tokio::test]
+async fn a_page_opened_during_an_outage_gains_the_form_after_recovery() -> Result<(), Box<dyn std::error::Error>>
+{
+    let entries = [entry(
+        "M-9",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "Anyone there?",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    // The daemon is down: the outage page, but the form already on it, inside the live block.
+    let (status, page) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{page}");
+    assert!(page.contains("The daemon does not answer"), "{page}");
+    assert!(
+        page.contains("hx-post=\"/supervisor/say\""),
+        "the outage page carries the form: {page}"
+    );
+    // The daemon comes back: the fragment the block reloads carries the form, so a page that was
+    // opened during the outage gains it.
+    let _daemon = bind_daemon(&home)?;
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(
+        fragment.contains("hx-post=\"/supervisor/say\""),
+        "the recovered fragment carries the form: {fragment}"
+    );
+    assert!(
+        fragment.contains("hx-preserve=\"true\""),
+        "the form's draft survives the reload: {fragment}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_recovered_fragment_says_when_no_supervisor_is_configured() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, home) = home_with(
         &[entry(

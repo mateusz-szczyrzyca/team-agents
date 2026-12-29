@@ -1,6 +1,7 @@
 //! HTTP contracts for the dashboard layout.
 
 use super::*;
+use agent_core::ids::SupervisorName;
 use agent_core::protocol::{Client, Command, Frame, Request};
 use axum::http::StatusCode;
 
@@ -1740,6 +1741,108 @@ async fn a_post_over_16_kib_is_refused() {
     let mut accept = Box::pin(listener.accept());
     assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(accept.as_mut().poll(cx).is_pending())).await);
     assert_eq!(after, before, "an oversized post writes no entry");
+}
+
+#[tokio::test]
+async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    std::fs::create_dir_all(answer_home(&server).join("supervisors").join("all")).unwrap();
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+    });
+    let (status, body) = submit_say(&server, Some("alice@example.com"), None, "to=all&text=private").await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+        panic!("the form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(
+        supervisor.as_ref().map(SupervisorName::as_str),
+        Some("all"),
+        "a supervisor named `all` is addressed, not broadcast to"
+    );
+    assert_eq!(text.as_str(), "private");
+}
+
+#[tokio::test]
+async fn a_daemon_refusal_of_the_write_form_comes_as_html() {
+    use agent_core::protocol::{Failure, FailureKind, Response as DaemonResponse};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::error(
+            request.id,
+            Failure {
+                kind: FailureKind::Refused,
+                message: "unknown supervisor <zeta>; configured: rex".into(),
+            },
+        ))
+    });
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    request = request
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request.body("to=zeta&text=hi".to_owned()).send().await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let body = response.text().await.unwrap();
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    daemon.await.unwrap();
+    server.finish().await;
+    assert_eq!(
+        content_type.as_deref().map(|value| value.split(';').next().unwrap_or_default()),
+        Some("text/html"),
+        "the refusal is a usable form, not HTML source in plain text"
+    );
+    assert!(body.contains("unknown supervisor &lt;zeta&gt;"), "{body}");
+    assert!(body.contains("hx-post=\"/supervisor/say\""), "{body}");
+}
+
+#[tokio::test]
+async fn a_successful_post_answers_with_the_note_and_a_fresh_form() {
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+    });
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    request = request
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request.body("text=hello".to_owned()).send().await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let body = response.text().await.unwrap();
+    daemon.abort();
+    server.finish().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        content_type.as_deref().map(|value| value.split(';').next().unwrap_or_default()),
+        Some("text/html"),
+        "the answer stays on the page when htmx swaps it in"
+    );
+    assert!(body.contains("Posted by alice@example.com"), "{body}");
+    assert!(body.contains("hx-post=\"/supervisor/say\""), "{body}");
 }
 
 #[tokio::test]
