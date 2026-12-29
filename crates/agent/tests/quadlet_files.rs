@@ -11,6 +11,8 @@ mod quadlet_files {
     const DAEMON: &str = "config/quadlet/team-agents-daemon.container";
     /// The dashboard container unit.
     const WEB: &str = "config/quadlet/team-agents-web.container";
+    /// The supervisor container unit.
+    const SUPERVISOR: &str = "config/quadlet/team-agents-supervisor.container";
     /// The shared cargo cache volume unit.
     const VOLUME: &str = "config/quadlet/team-agents-cargo.volume";
     /// The writable container home volume unit.
@@ -356,6 +358,18 @@ mod quadlet_files {
         // `fs.pipe-user-pages-soft` (16384) and the host's process tests then hang (#741). The daemon
         // only connects out, so it uses `slirp4netns`, which keeps under 200 pages.
         assert_eq!(one(DAEMON, "Container", "Network"), "slirp4netns");
+    }
+
+    #[test]
+    fn the_example_supervisor_unit_has_its_own_network() {
+        // A supervisor process could send the dashboard's `Tailscale-User-Login` header itself if it
+        // shared the host's network: the guarded write form posts from the loopback dashboard, so
+        // the supervisor container keeps its own network and never `Network=host`.
+        let network = one(SUPERVISOR, "Container", "Network");
+        assert_ne!(
+            network, "host",
+            "the supervisor container never shares the host network"
+        );
     }
 
     #[test]

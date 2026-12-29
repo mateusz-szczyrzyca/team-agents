@@ -1,14 +1,17 @@
 //! The Supervisors' room page `/supervisor`: the entries the daemon keeps in `state.json`
 //! (`supervision.room`), the open turn, and the two wordings for a room that cannot be read or is
-//! not configured. The page only reads: the human writes through a later item's guarded form.
+//! not configured. The human writes through the guarded form of `POST /supervisor/say`.
 
 use std::borrow::Cow;
+use std::str::FromStr;
 
 use crate::html::{Html, Markup};
 use crate::when;
 use agent_core::decide::turn::Phase;
+use agent_core::ids::SupervisorName;
 use agent_core::local_time::Zone;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
+use agent_runtime::store::Home;
 
 /// The wording when no supervisor is configured, so there is no room to show.
 pub(crate) const NO_SUPERVISORS: &str = "No supervisor is configured.";
@@ -26,17 +29,27 @@ pub(crate) struct View<'a> {
     now: Option<Timestamp>,
     /// Whether supervisors are configured; a view of a home without them names it so.
     configured: bool,
+    /// The configured supervisors, for the write form's recipient select; empty when none are.
+    supervisors: Vec<SupervisorName>,
 }
 
 impl<'a> View<'a> {
-    /// A view of the room of `state`, shown in `zone`; `configured` decides the no-supervisors banner.
+    /// A view of the room of `state`, shown in `zone`; `configured` decides the no-supervisors
+    /// banner and shows the write form, `supervisors` lists the recipients the daemon knows.
     #[must_use]
-    pub(crate) fn new(state: &'a State, zone: Zone, now: Option<Timestamp>, configured: bool) -> Self {
+    pub(crate) fn new(
+        state: &'a State,
+        zone: Zone,
+        now: Option<Timestamp>,
+        configured: bool,
+        supervisors: Vec<SupervisorName>,
+    ) -> Self {
         Self {
             state,
             zone,
             now,
             configured,
+            supervisors,
         }
     }
 
@@ -55,7 +68,8 @@ pub(crate) fn page_markup(view: &View<'_>) -> Markup {
     html.finish()
 }
 
-/// The live block: the same content as the page's list, for the htmx reload on state changes.
+/// The live block: the same content as the page, rendered by `turn_and_room`, which carries the
+/// write form inside its section — `hx-preserve` keeps the drafted text across the reloads.
 #[must_use]
 pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
     let mut html = Html::new();
@@ -63,28 +77,36 @@ pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
     html.finish()
 }
 
-/// The outage answer: the outage wording lives inside the section that reloads itself, so a stopped
-/// daemon is named on the page and the page recovers on its own when the daemon comes back — on a
-/// full load and through htmx both.
+/// The outage answer: the outage wording and, when supervisors are configured, the form live inside
+/// the section that reloads itself, so the page is ready to write the moment the daemon is back.
 #[must_use]
-pub(crate) fn outage_section() -> Markup {
+pub(crate) fn outage_section(configured: bool, supervisors: &[SupervisorName]) -> Markup {
     let mut html = Html::new();
     live_section_open(&mut html);
     html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
-    html.raw("</p></section>");
+    html.raw("</p>");
+    if configured {
+        say_form_slot(&mut html, supervisors);
+    }
+    html.raw("</section>");
     html.finish()
 }
 
-/// The outage page: its heading and the live block that carries the outage wording.
+/// The outage page: its heading and the live block that carries the outage wording and the form
+/// when supervisors are configured.
 #[must_use]
-pub(crate) fn outage_page() -> Markup {
+pub(crate) fn outage_page(configured: bool, supervisors: &[SupervisorName]) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Supervisor").raw("</h1>");
     live_section_open(&mut html);
     html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
-    html.raw("</p></section>");
+    html.raw("</p>");
+    if configured {
+        say_form_slot(&mut html, supervisors);
+    }
+    html.raw("</section>");
     html.finish()
 }
 
@@ -110,7 +132,11 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
     for entry in view.entries() {
         render_entry(html, view, entry);
     }
-    html.raw("</div></section>");
+    html.raw("</div>");
+    if view.configured {
+        say_form_slot(html, &view.supervisors);
+    }
+    html.raw("</section>");
 }
 
 /// The state's open turn, which names whose part it is; the newest human entry's id in a `data-*`
@@ -222,4 +248,65 @@ fn author_wording(html: &mut Html, author: &RoomAuthor) {
             html.text("daemon");
         }
     }
+}
+
+/// The guarded write form, wrapped so that htmx keeps it with its draft across the live reloads of
+/// its section: every reload of the room re-uses the element with this id.
+pub(crate) fn say_form_slot(html: &mut Html, supervisors: &[SupervisorName]) {
+    html.raw("<div id=\"supervisor-say-form\" hx-preserve=\"true\">");
+    write_form(html, supervisors);
+    html.raw("</div>");
+}
+
+/// The guarded write form, after the room inside the live section: every POST goes through the
+/// answer form's middleware, its submit is an htmx post that swaps the form with the answer, and
+/// the recipient names one supervisor or stays empty for all of them.
+pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
+    html.raw("<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\">");
+    html.raw("<label>To: <select name=\"to\"><option value=\"\">all supervisors</option>");
+    for name in supervisors {
+        html.raw("<option value=\"").attr(name.as_str()).raw("\">");
+        html.text(name.as_str());
+        html.raw("</option>");
+    }
+    html.raw("</select></label>");
+    html.raw("<textarea name=\"text\" rows=\"4\" maxlength=\"16384\"></textarea>");
+    html.raw("<button type=\"submit\">Post to the room</button></form>");
+}
+
+/// The configured supervisors, sorted, for the write form's recipients. An unreadable home offers
+/// only the all-supervisors entry: the daemon verifies every name the form sends anyway.
+pub(crate) async fn configured_names(home: &Home) -> Vec<SupervisorName> {
+    let mut names = Vec::new();
+    let mut read = match tokio::fs::read_dir(home.root().join(agent_runtime::control_tokens::SUPERVISORS_DIR)).await {
+        Ok(read) => read,
+        Err(error) => {
+            // No directory names no supervisors; the daemon refuses an unknown name in any case.
+            tracing::debug!(%error, "cannot read the supervisors directory for the write form");
+            return names;
+        }
+    };
+    loop {
+        let entry = match read.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            // One unreadable directory entry must not hide the supervisors already listed; the
+            // daemon refuses an unknown name in any case.
+            Err(error) => {
+                tracing::debug!(%error, "cannot read a name in the supervisors directory");
+                break;
+            }
+        };
+        // A directory name is ASCII in every real installation; an invalid one is skipped instead
+        // of lossily renamed.
+        let file_name = entry.file_name();
+        let Ok(raw) = std::str::from_utf8(file_name.as_encoded_bytes()) else {
+            continue;
+        };
+        if let Ok(name) = SupervisorName::from_str(raw) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names
 }

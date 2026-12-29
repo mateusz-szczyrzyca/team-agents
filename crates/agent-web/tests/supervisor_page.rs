@@ -235,6 +235,38 @@ async fn a_fragment_keeps_the_live_block_when_the_daemon_is_down() -> Result<(),
 }
 
 #[tokio::test]
+async fn a_page_opened_during_an_outage_gains_the_form_after_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-9",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "Anyone there?",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    // The daemon is down: the outage page, but the form already on it, inside the live block.
+    let (status, page) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{page}");
+    assert!(page.contains("The daemon does not answer"), "{page}");
+    assert!(
+        page.contains("hx-post=\"/supervisor/say\""),
+        "the outage page carries the form: {page}"
+    );
+    // The daemon comes back: the fragment the block reloads carries the form, so a page that was
+    // opened during the outage gains it.
+    let _daemon = bind_daemon(&home)?;
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(
+        fragment.contains("hx-post=\"/supervisor/say\""),
+        "the recovered fragment carries the form: {fragment}"
+    );
+    assert!(
+        fragment.contains("hx-preserve=\"true\""),
+        "the form's draft survives the reload: {fragment}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_recovered_fragment_says_when_no_supervisor_is_configured() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, home) = home_with(
         &[entry(
@@ -273,5 +305,65 @@ async fn a_historical_turn_is_not_the_open_turn() -> Result<(), Box<dyn std::err
     let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
     assert!(fragment.contains("Rex passed"), "{fragment}");
     assert!(!fragment.contains("id=\"supervisor-turn\""), "{fragment}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_fragment_carries_the_form_once() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-2",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "hello",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(
+        fragment.matches("id=\"supervisor-say-form\"").count(),
+        1,
+        "one form slot in the swapped content: {fragment}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_page_has_the_write_form_when_supervisors_are_configured() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "hello",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{html}");
+    // The form is an htmx post that swaps itself, and the live fragment carries it: a page loaded
+    // during an outage keeps it through the recovery. Its harness keeps the form's drafts (finding
+    // 3 of the review).
+    assert!(
+        html.contains("hx-post=\"/supervisor/say\""),
+        "the form posts to the guarded route with htmx: {html}"
+    );
+    assert!(
+        html.contains("hx-swap=\"outerHTML\""),
+        "the response replaces the form: {html}"
+    );
+    assert!(
+        html.contains("id=\"supervisor-say-form\" hx-preserve=\"true\""),
+        "the form's draft survives the live reload: {html}"
+    );
+    assert!(html.contains("name=\"text\""), "the message field: {html}");
+    let select = html.split("name=\"to\"").nth(1).expect("the recipient field");
+    assert!(
+        select.contains("value=\"rex\""),
+        "the configured supervisor is offered: {html}"
+    );
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(
+        fragment.contains("hx-post=\"/supervisor/say\""),
+        "the fragment carries the form, so a page opened during an outage gains it: {fragment}"
+    );
     Ok(())
 }

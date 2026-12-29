@@ -28,6 +28,7 @@ mod pool_runs;
 mod questions;
 mod rounds;
 mod running_now;
+mod say;
 pub mod server;
 mod state_view;
 mod state_word;
