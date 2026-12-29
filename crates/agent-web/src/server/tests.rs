@@ -1,6 +1,8 @@
 //! HTTP contracts for the dashboard layout.
 
 use super::*;
+use agent_core::ids::SupervisorName;
+use agent_core::protocol::{Client, Command, Frame, Request};
 use axum::http::StatusCode;
 
 /// Requests a route through a real, ephemeral loopback listener and joins the server.
@@ -1601,4 +1603,279 @@ async fn each_role_and_each_state_has_its_colour_in_both_schemes() {
         !css.contains("--state-asking"),
         "the asking colour is replaced by the question colour"
     );
+}
+
+/// The control token the write form's fixture writes; 64 hexadecimal digits like a generated one.
+const TOKEN_FILE_VALUE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Prepares the served home for the room's write form: one configured supervisor and the owner's
+/// token, so the form's send can carry the same credential the daemon checks.
+fn say_fixture(server: &ServedAuth) {
+    let root = answer_home(server);
+    std::fs::create_dir_all(root.join("supervisors").join("rex")).unwrap();
+    std::fs::write(root.join("control.token"), TOKEN_FILE_VALUE).unwrap();
+    std::fs::write(
+        root.join("state.json"),
+        agent_core::state::State::new().to_json().unwrap(),
+    )
+    .unwrap();
+}
+
+/// Posts the room's write form with the login, origin and content type of an allowed browser.
+async fn submit_say(
+    server: &ServedAuth,
+    login: Option<&str>,
+    origin: Option<String>,
+    body: &str,
+) -> (StatusCode, String) {
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    if let Some(login) = login {
+        request = request.header("Tailscale-User-Login", login);
+    }
+    request = request.header("Origin", origin.unwrap_or_else(|| format!("http://{}", server.address)));
+    request = request.header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request.body(body.to_owned()).send().await.unwrap();
+    (response.status(), response.text().await.unwrap())
+}
+
+/// The bytes of the served home's `state.json`, to prove that a refused post writes no entry.
+fn state_bytes(server: &ServedAuth) -> Vec<u8> {
+    std::fs::read(answer_home(server).join("state.json")).unwrap()
+}
+
+/// Binds the daemon socket of the served home and answers once, to hand back the request line.
+fn say_daemon(server: &ServedAuth, answer: fn(Request) -> Frame) -> tokio::task::JoinHandle<Request> {
+    let listener = tokio::net::UnixListener::bind(answer_home(server).join("agent.sock")).unwrap();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+        let request = Request::from_line(&line).unwrap();
+        stream
+            .write_all(answer(request.clone()).to_line().unwrap().as_bytes())
+            .await
+            .unwrap();
+        request
+    })
+}
+
+#[tokio::test]
+async fn a_post_from_the_page_is_the_humans_with_its_login() {
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+    });
+    let (status, body) = submit_say(&server, Some("ALICE@EXAMPLE.COM"), None, "text=hello+supervisors").await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    assert_eq!(request.client, Client::Dashboard { login: alice() });
+    assert_eq!(
+        request.token.as_ref().map(agent_core::protocol::ControlToken::expose),
+        Some(TOKEN_FILE_VALUE),
+        "the form's send must carry the owner's token"
+    );
+    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+        panic!("the form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(supervisor, None, "the all-supervisors form has no name");
+    assert_eq!(text.as_str(), "hello supervisors");
+}
+
+#[tokio::test]
+async fn a_post_without_an_allowed_login_is_refused() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let before = state_bytes(&server);
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let (status, body) = submit_say(&server, Some("bob@example.com"), None, "text=hello").await;
+    let after = state_bytes(&server);
+    server.finish().await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("bob@example.com"), "{body}");
+    // Polling accept once tells an untouched socket from a queued request without a wall-clock sleep.
+    let mut accept = Box::pin(listener.accept());
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(accept.as_mut().poll(cx).is_pending())).await);
+    assert_eq!(after, before, "a refused post writes no entry");
+}
+
+#[tokio::test]
+async fn a_post_from_another_origin_is_refused() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let before = state_bytes(&server);
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let (status, body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        Some("https://other.example.com".to_owned()),
+        "text=hi",
+    )
+    .await;
+    let after = state_bytes(&server);
+    server.finish().await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("wrong origin"), "{body}");
+    let mut accept = Box::pin(listener.accept());
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(accept.as_mut().poll(cx).is_pending())).await);
+    assert_eq!(after, before, "a refused post writes no entry");
+}
+
+#[tokio::test]
+async fn a_post_over_16_kib_is_refused() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let before = state_bytes(&server);
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let body_with = format!("text={}", "a".repeat(20 * 1024));
+    let (status, body) = submit_say(&server, Some("alice@example.com"), None, &body_with).await;
+    let after = state_bytes(&server);
+    server.finish().await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    let mut accept = Box::pin(listener.accept());
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(accept.as_mut().poll(cx).is_pending())).await);
+    assert_eq!(after, before, "an oversized post writes no entry");
+}
+
+#[tokio::test]
+async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    std::fs::create_dir_all(answer_home(&server).join("supervisors").join("all")).unwrap();
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+    });
+    let (status, body) = submit_say(&server, Some("alice@example.com"), None, "to=all&text=private").await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+        panic!("the form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(
+        supervisor.as_ref().map(SupervisorName::as_str),
+        Some("all"),
+        "a supervisor named `all` is addressed, not broadcast to"
+    );
+    assert_eq!(text.as_str(), "private");
+}
+
+#[tokio::test]
+async fn a_daemon_refusal_of_the_write_form_comes_as_html() {
+    use agent_core::protocol::{Failure, FailureKind, Response as DaemonResponse};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::error(
+            request.id,
+            Failure {
+                kind: FailureKind::Refused,
+                message: "unknown supervisor <zeta>; configured: rex".into(),
+            },
+        ))
+    });
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    request = request
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request.body("to=zeta&text=hi".to_owned()).send().await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let body = response.text().await.unwrap();
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    daemon.await.unwrap();
+    server.finish().await;
+    assert_eq!(
+        content_type
+            .as_deref()
+            .map(|value| value.split(';').next().unwrap_or_default()),
+        Some("text/html"),
+        "the refusal is a usable form, not HTML source in plain text"
+    );
+    assert!(body.contains("unknown supervisor &lt;zeta&gt;"), "{body}");
+    assert!(body.contains("hx-post=\"/supervisor/say\""), "{body}");
+}
+
+#[tokio::test]
+async fn a_successful_post_answers_with_the_note_and_a_fresh_form() {
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+    });
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    request = request
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request.body("text=hello".to_owned()).send().await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let body = response.text().await.unwrap();
+    daemon.abort();
+    server.finish().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        content_type
+            .as_deref()
+            .map(|value| value.split(';').next().unwrap_or_default()),
+        Some("text/html"),
+        "the answer stays on the page when htmx swaps it in"
+    );
+    assert!(body.contains("Posted by alice@example.com"), "{body}");
+    assert!(body.contains("hx-post=\"/supervisor/say\""), "{body}");
+}
+
+#[tokio::test]
+async fn a_daemon_refusal_of_the_write_form_is_shown_with_its_reason() {
+    use agent_core::protocol::{Failure, FailureKind, Response as DaemonResponse};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let before = state_bytes(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::error(
+            request.id,
+            Failure {
+                kind: FailureKind::Refused,
+                message: "unknown supervisor <zeta>; configured: rex".into(),
+            },
+        ))
+    });
+    let (status, body) = submit_say(&server, Some("alice@example.com"), None, "to=zeta&text=hi").await;
+    if status == StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = state_bytes(&server);
+    daemon.await.unwrap();
+    server.finish().await;
+    assert!(
+        body.contains("unknown supervisor &lt;zeta&gt;; configured: rex"),
+        "the refusal's reason is escaped: {body}"
+    );
+    assert!(body.contains("name=\"text\""), "{body}");
+    assert_eq!(after, before, "a refused post writes no entry");
 }
