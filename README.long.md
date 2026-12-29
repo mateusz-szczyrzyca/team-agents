@@ -688,9 +688,13 @@ compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room
 
 Authenticated changes sent on `supervisor.sock` also add daemon `action` entries to the room: the
 supervisor's name, command, target and final outcome, including permission and operation refusals.
-The entry is retained before the response is sent, using the same secret masking and `room_keep`
-limit. Long summaries are masked before being shortened; they end with `[truncated]`. Actions leave
-an open room turn unchanged. `status`, `show`, `subscribe`, `history`, `restart-check` and `room`
+Before applying an authorized change, the daemon checks that the next room ID, daemon author
+and masking marker can be retained without exposing a known secret. A collision refuses the change
+before it runs. The final entry uses the same secret masking and `room_keep` limit and is retained
+before the response is sent. If retention fails later, the daemon logs `history_record_incomplete`
+and returns the command's actual result; commands and room history are not one atomic transaction.
+A permission refusal keeps its original refusal even if its action cannot be retained. Long summaries
+are masked before being shortened; they end with `[truncated]`. Actions leave an open room turn unchanged. `status`, `show`, `subscribe`, `history`, `restart-check` and `room`
 requests add no action entry, and an invalid or missing supervisor token earns no attribution.
 Owner-socket changes and hostctl calls do not add these entries; hostctl reporting follows separately.
 
