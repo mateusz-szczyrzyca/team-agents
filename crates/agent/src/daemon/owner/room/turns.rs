@@ -157,7 +157,9 @@ impl Owner {
             return Ok(Err(refused("no turn is open")));
         };
         if !self.owns_room_part(author, credential) {
-            return Ok(Err(refused("the current part belongs to another supervisor")));
+            return Ok(Err(refused(
+                "pass requires the current supervisor and its matching room credential",
+            )));
         }
         self.room_turn_note(format!("{} passed: {}", turn.current(), reason.as_str()))
             .await
