@@ -199,3 +199,6 @@ async fn a_legacy_running_turn_loads_byte_for_byte_and_completes_by_name() {
     assert_eq!(owner.parts.state.room_turn().unwrap().current().as_str(), "alpha");
     started.writer.close().unwrap();
 }
+
+#[path = "retirement.rs"]
+mod retirement;

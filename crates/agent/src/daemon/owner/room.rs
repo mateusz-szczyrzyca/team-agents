@@ -252,7 +252,7 @@ impl Owner {
         self.parts.state.set_room_turn(next_turn);
         self.save().await?;
         if let Some(token) = retired {
-            self.room_secrets.retire(&token);
+            drop(token);
         }
         if let Some((name, at)) = posted {
             self.room_posts.entry(name).or_default().push(at);
