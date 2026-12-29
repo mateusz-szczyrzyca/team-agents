@@ -32,7 +32,8 @@ pub enum Next {
 }
 
 /// Decides continuation for one fix pass, considering only opinions requested in that pass.
-/// `fixed` contains the confirmed findings the lead has subsequently answered `FIXED`.
+/// `fixed` contains the confirmed findings the lead has subsequently answered `FIXED`; a confirmed finding the human
+/// accepted is settled too.
 #[must_use]
 pub fn after_opinions(findings: &Findings, pass: NonZeroU32, fixed: &BTreeSet<NonZeroU32>, tip: Tip) -> Next {
     let opinions: Vec<_> = findings
@@ -49,8 +50,11 @@ pub fn after_opinions(findings: &Findings, pass: NonZeroU32, fixed: &BTreeSet<No
     let confirmed: Vec<_> = opinions
         .iter()
         .filter_map(|(number, opinion)| match &opinion.stage {
+            // A confirmed blocker the human accepted as a known limitation is settled: it needs no code fix.
             OpinionStage::Reported { report, .. }
-                if report.outcome == Outcome::Confirmed && !fixed.contains(number) =>
+                if report.outcome == Outcome::Confirmed
+                    && !fixed.contains(number)
+                    && findings.acceptance(**number).is_none() =>
             {
                 Some(**number)
             }

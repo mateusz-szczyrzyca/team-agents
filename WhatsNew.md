@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.408.0 — 29.12.2026 — PR #1265
+
+### Bug fixes
+- [agent-core] A fix pass no longer loops on an empty "confirmed blockers" message after you accept a confirmed blocker as a known limitation in your answer to a question.
+
 ## agent 0.475.0 · agent-core 0.407.0 · agent-runtime 0.315.0 — 29.12.2026 — PR #1258
 
 ### New features
