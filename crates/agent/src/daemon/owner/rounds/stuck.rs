@@ -10,15 +10,15 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::StepState;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
-use agent_core::state::{ItemPhase, ItemProgress, Run, RunEnd, RunState, Team, Timestamp};
+use agent_core::state::{ItemPhase, Run, RunEnd, RunState, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBusError, DelegationStatus, InvestigationStatus, Outgoing};
 use agent_runtime::team_prompts::RenderTeamTextError;
 
 use super::super::{Owner, OwnerError};
 use super::asleep::Found;
+use super::completion::reported_done;
 use super::{Announcement, AutopilotNotice, Lead, Pulls};
-use crate::daemon::pr::sent_back_at;
 
 /// Why the text of a step cannot be made.
 #[derive(Debug, thiserror::Error)]
@@ -207,29 +207,6 @@ fn since(now: Timestamp, at: Timestamp) -> Duration {
     Duration::try_from(now.as_utc() - at.as_utc()).unwrap_or_default()
 }
 
-/// Whether a run of `runs` for the round of `progress`, an item of `team`, ended with `STATUS: DONE` since the item was
-/// last sent back: the member finished it and waits for its lead to take it, which is no sleep on unfinished work. A fix
-/// pass or a return of the lead after that run started asks something new of the member.
-fn reported_done(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
-    let Some(round) = team.round_of(progress.id()) else {
-        return false;
-    };
-    let sent_back = sent_back_at(progress);
-    runs.iter().any(|run| {
-        run.rounds().contains(round.id())
-            && sent_back.is_none_or(|at| run.started_at() >= at)
-            && matches!(
-                run.state(),
-                RunState::Ended {
-                    end: RunEnd::Reported {
-                        outcome: RunOutcome::Done
-                    },
-                    ..
-                }
-            )
-    })
-}
-
 impl Owner {
     /// Acts on every member of `team_id` that sleeps on an unfinished item while the team as a whole does not.
     pub(super) async fn watch_stuck_members(&mut self, pulls: &Pulls, team_id: &TeamId) -> Result<(), OwnerError> {
@@ -327,7 +304,9 @@ impl Owner {
                                 progress.phase(),
                                 ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. }
                                     if assignee.as_str() == name
-                            ) && !reported_done(team, progress, member.runs())
+                            ) && !team
+                                .round_of(progress.id())
+                                .is_some_and(|round| reported_done(team, round, member.runs()))
                         })
                         .map(|progress| progress.id().to_string())
                 };
