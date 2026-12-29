@@ -338,6 +338,7 @@ async fn lightweight_polls_have_empty_preceding_and_turn_vectors() {
 }
 mod completion;
 mod recovery;
+mod carrier_recovery;
 
 mod context_failure;
 mod credentials;
