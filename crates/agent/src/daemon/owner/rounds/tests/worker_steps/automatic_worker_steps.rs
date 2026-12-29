@@ -7,12 +7,16 @@ use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, Program};
 use agent_core::decide::worker_steps::{WorkerStep, WorkerSteps};
+use agent_core::ids::RoundId;
+use agent_core::state::split::{PartDefinition, SplitPlan};
+use agent_core::state::{Crew, Member, MergeMode, NewRun, State, TaskListText, Team, TeamMembers};
 use agent_runtime::agentbus::{BusTier, DelegationStatus, DelegationUpdate, MemberState, NewMember, NewTeam};
 use agent_runtime::process::Supervisor;
 use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
 use crate::daemon::owner::{MAX_RUNS, Owner};
+use crate::fixtures::{LIST, at, member, normal, run};
 use crate::fixtures::{repo, task, team_id};
 
 /// A permitted worker step with a machine-verifiable result.
@@ -1376,4 +1380,455 @@ async fn the_steps_per_task_of_the_rules_file_let_the_look_give_the_worker_step(
         1,
         "the look gives one worker step when the rules file of the repository allows one"
     );
+}
+
+/// The plan of the next part of a split: the same step number, another step.
+const NEXT_PART_PLAN: &str = "Write files.\n\n1. Work\n[ ] 1.1 Write the second file\n    By: worker\n    Files: second.txt\n    Check: exists second.txt\n";
+
+/// The round of the first part of the split of item 1.1.
+fn round_of_first_part() -> RoundId {
+    "round-20261111-153001-k3x9".parse().unwrap()
+}
+
+/// The round of the second part of the split of item 1.1.
+fn round_of_second_part() -> RoundId {
+    "round-20261111-153002-k3x9".parse().unwrap()
+}
+
+/// The round of item 1.2, the item after the split one.
+fn round_of_next_item() -> RoundId {
+    "round-20261111-153003-k3x9".parse().unwrap()
+}
+
+/// A state whose member works on the parts of a split of item 1.1 and on item 1.2.
+///
+/// The split and the rounds of its parts cannot be made by the checked operations of the state: a split needs an item
+/// in progress, and the next part needs the first one merged. They are written as the state writes them.
+fn split_state() -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST.to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .open_round(&team_id(0), round_of_first_part(), Some("1.1".parse().unwrap()), at(1))
+        .unwrap();
+    state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(1),
+                at: at(1),
+                session: None,
+                rounds: vec![round_of_first_part()],
+            },
+        )
+        .unwrap();
+    let mut value = serde_json::to_value(&state).unwrap();
+    let parts = ["First part", "Second part"]
+        .into_iter()
+        .map(|title| PartDefinition {
+            title: title.into(),
+            delivers: "A document".into(),
+            checks: "Review the document".into(),
+            depends_on: vec![],
+        })
+        .collect();
+    let split = SplitPlan::new("1.1".parse().unwrap(), parts).unwrap();
+    value["teams"][0]["splits"] = serde_json::to_value(vec![split]).unwrap();
+    let rounds = value["teams"][0]["rounds"].as_array_mut().unwrap();
+    let opened_at = rounds[0]["opened_at"].clone();
+    rounds[0]["part"] = serde_json::json!({"status": "working", "key": "a"});
+    rounds[0]["state"] = serde_json::json!({"status": "closed", "at": opened_at, "how": "abandoned"});
+    let mut second = rounds[0].clone();
+    second["id"] = serde_json::json!("round-20261111-153002-k3x9");
+    second["part"] = serde_json::json!({"status": "working", "key": "b"});
+    second["state"] = serde_json::json!({"status": "open"});
+    rounds.push(second);
+    let mut other = rounds[0].clone();
+    other["id"] = serde_json::json!("round-20261111-153003-k3x9");
+    other["item"] = serde_json::json!("1.2");
+    other["part"] = serde_json::json!(null);
+    other["state"] = serde_json::json!({"status": "open"});
+    rounds.push(other);
+    serde_json::from_value(value).unwrap()
+}
+
+/// Creates the real worktree of a team whose member works on the parts of a split, with the fake dispatcher.
+fn setup_split(pool: bool, limit: u32) -> (Daemon, Program) {
+    let daemon = Daemon::new(&split_state(), Some(agentbus_binary()));
+    let mut config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    if pool {
+        config = config.replace(
+            "[tiers]\n",
+            "[agents.glm-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\"]\n",
+        );
+    }
+    config = format!("{config}\n[workers]\nsteps_per_task = {limit}\n");
+    std::fs::write(daemon.home.config_file(), config).unwrap();
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    super::super::rig::git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+    std::fs::write(worktree.join(".agent/plan.md"), PLAN).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&task(2))).unwrap();
+    let dispatcher = daemon.home.root().join("agent");
+    std::fs::write(&dispatcher, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
+    std::fs::set_permissions(&dispatcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (daemon, dispatcher.to_str().unwrap().parse().unwrap())
+}
+
+/// The next part of a split numbers its steps as the item did: the step number an earlier part used must be free
+/// again, or the new part's step is never given to a worker.
+#[tokio::test]
+async fn the_next_part_gets_a_step_number_an_earlier_part_used() {
+    let (daemon, dispatcher) = setup_split(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+    assert_eq!(first.step, Some("1.1".parse().unwrap()));
+    // The worker of the first part is done and its result is rated: the next request is not refused.
+    owner
+        .parts
+        .bus
+        .helper_set(
+            first.id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Done),
+                task: None,
+                summary: Some("The first part's step is done".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    owner
+        .parts
+        .bus
+        .helper_rate(
+            first.id,
+            agent_runtime::agentbus::HelperVerdict::Used,
+            "Used as it came",
+        )
+        .await
+        .unwrap();
+
+    // The holder works on the next part of the split now.
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &[round_of_second_part()])
+        .await
+        .unwrap();
+    assert!(
+        !daemon.home.records_dir(&task(2)).join("worker-steps.json").exists(),
+        "the records of the part the holder leaves were kept"
+    );
+    // The holder writes the plan of the new part, whose steps are numbered as the old ones.
+    std::fs::write(
+        daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md"),
+        NEXT_PART_PLAN,
+    )
+    .unwrap();
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 2, "the new part's step was not given to a worker");
+    assert_eq!(requests[1].step, Some("1.1".parse().unwrap()));
+    assert!(
+        matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[1].id.number())
+    );
+}
+
+/// A run of the same part of a split works on the same steps: their records are kept.
+#[tokio::test]
+async fn a_new_run_of_the_same_part_keeps_the_worker_records() {
+    let (daemon, dispatcher) = setup_split(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let before = record(&daemon);
+
+    // The holder runs again for the same part: nothing is forgotten.
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &[round_of_first_part()])
+        .await
+        .unwrap();
+
+    assert_eq!(record(&daemon), before, "the records of the same part were forgotten");
+    assert!(
+        !daemon
+            .home
+            .records_dir(&task(2))
+            .join("worker-step-floor.json")
+            .exists(),
+        "the floor was raised for the same part"
+    );
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(
+        owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(),
+        1,
+        "the step of the part was given to a worker twice"
+    );
+}
+
+/// The records of an item's steps are forgotten when the holder moves to another item, and the floor rises above the
+/// requests of the item it leaves.
+#[tokio::test]
+async fn a_new_item_still_raises_the_floor() {
+    let (daemon, dispatcher) = setup_split(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+
+    // The holder works on the next item now.
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &[round_of_next_item()])
+        .await
+        .unwrap();
+
+    let floor = std::fs::read_to_string(daemon.home.records_dir(&task(2)).join("worker-step-floor.json")).unwrap();
+    assert_eq!(
+        floor,
+        format!(r#"{{"request":{}}}"#, first.id.number()),
+        "the floor was not raised"
+    );
+    assert!(
+        !daemon.home.records_dir(&task(2)).join("worker-steps.json").exists(),
+        "the records of the item the holder leaves were kept"
+    );
+}
+
+/// Scope changes pin the old plan and clear every record; another run of the same part preserves existing files.
+#[tokio::test]
+async fn worker_scope_reset_pins_the_plan_and_preserves_same_part_files() {
+    use agent_core::decide::worker_steps::{RefusedSteps, RequestFloor, RequestId};
+
+    for next in [round_of_first_part(), round_of_second_part()] {
+        let same_part = next == round_of_first_part();
+        let (daemon, dispatcher) = setup_split(true, 2);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        let request = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+        let directory = daemon.home.records_dir(&task(2));
+        std::fs::write(directory.join("worker-step-claims.json"), "[]").unwrap();
+        std::fs::write(directory.join("worker-step-returns.json"), r#"{"notices":{}}"#).unwrap();
+        let names = [
+            "worker-step-claims.json",
+            "worker-steps.json",
+            "worker-step-notices.json",
+            "worker-step-returns.json",
+        ];
+        let before: Vec<_> = names
+            .iter()
+            .map(|name| std::fs::read(directory.join(name)).unwrap())
+            .collect();
+        let floor = RequestFloor {
+            request: Some(RequestId(request.id.number())),
+        };
+        let floor_path = directory.join("worker-step-floor.json");
+        let refused_path = directory.join("worker-step-refusals.json");
+        let old_refusal = RefusedSteps {
+            plan: "An earlier plan".into(),
+            steps: std::collections::BTreeSet::default(),
+        };
+        if same_part {
+            std::fs::write(&floor_path, serde_json::to_vec(&floor).unwrap()).unwrap();
+            std::fs::write(&refused_path, serde_json::to_vec(&old_refusal).unwrap()).unwrap();
+        }
+
+        owner
+            .forget_worker_steps_of_another_item(&task(2), &[next])
+            .await
+            .unwrap();
+
+        if same_part {
+            let after: Vec<_> = names
+                .iter()
+                .map(|name| std::fs::read(directory.join(name)).unwrap())
+                .collect();
+            assert_eq!(after, before);
+            assert_eq!(std::fs::read(&floor_path).unwrap(), serde_json::to_vec(&floor).unwrap());
+            assert_eq!(
+                std::fs::read(&refused_path).unwrap(),
+                serde_json::to_vec(&old_refusal).unwrap()
+            );
+        } else {
+            assert_eq!(names.map(|name| directory.join(name).exists()), [false; 4]);
+            let actual: RequestFloor = serde_json::from_slice(&std::fs::read(&floor_path).unwrap()).unwrap();
+            assert_eq!(actual, floor);
+            let actual: RefusedSteps = serde_json::from_slice(&std::fs::read(&refused_path).unwrap()).unwrap();
+            assert_eq!(actual.plan, PLAN);
+            assert_eq!(actual.steps, ["1.1".parse().unwrap()].into());
+        }
+    }
+}
+
+/// A roundless message wake cannot hide the last plan scope when worker records are reset or preserved.
+#[tokio::test]
+async fn a_roundless_wake_keeps_the_last_worker_plan_scope() {
+    use agent_core::decide::worker_steps::{RefusedSteps, RequestFloor, RequestId};
+
+    for next in [round_of_first_part(), round_of_second_part(), round_of_next_item()] {
+        let same_part = next == round_of_first_part();
+        let (daemon, dispatcher) = setup_split(true, 2);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        let request = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+        let directory = daemon.home.records_dir(&task(2));
+        std::fs::write(directory.join("worker-step-claims.json"), "[]").unwrap();
+        std::fs::write(directory.join("worker-step-returns.json"), r#"{"notices":{}}"#).unwrap();
+        let names = [
+            "worker-step-claims.json",
+            "worker-steps.json",
+            "worker-step-notices.json",
+            "worker-step-returns.json",
+            "worker-step-floor.json",
+            "worker-step-refusals.json",
+        ];
+        let floor = RequestFloor { request: None };
+        let refused = RefusedSteps {
+            plan: "An earlier plan".into(),
+            steps: std::collections::BTreeSet::default(),
+        };
+        std::fs::write(
+            directory.join("worker-step-floor.json"),
+            serde_json::to_vec(&floor).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("worker-step-refusals.json"),
+            serde_json::to_vec(&refused).unwrap(),
+        )
+        .unwrap();
+        let before: Vec<_> = names
+            .iter()
+            .map(|name| std::fs::read(directory.join(name)).unwrap())
+            .collect();
+
+        let wake_rounds = start_roundless_worker_wake(&mut owner).await;
+        let after_wake: Vec<_> = names
+            .iter()
+            .map(|name| std::fs::read(directory.join(name)).unwrap())
+            .collect();
+        assert_eq!(after_wake, before, "a roundless wake changed worker records");
+        finish_roundless_worker_wake(&mut owner, wake_rounds);
+
+        owner
+            .forget_worker_steps_of_another_item(&task(2), std::slice::from_ref(&next))
+            .await
+            .unwrap();
+
+        if same_part {
+            let after: Vec<_> = names
+                .iter()
+                .map(|name| std::fs::read(directory.join(name)).unwrap())
+                .collect();
+            assert_eq!(after, before, "same-part records changed after a roundless wake");
+        } else {
+            assert_eq!(
+                names
+                    .iter()
+                    .take(4)
+                    .map(|name| directory.join(name).exists())
+                    .collect::<Vec<_>>(),
+                vec![false; 4],
+                "records survived a roundless wake before {next}",
+            );
+            let actual: RequestFloor =
+                serde_json::from_slice(&std::fs::read(directory.join("worker-step-floor.json")).unwrap()).unwrap();
+            assert_eq!(
+                actual,
+                RequestFloor {
+                    request: Some(RequestId(request.id.number()))
+                }
+            );
+            let actual: RefusedSteps =
+                serde_json::from_slice(&std::fs::read(directory.join("worker-step-refusals.json")).unwrap()).unwrap();
+            assert_eq!(actual.plan, PLAN);
+            assert_eq!(actual.steps, ["1.1".parse().unwrap()].into());
+        }
+    }
+}
+
+/// Ends the scoped run and prepares the idle wake through the real round selector.
+async fn start_roundless_worker_wake(owner: &mut Owner) -> Vec<RoundId> {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(
+            at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    let wake_rounds = crate::daemon::owner::round_state::rounds_for(
+        &owner.parts.state,
+        &task(2),
+        Some(&crate::daemon::team::Why::Woken),
+    )
+    .unwrap();
+    assert_eq!(wake_rounds, Vec::<RoundId>::new());
+    owner
+        .forget_worker_steps_of_another_item(&task(2), &wake_rounds)
+        .await
+        .unwrap();
+    wake_rounds
+}
+
+/// Records the idle message wake ending in SLEEPING before the next scoped run.
+fn finish_roundless_worker_wake(owner: &mut Owner, wake_rounds: Vec<RoundId>) {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(3),
+                session: None,
+                rounds: wake_rounds,
+            },
+        )
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(
+            at(4),
+            RunEnd::Reported {
+                outcome: RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
 }

@@ -4563,14 +4563,15 @@ notice recovers the original decision if saving was interrupted. These files are
 replaced atomically. Missing files mean empty records, so
 existing tasks retain empty defaults; existing files are moved at the first upgraded daemon start. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
-These records belong to one item's plan: when a run starts on another item than the task's last run with a round
-(the next item, or a return to an earlier one), the harness removes them, because every item's plan numbers its steps
-anew. If the plan left in the worktree is the old item's, its text and steps are kept in `worker-step-refusals.json`,
+These records belong to one plan scope: the item and, for a split, its part. When a run starts on a different scope
+than the task's last run with a round (another item, another split part, or a return to an earlier scope), the harness
+removes them, because each plan numbers its steps anew. A wake without rounds keeps the previous scope for this
+comparison. If the worktree still holds the old plan, its text and steps are kept in `worker-step-refusals.json`,
 so its steps are not given to a worker again until the holder rewrites the plan or the new item's steps replace it.
-The earlier item's worker requests stay on the bus under the same step numbers, so the harness also keeps the task's
+The previous scope's worker requests stay on the bus under the same step numbers, so the harness also keeps the task's
 highest request number in `worker-step-floor.json`: requests at or below it are not counted for the new plan, and a
-finished request for step 1.1 of the earlier item no longer keeps the new item's step 1.1 from the workers.
-A fix pass, a resume or another split part of the same item keeps the records.
+finished request for step 1.1 of an earlier part or item no longer keeps the new plan's step 1.1 from the workers.
+A fix pass, a wake or a resume for the same part keeps the floor and records.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
 
