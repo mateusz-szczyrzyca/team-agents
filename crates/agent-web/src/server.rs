@@ -314,6 +314,7 @@ fn router_with_logs(
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
     let task_sizes = Arc::clone(&worktree_sizes);
     let answer_home = home.clone();
+    let say_home = home.clone();
     Router::new()
         .merge(stats_routes(zone))
         .merge(start_page_fragments(zone))
@@ -341,7 +342,6 @@ fn router_with_logs(
         .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/supervisor", get(supervisor_route))
         .route("/fragment/supervisor-room", get(supervisor_fragment_route))
-        .route("/supervisor/say", post(crate::say::post))
         .route("/bus-logs", get(bus_logs_route))
         .route(
             "/demon-logs",
@@ -397,6 +397,7 @@ fn router_with_logs(
                 .layer(axum::extract::DefaultBodyLimit::max(crate::answers::MAX_FORM_BYTES))
                 .with_state(answer_home),
         )
+        .merge(say_routes(say_home, answer_timeout))
         .fallback(async || not_found())
         .layer(axum::middleware::from_fn_with_state(
             AuthLayerState { allowed },
@@ -653,6 +654,7 @@ async fn supervisor_route(State(home): State<Home>) -> Response {
                 machine_zone(),
                 page_clock(),
                 supervisors_configured(&home).await,
+                crate::supervisor::configured_names(&home).await,
             );
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&crate::supervisor::page_markup(&view));
@@ -662,9 +664,92 @@ async fn supervisor_route(State(home): State<Home>) -> Response {
     }
 }
 
+/// The write form's post route as one merged group, behind the POST layer's guard and with the
+/// design's 16 KiB body limit on the encoded form.
+fn say_routes(home: Home, answer_timeout: std::time::Duration) -> Router {
+    Router::new()
+        .route(
+            "/supervisor/say",
+            post(
+                move |home: State<Home>,
+                      headers: axum::http::HeaderMap,
+                      body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>| {
+                    supervisor_say_route(home, headers, body, answer_timeout)
+                },
+            ),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(crate::say::MAX_BODY_BYTES))
+        .with_state(home)
+}
+
+/// Receives one filled write form from the `/supervisor` page. The POST auth layer has already/// checked the login and the Origin; the handler decodes the fields, sends them to the daemon with
+/// the owner's token, and answers with the posting, the daemon's reason, or the outage wording.
+///
+/// A refused or oversized post writes no entry: the middleware and the body limit refuse before the
+/// daemon is contacted, and the daemon keeps its room state itself.
+async fn supervisor_say_route(
+    State(home): State<Home>,
+    headers: axum::http::HeaderMap,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+    say_timeout: std::time::Duration,
+) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    if !headers.get(header::CONTENT_TYPE).is_some_and(|value| {
+        value.as_bytes().split(|byte| *byte == b';').next() == Some(b"application/x-www-form-urlencoded")
+    }) {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected form-encoded fields").into_response();
+    }
+    let fields = match crate::answers::fields(&body) {
+        Ok(fields) => fields,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
+    let Ok(Some(login)) = SIGNED_IN.try_with(Clone::clone) else {
+        return PostRefusal::NoTailscaleLogin.into_response();
+    };
+    let identity = match agent_core::config::TailscaleLogin::from_str(&login) {
+        Ok(identity) => identity,
+        Err(_invalid_login) => return PostRefusal::NoTailscaleLogin.into_response(),
+    };
+    let say = match crate::say::SupervisorSay::parse(&fields) {
+        Ok(say) => say,
+        Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
+    };
+    match crate::say::send(&home, identity, say, say_timeout).await {
+        Ok(crate::say::Posting::Posted) => {
+            let mut html = Html::new();
+            html.raw("<p class=\"answered\">Posted by ").text(&login);
+            if let Some(now) = page_clock() {
+                html.raw(" at ")
+                    .text(&crate::when::shown(machine_zone(), now, Some(now)));
+            }
+            html.raw(".</p>");
+            ResponseHtml(html.finish().into_string()).into_response()
+        }
+        Ok(crate::say::Posting::Refused(message)) => {
+            let names = crate::supervisor::configured_names(&home).await;
+            let mut html = Html::new();
+            html.raw("<p class=\"error\">").text(&message).raw("</p>");
+            crate::supervisor::write_form(&mut html, &names);
+            // The POST is a plain form, not an htmx swap, so the refusal is a real non-2xx status:
+            // the reason and the form stay in the body either way.
+            (StatusCode::CONFLICT, html.finish().into_string()).into_response()
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the write form could not reach the daemon");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the daemon does not answer: the room cannot be read or written now",
+            )
+                .into_response()
+        }
+    }
+}
+
 /// Whether the daemon answers: one connect to `agent.sock`, bounded by
-/// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to
-/// connect is the outage itself — the wording is for the human, the
+/// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to/// connect is the outage itself — the wording is for the human, the
 /// reason of the connect goes to the log.
 async fn daemon_available(home: &Home) -> bool {
     match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(home.socket_file())).await {
@@ -709,6 +794,7 @@ async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
                 machine_zone(),
                 page_clock(),
                 supervisors_configured(&home).await,
+                Vec::new(),
             );
             ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
         }

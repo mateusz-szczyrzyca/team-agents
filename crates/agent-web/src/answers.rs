@@ -145,11 +145,32 @@ pub(crate) async fn send(
     answer_timeout: Duration,
 ) -> Result<Submission, DaemonError> {
     let task = answer.task.clone();
-    let mut request = Request::new(RequestId(1), Client::Dashboard { login }, Command::Answer(answer));
+    match exchange(home, login, Command::Answer(answer), answer_timeout).await? {
+        Outcome::Ok {
+            reply: Reply::Applied { tasks: applied },
+        } if applied.contains(&task) => Ok(Submission::Accepted),
+        Outcome::Ok { .. } => Err(DaemonError::Unexpected),
+        Outcome::Error { error } => Ok(Submission::Refused(error.message)),
+    }
+}
+
+/// Sends one dashboard command over `agent.sock`, with the owner's control token and the
+/// `login`'s client identity, and answers the daemon's outcome.
+///
+/// # Errors
+/// [`DaemonError`] when the credential file cannot be read, the socket does not connect within its
+/// bound, the exchange times out, or the answer is not a protocol line addressed to this request.
+pub(crate) async fn exchange(
+    home: &Home,
+    login: TailscaleLogin,
+    command: Command,
+    deadline: Duration,
+) -> Result<Outcome, DaemonError> {
+    let mut request = Request::new(RequestId(1), Client::Dashboard { login }, command);
     request.token = owner_token(home).await?;
     let line = request.to_line()?;
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(home.socket_file())).await??;
-    tokio::time::timeout(answer_timeout, async {
+    tokio::time::timeout(deadline, async {
         stream.write_all(line.as_bytes()).await?;
         let mut line = String::new();
         // One byte past the limit tells an oversized reply from one exactly at it.
@@ -166,19 +187,14 @@ pub(crate) async fn send(
         if response.id != request.id {
             return Err(DaemonError::Unexpected);
         }
-        match response.result {
-            Outcome::Ok {
-                reply: Reply::Applied { tasks },
-            } if tasks.contains(&task) => Ok(Submission::Accepted),
-            Outcome::Ok { .. } => Err(DaemonError::Unexpected),
-            Outcome::Error { error } => Ok(Submission::Refused(error.message)),
-        }
+        Ok(response.result)
     })
     .await?
 }
 
 /// Reads the current owner's credential; absence keeps requests compatible with legacy daemons.
-async fn owner_token(home: &Home) -> Result<Option<ControlToken>, DaemonError> {
+/// Reads the current owner's credential; absence keeps requests compatible with legacy daemons.
+pub(crate) async fn owner_token(home: &Home) -> Result<Option<ControlToken>, DaemonError> {
     let path = home.root().join("control.token");
     let file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
