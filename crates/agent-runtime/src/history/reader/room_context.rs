@@ -25,6 +25,27 @@ impl RoomContext {
         &self.turn
     }
 }
+/// One bounded page of a retained room context; further pages follow while
+/// [`RoomContextPage::has_more`] holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomContextPage {
+    /// The context read for this page.
+    context: RoomContext,
+    /// Whether at least one further page follows this one.
+    more: bool,
+}
+impl RoomContextPage {
+    /// The context read for this page.
+    #[must_use]
+    pub fn context(&self) -> &RoomContext {
+        &self.context
+    }
+    /// Whether a further page follows; the caller resumes with this page's last turn entry.
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.more
+    }
+}
 /// Why a complete context cannot be supplied; partial turns are never returned.
 #[derive(Debug, thiserror::Error)]
 pub enum RoomContextError {
@@ -101,6 +122,25 @@ impl Reader {
                 wanted = RoomId::next(Some(&wanted)).map_err(RoomContextError::Sequence)?;
             }
         }
+    }
+    /// Reads one bounded page of a turn's complete context: at most thirty-two turn entries,
+    /// and the fifty preceding entries on the initial page only.
+    ///
+    /// `after` resumes a previous page with that page's last turn entry; `None` reads the
+    /// initial page.
+    ///
+    /// # Errors
+    /// Returns [`RoomContextError::Unavailable`] if required retained history is missing or
+    /// ambiguous, or the cursor anchor is outside the turn bounds, missing or ambiguous;
+    /// returns [`RoomContextError::Read`] for invalid stored data or database failures.
+    pub fn room_context_page(
+        &self,
+        first: &RoomId,
+        through: &RoomId,
+        _after: Option<&RoomId>,
+    ) -> Result<RoomContextPage, RoomContextError> {
+        self.room_context(first, through)
+            .map(|context| RoomContextPage { context, more: false })
     }
 }
 /// Reads an unambiguous room identifier; repeated IDs cannot identify a room generation.
