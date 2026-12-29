@@ -4,7 +4,7 @@ use super::{
 };
 use agent_core::{
     decide::turn::{Phase, Turn},
-    protocol::RoomTurnAssignment,
+    protocol::{ControlToken, RoomTurnAssignment},
 };
 use agent_runtime::history::Reader;
 
@@ -21,10 +21,13 @@ impl From<bool> for ContextMode {
 }
 impl Owner {
     /// Only the current supervisor's running part accepts completion.
-    pub(super) fn owns_room_part(&self, author: &RoomAuthor) -> bool {
+    pub(super) fn owns_room_part(&self, author: &RoomAuthor, credential: Option<&ControlToken>) -> bool {
         self.parts.state.room_turn().is_some_and(|turn| {
             matches!(author, RoomAuthor::Supervisor(name) if turn.current() == name)
                 && matches!(turn.phase(), Phase::Running { .. })
+                && turn
+                    .credential()
+                    .is_none_or(|expected| credential.is_some_and(|got| expected.authenticates(got)))
         })
     }
 
@@ -132,8 +135,13 @@ impl Owner {
             return Ok(Err(refused("a room launch cannot start in the future")));
         }
         if turn.phase() == Phase::Queued {
-            self.parts.state.set_room_turn(Some(turn.started(started)));
+            let credential = (self.room_token_factory)()?;
+            self.room_secrets.register(&credential);
+            self.parts
+                .state
+                .set_room_turn(Some(turn.started(started).with_credential(credential.clone())));
             self.save().await?;
+            return Ok(Ok(Reply::RoomTurnStarted { credential }));
         }
         Ok(Ok(Reply::Applied { tasks: vec![] }))
     }
@@ -143,11 +151,12 @@ impl Owner {
         &mut self,
         author: &RoomAuthor,
         reason: &agent_core::state::RoomText,
+        credential: Option<&ControlToken>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let Some(turn) = self.parts.state.room_turn() else {
             return Ok(Err(refused("no turn is open")));
         };
-        if !self.owns_room_part(author) {
+        if !self.owns_room_part(author, credential) {
             return Ok(Err(refused("the current part belongs to another supervisor")));
         }
         self.room_turn_note(format!("{} passed: {}", turn.current(), reason.as_str()))
@@ -181,7 +190,7 @@ impl Owner {
             to: None,
             reply_to: None,
         };
-        self.post_room(entry, next).await
+        self.post_room(entry, next, None).await
     }
 
     /// Reconciles saved participants without advancing an unaffected current run.
