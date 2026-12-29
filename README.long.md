@@ -671,7 +671,8 @@ a present `NAME` is validated against the configured supervisors and recorded on
 which pages after `--since` and polls with `--follow`. Messages during an open turn join it. The current
 supervisor's room event waits behind its running work and shares its `runs_per_hour` budget.
 Its `wake.md` includes the initiating message, all entries through the snapshot and up to 50 preceding
-entries from history, even with `room_keep = 20`. Missing retained context refuses the assignment.
+entries from history, even with `room_keep = 20`. Missing retained context or a supervisor no longer
+configured skips that part with a daemon `turn` entry.
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances to the next supervisor; pass and timeout
 add daemon `turn` entries. Queued and running turns survive daemon restarts; failed spawns stay queued.
