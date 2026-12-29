@@ -45,7 +45,13 @@ fn configuration(dir: &Path, agents_home: &Path) -> String {
 
 /// The minimal valid agents.toml with supervisors.alpha cli=claude and supervisors.beta cli=codex.
 fn minimal_agents_toml() -> String {
-    r#"[supervisors.alpha]
+    r#"[control]
+require_token = true
+
+[sandbox]
+mode = "full"
+
+[supervisors.alpha]
 cli = "claude"
 
 [supervisors.beta]
