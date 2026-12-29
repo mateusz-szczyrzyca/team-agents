@@ -1,0 +1,384 @@
+//! Authenticated supervisor changes must reach the room before their responses.
+
+use super::*;
+use agent_core::log::LogEvent;
+use agent_core::protocol::{
+    AnswerInput, AnswerRequest, ControlRequest, ControlToken, Frame, HistoryQuery, HistoryRequest, Outcome, Request,
+    RequestId, RoomRequest,
+};
+use agent_core::questions::Verdict;
+use agent_core::state::{Question, RoomAuthor, RoomEntry, RoomKind};
+use agent_runtime::history::Reader;
+use std::{fs, io, num::NonZeroU32, os::unix::fs::PermissionsExt};
+
+/// Creates a daemon with two independently authenticated supervisors and bounded retention.
+async fn setup(state: &State, supervisors: bool) -> io::Result<Fixture> {
+    let mut f = Fixture::new(state, 3, "done");
+    let supervisor_config = if supervisors {
+        "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n"
+    } else {
+        ""
+    };
+    fs::write(
+        f.home.config_file(),
+        format!(
+            "{}\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nroom_keep = 20\n{supervisor_config}",
+            config(3)
+        ),
+    )?;
+    fs::write(f.home.secrets_file(), "github_token = \"20261229-120000-zzzz\"\n")?;
+    fs::set_permissions(f.home.secrets_file(), fs::Permissions::from_mode(0o600))?;
+    if !state.teams().is_empty() {
+        let file = f.home.questions_file(&task(1), NonZeroU32::MIN);
+        fs::create_dir_all(
+            file.parent()
+                .ok_or_else(|| io::Error::other("question path has no parent"))?,
+        )?;
+        fs::write(
+            &file,
+            "# Questions — fixture\n\n## 1. Which store?\na) memory\nb) disk\n\n**Recommended:** a) — simpler (fixture)\n\n**Verdict:**\n",
+        )?;
+        let mut saved = state.clone();
+        let (_, mut member) = saved
+            .find_task_mut(&task(1))
+            .ok_or_else(|| io::Error::other("task missing"))?;
+        member.transition(TaskStatus::Running).map_err(io::Error::other)?;
+        member.transition(TaskStatus::Questions).map_err(io::Error::other)?;
+        member
+            .ask_question(Question::new(NonZeroU32::MIN, abs(&file), at(0)))
+            .map_err(io::Error::other)?;
+        fs::write(f.home.state_file(), saved.to_json().map_err(io::Error::other)?)?;
+    }
+    let setup = f.setup();
+    f.daemon = Some(tokio::spawn(run(setup, f.shutdown.clone())));
+    tokio::time::timeout(PATIENCE, async {
+        while !f.home.socket_file().exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?;
+    let token = token(&f, "control.token")?;
+    let mut owner = connect(&f.home.socket_file()).await?;
+    let outcome = request(
+        &mut owner,
+        Some(&token),
+        Command::Status(StatusRequest { target: None }),
+    )
+    .await?;
+    assert!(matches!(outcome, Outcome::Ok { .. }));
+    Ok(f)
+}
+
+/// Reads an issued credential without using the current agent's environment.
+fn token(f: &Fixture, relative: &str) -> io::Result<String> {
+    Ok(fs::read_to_string(f.home.root().join(relative))?.trim().to_owned())
+}
+
+/// Opens either listener in a temporary daemon home.
+async fn connect(path: &Path) -> io::Result<RawConnection> {
+    let stream = tokio::time::timeout(PATIENCE, tokio::net::UnixStream::connect(path))
+        .await
+        .map_err(io::Error::other)??;
+    let (reader, writer) = stream.into_split();
+    Ok(RawConnection {
+        reader: tokio::io::BufReader::new(reader),
+        writer,
+    })
+}
+
+/// Sends a command and consumes exactly its response.
+async fn request(connection: &mut RawConnection, token: Option<&str>, command: Command) -> io::Result<Outcome> {
+    let mut request = Request::new(RequestId(1), Client::Cli, command);
+    request.token = token.map(|value| ControlToken::new(value.to_owned()));
+    let line = request.to_line().map_err(io::Error::other)?;
+    crate::lines::write_line(&mut connection.writer, &line)
+        .await
+        .map_err(io::Error::other)?;
+    let line = tokio::time::timeout(PATIENCE, crate::lines::read_line(&mut connection.reader, 1 << 24))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "response missing"))?;
+    let Frame::Response(response) = Frame::from_line(&line).map_err(io::Error::other)? else {
+        return Err(io::Error::other("unexpected event"));
+    };
+    assert_eq!(response.id, RequestId(1));
+    Ok(response.result)
+}
+
+/// Reads the room after an operation has answered, establishing the response ordering contract.
+async fn room(f: &Fixture) -> io::Result<Vec<RoomEntry>> {
+    let mut owner = connect(&f.home.socket_file()).await?;
+    let owner_token = token(f, "control.token")?;
+    let Outcome::Ok {
+        reply: Reply::Room { entries, more: false },
+    } = request(
+        &mut owner,
+        Some(&owner_token),
+        Command::Room(RoomRequest::Read { since: None }),
+    )
+    .await?
+    else {
+        return Err(io::Error::other("room read failed"));
+    };
+    Ok(entries)
+}
+
+/// A valid changing command with a target absent from every fixture state.
+fn stop(target: &str) -> io::Result<Command> {
+    Ok(Command::Stop(ControlRequest {
+        target: Target::Task(target.parse().map_err(io::Error::other)?),
+    }))
+}
+
+/// Reads all retained room history, independent of the shorter state tail.
+fn history(f: &Fixture) -> io::Result<Vec<RoomEntry>> {
+    Reader::open(&f.home.history_file())
+        .map_err(io::Error::other)?
+        .daemon_logs()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::RoomPosted)
+        .map(|row| serde_json::from_value(row.fields()["entry"].clone()).map_err(io::Error::other))
+        .collect()
+}
+
+/// Checks the trusted author and the operation's identifying fields.
+fn check_action(entry: &RoomEntry, name: &str, command: &str, target: &str) {
+    assert_eq!(entry.from, RoomAuthor::Daemon);
+    assert_eq!(entry.kind, RoomKind::Action);
+    for value in [name, command, target] {
+        assert!(
+            entry.text.as_str().contains(value),
+            "missing {value} in {:?}",
+            entry.text
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_by_a_supervisor_is_an_action_entry() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    assert_eq!(member_one(&f.state()).status(), TaskStatus::Questions);
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let command = Command::Answer(AnswerRequest {
+        task: task(1),
+        number: NonZeroU32::MIN,
+        answers: vec![AnswerInput {
+            question: NonZeroU32::MIN,
+            verdict: Verdict::from_text("ok")
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing verdict"))?,
+        }]
+        .try_into()
+        .map_err(io::Error::other)?,
+    });
+    let outcome = request(&mut connection, Some(&alpha), command).await?;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Ok {
+                reply: Reply::Applied { .. }
+            }
+        ),
+        "{outcome:?}"
+    );
+    let entries = room(&f).await?;
+    assert_eq!(entries.len(), 1);
+    check_action(&entries[0], "alpha", "answer", task(1).as_str());
+    assert!(member_one(&f.state()).open_question().is_none());
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_request_is_written_with_its_refusal() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    for (index, name, kind) in [(0, "alpha", FailureKind::NotFound), (1, "beta", FailureKind::Refused)] {
+        let credential = token(&f, &format!("supervisors/{name}/token"))?;
+        let Outcome::Error { error } =
+            request(&mut connection, Some(&credential), stop("task-20261229-120000-aaaa")?).await?
+        else {
+            panic!("missing refusal");
+        };
+        assert_eq!(error.kind, kind);
+        let entries = room(&f).await?;
+        assert_eq!(entries.len(), index + 1);
+        check_action(&entries[index], name, "stop", "task-20261229-120000-aaaa");
+        assert!(entries[index].text.as_str().contains(&error.message));
+    }
+    let entries = room(&f).await?;
+    assert_ne!(entries[0].id, entries[1].id);
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_status_request_writes_no_entry() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    assert!(matches!(
+        request(
+            &mut connection,
+            Some(&alpha),
+            Command::Status(StatusRequest { target: None })
+        )
+        .await?,
+        Outcome::Ok { .. }
+    ));
+    assert!(room(&f).await?.is_empty());
+    f.stop().await.map_err(io::Error::other)?;
+    assert!(history(&f)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_invalid_supervisor_token_is_not_attributed() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    for credential in [Some("invented-invalid-token"), None] {
+        let Outcome::Error { error } = request(&mut connection, credential, stop("task-20261229-120000-aaaa")?).await?
+        else {
+            panic!("missing authentication refusal");
+        };
+        assert_eq!(error.kind, FailureKind::Refused);
+        assert!(room(&f).await?.is_empty());
+    }
+    f.stop().await.map_err(io::Error::other)?;
+    assert!(history(&f)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn actions_preserve_an_open_turn_and_apply_room_retention() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut owner = connect(&f.home.socket_file()).await?;
+    let owner_token = token(&f, "control.token")?;
+    assert!(matches!(
+        request(
+            &mut owner,
+            Some(&owner_token),
+            Command::Room(RoomRequest::Say {
+                supervisor: None,
+                text: "please inspect".to_owned().try_into().map_err(io::Error::other)?
+            })
+        )
+        .await?,
+        Outcome::Ok { .. }
+    ));
+    let before = f.state().room_turn().cloned();
+    assert!(before.is_some());
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    for _ in 0..22 {
+        let Outcome::Error { error } =
+            request(&mut connection, Some(&alpha), stop("task-20261229-120000-aaaa")?).await?
+        else {
+            panic!("missing operation refusal");
+        };
+        assert_eq!(error.kind, FailureKind::NotFound);
+    }
+    let entries = room(&f).await?;
+    assert_eq!(entries.len(), 20);
+    for entry in &entries {
+        check_action(entry, "alpha", "stop", "task-20261229-120000-aaaa");
+    }
+    assert_eq!(f.state().room_turn(), before.as_ref());
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(f.state().room(), entries);
+    let rows = history(&f)?;
+    assert_eq!(rows.len(), 23);
+    assert_eq!(&rows[3..], entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn action_refusals_mask_known_secrets() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let Outcome::Error { error } = request(&mut connection, Some(&alpha), stop("task-20261229-120000-zzzz")?).await?
+    else {
+        panic!("missing refusal");
+    };
+    assert_eq!(error.kind, FailureKind::NotFound);
+    assert!(error.message.contains("20261229-120000-zzzz"));
+    let entries = room(&f).await?;
+    assert_eq!(entries.len(), 1);
+    check_action(&entries[0], "alpha", "stop", "task-***");
+    assert!(!entries[0].text.as_str().contains("20261229-120000-zzzz"));
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, entries);
+    assert!(!fs::read_to_string(f.home.state_file())?.contains("20261229-120000-zzzz"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_changes_without_supervisors_write_no_room_entry() -> io::Result<()> {
+    let mut f = setup(&State::new(), false).await?;
+    let mut owner = connect(&f.home.socket_file()).await?;
+    let owner_token = token(&f, "control.token")?;
+    let Outcome::Error { error } = request(&mut owner, Some(&owner_token), stop("task-20261229-120000-aaaa")?).await?
+    else {
+        panic!("missing refusal");
+    };
+    assert_eq!(error.kind, FailureKind::NotFound);
+    assert!(f.state().room().is_empty());
+    f.stop().await.map_err(io::Error::other)?;
+    assert!(history(&f)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_excluded_command_writes_no_action_entry() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let commands = [
+        Command::Status(StatusRequest { target: None }),
+        Command::Show(ShowRequest {
+            target: Target::Task(task(1)),
+        }),
+        Command::Subscribe(SubscribeRequest { team: None }),
+        Command::History(HistoryRequest {
+            query: HistoryQuery::newest(1),
+        }),
+        Command::RestartCheck,
+        Command::Room(RoomRequest::Read { since: None }),
+    ];
+    for command in commands {
+        let name = command.name();
+        let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+        let outcome = request(&mut connection, Some(&alpha), command).await?;
+        match name {
+            "show" => assert!(matches!(
+                outcome,
+                Outcome::Error {
+                    error: agent_core::protocol::Failure {
+                        kind: FailureKind::NotFound,
+                        ..
+                    }
+                }
+            )),
+            "restart_check" => assert!(matches!(
+                outcome,
+                Outcome::Error {
+                    error: agent_core::protocol::Failure {
+                        kind: FailureKind::Refused,
+                        ..
+                    }
+                }
+            )),
+            _ => assert!(matches!(outcome, Outcome::Ok { .. }), "{name}: {outcome:?}"),
+        }
+        assert!(room(&f).await?.is_empty(), "{name} wrote an action");
+    }
+    f.stop().await.map_err(io::Error::other)?;
+    assert!(history(&f)?.is_empty());
+    Ok(())
+}
