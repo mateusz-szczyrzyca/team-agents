@@ -293,15 +293,44 @@ async fn a_hostctl_keeps_the_open_turn_unchanged() -> io::Result<()> {
 
 #[tokio::test]
 async fn a_hostctl_without_the_owner_token_is_refused_although_tokens_are_optional() -> io::Result<()> {
-    let mut f = setup(false).await?;
+    use agent_core::decide::control::{Authority, Listener, Refusal, TokenRequirement, authorize};
+
+    let mut f = setup(true).await?;
     let owner = token(&f, "control.token")?;
+    let owner_credential = ControlToken::new(owner.clone());
     let body = host_action("alpha", "restart", Some("wait"), "done", None);
     let mut connection = connect(&f.home.socket_file()).await?;
     for credential in [None, Some("invented-invalid-token")] {
+        let line = audit_line(Client::Cli, credential, body.clone())?;
+        let parsed = Request::from_line(&line).map_err(io::Error::other)?;
+        assert_eq!(
+            authorize(
+                &parsed,
+                Listener::Control,
+                TokenRequirement::Optional,
+                &owner_credential,
+                &[],
+                &[]
+            ),
+            Err(Refusal::InvalidOwnerToken)
+        );
         let outcome = send(&mut connection, &audit_line(Client::Cli, credential, body.clone())?).await?;
         assert_refused(outcome);
         assert_eq!(room(&f).await?, [] as [RoomEntry; 0]);
     }
+    let line = audit_line(Client::Cli, Some(&owner), body.clone())?;
+    let parsed = Request::from_line(&line).map_err(io::Error::other)?;
+    assert_eq!(
+        authorize(
+            &parsed,
+            Listener::Control,
+            TokenRequirement::Optional,
+            &owner_credential,
+            &[],
+            &[]
+        ),
+        Ok(Authority::Owner)
+    );
     assert!(matches!(
         send(&mut connection, &audit_line(Client::Cli, Some(&owner), body)?).await?,
         Outcome::Ok { .. }
