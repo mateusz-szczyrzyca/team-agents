@@ -107,8 +107,13 @@ async fn a_room_run_receives_the_snapshot_and_acknowledges_its_launch() {
 
 #[tokio::test]
 async fn a_failed_spawn_leaves_the_room_part_unacknowledged() {
-    let (_, requests, result) = run(true, true).await;
-    assert!(result.is_err());
+    let (dir, requests, result) = run(true, true).await;
+    let Err(super::super::model::ModelError::Io(operation, path, source)) = result else {
+        panic!("a missing agent binary must fail with ModelError::Io, got {result:?}");
+    };
+    assert_eq!(operation, "spawn sandbox-exec");
+    assert_eq!(path, dir.path().join("missing-agent"));
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(matches!(
         requests.as_slice(),
         [RoomRequest::PollTurn { include_context: true }]
