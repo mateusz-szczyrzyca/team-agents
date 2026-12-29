@@ -124,3 +124,30 @@ async fn duplicate_through_anchor_only_returns_unavailable() {
             if first == id(1) && through == id(2)
     ));
 }
+
+#[tokio::test]
+async fn unique_first_with_duplicate_through_anchor_returns_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+
+    // First generation: M-1 old-1 and M-2 old-2.
+    populate(&path, &[(id(1), "old-1"), (id(2), "old-2")]).await;
+
+    // Second generation: only M-2 new-2 in a fresh state.
+    populate(&path, &[(id(2), "new-2")]).await;
+
+    let reader = Reader::open(&path).unwrap();
+
+    // M-1 is unique, M-2 is duplicated — the through anchor is ambiguous.
+    assert!(matches!(
+        reader.room_context(&id(1), &id(2)),
+        Err(RoomContextError::Unavailable { first, through })
+            if first == id(1) && through == id(2)
+    ));
+
+    // M-1 is unique and can be used as both anchors.
+    let context = reader.room_context(&id(1), &id(1)).unwrap();
+    assert_eq!(context.turn().len(), 1);
+    assert_eq!(context.turn()[0].id, id(1));
+    assert_eq!(context.turn()[0].text.as_str(), "old-1");
+}
