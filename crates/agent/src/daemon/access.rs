@@ -61,6 +61,15 @@ impl AccessGate {
     /// The [`Refusal`] of the policy, when the request lacks a valid credential for that listener or a run asks for
     /// more than its own gate.
     pub(super) fn check(&self, listener: Listener, request: &Request) -> Result<Authority, Refusal> {
+        self.check_attributed(listener, request).0
+    }
+
+    /// Preserves the credential-proven supervisor even when its permissions refuse the request.
+    pub(super) fn check_attributed(
+        &self,
+        listener: Listener,
+        request: &Request,
+    ) -> (Result<Authority, Refusal>, Option<SupervisorName>) {
         let credentials: Vec<RunCredential> = self.runs.active();
         let live: Vec<LiveRun<'_>> = credentials.iter().map(RunCredential::as_live).collect();
         let supervisors: Vec<LiveSupervisor<'_>> = self
@@ -87,7 +96,7 @@ impl AccessGate {
             // Audit every request on the supervisors' socket, refused ones too; the credential is never written.
             log_supervisor_request(request, &decision, carried_name.as_ref());
         }
-        decision
+        (decision, carried_name)
     }
 
     /// Applies the supervisor's permissions to an authority that `authorize` granted; other authorities pass unchanged.

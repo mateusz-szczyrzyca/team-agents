@@ -24,7 +24,15 @@ impl History {
     /// # Errors
     /// Returns [`InvalidRoomText`] if the bounded excerpt exceeds the room limit.
     pub fn bounded_room_text(&self, text: &str) -> Result<agent_core::state::RoomText, InvalidRoomText> {
-        text.to_owned().try_into()
+        let redacted = locked(&self.shared.redactor).room_text(text);
+        // Four bytes per scalar plus the suffix stay below RoomText's 16 KiB limit.
+        // Mask the complete input first: a cut through a credential must not retain its prefix.
+        let mut characters = redacted.chars();
+        let mut excerpt: String = characters.by_ref().take(4000).collect();
+        if characters.next().is_some() {
+            excerpt.push_str(" [truncated]");
+        }
+        excerpt.try_into()
     }
 
     /// Redacts and persists an entry before retaining it in state.
