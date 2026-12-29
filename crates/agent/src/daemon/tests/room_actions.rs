@@ -232,9 +232,9 @@ async fn a_status_request_writes_no_entry() -> io::Result<()> {
         .await?,
         Outcome::Ok { .. }
     ));
-    assert!(room(&f).await?.is_empty());
+    assert_eq!(room(&f).await?, [] as [agent_core::state::RoomEntry; 0]);
     f.stop().await.map_err(io::Error::other)?;
-    assert!(history(&f)?.is_empty());
+    assert_eq!(history(&f)?, [] as [agent_core::state::RoomEntry; 0]);
     Ok(())
 }
 
@@ -248,10 +248,10 @@ async fn an_invalid_supervisor_token_is_not_attributed() -> io::Result<()> {
             panic!("missing authentication refusal");
         };
         assert_eq!(error.kind, FailureKind::Refused);
-        assert!(room(&f).await?.is_empty());
+        assert_eq!(room(&f).await?, [] as [agent_core::state::RoomEntry; 0]);
     }
     f.stop().await.map_err(io::Error::other)?;
-    assert!(history(&f)?.is_empty());
+    assert_eq!(history(&f)?, [] as [agent_core::state::RoomEntry; 0]);
     Ok(())
 }
 
@@ -329,9 +329,9 @@ async fn owner_changes_without_supervisors_write_no_room_entry() -> io::Result<(
         panic!("missing refusal");
     };
     assert_eq!(error.kind, FailureKind::NotFound);
-    assert!(f.state().room().is_empty());
+    assert_eq!(f.state().room(), []);
     f.stop().await.map_err(io::Error::other)?;
-    assert!(history(&f)?.is_empty());
+    assert_eq!(history(&f)?, [] as [agent_core::state::RoomEntry; 0]);
     Ok(())
 }
 
@@ -379,7 +379,7 @@ async fn every_excluded_command_writes_no_action_entry() -> io::Result<()> {
         assert!(room(&f).await?.is_empty(), "{name} wrote an action");
     }
     f.stop().await.map_err(io::Error::other)?;
-    assert!(history(&f)?.is_empty());
+    assert_eq!(history(&f)?, [] as [agent_core::state::RoomEntry; 0]);
     Ok(())
 }
 
