@@ -788,6 +788,35 @@ async fn a_malformed_answered_number_is_ignored_with_a_warning() {
 /// The exact scope shared by first reviews, verification, and second opinions.
 const SPLIT_REVIEW_SCOPE: &str = "# THE SPLIT PART UNDER REVIEW\n\nPart: 1.1b — Café renderer\n\nDeliverable:\nRender café reports.\n\nChecks:\nRun renderer checks.\n\nMerged parts (pull requests):\n- 1.1a: Foundation (#7)\n\nOpen parts:\n\n\nLater parts:\n- 1.1c: Publishing\n\nWork delivered by another part is not a finding of this PR.";
 
+/// The three approved deliverables and their dependencies.
+fn split_review_plan(item: ItemId) -> agent_core::state::split::SplitPlan {
+    use agent_core::state::split::{PartDefinition, PartKey, SplitPlan};
+    SplitPlan::new(
+        item,
+        vec![
+            PartDefinition {
+                title: "Foundation".into(),
+                delivers: "Foundation files.".into(),
+                checks: "Foundation checks.".into(),
+                depends_on: vec![],
+            },
+            PartDefinition {
+                title: "Café renderer".into(),
+                delivers: "Render café reports.".into(),
+                checks: "Run renderer checks.".into(),
+                depends_on: vec![PartKey::at_position(0).unwrap()],
+            },
+            PartDefinition {
+                title: "Publishing".into(),
+                delivers: "Publish reports.".into(),
+                checks: "Publishing checks.".into(),
+                depends_on: vec![PartKey::at_position(1).unwrap()],
+            },
+        ],
+    )
+    .unwrap()
+}
+
 /// An approved split with part a merged, part b in review, and part c still to come.
 fn split_review_state(verification: bool) -> (agent_core::state::State, agent_core::ids::RoundId) {
     use crate::fixtures::{at, investigator, member, normal, pr, repo, task, team_id};
@@ -795,7 +824,6 @@ fn split_review_state(verification: bool) -> (agent_core::state::State, agent_co
     use agent_core::state::{Completion, Crew, MergeMode, Review, RoundEnd, State, TaskListText, Team, TeamMembers};
     use agent_core::status::ReviewVerdict;
 
-    use agent_core::state::split::{PartDefinition, PartKey, SplitPlan};
     let item: ItemId = "1.1".parse().unwrap();
     let first: agent_core::ids::RoundId = "round-20261115-090000-part".parse().unwrap();
     let current: agent_core::ids::RoundId = "round-20261115-100000-part".parse().unwrap();
@@ -808,33 +836,7 @@ fn split_review_state(verification: bool) -> (agent_core::state::State, agent_co
     };
     team.open_round(first.clone(), Some(item), at(10)).unwrap();
     team.advance_item(item, working()).unwrap();
-    team.activate_split(
-        SplitPlan::new(
-            item,
-            vec![
-                PartDefinition {
-                    title: "Foundation".into(),
-                    delivers: "Foundation files.".into(),
-                    checks: "Foundation checks.".into(),
-                    depends_on: vec![],
-                },
-                PartDefinition {
-                    title: "Café renderer".into(),
-                    delivers: "Render café reports.".into(),
-                    checks: "Run renderer checks.".into(),
-                    depends_on: vec![PartKey::at_position(0).unwrap()],
-                },
-                PartDefinition {
-                    title: "Publishing".into(),
-                    delivers: "Publish reports.".into(),
-                    checks: "Publishing checks.".into(),
-                    depends_on: vec![PartKey::at_position(1).unwrap()],
-                },
-            ],
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    team.activate_split(split_review_plan(item)).unwrap();
     let review = |outcome| Review {
         reviewer: "inv-1".parse().unwrap(),
         task: task(3),
