@@ -235,8 +235,7 @@ async fn a_fragment_keeps_the_live_block_when_the_daemon_is_down() -> Result<(),
 }
 
 #[tokio::test]
-async fn a_page_opened_during_an_outage_gains_the_form_after_recovery() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn a_page_opened_during_an_outage_gains_the_form_after_recovery() -> Result<(), Box<dyn std::error::Error>> {
     let entries = [entry(
         "M-9",
         RoomKind::Message,

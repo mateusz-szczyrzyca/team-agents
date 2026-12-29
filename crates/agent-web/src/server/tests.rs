@@ -1804,7 +1804,9 @@ async fn a_daemon_refusal_of_the_write_form_comes_as_html() {
     daemon.await.unwrap();
     server.finish().await;
     assert_eq!(
-        content_type.as_deref().map(|value| value.split(';').next().unwrap_or_default()),
+        content_type
+            .as_deref()
+            .map(|value| value.split(';').next().unwrap_or_default()),
         Some("text/html"),
         "the refusal is a usable form, not HTML source in plain text"
     );
@@ -1837,7 +1839,9 @@ async fn a_successful_post_answers_with_the_note_and_a_fresh_form() {
     server.finish().await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        content_type.as_deref().map(|value| value.split(';').next().unwrap_or_default()),
+        content_type
+            .as_deref()
+            .map(|value| value.split(';').next().unwrap_or_default()),
         Some("text/html"),
         "the answer stays on the page when htmx swaps it in"
     );
