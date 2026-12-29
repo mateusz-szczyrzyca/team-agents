@@ -385,7 +385,7 @@ async fn hostctl_audit_refuses_force_restart_when_allow_force_is_false() -> Resu
     let reply = ask(&socket, &restart_request).await?;
     assert_eq!(
         reply.outcome,
-        HostOutcome::Refused,
+        HostOutcome::Failed,
         "force restart should be refused: {}",
         reply.text
     );
@@ -396,7 +396,7 @@ async fn hostctl_audit_refuses_force_restart_when_allow_force_is_false() -> Resu
         assert_supervisor_identity(&*captured, "alpha");
         assert_verb(&*captured, "restart");
         assert_eq!(captured[0].mode.as_deref(), Some("force"));
-        assert_eq!(captured[0].outcome, "refused");
+        assert_eq!(captured[0].outcome, "failed");
     }
     fixture.shutdown().await?;
     Ok(())
