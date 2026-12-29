@@ -279,7 +279,7 @@ async fn human_pollturn_and_startturn_requests_are_refused() {
 async fn lightweight_polls_have_empty_preceding_and_turn_vectors() {
     let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
     let part = opening(&mut owner).await;
-    assert!(part.preceding.is_empty());
-    assert!(part.turn.is_empty());
+    assert_eq!(part.preceding, []);
+    assert_eq!(part.turn, []);
     started.writer.close().unwrap();
 }
