@@ -632,3 +632,29 @@ fn a_member_whose_done_came_from_a_run_in_no_round_publishes_nothing() {
 
     assert_eq!(plan_publications(&team).unwrap(), []);
 }
+
+#[test]
+fn a_completed_fix_is_published_after_a_sleeping_message_run() {
+    let mut team = per_item(PARALLEL);
+    let head = "agents/claude-1/task-2-1.1";
+    let round: RoundId = "round-20261229-160000-fix1".parse().unwrap();
+    team.open_round(round.clone(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "1.1", "claude-1", head);
+    review(&mut team, "1.1", 7, head);
+    fix(&mut team, "1.1", "claude-1", head, 7, head);
+    ran_in_round(&mut team, 2, 2, at(200), &round, RunOutcome::Done);
+    ran_in_round(&mut team, 2, 12, at(250), &round, RunOutcome::Sleeping);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [Publication {
+            head_branch: branch(head),
+            publisher: task(2),
+            publish: Publish::Update {
+                pr: pr(7, head),
+                fixing: vec![item("1.1")],
+                joining: Vec::new(),
+            },
+        }]
+    );
+}
