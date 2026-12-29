@@ -697,12 +697,13 @@ A permission refusal keeps its original refusal even if its action cannot be ret
 are masked before being shortened; they end with `[truncated]`. Actions leave an open room turn unchanged. `status`, `show`, `subscribe`, `history`, `restart-check` and `room`
 requests add no action entry, and an invalid or missing supervisor token earns no attribution.
 
-For a supervisor-authenticated hostctl call, the host helper records a daemon `host_action` entry for
+For a supervisor-authenticated hostctl call, the host helper requests a daemon `action` entry for
 any of `status`, `notify`, `restart` and `rebuild`, with the validated supervisor name, verb, mode,
-actual outcome and bounded detail. The daemon derives identity from the verified credential, never the
-supplied `from`; owner, run and anonymous credentials cannot create a supervisor attribution. The
-owner's token is reread after a daemon restart. If room recording fails, the daemon logs the audit
-failure and preserves the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
+actual outcome and bounded detail. The host service establishes identity by verifying the supervisor's
+credential, never from supplied `from` text. It submits the result through an owner-only daemon audit
+request and rereads the owner's token after a restart. Supervisor, run and anonymous credentials cannot
+submit this audit request. If room recording fails, the host helper logs the audit failure and preserves
+the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
 for the wire format and compatibility rules.
 
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
@@ -2464,8 +2465,9 @@ run). Raise the key or give the task less to build at once (fewer `cargo` jobs).
 `agent hostctl status --config FILE` runs on the host, as the human, outside any sandbox. `FILE` is a `hostctl.toml` (the
 template is `config/hostctl.example.toml`): it names the `AGENTS_HOME` of the daemon, and it is read strictly. An unknown
 key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. The
-command asks the daemon of that `AGENTS_HOME` through its `agent.sock`, the same way `agent restart-check` does, and
-prints:
+command authenticates to the host service when a host or supervisor credential is available. The service asks
+the daemon for its restart report and returns it. On legacy homes without a credential, the command asks
+the daemon directly through `agent.sock`, the same way `agent restart-check` does. It prints:
 
 ```text
 daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · agent-web 0.153.0
@@ -2476,7 +2478,7 @@ or, one line for each thing a restart would cut (the lines of `agent restart-che
 running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. The command changes nothing. The host service also handles `notify`, `restart` and `rebuild`;
+reports, it does not wait. A supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart` and `rebuild`;
 human host clients read `AGENTS_HOME/hostctl.token` for authentication, including when the daemon is down.
 
 ### `agent hostctl serve`
