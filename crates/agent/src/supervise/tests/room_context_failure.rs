@@ -67,7 +67,7 @@ async fn refused_context_keeps_non_room_events_and_launches_the_model() {
     assert!(!wake.contains("# Room context"));
     assert_eq!(
         requests,
-        vec![Command::Room(RoomRequest::PollTurn { include_context: true })]
+        vec![Command::Room(RoomRequest::PollTurn { include_context: true, after: None, through: None })]
     );
 }
 
@@ -79,6 +79,6 @@ async fn refused_context_for_only_room_event_does_not_launch_the_model() {
     assert!(!dir.path().join("state/work/launched").exists());
     assert_eq!(
         requests,
-        vec![Command::Room(RoomRequest::PollTurn { include_context: true })]
+        vec![Command::Room(RoomRequest::PollTurn { include_context: true, after: None, through: None })]
     );
 }
