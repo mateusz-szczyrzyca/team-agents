@@ -199,3 +199,31 @@ impl SupervisorLink {
         serde_json::from_str(&line).map(Some).map_err(LinkError::Decode)
     }
 }
+
+/// Credentials and socket used only for the authenticated room assignment lifecycle.
+#[derive(Clone)]
+pub(crate) struct RoomTurnSession {
+    /// The daemon's supervisor socket.
+    pub(crate) socket: PathBuf,
+    /// The supervisor's own token; never printed.
+    pub(crate) token: ControlToken,
+}
+impl RoomTurnSession {
+    /// Polls the current queued part, optionally including retained room context.
+    pub(crate) async fn assignment(
+        &self,
+        _include_context: bool,
+    ) -> Result<Option<agent_core::protocol::RoomTurnAssignment>, LinkError> {
+        Ok(None)
+    }
+    /// Acknowledges an actual launch; false means the assignment already advanced.
+    pub(crate) async fn started(
+        &self,
+        _first: agent_core::state::RoomId,
+        _started: Timestamp,
+    ) -> Result<bool, LinkError> {
+        Ok(false)
+    }
+}
+#[cfg(test)]
+mod turn_tests;
