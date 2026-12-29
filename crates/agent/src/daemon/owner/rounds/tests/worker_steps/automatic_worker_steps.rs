@@ -16,7 +16,8 @@ use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
 use crate::daemon::owner::{MAX_RUNS, Owner};
-use crate::fixtures::{LIST, at, member, normal, repo, run, task, team_id};
+use crate::fixtures::{LIST, at, member, normal, run};
+use crate::fixtures::{repo, task, team_id};
 
 /// A permitted worker step with a machine-verifiable result.
 const PLAN: &str = "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n";
