@@ -29,7 +29,7 @@ fn completed_round() -> (State, TeamId, RoundId) {
             },
         )
         .unwrap();
-    }
+    } // end
     for number in [1, 2] {
         append_run(
             &mut state,
@@ -39,10 +39,10 @@ fn completed_round() -> (State, TeamId, RoundId) {
             vec![round.clone()],
             RunOutcome::Done,
         );
-    }
+    } // end
     (state, team_id, round)
-}
-
+} // end
+// eof
 /// Appends a completed run using the real state transitions, without a model process.
 fn append_run(state: &mut State, team: &TeamId, member: u32, number: u32, rounds: Vec<RoundId>, outcome: RunOutcome) {
     let mut team = state.team_mut(team).unwrap();
@@ -59,22 +59,22 @@ fn append_run(state: &mut State, team: &TeamId, member: u32, number: u32, rounds
     let (_, mut member) = team.find_mut(&task(member)).unwrap();
     if member.status() == TaskStatus::Waiting {
         member.transition(TaskStatus::Queued).unwrap();
-    }
+    } // end
     member.transition(TaskStatus::Running).unwrap();
     member
         .end_run(at(number * 10 + 21), RunEnd::Reported { outcome })
         .unwrap();
     member.transition(TaskStatus::Waiting).unwrap();
-}
-
+} // end
+// eof
 /// The owner's scheduling obligation for the sample round.
 async fn obligation(state: &State, team: &TeamId, round: &RoundId) -> Option<Obligation> {
     let daemon = Daemon::new(state, None);
     let (owner, _sinks) = daemon.bare_owner().await;
     let found = owner.parts.state.team(team).unwrap();
     owner.round_obligation(found, found.round(round).unwrap())
-}
-
+} // end
+// eof
 #[tokio::test]
 async fn a_sleeping_run_for_another_message_keeps_the_members_done() {
     let (mut state, team, round) = completed_round();
@@ -83,8 +83,8 @@ async fn a_sleeping_run_for_another_message_keeps_the_members_done() {
     append_run(&mut state, &team, 2, 4, vec![], RunOutcome::Sleeping);
 
     assert_eq!(obligation(&state, &team, &round).await, None);
-}
-
+} // end
+// eof
 #[tokio::test]
 async fn a_send_back_after_the_done_asks_for_a_new_done() {
     let (mut state, team, round) = completed_round();
@@ -105,8 +105,8 @@ async fn a_send_back_after_the_done_asks_for_a_new_done() {
 
     append_run(&mut state, &team, 2, 4, vec![round.clone()], RunOutcome::Done);
     assert_eq!(obligation(&state, &team, &round).await, None);
-}
-
+} // end
+// eof
 #[tokio::test]
 async fn the_round_goes_on_after_a_done_followed_by_a_sleep() {
     use agent_core::state::{MergeMode, Timestamp};
@@ -171,7 +171,7 @@ async fn the_round_goes_on_after_a_done_followed_by_a_sleep() {
             )
             .unwrap();
         member.transition(TaskStatus::Waiting).unwrap();
-    }
+    } // end
     assert_eq!(obligation(&state, &team, &round).await, None);
     std::fs::write(rig.home.state_file(), serde_json::to_string_pretty(&state).unwrap()).unwrap();
     std::fs::write(rig.home.secrets_file(), secrets).unwrap();
@@ -199,8 +199,8 @@ async fn the_round_goes_on_after_a_done_followed_by_a_sleep() {
     };
     assert_eq!(rig.remote_tip(pr.branch.as_str()), head);
     assert_eq!(published.find_task(&tasks[0]).unwrap().member.runs().len(), 2);
-}
-
+} // end
+// eof
 #[tokio::test]
 async fn a_done_before_the_item_was_sent_back_does_not_finish_the_correction() {
     for (sent_back, expected) in [(40, None), (41, Some(Obligation::LeadCorrection))] {
@@ -218,5 +218,32 @@ async fn a_done_before_the_item_was_sent_back_does_not_finish_the_correction() {
             expected,
             "sent back at {sent_back}"
         );
-    }
-}
+    } // end
+} // end
+// eof
+#[tokio::test]
+async fn a_done_for_another_round_does_not_finish_the_correction() {
+    // Test that a DONE run belonging to another round (or no round) does not clear the LeadCorrection obligation.
+    for rounds in [
+        Vec::<RoundId>::new(),
+        vec!["round-20261229-150000-else".parse().unwrap()],
+    ] {
+        let (mut state, team, round) = completed_round();
+        // Record a rejection on the item, simulating a missing correction.
+        state
+            .team_mut(&team)
+            .unwrap()
+            .item_mut("1.1".parse().unwrap())
+            .unwrap()
+            .record_rejection("Still missing the correction".to_owned(), at(41))
+            .unwrap();
+        // Append a DONE run for member 2 in the given round context.
+        append_run(&mut state, &team, 2, 3, rounds.clone(), RunOutcome::Done);
+        // The obligation should still require a LeadCorrection.
+        assert_eq!(
+            obligation(&state, &team, &round).await,
+            Some(Obligation::LeadCorrection)
+        );
+    } // end
+} // end
+// eof
