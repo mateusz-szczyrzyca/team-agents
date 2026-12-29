@@ -10,7 +10,7 @@ use agent_runtime::history::Reader;
 use std::{fs, io, num::NonZeroU32, os::unix::fs::PermissionsExt};
 
 /// Creates a daemon with two independently authenticated supervisors and bounded retention.
-async fn setup(state: &State, supervisors: bool) -> io::Result<Fixture> {
+async fn setup(state: &State, supervisors: bool, secret: &str) -> io::Result<Fixture> {
     let mut f = Fixture::new(state, 3, "done");
     let supervisor_config = if supervisors {
         "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n"
@@ -24,7 +24,7 @@ async fn setup(state: &State, supervisors: bool) -> io::Result<Fixture> {
             config(3)
         ),
     )?;
-    fs::write(f.home.secrets_file(), "github_token = \"20261229-120000-zzzz\"\n")?;
+    fs::write(f.home.secrets_file(), format!("github_token = \"{secret}\"\n"))?;
     fs::set_permissions(f.home.secrets_file(), fs::Permissions::from_mode(0o600))?;
     if !state.teams().is_empty() {
         let file = f.home.questions_file(&task(1), NonZeroU32::MIN);
@@ -144,115 +144,67 @@ fn stop(target: &str) -> io::Result<Command> {
 
 #[tokio::test]
 async fn an_unrecordable_answer_is_refused_before_it_changes_anything() -> io::Result<()> {
-    // Parameterize separate fixture per configured github_token secret M-1, aemo, **
-    // (next room ID, daemon author substring, redaction-marker substring)
-    let mut f = setup(&State::new(), true).await?;
-    assert_eq!(member_one(&f.state()).status(), TaskStatus::Questions);
-
-    // Authenticate alpha
-    let alpha = token(&f, "supervisors/alpha/token")?;
-    let mut alpha_conn = connect(&f.home.supervisor_socket_file()).await?;
-
-    // Send valid Answer verdict ok
-    let command = Command::Answer(AnswerRequest {
-        task: task(1),
-        number: NonZeroU32::MIN,
-        answers: vec![AnswerInput {
-            question: NonZeroU32::MIN,
-            verdict: Verdict::from_text("ok")
-                .map_err(io::Error::other)?
-                .ok_or_else(|| io::Error::other("missing verdict"))?,
-        }]
-        .try_into()
-        .map_err(io::Error::other)?,
-    });
-    let outcome = request(&mut alpha_conn, Some(&alpha), command).await?;
-
-    // Assert Outcome::Error FailureKind::Refused
-    let Outcome::Error { error } = outcome else {
-        panic!("expected refusal");
-    };
-    assert_eq!(error.kind, FailureKind::Refused);
-
-    // Then authenticated owner Status/read verifies Questions and same open_question
-    let owner = token(&f, "control.token")?;
-    let mut owner_conn = connect(&f.home.socket_file()).await?;
-    let status_outcome = request(
-        &mut owner_conn,
-        Some(&owner),
-        Command::Status(StatusRequest { target: None }),
-    )
-    .await?;
-    assert!(matches!(status_outcome, Outcome::Ok { .. }));
-
-    // Verify Questions and same open_question
-    let state_after = f.state();
-    assert_eq!(member_one(&state_after).status(), TaskStatus::Questions);
-    let open_question = member_one(&state_after).open_question();
-    assert!(open_question.is_some());
-
-    // Question file still has empty **Verdict:**
-    let question_file = f.home.questions_file(&task(1), NonZeroU32::MIN);
-    let question_content = fs::read_to_string(&question_file)?;
-    assert!(question_content.contains("**Verdict:**\n"));
-
-    // Room empty
-    let entries = room(&f).await?;
-    assert!(entries.is_empty());
-
-    // Stop fixture, assert history has no RoomPosted and question remains unanswered
-    f.stop().await.map_err(io::Error::other)?;
-    let history_entries = history(&f)?;
-    assert!(history_entries.is_empty(), "history should have no RoomPosted entries");
-
-    // Verify question remains unanswered by checking the state
-    let final_state = f.state();
-    assert_eq!(member_one(&final_state).status(), TaskStatus::Questions);
-    assert!(member_one(&final_state).open_question().is_some());
-
+    for secret in ["M-1", "aemo", "**"] {
+        let mut f = setup(&solo_state(), true, secret).await?;
+        let before = f.state();
+        let original_question = member_one(&before).open_question().cloned();
+        assert_eq!(member_one(&before).status(), TaskStatus::Questions);
+        assert!(original_question.is_some());
+        let alpha = token(&f, "supervisors/alpha/token")?;
+        let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+        let command = Command::Answer(AnswerRequest {
+            task: task(1),
+            number: NonZeroU32::MIN,
+            answers: vec![AnswerInput {
+                question: NonZeroU32::MIN,
+                verdict: Verdict::from_text("ok")
+                    .map_err(io::Error::other)?
+                    .ok_or_else(|| io::Error::other("missing verdict"))?,
+            }]
+            .try_into()
+            .map_err(io::Error::other)?,
+        });
+        let outcome = request(&mut connection, Some(&alpha), command).await?;
+        let Outcome::Error { error } = outcome else {
+            panic!("expected refusal");
+        };
+        assert_eq!(error.kind, FailureKind::Refused);
+        let state = f.state();
+        assert_eq!(member_one(&state).status(), TaskStatus::Questions);
+        assert_eq!(member_one(&state).open_question(), original_question.as_ref());
+        let content = fs::read_to_string(f.home.questions_file(&task(1), NonZeroU32::MIN))?;
+        assert!(content.contains("**Verdict:**\n"));
+        assert_eq!(room(&f).await?, [] as [RoomEntry; 0]);
+        f.stop().await.map_err(io::Error::other)?;
+        assert_eq!(history(&f)?, [] as [RoomEntry; 0]);
+        let state = f.state();
+        assert_eq!(member_one(&state).status(), TaskStatus::Questions);
+        assert_eq!(member_one(&state).open_question(), original_question.as_ref());
+    }
     Ok(())
 }
 
 #[tokio::test]
 async fn a_permission_refusal_keeps_its_own_failure_when_it_cannot_be_recorded() -> io::Result<()> {
-    // With secret M-1 and beta lacking stop
-    let mut f = setup(&State::new(), true).await?;
-
-    // Beta has no permissions (only alpha has [\"answer\", \"stop\"])
+    let mut f = setup(&State::new(), true, "M-1").await?;
+    let before = f.state();
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut beta_conn = connect(&f.home.supervisor_socket_file()).await?;
-
-    // Send Stop for absent task
-    let command = stop("task-20261229-120000-aaaa")?;
-    let outcome = request(&mut beta_conn, Some(&beta), command).await?;
-
-    // Assert FailureKind::Refused
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let outcome = request(&mut connection, Some(&beta), stop("task-20261229-120000-aaaa")?).await?;
     let Outcome::Error { error } = outcome else {
         panic!("expected refusal");
     };
     assert_eq!(error.kind, FailureKind::Refused);
-
-    // Permission message refers to supervisor beta/stop as actual AccessGate refusal rather than secret_identity
-    // Inspect existing access refusal text and assert stable expected message from that existing refusal
-    // We'll check that the message contains references to beta and stop
-    assert!(
-        error.message.contains("beta"),
-        "error message should reference beta supervisor"
+    assert_eq!(
+        error.message,
+        "this supervisor may not send `stop`: it needs the `stop` permission"
     );
-    assert!(
-        error.message.contains("stop"),
-        "error message should reference stop command"
+    assert_eq!(room(&f).await?, [] as [RoomEntry; 0]);
+    assert_eq!(
+        f.state().to_json().map_err(io::Error::other)?,
+        before.to_json().map_err(io::Error::other)?
     );
-
-    // Room empty, no mutation or RoomPosted after stop
-    let entries = room(&f).await?;
-    assert!(entries.is_empty(), "room should be empty");
-
-    let history_entries = history(&f)?;
-    assert!(
-        history_entries.is_empty(),
-        "history should have no RoomPosted entries after stop"
-    );
-
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, [] as [RoomEntry; 0]);
     Ok(())
 }
