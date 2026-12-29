@@ -309,6 +309,25 @@ async fn a_historical_turn_is_not_the_open_turn() -> Result<(), Box<dyn std::err
 }
 
 #[tokio::test]
+async fn the_fragment_carries_the_form_once() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-2",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "hello",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(
+        fragment.matches("id=\"supervisor-say-form\"").count(),
+        1,
+        "one form slot in the swapped content: {fragment}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_page_has_the_write_form_when_supervisors_are_configured() -> Result<(), Box<dyn std::error::Error>> {
     let entries = [entry(
         "M-1",
