@@ -43,7 +43,7 @@ pub(super) enum Identity {
 }
 
 /// Read a bounded regular private file without following its final symlink or blocking on a FIFO.
-fn private_token(path: &Path) -> Result<Option<ControlToken>, AuthError> {
+pub(super) fn private_token(path: &Path) -> Result<Option<ControlToken>, AuthError> {
     let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
         .bits()
         .cast_signed();

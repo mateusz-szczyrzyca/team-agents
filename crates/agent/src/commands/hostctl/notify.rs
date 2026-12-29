@@ -91,7 +91,32 @@ pub(super) async fn send_request(
     out: &mut impl Write,
     answer_within: Duration,
 ) -> Result<ExitCode, HostctlError> {
-    let line = serde_json::to_string(request).map_err(|source| HostctlError::Notify(NotifyError::Encode(source)))?;
+    send_authenticated(socket, request, None, out, answer_within).await
+}
+
+/// Send an optional credential separately from the legacy verb payload.
+pub(crate) async fn send_authenticated(
+    socket: &Path,
+    request: &HostRequest,
+    token: Option<&agent_core::protocol::ControlToken>,
+    out: &mut impl Write,
+    answer_within: Duration,
+) -> Result<ExitCode, HostctlError> {
+    /// Credential envelope accepted by the upgraded host service.
+    #[derive(serde::Serialize)]
+    struct Envelope<'a> {
+        /// Existing verb-specific wire fields.
+        #[serde(flatten)]
+        request: &'a HostRequest,
+        /// Omitted for legacy installations without a credential.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<&'a str>,
+    }
+    let payload = Envelope {
+        request,
+        token: token.map(agent_core::protocol::ControlToken::expose),
+    };
+    let line = serde_json::to_string(&payload).map_err(|source| HostctlError::Notify(NotifyError::Encode(source)))?;
     let reply = match timeout(answer_within, exchange(socket, &line)).await {
         Ok(reply) => reply.map_err(HostctlError::Notify)?,
         // The elapsed time carries nothing beyond the bound, which the error names.

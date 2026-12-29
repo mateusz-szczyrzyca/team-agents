@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use agent_core::hostctl::{HostConfig, HostConfigError, RestartMode};
 
 mod auth;
+mod client;
 pub(crate) mod notify;
 pub(crate) mod serve;
 pub(crate) mod status;
@@ -97,6 +98,9 @@ pub(crate) struct StatusArgs {
 /// Why `agent hostctl` could not do its work. A daemon that does not answer is not an error: it is reported as the answer.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HostctlError {
+    /// A client credential could not be loaded safely.
+    #[error(transparent)]
+    Authentication(#[from] auth::AuthError),
     /// The configuration file cannot be read.
     #[error("cannot read the hostctl configuration {path:?}")]
     Read {
@@ -136,6 +140,9 @@ pub(crate) enum HostctlError {
 /// [`HostctlError`] when the configuration cannot be read or is invalid, when the runtime cannot be built and when the
 /// report cannot be written.
 pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
+    if let Some(result) = client::execute(&verb, out) {
+        return result;
+    }
     match verb {
         HostctlVerb::Status(args) => {
             let config = read_config(&args.config)?;
