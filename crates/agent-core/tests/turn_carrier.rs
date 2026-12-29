@@ -16,11 +16,6 @@ const CARRIED: &str = r#"{"first":"M-1","latest":"M-1","current":"zeta","remaini
 /// The turn after zeta's part closes: alpha is queued, nobody is left to answer, and no credential is carried.
 const ADVANCED: &str = r#"{"first":"M-1","latest":"M-1","current":"alpha","remaining":[],"phase":{"status":"queued"}}"#;
 
-/// The started time both running fixtures carry, in the RFC 3339 UTC form [`Timestamp`] writes to JSON.
-fn started() -> Timestamp {
-    "2026-12-28T12:00:00Z".parse().expect("a valid timestamp")
-}
-
 #[test]
 fn a_legacy_turn_without_a_carrier_field_round_trips_byte_for_byte() {
     let turn: Turn = serde_json::from_str(LEGACY).expect("the legacy turn is valid");
@@ -31,7 +26,12 @@ fn a_legacy_turn_without_a_carrier_field_round_trips_byte_for_byte() {
         turn.current(),
         &"zeta".parse::<SupervisorName>().expect("a supervisor name")
     );
-    assert_eq!(turn.phase(), Phase::Running { started: started() });
+    assert_eq!(
+        turn.phase(),
+        Phase::Running {
+            started: "2026-12-28T12:00:00Z".parse::<Timestamp>().expect("a valid timestamp")
+        }
+    );
     assert_eq!(serde_json::to_string(&turn).expect("serialized"), LEGACY);
 }
 
@@ -45,7 +45,12 @@ fn a_turn_with_a_persisted_carrier_field_round_trips_byte_for_byte() {
         turn.current(),
         &"zeta".parse::<SupervisorName>().expect("a supervisor name")
     );
-    assert_eq!(turn.phase(), Phase::Running { started: started() });
+    assert_eq!(
+        turn.phase(),
+        Phase::Running {
+            started: "2026-12-28T12:00:00Z".parse::<Timestamp>().expect("a valid timestamp")
+        }
+    );
     assert_eq!(serde_json::to_string(&turn).expect("serialized"), CARRIED);
 }
 
