@@ -97,7 +97,7 @@ impl OwnerStep {
             Message::Request { command, .. } => Self::Request(command.name()),
             Message::Answer { .. } => Self::Answer,
             Message::Stop { .. } => Self::Request("stop"),
-            Message::RecordAction { .. } => Self::Request("room_action"),
+            Message::CheckAction { .. } | Message::RecordAction { .. } => Self::Request("room_action"),
             Message::Subscribe { .. } => Self::Subscribe,
         }
     }

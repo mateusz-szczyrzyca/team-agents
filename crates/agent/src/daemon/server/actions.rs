@@ -1,7 +1,7 @@
 //! Trusted attribution and final outcome summaries for supervisor socket changes.
 use super::{AccessGate, Authority, Command, Failure, Listener, Message, Request, gone, mpsc, oneshot, refused};
 use agent_core::ids::SupervisorName;
-use agent_core::protocol::Target;
+use agent_core::protocol::{FailureKind, Target};
 
 /// Only authenticated changing requests have a room action.
 pub(super) struct Action {
@@ -57,10 +57,19 @@ impl Action {
             target,
         } = self;
         match failure {
-            Some(failure) => format!(
-                "supervisor:{supervisor} {command} {target}: {:?}: {}",
-                failure.kind, failure.message
-            ),
+            Some(failure) => {
+                let kind = match failure.kind {
+                    FailureKind::Invalid => "invalid",
+                    FailureKind::NotFound => "not_found",
+                    FailureKind::Conflict => "conflict",
+                    FailureKind::Refused => "refused",
+                    FailureKind::Internal => "internal",
+                };
+                format!(
+                    "supervisor:{supervisor} {command} {target}: {kind}: {}",
+                    failure.message
+                )
+            }
             None => format!("supervisor:{supervisor} {command} {target}: accepted"),
         }
     }
@@ -86,18 +95,37 @@ pub(super) async fn record(
     answer.await.map_err(|_dropped| gone())?.map(|_applied| ())
 }
 
-/// Answers a command with its own outcome once the room acknowledged the action recorded for it.
+/// Waits for action retention while preserving the command's actual outcome on a late audit failure.
 ///
 /// # Errors
-/// The failure the owner reports for the retention, also when the audit reached no owner at all: the outcome of
-/// the command is then lost instead of being what the supervisor reads.
+/// Returns only the command's original failure. Audit failures are logged separately because a change may
+/// already have taken effect and must not be reported as refused.
 pub(super) async fn finish<T>(
     inbox: &mpsc::Sender<Message>,
     action: Option<Action>,
     result: Result<T, Failure>,
 ) -> Result<T, Failure> {
-    record(inbox, action, result.as_ref().err()).await?;
+    if let Err(failure) = record(inbox, action, result.as_ref().err()).await {
+        tracing::warn!(
+            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            reason = %failure.message,
+            "could not retain supervisor socket action; command result preserved"
+        );
+    }
     result
+}
+
+/// Checks known identity collisions before an authorized change is dispatched.
+async fn preflight(inbox: &mpsc::Sender<Message>, action: Option<&Action>) -> Result<(), Failure> {
+    if action.is_none() {
+        return Ok(());
+    }
+    let (reply, answer) = oneshot::channel();
+    inbox
+        .send(Message::CheckAction { reply })
+        .await
+        .map_err(|_closed| gone())?;
+    answer.await.map_err(|_dropped| gone())?
 }
 
 /// Keeps task, team and round identifiers readable without serializing request bodies.
@@ -123,11 +151,13 @@ pub(super) async fn authorize(
     };
     let action = Action::new(&request.command, supervisor);
     match decision {
-        Ok(authority) => Ok((authority, action)),
+        Ok(authority) => {
+            preflight(inbox, action.as_ref()).await?;
+            Ok((authority, action))
+        }
         Err(refusal) => {
             let failure = refused(request, &refusal);
-            record(inbox, action, Some(&failure)).await?;
-            Err(failure)
+            finish(inbox, action, Err(failure)).await
         }
     }
 }

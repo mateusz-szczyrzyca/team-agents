@@ -262,6 +262,11 @@ pub(super) enum Message {
         /// Where the ordinary reply and optional acknowledgement go.
         reply: oneshot::Sender<Result<(Reply, Option<String>), Failure>>,
     },
+    /// Checks known room retention refusals before dispatching a supervisor change.
+    CheckAction {
+        /// Acknowledges that the current room identities can be retained.
+        reply: oneshot::Sender<Result<(), Failure>>,
+    },
     /// A final authenticated supervisor outcome to retain before its socket response.
     RecordAction {
         /// The summary; the shared room redactor masks it before retention.
@@ -4965,7 +4970,8 @@ impl Owner {
                         tracing::debug!(event = LogEvent::PeerGone.as_str(), "the stop connection closed");
                     }
                 }
-                Message::RecordAction { text, reply } => deliver_answer(reply, self.record_room_action(&text).await?),
+                Message::CheckAction { reply } => self.check_action_request(reply),
+                Message::RecordAction { text, reply } => self.record_action_request(&text, reply).await,
                 Message::Subscribe { team, reply } => {
                     // The receiver is made before the teams are read, and nothing changes between: no event is missed.
                     let events = self.parts.events.subscribe();

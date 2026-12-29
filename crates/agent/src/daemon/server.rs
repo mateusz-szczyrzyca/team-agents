@@ -639,9 +639,7 @@ async fn answer_gated(
                 Err(failure) => Err(failure),
             },
         };
-        if let Err(failure) = actions::record(inbox, action, result.as_ref().err()).await {
-            return send_for(write, &Frame::Response(Response::error(id, failure)), format).await;
-        }
+        let result = actions::finish(inbox, action, result).await;
         let response = match result {
             Ok((reply, split)) => {
                 let mut response = Response::ok(id, reply);
