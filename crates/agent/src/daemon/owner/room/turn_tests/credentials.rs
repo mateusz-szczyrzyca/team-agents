@@ -47,14 +47,14 @@ async fn carrying_run_credential_is_issued_on_full_context_poll() {
 
 #[tokio::test]
 async fn ordinary_supervisor_post_preserves_queued_turn_and_consumes_timestamp_when_credential_exists() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
     let first = opening(&mut owner).await.first;
     // Issue a credential so a lease exists.
     let part = obtain_credential(&mut owner, "zeta", "invented-token").await;
     assert!(part.turn_token.is_some());
     // Save the exact queued turn after credential issue.
     let original = owner.parts.store.load().await.unwrap();
-    let posted_at = Timestamp::now(&_daemon.clock).unwrap();
+    let posted_at = Timestamp::now(&daemon.clock).unwrap();
     // Ordinary supervisor post (no token) before StartTurn.
     ask(&mut owner, post("ordinary-post"), supervisor("zeta"))
         .await
@@ -109,7 +109,7 @@ async fn credential_bearing_post_advances_turn_before_start() {
 
 #[tokio::test]
 async fn after_start_ordinary_post_preserves_running_turn_and_valid_token_post_advances() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
     let first = opening(&mut owner).await.first;
     // Issue credential.
     let part = obtain_credential(&mut owner, "zeta", "invented-token").await;
@@ -117,7 +117,7 @@ async fn after_start_ordinary_post_preserves_running_turn_and_valid_token_post_a
     // StartTurn with the issued token — turn becomes Running.
     ask(
         &mut owner,
-        start_turn(first.clone(), Timestamp::now(&_daemon.clock).unwrap()),
+        start_turn(first.clone(), Timestamp::now(&daemon.clock).unwrap()),
         Authority::SupervisorTurn {
             name: "zeta".parse().unwrap(),
             turn_token: turn_token.clone(),
@@ -159,7 +159,7 @@ async fn after_start_ordinary_post_preserves_running_turn_and_valid_token_post_a
 
 #[tokio::test]
 async fn token_from_zeta_part_must_not_acknowledge_alpha_next_part() {
-    let (_daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
     let first = opening(&mut owner).await.first;
     // Obtain zeta's credential.
     let part = obtain_credential(&mut owner, "zeta", "invented-token").await;
@@ -178,7 +178,7 @@ async fn token_from_zeta_part_must_not_acknowledge_alpha_next_part() {
     // Zeta's token must not acknowledge alpha's StartTurn.
     let start_result = ask(
         &mut owner,
-        start_turn(first.clone(), Timestamp::now(&_daemon.clock).unwrap()),
+        start_turn(first.clone(), Timestamp::now(&daemon.clock).unwrap()),
         Authority::SupervisorTurn {
             name: "alpha".parse().unwrap(),
             turn_token: zeta_token.clone(),
@@ -217,7 +217,7 @@ async fn repeated_initial_full_context_poll_returns_consistent_new_snapshot() {
     // Build 40 human messages so pagination is exercised: with the opening
     // message, 41 total turn entries exceed the 32-entry page limit.
     for i in 0..40 {
-        ask(&mut owner, human(&format!("message-{:02}", i)), Authority::Owner)
+        ask(&mut owner, human(&format!("message-{i:02}")), Authority::Owner)
             .await
             .unwrap();
     }
