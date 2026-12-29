@@ -275,3 +275,33 @@ async fn a_historical_turn_is_not_the_open_turn() -> Result<(), Box<dyn std::err
     assert!(!fragment.contains("id=\"supervisor-turn\""), "{fragment}");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_page_has_the_write_form_when_supervisors_are_configured() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "hello",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{html}");
+    assert!(
+        html.contains("action=\"/supervisor/say\""),
+        "the form posts to the guarded route: {html}"
+    );
+    assert!(html.contains("name=\"text\""), "the message field: {html}");
+    let select = html.split("name=\"to\"").nth(1).expect("the recipient field");
+    assert!(
+        select.contains("value=\"rex\""),
+        "the configured supervisor is offered: {html}"
+    );
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert!(
+        !fragment.contains("action=\"/supervisor/say\""),
+        "the fragment carries no form"
+    );
+    Ok(())
+}

@@ -341,6 +341,7 @@ fn router_with_logs(
         .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/supervisor", get(supervisor_route))
         .route("/fragment/supervisor-room", get(supervisor_fragment_route))
+        .route("/supervisor/say", post(crate::say::post))
         .route("/bus-logs", get(bus_logs_route))
         .route(
             "/demon-logs",
