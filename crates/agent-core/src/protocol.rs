@@ -11,6 +11,7 @@
 
 mod event;
 pub(crate) mod finding_map;
+pub mod host_token;
 mod reply;
 mod request;
 

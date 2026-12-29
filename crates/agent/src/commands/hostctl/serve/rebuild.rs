@@ -962,11 +962,16 @@ pub(in crate::commands::hostctl) async fn send(
     wait_minutes: u32,
     out: &mut impl std::io::Write,
 ) -> Result<std::process::ExitCode, HostctlError> {
-    let request = HostRequest::Rebuild {
-        from: "agent hostctl rebuild".to_owned(),
-    };
-    let answer_within = BUILD_WITHIN + Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN;
-    notify::send_request(socket, &request, out, answer_within).await
+    let request = HostRequest::Rebuild { from: FROM.to_owned() };
+    notify::send_request(socket, &request, out, answer_within(wait_minutes)).await
+}
+
+/// The `from` the CLI gives for a rebuild: the service logs it and notifies the human with it.
+pub(in crate::commands::hostctl) const FROM: &str = "agent hostctl rebuild";
+
+/// How long the client waits for the answer to a rebuild whose blocker wait is `wait_minutes`.
+pub(in crate::commands::hostctl) fn answer_within(wait_minutes: u32) -> Duration {
+    BUILD_WITHIN + Duration::from_secs(60 * u64::from(wait_minutes)) + CLIENT_MARGIN
 }
 
 #[cfg(test)]

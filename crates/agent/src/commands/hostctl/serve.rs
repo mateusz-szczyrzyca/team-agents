@@ -23,7 +23,7 @@ use tokio::time::timeout;
 pub(super) mod rebuild;
 pub(super) mod restart;
 
-use super::status;
+use super::{auth, status};
 use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
 
@@ -65,6 +65,9 @@ const NOTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 /// Why the service stopped.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ServeError {
+    /// Persistent host recovery authority could not be prepared.
+    #[error(transparent)]
+    Authentication(#[from] auth::AuthError),
     /// An I/O step on the socket, its directory or the log failed.
     #[error("cannot {action} {path:?}")]
     Socket {
@@ -124,6 +127,8 @@ enum RequestError {
 
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
 struct Service {
+    /// The `AGENTS_HOME` whose configuration and credentials authenticate requests.
+    agents_home: PathBuf,
     /// The daemon's socket: `agent.sock` in its `AGENTS_HOME`.
     daemon_socket: PathBuf,
     /// The log of the requests, beside the socket.
@@ -170,8 +175,10 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     }
     let socket = config.socket();
     let listener = bind(socket).await?;
+    auth::prepare(config.agents_home())?;
     let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
     let service = Arc::new(Service {
+        agents_home: config.agents_home().to_path_buf(),
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
@@ -292,16 +299,50 @@ async fn replace_stale(socket: &Path) -> Result<(), ServeError> {
 /// [`ServeError::Encode`] when the answer cannot be encoded.
 async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(), ServeError> {
     let (reader, mut writer) = stream.into_split();
-    let (verb, requester, carried) = match read_request(reader).await {
+    let (verb, requester, carried, audit_request) = match read_request(reader).await {
         Ok(None) => return Ok(()),
-        Ok(Some(request)) => {
-            let carried = carry_out(&request, &service).await;
-            (request.verb().name(), request.from().to_owned(), carried)
+        Ok(Some((mut request, token))) => {
+            let home = service.agents_home.clone();
+            let identity = tokio::task::spawn_blocking(move || auth::authenticate(&home, token.as_ref()))
+                .await
+                .map_err(ServeError::Connection)?;
+            match identity {
+                Ok(identity) => {
+                    let supervisor = match identity {
+                        auth::Identity::Supervisor(name) => Some(name),
+                        auth::Identity::Host => None,
+                    };
+                    if let Some(name) = &supervisor {
+                        match &mut request {
+                            HostRequest::Status { from }
+                            | HostRequest::Notify { from, .. }
+                            | HostRequest::Restart { from, .. }
+                            | HostRequest::Rebuild { from } => {
+                                *from = name.to_string();
+                            }
+                        }
+                    }
+                    let carried = carry_out(&request, &service).await;
+                    (
+                        request.verb().name(),
+                        request.from().to_owned(),
+                        carried,
+                        supervisor.map(|name| (name, request)),
+                    )
+                }
+                Err(error) => (
+                    request.verb().name(),
+                    NO_REQUESTER.to_owned(),
+                    Carried::unlogged(failure(&error)),
+                    None,
+                ),
+            }
         }
         Err(error) => (
             INVALID_VERB,
             NO_REQUESTER.to_owned(),
             Carried::unlogged(failure(&error)),
+            None,
         ),
     };
     // The log comes before the answer, so a client that has its answer finds the request in the log. A request that
@@ -325,6 +366,15 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
         // The client left before its answer: nobody is left to tell, and the request is in the log all the same.
         tracing::debug!(event = LogEvent::PeerGone.as_str(), error = %source, "the client left before its answer");
     }
+    // The answer is written first so a hung daemon cannot delay the supervisor's hostctl reply.
+    if let Some((name, request)) = audit_request
+        && let Err(error) =
+            super::audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
+    {
+        // Host recovery remains available while the daemon and its room are unavailable.
+        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
+            "hostctl room audit failed");
+    }
     Ok(())
 }
 
@@ -340,7 +390,9 @@ fn failure(error: &dyn std::error::Error) -> HostReply {
 ///
 /// # Errors
 /// [`RequestError`] when no line comes in time, when it cannot be read, or when it is not a request.
-async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, RequestError> {
+async fn read_request(
+    reader: OwnedReadHalf,
+) -> Result<Option<(HostRequest, Option<agent_core::protocol::ControlToken>)>, RequestError> {
     let mut line = String::new();
     let mut lines = BufReader::new(reader.take(REQUEST_MAX_BYTES));
     let read = tokio::time::timeout(REQUEST_TIMEOUT, lines.read_line(&mut line))
@@ -355,7 +407,15 @@ async fn read_request(reader: OwnedReadHalf) -> Result<Option<HostRequest>, Requ
     if !line.ends_with('\n') && lines.get_ref().limit() == 0 {
         return Err(RequestError::TooLong { max: REQUEST_MAX_BYTES });
     }
-    serde_json::from_str(&line).map(Some).map_err(RequestError::Parse)
+    let mut value: serde_json::Value = serde_json::from_str(&line).map_err(RequestError::Parse)?;
+    let token = value
+        .as_object_mut()
+        .and_then(|object| object.remove("token"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(RequestError::Parse)?;
+    let request = serde_json::from_value(value).map_err(RequestError::Parse)?;
+    Ok(Some((request, token)))
 }
 
 /// Carries out `request` while it holds the slot; a request that finds the slot taken is refused, naming the verb that holds it.

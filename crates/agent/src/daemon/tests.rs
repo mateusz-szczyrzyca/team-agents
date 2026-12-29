@@ -20,6 +20,7 @@ use crate::client::{ClientError, Connection};
 use crate::fixtures::{at, member, normal, repo, run as run_id, solo_state, task};
 use crate::testing::ManualClock;
 
+mod host_actions;
 mod resources;
 mod room_action_identity;
 mod room_actions;

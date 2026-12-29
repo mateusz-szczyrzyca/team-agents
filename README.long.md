@@ -686,7 +686,7 @@ entries, oldest first, and masks every `secrets.toml` value, `control.token` and
 supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
 
-Authenticated changes sent on `supervisor.sock` also add daemon `action` entries to the room: the
+Authenticated changes sent on `supervisor.sock` add daemon `action` entries to the room: the
 supervisor's name, command, target and final outcome, including permission and operation refusals.
 Before applying an authorized change, the daemon checks that the next room ID, daemon author
 and masking marker can be retained without exposing a known secret. A collision refuses the change
@@ -696,7 +696,15 @@ and returns the command's actual result; commands and room history are not one a
 A permission refusal keeps its original refusal even if its action cannot be retained. Long summaries
 are masked before being shortened; they end with `[truncated]`. Actions leave an open room turn unchanged. `status`, `show`, `subscribe`, `history`, `restart-check` and `room`
 requests add no action entry, and an invalid or missing supervisor token earns no attribution.
-Owner-socket changes and hostctl calls do not add these entries; hostctl reporting follows separately.
+
+For a supervisor-authenticated hostctl call, the host helper requests a daemon `action` entry for
+any of `status`, `notify`, `restart` and `rebuild`, with the validated supervisor name, verb, mode,
+actual outcome and bounded detail. The host service establishes identity by verifying the supervisor's
+credential, never from supplied `from` text. It submits the result through an owner-only daemon audit
+request and rereads the owner's token after a restart. Supervisor, run and anonymous credentials cannot
+submit this audit request. If room recording fails, the host helper logs the audit failure and preserves
+the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
+for the wire format and compatibility rules.
 
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
 human and the supervisors share, as the CLI's `agent room` does — the same entries, oldest first. The
@@ -1137,7 +1145,9 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 `agent hostctl` is a small service that runs on the host, outside the container, as the human's user. The daemon
 and a sandboxed supervisor cannot restart the daemon or rebuild its image; the host helper does it for them, through a
 fixed set of verbs on a private socket. It has no model in it and takes no program, path or shell command from a
-client.
+client. After it exclusively binds the socket, the service creates the persistent, mode-`0600` recovery credential
+`AGENTS_HOME/hostctl.token`; that file is outside supervisor mounts and sandbox paths. Its `hostctl_` plus 64 lowercase
+hexadecimal characters are masked by shared redaction even before the file is created and after it is rotated.
 
 ### Install
 
@@ -1175,9 +1185,15 @@ each one does.
 - **Fixed verbs.** The service knows these four verbs and no others; an unknown verb is `failed`. The programs it runs
   (`systemctl --user`, `git`, `podman`, the build command and the notify command of the file) have fixed arguments,
   and none runs through a shell.
-- **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and a
-  free-text `from` that is logged and shown in the notice. `from` of a restart or a rebuild must be plain text of at
-  most 120 characters.
+- **Authenticated identity.** Host requests carry an optional token field alongside the request. The host service
+  verifies it against fresh supervisor credentials and the persistent host credential; `from` is compatibility data,
+  never identity. A configured supervisor's client reads `AGENT_SUPERVISOR_DIR/token` afresh on every call; automatic
+  fallback also explicitly uses that supervisor directory. Human host clients read `AGENTS_HOME/hostctl.token`, so
+  they can recover the daemon while it is down. Missing or invalid authentication/configuration fails closed. The
+  legacy tokenless path is accepted only when there are no configured supervisors and no supervisor credential
+  directory; omitting `token` or `from` does not bypass authentication.
+- **No client values.** The client sends a verb, a mode (`wait` or `force`), a title and a text for `notify`, and
+  compatibility `from` text. Attribution is always derived from token verification, not from that caller-supplied text.
 - **The clone is not used.** `rebuild` never reads, fetches into, merges into or builds in the human's clone, so
   what the clone holds (hooks, settings, excluded or untracked files, a remote URL) cannot reach a program of the host.
 - **The origin is pinned and the build runs in an export.** The `origin` key is the only source of what is fetched. It
@@ -1193,6 +1209,10 @@ each one does.
   that ran. One request runs at a time; a second one is refused (exit 75) while it runs.
 - **Log and notice.** Every request is written to `hostctl.log` beside the socket. A restart or a rebuild notifies the
   human with what was asked, by whom and how it ended, including a refusal.
+- **Fail-closed loading and rollout.** A missing, unreadable or invalid authentication/configuration file never grants
+  access. Upgrade and restart the host `agent-hostctl.service` first; only after it is serving the token-aware protocol
+  should you restart supervisor clients and containers. Old tokenless clients fail once supervisors exist, and older
+  host services reject requests that include the new `token` field. No live rollout is performed by this documentation.
 
 ### Rollback
 
@@ -2444,9 +2464,10 @@ run). Raise the key or give the task less to build at once (fewer `cargo` jobs).
 
 `agent hostctl status --config FILE` runs on the host, as the human, outside any sandbox. `FILE` is a `hostctl.toml` (the
 template is `config/hostctl.example.toml`): it names the `AGENTS_HOME` of the daemon, and it is read strictly. An unknown
-key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. The
-command asks the daemon of that `AGENTS_HOME` through its `agent.sock`, the same way `agent restart-check` does, and
-prints:
+key, a missing key or a value that could not work makes the command exit `1` with the reason and the key named. A
+human's status invocation asks the daemon directly through `agent.sock`, the same way `agent restart-check` does,
+whether or not `AGENTS_HOME/hostctl.token` exists. A supervisor's status invocation (with `AGENT_SUPERVISOR_DIR`) goes
+through the host service with the supervisor's credential, so it is recorded in the room as a host action. It prints:
 
 ```text
 daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · agent-web 0.153.0
@@ -2457,14 +2478,14 @@ or, one line for each thing a restart would cut (the lines of `agent restart-che
 running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
 Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
 configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. The command changes nothing. It needs no service: `restart`, `rebuild` and `notify` come
-in later versions.
+reports, it does not wait. A supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart` and `rebuild`;
+human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
 
 ### `agent hostctl serve`
 
 `agent hostctl serve --config FILE` runs the host service in the foreground; the unit `config/systemd/agent-hostctl.service` runs it for the human. It serves the `socket` (directory `0700`, socket `0600`; a stale socket is replaced, a live one or a file that is not a socket is left alone):
 
-- A request is one JSON line, `{"verb":"status","from":"supervisor"}`; `from` is written to the log only. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`.
+- A request is one JSON line with a `verb` and its verb-specific data, optionally carrying a `token` for authentication, for example `{"verb":"status","from":"supervisor","token":"hostctl_<64 lowercase hex>"}`. The legacy tokenless request shape remains readable only on homes with no configured supervisors and no supervisor credential directory. The caller-supplied `from` is compatibility text, never identity. The answer is one JSON line, `{"outcome":"done","text":"…"}`, with `outcome` `done`, `refused` or `failed`. A line that is not a request, or does not come within 10 seconds, is `failed`; see [the hostctl protocol](docs/hostctl-protocol.md) for the exact envelope and compatibility contract.
 - `status` answers the report of `agent hostctl status`; `notify` writes the notification and `restart` restarts the daemon's units (see below). One request runs at a time: another is `refused`, its text naming the verb that runs. At most 16 connections are open at once.
 - Each request is appended to `hostctl.log` beside the socket before its answer, as `1798200000 verb=status from="supervisor" outcome=done` (epoch seconds), and written to stderr.
 

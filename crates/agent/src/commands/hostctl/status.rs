@@ -73,9 +73,9 @@ pub(crate) async fn answer(socket: &Path) -> Answer {
 
 /// How long the client waits for the service's answer to the status verb: the service asks the daemon for up to
 /// [`DAEMON_TIMEOUT`].
-const STATUS_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::commands::hostctl) const STATUS_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// The `from` the status client gives: the service logs it and does nothing else with it.
-const STATUS_FROM: &str = "agent hostctl status";
+pub(in crate::commands::hostctl) const STATUS_FROM: &str = "agent hostctl status";
 
 /// Asks the service at `socket` for the daemon's status, writes its answer to `out` and gives the exit status it earns:
 /// 0 when the daemon answered, 1 when it did not or the service failed, 75 when another request holds the service.
@@ -88,6 +88,23 @@ pub(crate) async fn send(socket: &Path, out: &mut impl Write) -> Result<ExitCode
         from: STATUS_FROM.to_owned(),
     };
     super::notify::send_request(socket, &request, out, STATUS_ANSWER_TIMEOUT).await
+}
+
+/// Asks the service at `socket` for the daemon's status carrying the supervisor `token`, writes its answer to `out` and
+/// gives the exit status it earns.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn send_authenticated(
+    socket: &Path,
+    token: &agent_core::protocol::ControlToken,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
+    let request = agent_core::hostctl::HostRequest::Status {
+        from: STATUS_FROM.to_owned(),
+    };
+    super::notify::send_authenticated(socket, &request, Some(token), out, STATUS_ANSWER_TIMEOUT).await
 }
 
 /// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
