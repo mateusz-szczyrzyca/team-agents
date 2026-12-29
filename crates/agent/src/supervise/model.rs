@@ -115,19 +115,26 @@ impl SandboxedModelRun {
         Ok(Some(run))
     }
     /// Executes one sandboxed model run for `events`.
-    /// # Errors
-    /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
     pub(crate) async fn run_once(&self, events: &[WakeEvent]) -> Result<(), ModelError> {
-        let cfg = &self.config;
-        let (_wake_path, documents) = prepare_work_dir_staged(&cfg.layout, events)?;
-        let run_dir = cli_home(cfg).join(".run");
-        match fs::symlink_metadata(&run_dir) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => return Err(ModelError::RunDirNotDirectory(run_dir.clone())),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(ModelError::Io("inspect run dir", run_dir.clone(), err)),
+        self.run_once_with_room(events, None).await
+    }
+    /// Refreshes an assigned part before launching and acknowledges its actual start.
+    pub(crate) async fn run_once_with_room(
+        &self,
+        events: &[WakeEvent],
+        room: Option<&super::socket::RoomTurnSession>,
+    ) -> Result<(), ModelError> {
+        let (assignment, retained) = room_assignment(room, events).await;
+        let events = retained.as_slice();
+        if events.is_empty() {
+            return Ok(());
         }
-        fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
+        let cfg = &self.config;
+        let (_wake_path, documents) = match assignment.as_ref() {
+            Some(part) => prepare_work_dir_with_room(&cfg.layout, events, Some(part)),
+            None => prepare_work_dir_staged(&cfg.layout, events),
+        }?;
+        let run_dir = prepare_run_directory(cfg)?;
         let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(ModelError::Random)?;
         let request = RunRequest {
             program: cfg.program.clone(),
@@ -188,7 +195,11 @@ impl SandboxedModelRun {
             }
         };
         guard.group = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
-        let outcome = match tokio::time::timeout(cfg.run_timeout, child.wait()).await {
+        let (acknowledged, waited) = tokio::join!(
+            acknowledge_room(room, assignment.as_ref()),
+            tokio::time::timeout(cfg.run_timeout, child.wait())
+        );
+        let outcome = match waited {
             Ok(result) => result
                 .map_err(|s| ModelError::Io("wait for model", cfg.agent_bin.clone(), s))
                 .and_then(|status| status.success().then_some(()).ok_or(ModelError::Exited(status))),
@@ -201,11 +212,60 @@ impl SandboxedModelRun {
             }
             (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
             (Ok(()), Ok(())) => {
+                acknowledged?;
                 documents.save_state()?;
                 Ok(())
             }
         }
     }
+}
+/// Creates the private run directory, refusing an existing non-directory entry.
+fn prepare_run_directory(cfg: &SandboxedRunConfig) -> Result<PathBuf, ModelError> {
+    let run_dir = cli_home(cfg).join(".run");
+    match fs::symlink_metadata(&run_dir) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return Err(ModelError::RunDirNotDirectory(run_dir)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(ModelError::Io("inspect run dir", run_dir, err)),
+    }
+    fs::create_dir_all(&run_dir).map_err(|s| ModelError::Io("create run dir", run_dir.clone(), s))?;
+    Ok(run_dir)
+}
+/// Refreshes the assignment immediately before preparing its carrying run.
+async fn room_assignment(
+    room: Option<&super::socket::RoomTurnSession>,
+    events: &[WakeEvent],
+) -> (Option<agent_core::protocol::RoomTurnAssignment>, Vec<WakeEvent>) {
+    let assignment = match room.filter(|_| events.contains(&WakeEvent::Room)) {
+        Some(session) => match session.assignment(super::socket::RoomPollMode::Context).await {
+            Ok(assignment) => assignment,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot obtain room context; keeping other supervisor events");
+                None
+            }
+        },
+        None => None,
+    };
+    let retained = events
+        .iter()
+        .copied()
+        .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
+        .collect();
+    (assignment, retained)
+}
+/// Records the carrying run's launch without delaying its process timeout.
+async fn acknowledge_room(
+    room: Option<&super::socket::RoomTurnSession>,
+    assignment: Option<&agent_core::protocol::RoomTurnAssignment>,
+) -> Result<(), ModelError> {
+    if let (Some(session), Some(assignment)) = (room, assignment) {
+        let started = agent_core::state::Timestamp::now(&SystemClock).map_err(ModelError::Clock)?;
+        session
+            .started(assignment.first.clone(), started)
+            .await
+            .map_err(ModelError::RoomLink)?;
+    }
+    Ok(())
 }
 /// Kills the timed-out run's process group and cgroup before reaping the child and returning [`ModelError::TimedOut`].
 async fn stop_timed_out(child: &mut tokio::process::Child, guard: RunGuard, limit: Duration) -> ModelError {
@@ -277,6 +337,15 @@ impl Drop for RunGuard {
     }
 }
 impl super::run::ModelRun for SandboxedModelRun {
+    async fn run_with_room(
+        &self,
+        events: Vec<WakeEvent>,
+        room: Option<super::socket::RoomTurnSession>,
+    ) -> Result<(), super::run::RunFailure> {
+        self.run_once_with_room(&events, room.as_ref())
+            .await
+            .map_err(super::run::RunFailure::Model)
+    }
     async fn run(&self, events: Vec<WakeEvent>) -> Result<(), super::run::RunFailure> {
         self.run_once(&events).await.map_err(super::run::RunFailure::Model)
     }
@@ -284,6 +353,12 @@ impl super::run::ModelRun for SandboxedModelRun {
 /// Why preparing or running a supervisor's model failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelError {
+    /// Assignment polling or launch acknowledgement failed.
+    #[error("cannot communicate with the supervisor room")]
+    RoomLink(#[source] super::socket::LinkError),
+    /// The launch time cannot be represented in persisted state.
+    #[error("invalid supervisor launch time")]
+    Clock(#[source] agent_core::state::InvalidTimestamp),
     /// A filesystem or process operation for the supervisor model run failed.
     #[error("cannot {0} {1:?}")]
     Io(&'static str, PathBuf, #[source] io::Error),
@@ -369,6 +444,14 @@ fn prepare_work_dir_staged(
     layout: &RunLayout,
     events: &[WakeEvent],
 ) -> Result<(PathBuf, super::documents::RenderedDocuments), ModelError> {
+    prepare_work_dir_with_room(layout, events, None)
+}
+/// Writes a fresh retained snapshot when this run carries a room assignment.
+fn prepare_work_dir_with_room(
+    layout: &RunLayout,
+    events: &[WakeEvent],
+    room: Option<&agent_core::protocol::RoomTurnAssignment>,
+) -> Result<(PathBuf, super::documents::RenderedDocuments), ModelError> {
     fs::create_dir_all(&layout.work_dir).map_err(|s| ModelError::Io("create work dir", layout.work_dir.clone(), s))?;
     ensure_real_dir(&layout.work_dir, "create work dir")?;
     ensure_temp_dir(&layout.work_dir)?;
@@ -386,8 +469,11 @@ fn prepare_work_dir_staged(
     }
     let wake_path = layout.work_dir.join("wake.md");
     let documents = super::documents::render_documents(layout)?;
-    let body =
-        room_context::render_wake_contents(events, &documents.text, None).map_err(ModelError::SerializeRoomContext)?;
+    let body = match room {
+        Some(part) => room_context::render_wake_slices(events, &documents.text, Some((&part.preceding, &part.turn))),
+        None => room_context::render_wake_contents(events, &documents.text, None),
+    }
+    .map_err(ModelError::SerializeRoomContext)?;
     write_regular_file(&wake_path, &body, "write wake.md")?;
     Ok((wake_path, documents))
 }
@@ -447,6 +533,7 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
             WakeEvent::Merge => "- merge\n",
             WakeEvent::Stall => "- stall\n",
             WakeEvent::DaemonSilent => "- daemon_silent\n",
+            WakeEvent::Room => "- room\n",
             WakeEvent::Tick => "- tick\n",
         })
         .collect()

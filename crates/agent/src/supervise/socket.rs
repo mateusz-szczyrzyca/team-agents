@@ -159,6 +159,13 @@ impl SupervisorLink {
     }
     /// Sends `command` with the supervisor's token and waits up to [`REQUEST_TIMEOUT`] for its reply.
     async fn request(&mut self, command: Command) -> Result<Reply, LinkError> {
+        match self.request_outcome(command).await? {
+            Outcome::Ok { reply } => Ok(reply),
+            Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
+        }
+    }
+    /// Retains typed refusals for assignment acknowledgements that may have become stale.
+    async fn request_outcome(&mut self, command: Command) -> Result<Outcome, LinkError> {
         let mut req = Request::new(REQUEST_ID, Client::Cli, command);
         req.token = Some(self.token.clone());
         let line = req.to_line().map_err(LinkError::Encode)?;
@@ -174,10 +181,7 @@ impl SupervisorLink {
         else {
             return Err(LinkError::Timeout);
         };
-        match outcome? {
-            Outcome::Ok { reply } => Ok(reply),
-            Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
-        }
+        outcome
     }
     /// The next event of the subscription (cancel-safe); `None` when the daemon closes the connection.
     pub(crate) async fn next_event(&mut self) -> Result<Option<Event>, LinkError> {
@@ -199,3 +203,97 @@ impl SupervisorLink {
         serde_json::from_str(&line).map(Some).map_err(LinkError::Decode)
     }
 }
+
+/// Credentials and socket used only for the authenticated room assignment lifecycle.
+#[derive(Clone)]
+pub(crate) struct RoomTurnSession {
+    /// The daemon's supervisor socket.
+    pub(crate) socket: PathBuf,
+    /// The supervisor's own token; never printed.
+    pub(crate) token: ControlToken,
+}
+/// A named polling mode separates queue discovery from retained-context transport.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoomPollMode {
+    Summary,
+    Context,
+}
+impl RoomTurnSession {
+    /// Collects bounded pages of one pinned snapshot, discarding partial context on failure.
+    pub(crate) async fn assignment(
+        &self,
+        mode: RoomPollMode,
+    ) -> Result<Option<agent_core::protocol::RoomTurnAssignment>, LinkError> {
+        let mut combined: Option<agent_core::protocol::RoomTurnAssignment> = None;
+        let mut after = None;
+        let mut through = None;
+        loop {
+            let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
+            let outcome = link
+                .request_outcome(Command::Room(agent_core::protocol::RoomRequest::PollTurn {
+                    include_context: mode == RoomPollMode::Context,
+                    after: after.clone(),
+                    through: through.clone(),
+                }))
+                .await?;
+            let page = match outcome {
+                Outcome::Ok {
+                    reply: Reply::RoomTurn { assignment: Some(page) },
+                } => page,
+                Outcome::Ok {
+                    reply: Reply::RoomTurn { assignment: None },
+                } => return Ok(None),
+                Outcome::Error { error } => return Err(LinkError::Refused(format!("{:?}", error.kind))),
+                Outcome::Ok { .. } => return Err(LinkError::Refused("unexpected reply to room poll".into())),
+            };
+            if let Some(full) = &mut combined {
+                if page.first != full.first
+                    || page.through != full.through
+                    || !page.preceding.is_empty()
+                    || page
+                        .turn
+                        .first()
+                        .is_none_or(|entry| after.as_ref().is_none_or(|id| entry.id <= *id))
+                {
+                    return Err(LinkError::Refused("inconsistent room context page".into()));
+                }
+                full.turn.extend(page.turn.clone());
+                full.more = page.more;
+            } else {
+                combined = Some(page.clone());
+            }
+            if !page.more {
+                return Ok(combined);
+            }
+            after = page.turn.last().map(|entry| entry.id.clone());
+            through = page.through;
+            if after.is_none() || through.is_none() {
+                return Err(LinkError::Refused("room context page made no progress".into()));
+            }
+        }
+    }
+    /// Acknowledges an actual launch; false means the assignment already advanced.
+    pub(crate) async fn started(
+        &self,
+        first: agent_core::state::RoomId,
+        started: Timestamp,
+    ) -> Result<bool, LinkError> {
+        let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
+        match link
+            .request_outcome(Command::Room(agent_core::protocol::RoomRequest::StartTurn {
+                first,
+                started,
+            }))
+            .await?
+        {
+            Outcome::Ok {
+                reply: Reply::Applied { .. },
+            } => Ok(true),
+            Outcome::Error { error } if error.kind == agent_core::protocol::FailureKind::Conflict => Ok(false),
+            Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
+            Outcome::Ok { .. } => Err(LinkError::Refused("unexpected reply to room start".to_owned())),
+        }
+    }
+}
+#[cfg(test)]
+mod turn_tests;

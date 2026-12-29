@@ -1,4 +1,4 @@
-//! Opt-in room data for wake files; the active event path supplies no room yet.
+//! Retained room snapshots in the wake files of assigned supervisor runs.
 use agent_core::state::RoomEntry;
 use agent_core::supervise::WakeEvent;
 use agent_runtime::history::RoomContext;
@@ -9,16 +9,24 @@ pub(super) fn render_wake_contents(
     documents: &str,
     room: Option<&RoomContext>,
 ) -> Result<String, serde_json::Error> {
+    render_wake_slices(events, documents, room.map(|r| (r.preceding(), r.turn())))
+}
+/// Renders the authenticated assignment using the same metadata-preserving format.
+pub(super) fn render_wake_slices(
+    events: &[WakeEvent],
+    documents: &str,
+    room: Option<(&[RoomEntry], &[RoomEntry])>,
+) -> Result<String, serde_json::Error> {
     let mut body = format!(
         "# Wake events\n\n{}\n\n{}",
         super::render_event_lines(events),
         documents
     );
-    if let Some(room) = room {
+    if let Some((preceding, turn)) = room {
         body.push_str("\n\n# Room context\n\n## Before the turn\n\n");
-        append_entries(&mut body, room.preceding())?;
+        append_entries(&mut body, preceding)?;
         body.push_str("\n## Turn entries\n\n");
-        append_entries(&mut body, room.turn())?;
+        append_entries(&mut body, turn)?;
     }
     Ok(body)
 }

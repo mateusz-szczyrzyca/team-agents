@@ -658,7 +658,7 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `checks`, `stall_minutes`, `runs_per_hour`, `run_minutes` and `documents`; see
 [the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
 `[control] require_token = true` and `[sandbox] mode = "full"`.
-The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. Sequential replies are not active yet.
+The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. A human say opens a turn and its supervisors answer one after another in that order; a say addressed with `--to-supervisor NAME` opens the turn for that supervisor alone.
 
 ### The supervisors' room
 
@@ -668,10 +668,20 @@ and `room_keep` (default 200, 20–2000). The human adds a message with `agent s
 a present `NAME` is validated against the configured supervisors and recorded on the entry as
 `to: supervisor:<name>`, an absent one means everyone. The supervisor adds one with `agent room post
 "text" [--reply-to M-n]`, and both read the recent entries with `agent room [--since M-n] [--follow]`,
-which pages the entries after the one named by `--since` and polls while `--follow` is set. A say and a
-post wake no one. No turn exists in this release, so the supervisor's `agent room pass "reason"` is refused
-with "no turn is open". Every supervisor post counts against `posts_per_hour`; the rate is kept in memory
-and resets when the daemon restarts. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
+which pages after `--since` and polls with `--follow`. Messages during an open turn join it. The current
+supervisor's room event waits behind its running work and shares its `runs_per_hour` budget.
+Its `wake.md` includes the initiating message, all entries through the snapshot and up to 50 preceding
+entries from history, even with `room_keep = 20`. Missing retained context or a supervisor no longer
+configured skips that part with a daemon `turn` entry.
+The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
+`agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
+posts before launch leave the queued part open. Pass and timeout add daemon `turn` entries.
+Queued and running turns survive daemon restarts; failed spawns stay queued. Completion is authenticated
+by supervisor name and does not distinguish separate runs of that same supervisor once the part is running.
+Strict carrying-run completion authority across restarts and its credential masking are deferred to the
+next part, before item 2.2.
+Posts outside the supervisor's part wake nobody and count against `posts_per_hour`, whose in-memory
+budget resets on daemon restart. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and
 supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).

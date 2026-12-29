@@ -25,6 +25,27 @@ impl RoomContext {
         &self.turn
     }
 }
+/// One bounded page of a retained room context; further pages follow while
+/// [`RoomContextPage::has_more`] holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomContextPage {
+    /// The context read for this page.
+    context: RoomContext,
+    /// Whether at least one further page follows this one.
+    more: bool,
+}
+impl RoomContextPage {
+    /// The context read for this page.
+    #[must_use]
+    pub fn context(&self) -> &RoomContext {
+        &self.context
+    }
+    /// Whether a further page follows; the caller resumes with this page's last turn entry.
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.more
+    }
+}
 /// Why a complete context cannot be supplied; partial turns are never returned.
 #[derive(Debug, thiserror::Error)]
 pub enum RoomContextError {
@@ -101,6 +122,82 @@ impl Reader {
                 wanted = RoomId::next(Some(&wanted)).map_err(RoomContextError::Sequence)?;
             }
         }
+    }
+    /// Reads one bounded page of a turn's complete context: at most thirty-two turn entries,
+    /// and the fifty preceding entries on the initial page only.
+    ///
+    /// `after` resumes a previous page with that page's last turn entry; `None` reads the
+    /// initial page.
+    ///
+    /// # Errors
+    /// Returns [`RoomContextError::Unavailable`] if required retained history is missing or
+    /// ambiguous, or the cursor anchor is outside the turn bounds, missing or ambiguous;
+    /// returns [`RoomContextError::Read`] for invalid stored data or database failures.
+    pub fn room_context_page(
+        &self,
+        first: &RoomId,
+        through: &RoomId,
+        after: Option<&RoomId>,
+    ) -> Result<RoomContextPage, RoomContextError> {
+        let unavailable = || RoomContextError::Unavailable {
+            first: first.clone(),
+            through: through.clone(),
+        };
+        if through < first || after.is_some_and(|id| id < first || id >= through) {
+            return Err(unavailable());
+        }
+        let snapshot = self.snapshot("daemon_logs")?;
+        if super::version_of(&snapshot).map_err(query("daemon_logs"))? < super::DAEMON_LOGS_VERSION {
+            return Err(unavailable());
+        }
+        let start = anchor(&snapshot, first)?.ok_or_else(unavailable)?;
+        let end = anchor(&snapshot, through)?.ok_or_else(unavailable)?;
+        let (cursor, mut wanted) = match after {
+            Some(id) => (anchor(&snapshot, id)?.ok_or_else(unavailable)?, RoomId::next(Some(id))?),
+            None => (0, first.clone()),
+        };
+        if start > end || (after.is_some() && (cursor < start || cursor >= end)) {
+            return Err(unavailable());
+        }
+        let mut preceding = if after.is_none() {
+            page(&snapshot, Page::Before(start))?
+        } else {
+            Vec::new()
+        };
+        preceding.reverse();
+        let mut turn = Vec::new();
+        let mut more = true;
+        for (_, entry) in page(
+            &snapshot,
+            Page::Turn {
+                start,
+                end,
+                after: cursor,
+            },
+        )?
+        .into_iter()
+        .take(32)
+        {
+            if entry.id != wanted {
+                return Err(unavailable());
+            }
+            more = &entry.id != through;
+            turn.push(entry);
+            if !more {
+                break;
+            }
+            wanted = RoomId::next(Some(&wanted))?;
+        }
+        if turn.is_empty() {
+            return Err(unavailable());
+        }
+        Ok(RoomContextPage {
+            context: RoomContext {
+                preceding: preceding.into_iter().map(|(_, entry)| entry).collect(),
+                turn,
+            },
+            more,
+        })
     }
 }
 /// Reads an unambiguous room identifier; repeated IDs cannot identify a room generation.

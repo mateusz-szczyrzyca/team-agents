@@ -163,7 +163,27 @@ impl Turn {
         self.phase = Phase::Queued;
         Some(self)
     }
+
+    /// Drops participants absent from configuration, preserving a surviving current run's deadline.
+    #[must_use]
+    pub fn reconcile_configured(mut self, config: &Config) -> (Option<Self>, Vec<SupervisorName>) {
+        let mut removed = Vec::new();
+        self.remaining.retain(|name| {
+            let keep = config.supervisors().contains_key(name);
+            if !keep {
+                removed.push(name.clone());
+            }
+            keep
+        });
+        if !config.supervisors().contains_key(&self.current) {
+            removed.insert(0, self.current.clone());
+            return (self.advance(), removed);
+        }
+        (Some(self), removed)
+    }
 }
 
+#[cfg(test)]
+mod reconcile_tests;
 #[cfg(test)]
 mod tests;

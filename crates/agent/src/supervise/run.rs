@@ -22,7 +22,7 @@ use tokio::{sync::mpsc, task, time::Instant};
 
 use super::{
     model::ModelError,
-    socket::{LinkError, SupervisorLink, parse_wait_line},
+    socket::{LinkError, RoomTurnSession, SupervisorLink, parse_wait_line},
 };
 use crate::commands::hostctl::{self, EXIT_REFUSED, HostctlError, notify};
 
@@ -99,6 +99,14 @@ pub(crate) enum RunFailure {
 pub(crate) trait ModelRun: Send + Sync + 'static {
     /// Runs the model once with `events`, and returns when the run ends.
     fn run(&self, events: Vec<WakeEvent>) -> impl Future<Output = Result<(), RunFailure>> + Send;
+    /// Supplies authenticated room access to runners that carry room assignments.
+    fn run_with_room(
+        &self,
+        events: Vec<WakeEvent>,
+        _room: Option<RoomTurnSession>,
+    ) -> impl Future<Output = Result<(), RunFailure>> + Send {
+        self.run(events)
+    }
 }
 /// Stub model run that refuses every start; kept for unit tests.
 #[cfg_attr(not(test), expect(dead_code, reason = "tested directly in supervise::tests"))]
@@ -252,6 +260,12 @@ struct Wakeups<R: ModelRun, H: Host> {
     clock: Instant,
     /// The active model run, aborted on drop if the loop is cancelled.
     running: AbortOnDrop<Result<(), RunFailure>>,
+    /// The room assignment waiting for the event queue.
+    queued_turn: Option<agent_core::state::RoomId>,
+    /// Authentication for refreshing and acknowledging a queued room part.
+    room: Option<RoomTurnSession>,
+    /// The room assignment already carried by the active run.
+    active_turn: Option<agent_core::state::RoomId>,
 }
 impl<R: ModelRun, H: Host> Wakeups<R, H> {
     /// Creates supervision state with `limits`, `runner` and `host`.
@@ -262,6 +276,9 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
             host,
             clock: Instant::now(),
             running: AbortOnDrop(None),
+            queued_turn: None,
+            room: None,
+            active_turn: None,
         }
     }
     /// Records a wake-up and acts on the resulting step.
@@ -269,12 +286,24 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
         let step = self.supervision.offer(self.clock.elapsed(), wake);
         self.dispatch(step).await
     }
+    /// Offers a room assignment without bypassing the event queue.
+    async fn offer_turn(&mut self, first: agent_core::state::RoomId) -> Result<(), LoopError> {
+        if self.active_turn.as_ref() == Some(&first) {
+            return Ok(());
+        }
+        self.queued_turn = Some(first);
+        self.offer(WakeEvent::Room).await
+    }
     /// Acts on `step`: spawns a run in the background, notifies the human once, or waits.
     async fn dispatch(&mut self, step: Step) -> Result<(), LoopError> {
         match step {
             Step::Start(events) => {
+                if events.contains(&WakeEvent::Room) {
+                    self.active_turn = self.queued_turn.take();
+                }
                 let runner = Arc::clone(&self.runner);
-                self.running.0 = Some(tokio::spawn(async move { runner.run(events).await }));
+                let room = self.room.clone();
+                self.running.0 = Some(tokio::spawn(async move { runner.run_with_room(events, room).await }));
                 Ok(())
             }
             Step::Limited { notify: true } => {
@@ -300,6 +329,7 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
     /// Clears the finished run, propagates any error, and dispatches queued events.
     async fn complete_run(&mut self, result: Result<Result<(), RunFailure>, task::JoinError>) -> Result<(), LoopError> {
         self.running.0 = None;
+        self.active_turn = None;
         result.map_err(LoopError::RunJoin)?.map_err(LoopError::Run)?;
         let step = self.supervision.finish(self.clock.elapsed());
         self.dispatch(step).await
@@ -332,11 +362,18 @@ pub(crate) async fn wake_loop<R: ModelRun>(
     }
     Ok(())
 }
+/// Events delivered by the daemon reader to the existing wake queue.
+enum FeedItem {
+    /// A subscribed daemon event or an outage observation.
+    Wake(WakeEvent),
+    /// A queued room assignment discovered by authenticated polling.
+    Room(agent_core::state::RoomId),
+}
 /// Records an unanswered check and sends [`WakeEvent::DaemonSilent`] once after [`SILENT_AFTER`]; `false` if closed.
-async fn record_outage(since: &mut Option<Instant>, notified: &mut bool, events: &mpsc::Sender<WakeEvent>) -> bool {
+async fn record_outage(since: &mut Option<Instant>, notified: &mut bool, events: &mpsc::Sender<FeedItem>) -> bool {
     let start = *since.get_or_insert_with(Instant::now);
     if !*notified && start.elapsed() >= SILENT_AFTER {
-        if events.send(WakeEvent::DaemonSilent).await.is_err() {
+        if events.send(FeedItem::Wake(WakeEvent::DaemonSilent)).await.is_err() {
             return false;
         }
         *notified = true;
@@ -344,7 +381,7 @@ async fn record_outage(since: &mut Option<Instant>, notified: &mut bool, events:
     true
 }
 /// Keeps a subscription to the daemon open, probing every [`POLL_EVERY`] and reporting [`SILENT_AFTER`] once per outage.
-async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<WakeEvent>) {
+async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<FeedItem>) {
     let (mut since, mut notified) = (None, false);
     loop {
         match SupervisorLink::open(&socket, token.clone()).await {
@@ -356,13 +393,21 @@ async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<WakeEve
                         next = link.next_event() => match next {
                             Ok(Some(event)) => {
                                 (since, notified) = (None, false);
-                                if let Some(wake) = wake_of(&event.event) && events.send(wake).await.is_err() { return; }
+                                if let Some(wake) = wake_of(&event.event) && events.send(FeedItem::Wake(wake)).await.is_err() { return; }
                             }
                             Ok(None) => break,
                             Err(error) => { tracing::warn!(error = %error, "the daemon closed the supervisor's subscription with an error"); break; }
                         },
                         _ = probe.tick() => match SupervisorLink::probe(&socket, token.clone()).await {
-                            Ok(()) => (since, notified) = (None, false),
+                            Ok(()) => {
+                                (since, notified) = (None, false);
+                                let room = RoomTurnSession { socket: socket.clone(), token: token.clone() };
+                                match room.assignment(super::socket::RoomPollMode::Summary).await {
+                                    Ok(Some(part)) => if events.send(FeedItem::Room(part.first)).await.is_err() { return; },
+                                    Ok(None) => {},
+                                    Err(error) => tracing::warn!(error = %error, "cannot poll the supervisor room"),
+                                }
+                            },
                             Err(error) => {
                                 tracing::warn!(error = %error, "the supervisor's liveness probe failed");
                                 if !record_outage(&mut since, &mut notified, &events).await { return; }
@@ -590,6 +635,10 @@ async fn supervise_loop<R: ModelRun, H: Host>(
     let mut dead_watch: Option<AbortOnDrop<()>> = None;
     let watch_host = Arc::clone(&host);
     let mut wakeups = Wakeups::new(limits, runner, host);
+    wakeups.room = Some(RoomTurnSession {
+        socket: stall_socket.clone(),
+        token: stall_token.clone(),
+    });
     let outcome = async {
         let mut notices = NoticeWatch::start(sources.notifications).await?;
         let mut poll = tokio::time::interval(POLL_EVERY);
@@ -599,12 +648,13 @@ async fn supervise_loop<R: ModelRun, H: Host>(
             tokio::select! {
                 done = wakeups.await_run() => wakeups.complete_run(done).await?,
                 item = receiver.recv() => match item {
-                    Some(wake) => {
+                    Some(FeedItem::Wake(wake)) => {
                         if wake == WakeEvent::DaemonSilent {
                             start_dead_watch(&mut dead_watch, Arc::clone(&watch_host), revive).await;
                         }
                         wakeups.offer(wake).await?;
                     }
+                    Some(FeedItem::Room(first)) => wakeups.offer_turn(first).await?,
                     None => break,
                 },
                 _ = tick.tick() => wakeups.offer(WakeEvent::Tick).await?,
@@ -655,3 +705,6 @@ async fn supervise_loop<R: ModelRun, H: Host>(
 pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), LoopError> {
     reader.await.map_err(LoopError::ReaderJoin)
 }
+
+#[cfg(test)]
+mod turn_tests;

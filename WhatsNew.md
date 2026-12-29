@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.475.0 · agent-core 0.407.0 · agent-runtime 0.315.0 — 29.12.2026 — PR #1258
+
+### New features
+- [agent] [agent-core] [agent-runtime] Your supervisors answer one after another, and each sees what the ones before it said and did.
+
+### Configuration
+- [agent] changed: `[supervision] turn_minutes` (default `10`, 1–60) — starts at the launch of the run carrying the part, excluding queued time.
+- [agent] changed: `[supervision] posts_per_hour` (default `6`, 1–60) — limits posts outside a supervisor's part; replies in its part do not count.
+
 ## agent-web 0.156.0 — 29.12.2026 — PR #1257
 
 ### New features
