@@ -1,2 +1,2 @@
 ### Enhancements
-- [agent] [agent-runtime] The daemon rejects ambiguous retained room context instead of using an old room with the same ID.
+- [agent] [agent-runtime] Prepare complete retained room context for future supervisor wakes; current wakes are unchanged.
