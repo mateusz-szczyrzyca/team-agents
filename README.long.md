@@ -660,6 +660,7 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. Sequential replies are not active yet.
 
+**The supervisors' room.** The supervision room is a shared space where the human and supervisors exchange messages.
 The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `posts_per_hour` (default 6, 1–60)
 and `room_keep` (default 200, 20–2000). The human adds a message with `agent say --to-supervisor [NAME] "text"`;
 a present `NAME` is validated against the configured supervisors and recorded on the entry as
@@ -672,6 +673,9 @@ and resets when the daemon restarts. Entry text is limited to 16 KiB. The room k
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and
 supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
+The supervision room displays messages in a paginated page, with navigation via `--since` and `--follow`.
+A supervisor container never uses `Network=host` because it runs in its own network namespace, isolating its
+network stack from the host's for security.
 
 **Container and mounts.** One container per supervisor runs `agent supervise --name NAME --hostctl FILE` from the same
 image as the daemon (`config/quadlet/team-agents-supervisor.container` with `team-agents-supervisor.volume`; copy them
