@@ -272,12 +272,12 @@ impl RoomTurnSession {
             }
         }
     }
-    /// Acknowledges an actual launch; false means the assignment already advanced.
-    pub(crate) async fn started(
+    /// Acknowledges a launch, receiving authority only for its first acknowledgement.
+    pub(crate) async fn launch(
         &self,
         first: agent_core::state::RoomId,
         started: Timestamp,
-    ) -> Result<bool, LinkError> {
+    ) -> Result<RoomLaunch, LinkError> {
         let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
         match link
             .request_outcome(Command::Room(agent_core::protocol::RoomRequest::StartTurn {
@@ -288,12 +288,25 @@ impl RoomTurnSession {
         {
             Outcome::Ok {
                 reply: Reply::Applied { .. },
-            } => Ok(true),
-            Outcome::Error { error } if error.kind == agent_core::protocol::FailureKind::Conflict => Ok(false),
+            } => Ok(RoomLaunch::Started(None)),
+            Outcome::Ok {
+                reply: Reply::RoomTurnStarted { credential },
+            } => Ok(RoomLaunch::Started(Some(credential))),
+            Outcome::Error { error } if error.kind == agent_core::protocol::FailureKind::Conflict => {
+                Ok(RoomLaunch::Stale)
+            }
             Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
             Outcome::Ok { .. } => Err(LinkError::Refused("unexpected reply to room start".to_owned())),
         }
     }
+}
+/// A launch that advanced away, or was accepted with optional first-acknowledgement authority.
+#[derive(Debug)]
+pub(crate) enum RoomLaunch {
+    /// Another part is current, so this run has no completion authority.
+    Stale,
+    /// Accepted; legacy daemons and repeated acknowledgements return no credential.
+    Started(Option<ControlToken>),
 }
 #[cfg(test)]
 mod turn_tests;

@@ -1,6 +1,6 @@
 //! Sandboxed model execution for `agent supervise`: prepares the working directory, builds full Landlock rules, invokes the configured CLI through `agent sandbox-exec`, and enforces `run_minutes`.
 use crate::daemon::owner::start::new_session_id;
-use crate::environment::SUPERVISOR_DIR_VARIABLE;
+use crate::environment::{ROOM_TURN_FROM_STDIN_VARIABLE, ROOM_TURN_VARIABLE, SUPERVISOR_DIR_VARIABLE};
 use agent_core::cli::{BuildRunError, RunMode, RunRequest};
 use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
 use agent_core::ids::{GenerateIdError, RunId, TaskId};
@@ -22,9 +22,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 mod room_context;
 /// Directories that a supervisor's model run works in and links into its working directory.
@@ -182,9 +183,14 @@ impl SandboxedModelRun {
             .env("TEMP", &temp_dir)
             .envs(cfg.account_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .env_remove(ROOM_TURN_VARIABLE)
+            .env_remove(ROOM_TURN_FROM_STDIN_VARIABLE)
             .env("HOME", cli_home(cfg))
             .process_group(0)
             .kill_on_drop(true);
+        if assignment.is_some() {
+            command.env(ROOM_TURN_FROM_STDIN_VARIABLE, "1").stdin(Stdio::piped());
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(source) => {
@@ -196,7 +202,7 @@ impl SandboxedModelRun {
         };
         guard.group = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
         let (acknowledged, waited) = tokio::join!(
-            acknowledge_room(room, assignment.as_ref()),
+            acknowledge_room(room, assignment.as_ref(), child.stdin.take()),
             tokio::time::timeout(cfg.run_timeout, child.wait())
         );
         let outcome = match waited {
@@ -257,13 +263,26 @@ async fn room_assignment(
 async fn acknowledge_room(
     room: Option<&super::socket::RoomTurnSession>,
     assignment: Option<&agent_core::protocol::RoomTurnAssignment>,
+    handover: Option<tokio::process::ChildStdin>,
 ) -> Result<(), ModelError> {
     if let (Some(session), Some(assignment)) = (room, assignment) {
         let started = agent_core::state::Timestamp::now(&SystemClock).map_err(ModelError::Clock)?;
-        session
-            .started(assignment.first.clone(), started)
+        if let super::socket::RoomLaunch::Started(Some(credential)) = session
+            .launch(assignment.first.clone(), started)
             .await
-            .map_err(ModelError::RoomLink)?;
+            .map_err(ModelError::RoomLink)?
+        {
+            let mut handover = handover.ok_or_else(|| {
+                ModelError::RoomHandover(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "room handover pipe is missing",
+                ))
+            })?;
+            handover
+                .write_all(credential.expose().as_bytes())
+                .await
+                .map_err(ModelError::RoomHandover)?;
+        }
     }
     Ok(())
 }
@@ -353,6 +372,9 @@ impl super::run::ModelRun for SandboxedModelRun {
 /// Why preparing or running a supervisor's model failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelError {
+    /// The private pipe to the carrying run could not receive its authority.
+    #[error("cannot deliver room credential to carrying run")]
+    RoomHandover(#[source] io::Error),
     /// Assignment polling or launch acknowledgement failed.
     #[error("cannot communicate with the supervisor room")]
     RoomLink(#[source] super::socket::LinkError),
@@ -627,3 +649,6 @@ fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
         .ok_or_else(|| ModelError::NonUtf8Path(path.to_path_buf()))?;
     AbsolutePath::try_from(text.to_owned()).map_err(|s| ModelError::InvalidPath(path.to_path_buf(), s))
 }
+
+#[cfg(test)]
+mod tests;

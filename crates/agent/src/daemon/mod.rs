@@ -654,6 +654,10 @@ async fn run_with_rng_and_log_layer(
     log_layer.attach_history(opened.history.clone());
     let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
     let (owner_token, run_tokens, supervisor_tokens) = control_credentials(&log_layer, settings.config.supervisors())?;
+    let room_secrets = run_tokens.secrets();
+    if let Some(credential) = state.room_turn().and_then(agent_core::decide::turn::Turn::credential) {
+        room_secrets.register(credential);
+    }
     let access = access_gate(
         &settings,
         owner_token.clone(),
@@ -808,6 +812,7 @@ async fn run_with_rng_and_log_layer(
     .with_gate(gates.with_census(census))
     .with_resources(Arc::clone(&board))
     .with_history(opened.history.clone())
+    .with_room_secrets(room_secrets)
     .with_task_git(task_git)
     .with_commit_looks(surroundings.commit_looks.clone());
     let owner = attach_pulls(owner, daemon_texts.pulls, &dispatch);

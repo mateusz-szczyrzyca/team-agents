@@ -5,7 +5,7 @@
 //! thread and `exec` replaces the single-threaded process image.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
@@ -40,6 +40,12 @@ pub(crate) struct SandboxExecArgs {
 /// Why `agent sandbox-exec` refused to run or failed to `exec` the program.
 #[derive(Debug, Error)]
 pub(crate) enum SandboxExecError {
+    /// Reading the private carrying-credential handover failed.
+    #[error("cannot read room credential handover")]
+    CredentialRead(#[source] io::Error),
+    /// The bounded handover contains invalid credential bytes.
+    #[error("invalid room credential handover")]
+    CredentialFormat,
     /// No program was provided after `--`.
     #[error("sandbox-exec requires a program to execute")]
     MissingProgram,
@@ -79,7 +85,9 @@ impl SandboxExecError {
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::Unavailable(_) => SANDBOX_UNAVAILABLE_EXIT,
-            Self::MissingProgram
+            Self::CredentialRead(_)
+            | Self::CredentialFormat
+            | Self::MissingProgram
             | Self::MissingMode
             | Self::CgroupJoin(_)
             | Self::Rules(_)
@@ -135,11 +143,23 @@ fn write_oom_warning(err: &mut impl Write, error: &dyn std::error::Error) -> Res
 fn exec_program(program: &OsStr, args: &[OsString]) -> Result<(), SandboxExecError> {
     use std::os::unix::process::CommandExt;
 
-    let source = Command::new(program)
+    use crate::environment::{ROOM_TURN_FROM_STDIN_VARIABLE, ROOM_TURN_VARIABLE};
+    let credential = if std::env::var_os(ROOM_TURN_FROM_STDIN_VARIABLE).is_some() {
+        room_credential(io::stdin().lock())?
+    } else {
+        None
+    };
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove(STRIPPED_DBUS_ENV)
         .env_remove(agent_runtime::verification::VERIFY_DIAGNOSTICS)
-        .exec();
+        .env_remove(ROOM_TURN_FROM_STDIN_VARIABLE)
+        .env_remove(ROOM_TURN_VARIABLE);
+    if let Some(credential) = credential {
+        command.env(ROOM_TURN_VARIABLE, credential);
+    }
+    let source = command.exec();
     Err(SandboxExecError::Exec {
         program: program.to_os_string(),
         source,
@@ -151,3 +171,24 @@ fn exec_program(program: &OsStr, args: &[OsString]) -> Result<(), SandboxExecErr
 fn exec_program(_program: &OsStr, _args: &[OsString]) -> Result<(), SandboxExecError> {
     Err(SandboxExecError::Unavailable(SandboxUnavailableError::UnsupportedOs))
 }
+
+/// Reads a bounded credential without including its bytes in any error.
+fn room_credential(input: impl Read) -> Result<Option<OsString>, SandboxExecError> {
+    /// Maximum bytes accepted from the private pipe, bounding allocation before validation.
+    const LIMIT: u16 = 4096;
+    let mut bytes = Vec::new();
+    input
+        .take(u64::from(LIMIT) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(SandboxExecError::CredentialRead)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() > usize::from(LIMIT) || !bytes.iter().all(u8::is_ascii_graphic) {
+        return Err(SandboxExecError::CredentialFormat);
+    }
+    let text: String = bytes.into_iter().map(char::from).collect();
+    Ok(Some(OsString::from(text)))
+}
+#[cfg(test)]
+mod tests;

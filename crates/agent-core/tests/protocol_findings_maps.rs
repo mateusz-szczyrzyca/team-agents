@@ -275,7 +275,8 @@ mod protocol_findings_maps {
                 | Reply::Notified { .. }
                 | Reply::History { .. }
                 | Reply::Room { .. }
-                | Reply::RoomTurn { .. } => {}
+                | Reply::RoomTurn { .. }
+                | Reply::RoomTurnStarted { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

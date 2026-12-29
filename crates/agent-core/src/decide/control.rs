@@ -236,6 +236,8 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
             RoomRequest::Read { .. }
             | RoomRequest::Post { .. }
             | RoomRequest::Pass { .. }
+            | RoomRequest::CarriedPost { .. }
+            | RoomRequest::CarriedPass { .. }
             | RoomRequest::PollTurn { .. }
             | RoomRequest::StartTurn { .. } => SupervisorRule::Always,
         },

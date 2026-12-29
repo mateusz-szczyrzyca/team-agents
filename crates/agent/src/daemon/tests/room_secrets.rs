@@ -194,3 +194,6 @@ async fn a_supervisor_token_in_a_post_is_masked() -> io::Result<()> {
     let token = fs::read_to_string(fixture.home.root().join("supervisors/alpha/token"))?;
     check_masking(fixture, &format!("α {} β", token.trim()), "α *** β").await
 }
+
+#[path = "room_secrets/carrier.rs"]
+mod carrier;

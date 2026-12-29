@@ -40,6 +40,9 @@ enum RoomAction {
 /// Why command-line room input was refused.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RoomInputError {
+    /// A carrying credential cannot be represented in the command protocol.
+    #[error("room credential is not valid UTF-8")]
+    CredentialEncoding,
     /// Text exceeded the byte limit.
     #[error(transparent)]
     Text(#[from] InvalidRoomText),
@@ -135,3 +138,42 @@ pub(crate) async fn run(
         }
     }
 }
+
+/// Attaches the carrying run's environment credential to completion operations.
+///
+/// # Errors
+/// Returns [`RoomInputError::CredentialEncoding`] for a non-UTF-8 credential.
+pub(crate) fn with_turn(
+    request: RoomRequest,
+    credential: Option<&std::ffi::OsStr>,
+) -> Result<RoomRequest, RoomInputError> {
+    let Some(credential) = credential else {
+        return Ok(request);
+    };
+    let credential = agent_core::protocol::ControlToken::new(
+        credential
+            .to_str()
+            .ok_or(RoomInputError::CredentialEncoding)?
+            .to_owned(),
+    );
+    Ok(match request {
+        RoomRequest::Post { text, reply_to } => RoomRequest::CarriedPost {
+            text,
+            reply_to,
+            turn: credential,
+        },
+        RoomRequest::Pass { reason } => RoomRequest::CarriedPass {
+            reason,
+            turn: credential,
+        },
+        other @ (RoomRequest::HostAction { .. }
+        | RoomRequest::PollTurn { .. }
+        | RoomRequest::StartTurn { .. }
+        | RoomRequest::Read { .. }
+        | RoomRequest::Say { .. }
+        | RoomRequest::CarriedPost { .. }
+        | RoomRequest::CarriedPass { .. }) => other,
+    })
+}
+#[cfg(test)]
+mod tests;

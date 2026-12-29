@@ -676,14 +676,18 @@ configured skips that part with a daemon `turn` entry.
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
 posts before launch leave the queued part open. Pass and timeout add daemon `turn` entries.
-Queued and running turns survive daemon restarts; failed spawns stay queued. Completion is authenticated
-by supervisor name and does not distinguish separate runs of that same supervisor once the part is running.
-Strict carrying-run completion authority across restarts and its credential masking are deferred to the
-next part, before item 2.2.
+Queued and running turns survive daemon restarts; failed spawns stay queued. Newly launched parts require
+both the supervisor's identity and the carrying run's credential, delivered as `AGENT_ROOM_TURN` only to
+that model run. Only the acknowledgement that changes queued to running discloses the credential;
+repeated acknowledgements disclose nothing and retain the original deadline. A lost first reply leaves
+the part open until that deadline. A running legacy part without a credential still completes by
+supervisor name. Missing or wrong credentials leave the part open; such posts count against `posts_per_hour`.
 Posts outside the supervisor's part wake nobody and count against `posts_per_hour`, whose in-memory
 budget resets on daemon restart. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and
-supervisor tokens as `***` before text reaches state, history or readers. The exact state and history
+supervisor and carrying credentials as `***` before text reaches state, history or readers. Issued and
+recovered carrying credentials are registered before use; when their authority ends they join the
+registry's bounded set of expired credentials. The exact state and history
 compatibility guarantees are in [`docs/state.md`](docs/state.md#supervision-room).
 
 Authenticated changes sent on `supervisor.sock` add daemon `action` entries to the room: the
