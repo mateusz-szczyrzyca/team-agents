@@ -1,10 +1,10 @@
-//! `agent hostctl` host service audit transport regressions: the owner captures raw HostAction requests.
+//! `agent hostctl` host service audit transport regressions: the owner captures raw `HostAction` requests.
 //!
 //! The fixture starts a real hostctl service with full valid supervisor configuration, private invented alpha token
-//! and owner control.token. A fake owner Unix listener at home/agent.sock captures raw owner HostAction requests and
-//! returns an existing successful Response JSON. Bound all socket/process operations, kill_on_drop children and abort/join
+//! and owner control.token. A fake owner Unix listener at home/agent.sock captures raw owner `HostAction` requests and
+//! returns an existing successful `Response` JSON. Bound all socket/process operations, `kill_on_drop` children and abort/join
 //! listener tasks. Test supervisor status, notify, force restart refusal and rebuild refusal (no origin): each writes
-//! canonical alpha host_action with exact verb/mode/outcome before host reply, never spoofed beta. Fake owner status
+//! canonical alpha `host_action` with exact verb/mode/outcome before host reply, never spoofed beta. Fake owner status
 //! handling may return a refused status so actual host status fails; assert the captured audit outcome matches actual
 //! host reply rather than incidental prose. Rotate owner control.token between calls and require fresh token on next audit.
 //! When daemon socket absent, successful notify stays Done and stderr reports room audit failure with no credential leak.
@@ -170,7 +170,7 @@ fn write_token(path: &Path, token: &str) -> Result<(), TestError> {
     Ok(())
 }
 
-/// Answers real daemon protocol lines, retaining only owner HostAction requests.
+/// Answers real daemon protocol lines, retaining only owner `HostAction` requests.
 async fn serve_owner_audit(listener: UnixListener, capture: Arc<Mutex<Vec<CapturedRequest>>>) -> Result<(), TestError> {
     loop {
         let (stream, _) = listener.accept().await?;
@@ -264,20 +264,29 @@ async fn run_with_fake_owner(
 
 /// Asserts that the captured request has the expected supervisor identity.
 fn assert_supervisor_identity(captured: &[CapturedRequest], expected: &str) {
-    assert_eq!(captured.len(), 1, "expected exactly one captured request");
-    assert_eq!(captured[0].supervisor, expected, "supervisor identity mismatch");
+    let [entry] = captured else {
+        assert_eq!(captured.len(), 1, "expected exactly one captured request");
+        return;
+    };
+    assert_eq!(entry.supervisor, expected, "supervisor identity mismatch");
 }
 
 /// Asserts that the captured request has the expected verb.
 fn assert_verb(captured: &[CapturedRequest], expected: &str) {
-    assert_eq!(captured.len(), 1, "expected exactly one captured request");
-    assert_eq!(captured[0].verb, expected, "verb mismatch");
+    let [entry] = captured else {
+        assert_eq!(captured.len(), 1, "expected exactly one captured request");
+        return;
+    };
+    assert_eq!(entry.verb, expected, "verb mismatch");
 }
 
 /// Asserts that the captured request has the expected outcome.
 fn assert_outcome(captured: &[CapturedRequest], expected: &str) {
-    assert_eq!(captured.len(), 1, "expected exactly one captured request");
-    assert_eq!(captured[0].outcome, expected, "outcome mismatch");
+    let [entry] = captured else {
+        assert_eq!(captured.len(), 1, "expected exactly one captured request");
+        return;
+    };
+    assert_eq!(entry.outcome, expected, "outcome mismatch");
 }
 
 #[tokio::test]
@@ -311,9 +320,9 @@ async fn hostctl_audit_captures_status_request_as_alpha_host_action() -> Result<
     // Verify the captured audit shows alpha identity, not spoofed beta
     {
         let captured = capture.lock().unwrap();
-        assert_supervisor_identity(&*captured, "alpha");
-        assert_verb(&*captured, "status");
-        assert_outcome(&*captured, "done");
+        assert_supervisor_identity(&captured, "alpha");
+        assert_verb(&captured, "status");
+        assert_outcome(&captured, "done");
     }
     fixture.shutdown().await?;
     Ok(())
@@ -351,9 +360,9 @@ async fn hostctl_audit_captures_notify_request_as_alpha_host_action() -> Result<
     // Verify the captured audit shows alpha identity, not spoofed beta
     {
         let captured = capture.lock().unwrap();
-        assert_supervisor_identity(&*captured, "alpha");
-        assert_verb(&*captured, "notify");
-        assert_outcome(&*captured, "done");
+        assert_supervisor_identity(&captured, "alpha");
+        assert_verb(&captured, "notify");
+        assert_outcome(&captured, "done");
     }
     fixture.shutdown().await?;
     Ok(())
@@ -393,8 +402,8 @@ async fn hostctl_audit_refuses_force_restart_when_allow_force_is_false() -> Resu
     // Verify the captured audit shows the refusal
     {
         let captured = capture.lock().unwrap();
-        assert_supervisor_identity(&*captured, "alpha");
-        assert_verb(&*captured, "restart");
+        assert_supervisor_identity(&captured, "alpha");
+        assert_verb(&captured, "restart");
         assert_eq!(captured[0].mode.as_deref(), Some("force"));
         assert_eq!(captured[0].outcome, "failed");
     }
@@ -446,8 +455,8 @@ cli = "claude"
     // Verify the captured audit shows the refusal
     {
         let captured = capture.lock().unwrap();
-        assert_supervisor_identity(&*captured, "alpha");
-        assert_verb(&*captured, "rebuild");
+        assert_supervisor_identity(&captured, "alpha");
+        assert_verb(&captured, "rebuild");
         assert_eq!(captured[0].outcome, "refused");
     }
     fixture.shutdown().await?;
@@ -605,7 +614,7 @@ async fn hostctl_audit_missing_supervisor_credentials_cause_no_owner_audit() -> 
 
     // Send a request without any token
     let no_token_request = r#"{"verb":"status","from":"beta"}"#;
-    let reply = ask(&socket, &no_token_request).await?;
+    let reply = ask(&socket, no_token_request).await?;
     assert_eq!(reply.outcome, HostOutcome::Failed, "missing credentials should fail");
 
     // Verify no owner audit was captured for failed authentication
