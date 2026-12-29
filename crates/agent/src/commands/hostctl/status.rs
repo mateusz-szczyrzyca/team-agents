@@ -90,6 +90,23 @@ pub(crate) async fn send(socket: &Path, out: &mut impl Write) -> Result<ExitCode
     super::notify::send_request(socket, &request, out, STATUS_ANSWER_TIMEOUT).await
 }
 
+/// Asks the service at `socket` for the daemon's status carrying the supervisor `token`, writes its answer to `out` and
+/// gives the exit status it earns.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn send_authenticated(
+    socket: &Path,
+    token: &agent_core::protocol::ControlToken,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
+    let request = agent_core::hostctl::HostRequest::Status {
+        from: STATUS_FROM.to_owned(),
+    };
+    super::notify::send_authenticated(socket, &request, Some(token), out, STATUS_ANSWER_TIMEOUT).await
+}
+
 /// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
 /// whatever it says about a restart, and failure when it does not; the reason it does not is written too.
 ///
