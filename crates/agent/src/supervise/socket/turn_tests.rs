@@ -6,6 +6,17 @@ use tokio::{
     net::UnixListener,
 };
 
+impl RoomTurnSession {
+    /// Legacy boolean adapter used by the existing launch protocol tests.
+    pub(crate) async fn started(
+        &self,
+        first: agent_core::state::RoomId,
+        started: Timestamp,
+    ) -> Result<bool, LinkError> {
+        Ok(matches!(self.launch(first, started).await?, RoomLaunch::Started(_)))
+    }
+}
+
 fn serve(path: &Path, response: Response) -> tokio::task::JoinHandle<Request> {
     let listener = UnixListener::bind(path).unwrap();
     tokio::spawn(async move {

@@ -175,16 +175,16 @@ fn exec_program(_program: &OsStr, _args: &[OsString]) -> Result<(), SandboxExecE
 /// Reads a bounded credential without including its bytes in any error.
 fn room_credential(input: impl Read) -> Result<Option<OsString>, SandboxExecError> {
     /// Maximum bytes accepted from the private pipe, bounding allocation before validation.
-    const LIMIT: usize = 4096;
+    const LIMIT: u16 = 4096;
     let mut bytes = Vec::new();
     input
-        .take(4097)
+        .take(u64::from(LIMIT) + 1)
         .read_to_end(&mut bytes)
         .map_err(SandboxExecError::CredentialRead)?;
     if bytes.is_empty() {
         return Ok(None);
     }
-    if bytes.len() > LIMIT || !bytes.iter().all(u8::is_ascii_graphic) {
+    if bytes.len() > usize::from(LIMIT) || !bytes.iter().all(u8::is_ascii_graphic) {
         return Err(SandboxExecError::CredentialFormat);
     }
     let text: String = bytes.into_iter().map(char::from).collect();

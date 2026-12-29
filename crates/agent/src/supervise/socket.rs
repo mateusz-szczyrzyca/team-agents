@@ -299,15 +299,6 @@ impl RoomTurnSession {
             Outcome::Ok { .. } => Err(LinkError::Refused("unexpected reply to room start".to_owned())),
         }
     }
-    /// Legacy boolean adapter used by the existing launch protocol tests.
-    #[cfg(test)]
-    pub(crate) async fn started(
-        &self,
-        first: agent_core::state::RoomId,
-        started: Timestamp,
-    ) -> Result<bool, LinkError> {
-        Ok(matches!(self.launch(first, started).await?, RoomLaunch::Started(_)))
-    }
 }
 /// A launch that advanced away, or was accepted with optional first-acknowledgement authority.
 #[derive(Debug)]
