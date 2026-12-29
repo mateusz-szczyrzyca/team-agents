@@ -148,3 +148,59 @@ fn unsuccessful_runs_replace_the_first_two_assignments_and_hold_the_third() {
         }
     }
 }
+
+#[test]
+fn a_confirmed_blocker_the_human_accepted_is_not_returned_for_a_fix() {
+    let state = State::from_json(include_str!(
+        "../../../tests/fixtures/state-before-second-opinions.json"
+    ))
+    .unwrap();
+    let mut first = state.teams()[0].items()[1].findings().unwrap().entries()[0].clone();
+    first.finding.severity = crate::review_findings::Severity::Blocker;
+    let mut findings = Findings::new(vec![first]).unwrap();
+    let pass = NonZeroU32::MIN;
+    let head: crate::state::CommitId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse().unwrap();
+    let task: crate::ids::TaskId = "task-20261111-193007-k3x9".parse().unwrap();
+    findings
+        .request_opinion(
+            pass,
+            OpinionRequest {
+                pass,
+                head: head.clone(),
+                reason: "outside the approved part".to_owned().try_into().unwrap(),
+            },
+        )
+        .unwrap();
+    findings
+        .assign_opinion(pass, "inv-opus".parse().unwrap(), task.clone())
+        .unwrap();
+    findings
+        .record_opinion(
+            pass,
+            &task,
+            OpinionReport {
+                outcome: Outcome::Confirmed,
+                evidence: "the code is absent".to_owned().try_into().unwrap(),
+            },
+        )
+        .unwrap();
+    let mut accepted = crate::review_response::opinion::HumanAcceptances::default();
+    accepted.insert(NonZeroU32::new(25).unwrap(), pass);
+    let answers = findings.answer_opinions_accepting(
+        "FINDING 1: ACCEPTED — questions-25: the approved split leaves it to the next part",
+        pass,
+        &head,
+        crate::review_response::opinion::Permission::Enabled,
+        &accepted,
+    );
+    assert!(answers.is_ok(), "{answers:?}");
+
+    assert_eq!(
+        after_opinions(&findings, pass, &BTreeSet::new(), Tip::Changed),
+        Next::Verify
+    );
+    assert_eq!(
+        after_opinions(&findings, pass, &BTreeSet::new(), Tip::Unchanged),
+        Next::DecideUnchanged
+    );
+}
