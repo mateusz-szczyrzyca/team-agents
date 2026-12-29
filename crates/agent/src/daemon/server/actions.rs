@@ -86,6 +86,20 @@ pub(super) async fn record(
     answer.await.map_err(|_dropped| gone())?.map(|_applied| ())
 }
 
+/// Answers a command with its own outcome once the room acknowledged the action recorded for it.
+///
+/// # Errors
+/// The failure the owner reports for the retention, also when the audit reached no owner at all: the outcome of
+/// the command is then lost instead of being what the supervisor reads.
+pub(super) async fn finish<T>(
+    inbox: &mpsc::Sender<Message>,
+    action: Option<Action>,
+    result: Result<T, Failure>,
+) -> Result<T, Failure> {
+    record(inbox, action, result.as_ref().err()).await?;
+    result
+}
+
 /// Keeps task, team and round identifiers readable without serializing request bodies.
 fn target_name(target: &Target) -> String {
     match target {
@@ -117,3 +131,6 @@ pub(super) async fn authorize(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
