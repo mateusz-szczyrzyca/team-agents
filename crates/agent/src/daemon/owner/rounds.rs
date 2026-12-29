@@ -1740,3 +1740,7 @@ mod stages_question_tests;
 #[cfg(test)]
 #[path = "rounds/tests/merge_method.rs"]
 mod merge_method_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/done_after_message.rs"]
+mod done_after_message_tests;
