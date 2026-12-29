@@ -356,6 +356,39 @@ async fn the_host_client_without_supervisor_environment_carries_the_home_credent
     Ok(())
 }
 
+/// A human status invocation asks the daemon directly, with or without a persistent host credential, and never
+/// depends on the hostctl service being up.
+#[tokio::test]
+async fn human_status_asks_the_daemon_directly_even_when_a_host_credential_exists() -> Result<(), TestError> {
+    let fixture = Fixture::make()?;
+    let daemon_socket = fixture.home.join("agent.sock");
+    let expected = format!("daemon does not answer at {}", daemon_socket.display());
+
+    let (code, stdout, stderr) = run_client_text(&["status"], &fixture.config, None).await?;
+    assert_eq!(code, Some(1), "status without a credential exits 1: {stdout} {stderr}");
+    assert!(
+        stdout.contains(&expected),
+        "status uses the daemon path: {stdout} {stderr}"
+    );
+
+    fixture.write_host_credential()?;
+    let (code, stdout, stderr) = run_client_text(&["status"], &fixture.config, None).await?;
+    assert_eq!(
+        code,
+        Some(1),
+        "status with a host credential exits 1: {stdout} {stderr}"
+    );
+    assert!(
+        stdout.contains(&expected),
+        "human status still uses the daemon path: {stdout} {stderr}"
+    );
+    assert!(
+        !stdout.contains("cannot reach the hostctl service") && !stderr.contains("cannot reach the hostctl service"),
+        "human status must not contact the hostctl service: {stdout} {stderr}"
+    );
+    Ok(())
+}
+
 /// A missing environment credential fails the invocation before it connects; the home's credential is never used as a
 /// fallback and never printed.
 #[tokio::test]
