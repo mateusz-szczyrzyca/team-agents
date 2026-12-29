@@ -1646,7 +1646,7 @@ async fn worker_scope_reset_pins_the_plan_and_preserves_same_part_files() {
         let refused_path = directory.join("worker-step-refusals.json");
         let old_refusal = RefusedSteps {
             plan: "An earlier plan".into(),
-            steps: Default::default(),
+            steps: std::collections::BTreeSet::default(),
         };
         if same_part {
             std::fs::write(&floor_path, serde_json::to_vec(&floor).unwrap()).unwrap();
