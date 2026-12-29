@@ -296,3 +296,67 @@ async fn repeated_initial_full_context_poll_returns_consistent_new_snapshot() {
 
     started.writer.close().unwrap();
 }
+
+#[tokio::test]
+async fn a_restarted_owner_keeps_the_completion_authority_of_the_issued_credential() {
+    let (daemon, mut owner, sinks, started) = setup_turn_test().await;
+    let first = opening(&mut owner).await.first;
+    // Issue zeta's carrying-run credential on a full-context poll.
+    let part = obtain_credential(&mut owner, "zeta", "invented-token").await;
+    let turn_token = part.turn_token.clone().unwrap();
+    // Acknowledge the launch with that credential: the part is running.
+    let at = Timestamp::now(&daemon.clock).unwrap();
+    ask(
+        &mut owner,
+        start_turn(first.clone(), at),
+        Authority::SupervisorTurn {
+            name: "zeta".parse().unwrap(),
+            turn_token: turn_token.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    // The saved state keeps the running phase and the first identifier before the restart.
+    let saved = owner.parts.store.load().await.unwrap();
+    let saved_turn = saved.room_turn().unwrap();
+    assert_eq!(
+        saved_turn.phase(),
+        agent_core::decide::turn::Phase::Running { started: at }
+    );
+    assert_eq!(saved_turn.first(), &first);
+    assert_eq!(
+        *saved_turn.current(),
+        "zeta".parse::<agent_core::config::SupervisorName>().unwrap()
+    );
+    // The restart: a new owner reads the saved state, without the lease of the old one.
+    drop(owner);
+    drop(sinks);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.history = started.history.clone();
+    // The credential of the issued run still completes the part after the restart.
+    ask(
+        &mut owner,
+        post("credentialed-after-restart"),
+        Authority::SupervisorTurn {
+            name: "zeta".parse().unwrap(),
+            turn_token: turn_token.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    // The post is recorded.
+    let entry = owner.parts.state.room().last().unwrap();
+    assert_eq!(entry.text.as_str(), "credentialed-after-restart");
+    assert_eq!(entry.kind, RoomKind::Message);
+    // The turn advanced to the next supervisor.
+    let turn = owner.parts.state.room_turn().unwrap();
+    assert_eq!(
+        *turn.current(),
+        "alpha".parse::<agent_core::config::SupervisorName>().unwrap(),
+        "the issued credential must complete the part after a restart"
+    );
+    // The next part keeps the first identifier of the turn.
+    let alpha_part = assigned(ask(&mut owner, poll_turn(false), supervisor("alpha")).await.unwrap());
+    assert_eq!(alpha_part.first, first);
+    started.writer.close().unwrap();
+}
