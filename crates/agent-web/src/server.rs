@@ -186,7 +186,7 @@ pub(crate) async fn serve_listening(
 }
 
 /// Navigation order shared by the dashboard and placeholder pages.
-const MENU: [(&str, &str, &str); 13] = [
+const MENU: [(&str, &str, &str); 14] = [
     ("/", "Dashboard", "home"),
     ("/activity", "Activity", "logs"),
     ("/teams", "Teams", "teams"),
@@ -195,6 +195,7 @@ const MENU: [(&str, &str, &str); 13] = [
     ("/models", "Models", "models"),
     ("/questions", "Questions", "questions"),
     ("/worktrees", "Worktrees", "worktrees"),
+    ("/supervisor", "Supervisor", "supervisor"),
     ("/stats", "Stats", "logs"),
     ("/instances", "Instances", "instances"),
     ("/demon-logs", "Daemon logs", "logs"),
@@ -211,6 +212,7 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 <symbol id="models" viewBox="0 0 24 24"><path d="M4 6h16v15H4zM12 2v4M8 17h8"></path><circle cx="8" cy="11" r="1"></circle><circle cx="16" cy="11" r="1"></circle></symbol>
 <symbol id="questions" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M8 8a4 4 0 1 1 4 4v3M12 18v1"></path></symbol>
 <symbol id="worktrees" viewBox="0 0 24 24"><path d="M6 3v18M6 12h7a5 5 0 0 0 5-5V3"></path></symbol>
+<symbol id="supervisor" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"></circle><path d="M4 21c0-4 4-6 8-6s8 2 8 6M9 21h6"></path></symbol>
 <symbol id="instances" viewBox="0 0 24 24"><path d="M3 3h18v7H3zM3 14h18v7H3zM6 6h2M6 17h2"></path></symbol>
 <symbol id="logs" viewBox="0 0 24 24"><path d="M4 2h16v20H4zM7 7h10M7 12h10M7 17h6"></path></symbol>
 <symbol id="bus" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 5l9 8 9-8"></path></symbol>
@@ -337,6 +339,8 @@ fn router_with_logs(
         .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/fragment/questions-list", get(questions_list_fragment))
         .route("/fragment/count/{page}", get(count_badge_fragment))
+        .route("/supervisor", get(supervisor_route))
+        .route("/fragment/supervisor-room", get(supervisor_fragment_route))
         .route("/bus-logs", get(bus_logs_route))
         .route(
             "/demon-logs",
@@ -618,6 +622,96 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
             })
         }
         Err(error) => unavailable(&error),
+    }
+}
+
+/// How long connecting to `agent.sock` may take before the page takes the daemon for not answering.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The supervisors' room: the whole conversation the daemon keeps, up to its retained entries. The
+/// daemon is asked for itself: a connect to `agent.sock` with a bounded wait, the way the answers and
+/// the info page reach the daemon. A stopped daemon with a state that reads is still an outage: the
+/// room it keeps is not writable and no later word reaches it.
+async fn supervisor_route(State(home): State<Home>) -> Response {
+    if !daemon_available(&home).await {
+        return page_response(
+            StatusCode::OK,
+            crate::menu_counts::MenuBadges::StateUnreadable {
+                instances: crate::menu_counts::ANSWERING_HOSTS,
+            },
+            |html| {
+                html.trusted(&crate::supervisor::outage_page());
+            },
+        );
+    }
+    match read_state(&home).await {
+        Ok(state) => {
+            let counts = counts_from(&home, &state).await;
+            let view = crate::supervisor::View::new(
+                &state,
+                machine_zone(),
+                page_clock(),
+                supervisors_configured(&home).await,
+            );
+            page_response(StatusCode::OK, &counts, |html| {
+                html.trusted(&crate::supervisor::page_markup(&view));
+            })
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Whether the daemon answers: one connect to `agent.sock`, bounded by
+/// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to
+/// connect is the outage itself — the wording is for the human, the
+/// reason of the connect goes to the log.
+async fn daemon_available(home: &Home) -> bool {
+    match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(home.socket_file())).await {
+        Ok(Ok(_stream)) => true,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, path = %home.socket_file().display(), "the daemon does not accept on agent.sock");
+            false
+        }
+        Err(elapsed) => {
+            tracing::debug!(%elapsed, path = %home.socket_file().display(), "connecting to agent.sock took too long");
+            false
+        }
+    }
+}
+
+/// Whether supervisors are configured: the runtime keeps a `supervisors` directory only when `[supervisors]` is
+/// non-empty, and removes it when the last one goes (`control_tokens::write_supervisor_tokens`).
+async fn supervisors_configured(home: &Home) -> bool {
+    match tokio::fs::try_exists(home.root().join(agent_runtime::control_tokens::SUPERVISORS_DIR)).await {
+        Ok(exists) => exists,
+        Err(error) => {
+            // An unreadable home cannot name a supervisor either; the page shows its no-supervisors wording.
+            tracing::debug!(%error, "cannot look for the supervisors directory; showing the page without supervisors");
+            false
+        }
+    }
+}
+
+/// The room's live block alone, for the htmx reload of the page. The daemon is asked for itself like
+/// on the page, so the block never swaps the outage wording back out while the daemon is still away.
+/// A state that does not read with the daemon running answers 503 like the other error fragments do:
+/// htmx swaps nothing into `#supervisor-room` then, so the automatic reload lives on and the page
+/// recovers when the state reads again.
+async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
+    if !daemon_available(&home).await {
+        return ResponseHtml(crate::supervisor::outage_section().into_string()).into_response();
+    }
+    match read_state(&home).await {
+        Ok(state) => {
+            let view = crate::supervisor::View::new(
+                &state,
+                machine_zone(),
+                page_clock(),
+                supervisors_configured(&home).await,
+            );
+            ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
+        }
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

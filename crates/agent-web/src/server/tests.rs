@@ -85,8 +85,8 @@ async fn the_layout_embeds_versioned_assets_and_icons() {
     for file in ["htmx.min.js", "sse.js", "app.css"] {
         assert!(body.contains(&format!("/static/{file}?v={}", crate::VERSION)));
     }
-    assert_eq!(body.matches("<symbol ").count(), 11);
-    assert_eq!(body.matches("<use ").count(), 13);
+    assert_eq!(body.matches("<symbol ").count(), 12);
+    assert_eq!(body.matches("<use ").count(), 14);
 }
 
 #[tokio::test]

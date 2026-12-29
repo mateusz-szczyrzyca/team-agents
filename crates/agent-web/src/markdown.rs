@@ -37,13 +37,6 @@ struct Address {
 }
 
 /// Renders the room text as markup: the subset becomes HTML, everything else escaped text.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the /supervisor page in a later item of the task is the caller; until it exists, only the tests render"
-    )
-)]
 pub(crate) fn render(text: &str) -> Markup {
     let mut html = Html::new();
     let mut lines = text.lines();
