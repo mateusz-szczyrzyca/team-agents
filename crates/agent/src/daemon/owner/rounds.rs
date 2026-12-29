@@ -11,6 +11,7 @@ mod base_update;
 pub(super) mod checklist;
 mod checks;
 pub(super) mod cleanup;
+mod completion;
 mod conflicts;
 mod delivered;
 mod delivery;
