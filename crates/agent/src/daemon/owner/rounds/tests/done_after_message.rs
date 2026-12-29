@@ -86,17 +86,25 @@ async fn a_sleeping_run_for_another_message_keeps_the_members_done() {
 }
 
 #[tokio::test]
-async fn a_later_run_for_the_same_round_still_needs_its_done() {
-    for outcome in [RunOutcome::Sleeping, RunOutcome::Failed] {
-        let (mut state, team, round) = completed_round();
-        append_run(&mut state, &team, 2, 3, vec![round.clone()], outcome);
+async fn a_send_back_after_the_done_asks_for_a_new_done() {
+    let (mut state, team, round) = completed_round();
+    append_run(&mut state, &team, 2, 3, vec![round.clone()], RunOutcome::Sleeping);
+    assert_eq!(obligation(&state, &team, &round).await, None);
 
-        assert_eq!(
-            obligation(&state, &team, &round).await,
-            Some(Obligation::LeadCorrection),
-            "{outcome:?}"
-        );
-    }
+    state
+        .team_mut(&team)
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .record_rejection("Add the missing case".to_owned(), at(51))
+        .unwrap();
+    assert_eq!(
+        obligation(&state, &team, &round).await,
+        Some(Obligation::LeadCorrection)
+    );
+
+    append_run(&mut state, &team, 2, 4, vec![round.clone()], RunOutcome::Done);
+    assert_eq!(obligation(&state, &team, &round).await, None);
 }
 
 #[tokio::test]
