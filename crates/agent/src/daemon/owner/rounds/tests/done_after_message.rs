@@ -167,6 +167,11 @@ async fn the_round_goes_on_after_a_done_followed_by_a_sleep() {
     assert_eq!(obligation(&state, &team, &round).await, None);
     std::fs::write(rig.home.state_file(), serde_json::to_string_pretty(&state).unwrap()).unwrap();
     std::fs::write(rig.home.secrets_file(), secrets).unwrap();
+    std::fs::set_permissions(
+        rig.home.secrets_file(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
     rig.start().await;
     let published = rig
         .item_where("1.1", "published without another member run", |phase| {
