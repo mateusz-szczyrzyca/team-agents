@@ -115,9 +115,11 @@ async fn a_reloaded_running_turn_keeps_its_launch_and_closes_when_the_removed_su
     let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
     let first = opening(&mut owner).await.first;
     let at = Timestamp::now(&daemon.clock).unwrap();
-    ask(&mut owner, start_turn(first.clone(), at), supervisor("zeta"))
-        .await
-        .unwrap();
+    let credential = carrying(
+        ask(&mut owner, start_turn(first.clone(), at), supervisor("zeta"))
+            .await
+            .unwrap(),
+    );
     let reloaded = owner.parts.store.load().await.unwrap();
     owner.parts.state = reloaded;
     let settings = Arc::get_mut(&mut owner.parts.settings).unwrap();
@@ -140,7 +142,9 @@ async fn a_reloaded_running_turn_keeps_its_launch_and_closes_when_the_removed_su
         .map(|entry| entry.text.as_str())
         .collect();
     assert!(notes.iter().any(|text| text.contains("alpha")));
-    ask(&mut owner, post("reply"), supervisor("zeta")).await.unwrap();
+    ask(&mut owner, carried_post("reply", credential), supervisor("zeta"))
+        .await
+        .unwrap();
     assert!(owner.parts.state.room_turn().is_none());
     started.writer.close().unwrap();
 }
