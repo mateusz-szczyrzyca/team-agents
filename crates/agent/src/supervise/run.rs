@@ -170,6 +170,8 @@ pub(crate) struct HostClient {
     wait_minutes: u32,
     /// The supervisor's name, named in the host helper's log and the human's notice.
     name: String,
+    /// The directory holding this supervisor's private credential; `None` keeps the legacy tokenless transport.
+    credential_directory: Option<PathBuf>,
 }
 impl HostClient {
     /// Creates a host client for `socket`, the configured restart wait and the supervisor `name`.
@@ -178,6 +180,19 @@ impl HostClient {
             socket,
             wait_minutes,
             name,
+            credential_directory: None,
+        }
+    }
+    /// Names the directory of the supervisor's private credential, where the credential of every request is read.
+    pub(crate) fn credential_directory(mut self, directory: PathBuf) -> Self {
+        self.credential_directory = Some(directory);
+        self
+    }
+    /// Reads the current supervisor credential, failing closed when a configured directory has none.
+    fn credential(&self) -> Result<Option<ControlToken>, HostctlError> {
+        match &self.credential_directory {
+            Some(directory) => hostctl::supervisor_token(directory).map(Some),
+            None => Ok(None),
         }
     }
 }
@@ -186,14 +201,43 @@ impl Host for HostClient {
         Some(&self.name)
     }
     async fn notify(&self, title: &str, text: &str) -> Result<ExitCode, HostctlError> {
-        notify::send(&self.socket, title, text, &mut Vec::new(), notify::ANSWER_TIMEOUT).await
+        let token = self.credential()?;
+        match token {
+            Some(token) => {
+                let request = agent_core::hostctl::HostRequest::Notify {
+                    from: format!("supervisor {}", self.name),
+                    title: title.to_owned(),
+                    text: text.to_owned(),
+                };
+                notify::send_authenticated(
+                    &self.socket,
+                    &request,
+                    Some(&token),
+                    &mut Vec::new(),
+                    notify::ANSWER_TIMEOUT,
+                )
+                .await
+            }
+            None => notify::send(&self.socket, title, text, &mut Vec::new(), notify::ANSWER_TIMEOUT).await,
+        }
     }
     async fn status(&self) -> Result<ExitCode, HostctlError> {
-        hostctl::status_daemon(&self.socket, &mut Vec::new()).await
+        let token = self.credential()?;
+        match token {
+            Some(token) => hostctl::status_daemon_authenticated(&self.socket, &token, &mut Vec::new()).await,
+            None => hostctl::status_daemon(&self.socket, &mut Vec::new()).await,
+        }
     }
     async fn restart(&self) -> Result<ExitCode, HostctlError> {
         let from = format!("supervisor {}", self.name);
-        hostctl::restart_daemon(&self.socket, self.wait_minutes, &from, &mut Vec::new()).await
+        let token = self.credential()?;
+        match token {
+            Some(token) => {
+                hostctl::restart_daemon_authenticated(&self.socket, self.wait_minutes, &from, &token, &mut Vec::new())
+                    .await
+            }
+            None => hostctl::restart_daemon(&self.socket, self.wait_minutes, &from, &mut Vec::new()).await,
+        }
     }
 }
 /// The wake-up of a daemon event, or `None` when the event wakes no supervisor.
@@ -706,5 +750,7 @@ pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), Loop
     reader.await.map_err(LoopError::ReaderJoin)
 }
 
+#[cfg(test)]
+mod host_credentials_tests;
 #[cfg(test)]
 mod turn_tests;

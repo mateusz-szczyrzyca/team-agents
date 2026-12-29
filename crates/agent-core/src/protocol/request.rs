@@ -158,6 +158,19 @@ impl From<ClientWire> for Client {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoomRequest {
+    /// The host service records a completed operation using the proven owner credential.
+    HostAction {
+        /// The supervisor authenticated by the host service, never a caller's display text.
+        supervisor: SupervisorName,
+        /// The host operation that was attempted.
+        verb: crate::hostctl::HostVerb,
+        /// Restart policy, absent for other verbs.
+        mode: Option<crate::hostctl::RestartMode>,
+        /// The actual operation result, including refusals.
+        outcome: crate::hostctl::HostOutcome,
+        /// Bounded result detail, redacted again before retention.
+        detail: Option<RoomText>,
+    },
     /// Poll the authenticated supervisor's queued part, optionally including retained context.
     PollTurn {
         /// Fetch full context only immediately before launching a carrying run.

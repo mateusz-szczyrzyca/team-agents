@@ -7,7 +7,7 @@ use agent_core::config::{Secret, Secrets};
 use agent_core::decide::checks::Change;
 use agent_core::history::{HowChosen, Record, RoundSubject, RunStart, RunWhy, TeamStart};
 use agent_core::log::LogRecord;
-use agent_core::protocol::Client;
+use agent_core::protocol::{Client, host_token};
 use serde_json::Value;
 
 /// The explicit replacement for a credential in free text.
@@ -132,6 +132,9 @@ impl Matcher {
     /// Whether `text` contains a configured value, without printing the value in diagnostics.
     pub(super) fn contains(&self, text: &str) -> bool {
         self.patterns.iter().any(|pattern| text.contains(pattern))
+            || text
+                .char_indices()
+                .any(|(at, _)| text.get(at..).and_then(host_token::match_len).is_some())
     }
 
     /// Replaces the union of overlapping matches, so a shorter match cannot hide a longer one.
@@ -142,7 +145,7 @@ impl Matcher {
     /// Applies a caller's marker without losing overlapping credentials.
     fn replace(&self, text: &str, marker: &str) -> String {
         let patterns = &self.patterns;
-        if !patterns.iter().any(|pattern| text.contains(pattern)) {
+        if !self.contains(text) {
             return text.to_owned();
         }
         let mut result = String::with_capacity(text.len());
@@ -155,6 +158,11 @@ impl Matcher {
                         .is_some_and(|rest| rest.starts_with(pattern.as_str()))
                         .then_some(at.saturating_add(pattern.len()))
                 })
+                .chain(
+                    text.get(at..)
+                        .and_then(host_token::match_len)
+                        .map(|length| at.saturating_add(length)),
+                )
                 .max()
                 .unwrap_or(at);
             if end > at {
@@ -172,9 +180,6 @@ impl Matcher {
 
     /// Redacts free text; returns false if a credential occurs in an identity that cannot be changed safely.
     pub(super) fn record(&self, record: &mut Record) -> bool {
-        if self.patterns.is_empty() {
-            return true;
-        }
         // A replacement must itself be safe. An unusable marker fails closed rather than leaking.
         if self.contains(MARKER) {
             return false;
@@ -328,9 +333,6 @@ impl Matcher {
     /// Redacts free text and structured JSON fields in `record`; returns `false` if a credential occurs in an identity
     /// or the replacement marker itself.
     pub(super) fn log_record(&self, record: &mut LogRecord) -> bool {
-        if self.patterns.is_empty() {
-            return true;
-        }
         if self.contains(MARKER) {
             return false;
         }

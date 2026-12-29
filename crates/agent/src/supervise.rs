@@ -228,11 +228,14 @@ fn run_loop(
             token: read_token(supervisor_dir).await.map_err(SuperviseError::Token)?,
             notifications: home.notifications_dir(),
         };
-        let host = Arc::new(HostClient::new(
-            hostctl.socket().to_path_buf(),
-            hostctl.wait_minutes(),
-            name.as_str().to_owned(),
-        ));
+        let host = Arc::new(
+            HostClient::new(
+                hostctl.socket().to_path_buf(),
+                hostctl.wait_minutes(),
+                name.as_str().to_owned(),
+            )
+            .credential_directory(supervisor_dir.to_path_buf()),
+        );
         let revive = sup.revive;
         run::supervise_with_host(
             sources,

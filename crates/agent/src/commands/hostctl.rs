@@ -8,9 +8,14 @@ use std::process::ExitCode;
 
 use agent_core::hostctl::{HostConfig, HostConfigError, RestartMode};
 
+mod audit;
+mod auth;
+mod client;
 pub(crate) mod notify;
 pub(crate) mod serve;
 pub(crate) mod status;
+
+pub(crate) use client::supervisor_token;
 
 /// The exit status of a request that is refused for now: `EX_TEMPFAIL`, 75.
 pub(crate) const EXIT_REFUSED: u8 = 75;
@@ -96,6 +101,9 @@ pub(crate) struct StatusArgs {
 /// Why `agent hostctl` could not do its work. A daemon that does not answer is not an error: it is reported as the answer.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HostctlError {
+    /// A client credential could not be loaded safely.
+    #[error(transparent)]
+    Authentication(#[from] auth::AuthError),
     /// The configuration file cannot be read.
     #[error("cannot read the hostctl configuration {path:?}")]
     Read {
@@ -135,6 +143,9 @@ pub(crate) enum HostctlError {
 /// [`HostctlError`] when the configuration cannot be read or is invalid, when the runtime cannot be built and when the
 /// report cannot be written.
 pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
+    if let Some(result) = client::execute(&verb, out) {
+        return result;
+    }
     match verb {
         HostctlVerb::Status(args) => {
             let config = read_config(&args.config)?;
@@ -212,6 +223,19 @@ pub(crate) async fn status_daemon(socket: &Path, out: &mut impl Write) -> Result
     status::send(socket, out).await
 }
 
+/// Asks the service at `socket` for the daemon's status with the supervisor `token`, writing its answer to `out`.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn status_daemon_authenticated(
+    socket: &Path,
+    token: &agent_core::protocol::ControlToken,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
+    status::send_authenticated(socket, token, out).await
+}
+
 /// Asks the service at `socket` to restart the daemon's units in wait mode, naming `from` as the requester in its
 /// log and notice, and writes its answer to `out`.
 ///
@@ -225,6 +249,22 @@ pub(crate) async fn restart_daemon(
     out: &mut impl Write,
 ) -> Result<ExitCode, HostctlError> {
     serve::restart::send(socket, RestartMode::Wait, wait_minutes, from, out).await
+}
+
+/// Asks the service at `socket` to restart the daemon's units in wait mode with the supervisor `token`, naming `from` as
+/// the requester in its log and notice, and writes its answer to `out`.
+///
+/// # Errors
+/// [`HostctlError::Notify`] when the request cannot be sent or no reply comes, [`HostctlError::Output`] when the answer
+/// cannot be written.
+pub(crate) async fn restart_daemon_authenticated(
+    socket: &Path,
+    wait_minutes: u32,
+    from: &str,
+    token: &agent_core::protocol::ControlToken,
+    out: &mut impl Write,
+) -> Result<ExitCode, HostctlError> {
+    serve::restart::send_authenticated(socket, RestartMode::Wait, wait_minutes, from, token, out).await
 }
 
 /// Reads the configuration at `path`. The runtime directory of the session is taken from `XDG_RUNTIME_DIR`, for a
