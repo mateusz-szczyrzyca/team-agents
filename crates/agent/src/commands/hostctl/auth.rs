@@ -58,7 +58,8 @@ fn private_token(path: &Path) -> Result<Option<ControlToken>, AuthError> {
     }
     let mut text = String::new();
     file.take(TOKEN_LIMIT + 1).read_to_string(&mut text)?;
-    if text.is_empty() || text.len() > TOKEN_LIMIT as usize || text.chars().any(char::is_whitespace) {
+    let length = u64::try_from(text.len()).map_err(|_overflow| AuthError::Denied)?;
+    if text.is_empty() || length > TOKEN_LIMIT || text.chars().any(char::is_whitespace) {
         return Err(AuthError::Denied);
     }
     Ok(Some(ControlToken::new(text)))
@@ -91,7 +92,8 @@ pub(super) fn authenticate(home: &Path, presented: Option<&ControlToken>) -> Res
         Ok(file) => {
             let mut text = String::new();
             file.take(CONFIG_LIMIT + 1).read_to_string(&mut text)?;
-            if text.len() > CONFIG_LIMIT as usize {
+            let length = u64::try_from(text.len()).map_err(|_overflow| AuthError::Denied)?;
+            if length > CONFIG_LIMIT {
                 return Err(AuthError::Denied);
             }
             Some(Config::from_toml_str(&text)?)
