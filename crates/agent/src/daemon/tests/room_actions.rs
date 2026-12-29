@@ -382,3 +382,45 @@ async fn every_excluded_command_writes_no_action_entry() -> io::Result<()> {
     assert!(history(&f)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn an_asynchronous_run_refusal_is_recorded_before_the_response() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = Fixture::new(&State::new(), 3, "done");
+    fs::write(
+        f.home.config_file(),
+        format!(
+            "{}\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"run\"]\n[accounts.example]\nowner = \"example\"\n",
+            config(3)
+        ),
+    )?;
+    f.start().await;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let missing = f.home.root().join("missing-checkout");
+    let command = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(&missing),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new(crate::fixtures::LIST.to_owned()).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let outcome = request(&mut connection, Some(&alpha), command).await?;
+    let Outcome::Error { error } = outcome else {
+        panic!("a missing checkout must be refused: {outcome:?}");
+    };
+    assert_eq!(error.kind, FailureKind::Refused);
+    let entries = room(&f).await?;
+    assert_eq!(entries.len(), 1);
+    check_action(&entries[0], "alpha", "run", repo().as_str());
+    assert!(entries[0].text.as_str().contains(&error.message));
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, entries);
+    Ok(())
+}
