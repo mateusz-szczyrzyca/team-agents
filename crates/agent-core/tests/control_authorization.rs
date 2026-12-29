@@ -560,6 +560,8 @@ fn rule_of(command: &Command) -> Rule {
             agent_core::protocol::RoomRequest::Read { .. }
             | agent_core::protocol::RoomRequest::Post { .. }
             | agent_core::protocol::RoomRequest::Pass { .. }
+            | agent_core::protocol::RoomRequest::CarriedPost { .. }
+            | agent_core::protocol::RoomRequest::CarriedPass { .. }
             | agent_core::protocol::RoomRequest::PollTurn { .. }
             | agent_core::protocol::RoomRequest::StartTurn { .. } => Rule::Always,
         },

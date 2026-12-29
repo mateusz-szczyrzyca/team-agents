@@ -335,7 +335,7 @@ State
 - `text`: content up to 16KiB, redacted with `***` for secrets
 - `reply_to`: optional reference to another entry's ID
 
-The optional `supervision.turn` field stores the open turn: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`, with `started` the launch of the run that carries the current part and the start of its turn deadline. An absent turn is omitted on save, so state written before this field remains unchanged. A queued or running turn survives a daemon restart; a part whose spawn failed stays queued for a retry.
+The optional `supervision.turn` field stores the open turn: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`, with `started` the launch of the run that carries the current part and the start of its turn deadline. The optional `credential` stores the running carrier's credential and is omitted for legacy turns; it survives restart with the original launch timestamp. An absent turn is omitted on save, so state written before this field remains unchanged. A queued or running turn survives a daemon restart; a part whose spawn failed stays queued for a retry.
 
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
@@ -350,8 +350,12 @@ opens a turn in supervisor declaration order when none is open and joins the ope
 only the turn's current supervisor is woken, by a queued room event behind an existing run. Both read the
 recent entries with `agent room [--since M-n] [--follow]`, which pages the entries after the one named by
 `--since` and polls while `--follow` is set. A post or pass by the current supervisor advances
-only a running part; completion uses the authenticated supervisor name and does not distinguish its separate runs.
-Strict carrying-run completion authority and credential masking are deferred to the next part before item 2.2.
+only a running part with its matching carrying credential and supervisor identity. The first launch
+acknowledgement alone returns the credential, supplied to the model as `AGENT_ROOM_TURN`; repeated
+acknowledgements preserve the credential and original deadline without disclosing it. A lost first reply
+leaves the part open until its deadline. Legacy running turns without a credential still complete by name.
+Issued and recovered credentials enter the shared redaction registry before use; advancing, passing,
+expiring or replacing the part retires its credential into the bounded expired set.
 Queued posts leave the part open, a pass or a timeout is recorded by the daemon as a `turn` entry, and every supervisor post outside its part
 counts against `[supervision] posts_per_hour` in a rate kept in memory that resets when the daemon restarts.
 Entry text is redacted before persistence and limited to 16 KiB; the source, kind, timestamp, increasing

@@ -219,6 +219,11 @@ impl From<HistoryUsage> for RunUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    /// Only the first acknowledgement of a queued room part receives its credential.
+    RoomTurnStarted {
+        /// Authority delivered exclusively to the carrying run.
+        credential: super::ControlToken,
+    },
     /// The authenticated supervisor's queued turn, absent when there is no assignment.
     RoomTurn {
         /// Only the assigned supervisor receives its part and context.

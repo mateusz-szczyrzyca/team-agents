@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, SupervisionSettings, SupervisorName};
+use crate::protocol::ControlToken;
 use crate::state::{RoomId, Timestamp};
 
 /// Whether the current supervisor's carrying run has started.
@@ -35,6 +36,9 @@ pub struct Turn {
     remaining: VecDeque<SupervisorName>,
     /// Queueing or the start time of the carrying run.
     phase: Phase,
+    /// Credential of the running carrier; absent in legacy persisted turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<ControlToken>,
 }
 
 /// Serialized turn fields checked before creating a valid turn.
@@ -51,6 +55,9 @@ struct TurnWire {
     remaining: VecDeque<SupervisorName>,
     /// Carrying run status.
     phase: Phase,
+    /// Optional credential from state written by credential-aware daemons.
+    #[serde(default)]
+    credential: Option<ControlToken>,
 }
 
 /// Persisted turn bounds or participants violate the turn invariants.
@@ -64,6 +71,7 @@ impl TryFrom<TurnWire> for Turn {
     fn try_from(raw: TurnWire) -> Result<Self, Self::Error> {
         let mut participants = BTreeSet::new();
         if raw.latest < raw.first
+            || (raw.phase == Phase::Queued && raw.credential.is_some())
             || !std::iter::once(&raw.current)
                 .chain(&raw.remaining)
                 .all(|name| participants.insert(name))
@@ -76,6 +84,7 @@ impl TryFrom<TurnWire> for Turn {
             current: raw.current,
             remaining: raw.remaining,
             phase: raw.phase,
+            credential: raw.credential,
         })
     }
 }
@@ -119,6 +128,7 @@ impl Turn {
             first: message.clone(),
             latest: message,
             phase: Phase::Queued,
+            credential: None,
         })
     }
 
@@ -143,6 +153,20 @@ impl Turn {
         self
     }
 
+    /// The credential of the current carrying run, absent on legacy running turns.
+    #[must_use]
+    pub const fn credential(&self) -> Option<&ControlToken> {
+        self.credential.as_ref()
+    }
+
+    /// Attaches a credential only to a running part, preserving an existing credential.
+    pub fn with_credential(mut self, credential: ControlToken) -> Self {
+        if matches!(self.phase, Phase::Running { .. }) && self.credential.is_none() {
+            self.credential = Some(credential);
+        }
+        self
+    }
+
     /// Whether a running part has reached its configured deadline at the supplied time.
     /// Queued parts never expire, and a clock before the start is not a timeout.
     #[must_use]
@@ -161,6 +185,7 @@ impl Turn {
     pub fn advance(mut self) -> Option<Self> {
         self.current = self.remaining.pop_front()?;
         self.phase = Phase::Queued;
+        self.credential = None;
         Some(self)
     }
 

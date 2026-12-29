@@ -44,7 +44,7 @@ impl RuntimeSecrets {
 
     /// Moves a credential whose authority ended into the bounded set of expired credentials.
     /// A credential that is not live is left as it is.
-    pub(crate) fn retire(&self, token: &ControlToken) {
+    pub fn retire(&self, token: &ControlToken) {
         let mut values = locked(&self.values);
         let Some(at) = values.live.iter().position(|live| live == token) else {
             return;

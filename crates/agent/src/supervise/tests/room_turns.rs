@@ -144,3 +144,6 @@ async fn a_stale_room_assignment_does_not_launch_a_model() {
         }]
     ));
 }
+
+#[path = "room_carrier.rs"]
+mod carrier;
