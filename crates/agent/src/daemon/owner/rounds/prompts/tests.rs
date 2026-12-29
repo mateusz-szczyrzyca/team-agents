@@ -1078,3 +1078,26 @@ async fn the_second_opinion_of_a_part_carries_the_part() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn the_review_of_a_part_lists_an_open_sibling_separately() {
+    let (state, _) = split_review_state(false);
+    let mut value = serde_json::to_value(state.team(&crate::fixtures::team_id(0)).unwrap()).unwrap();
+    // Only one sibling may be open: the later independent part's round is abandoned.
+    value["splits"][0]["parts"][1]["depends_on"] = serde_json::json!([]);
+    value["rounds"][0]["state"] = serde_json::json!({"status": "open"});
+    value["rounds"][0]["part"] = serde_json::json!({"status": "working", "key": "a"});
+    value["rounds"][0].as_object_mut().unwrap().remove("merge_receipt");
+    value["rounds"][1]["state"] = serde_json::json!({
+        "status": "closed", "at": crate::fixtures::at(103), "how": "abandoned"
+    });
+    let team: agent_core::state::Team = serde_json::from_value(value).unwrap();
+    let texts = repository_texts().await;
+    let scope = review_part_section(&texts, &team, "1.1".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    let (_, groups) = scope.split_once("Open parts:\n").unwrap();
+    let (open, later) = groups.split_once("\n\nLater parts:\n").unwrap();
+    assert_eq!(open, "- 1.1a: Foundation");
+    assert_eq!(later.split("\n\n").next().unwrap(), "- 1.1c: Publishing");
+}
