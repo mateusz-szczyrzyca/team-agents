@@ -114,6 +114,14 @@ impl SandboxedModelRun {
             .map_err(ModelError::CgroupCreate)?;
         Ok(Some(run))
     }
+    /// Runs an assigned room part, retaining the legacy event-only entry point.
+    pub(crate) async fn run_once_with_room(
+        &self,
+        events: &[WakeEvent],
+        _room: Option<&super::socket::RoomTurnSession>,
+    ) -> Result<(), ModelError> {
+        self.run_once(events).await
+    }
     /// Executes one sandboxed model run for `events`.
     /// # Errors
     /// [`ModelError`] when preparing the directory, rendering the prompt, launching the CLI, or waiting for it fails.
