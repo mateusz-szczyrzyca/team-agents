@@ -762,7 +762,6 @@ async fn refused_form(home: &Home, reason: &str) -> Response {
 /// Whether the daemon answers: one connect to `agent.sock`, bounded by
 /// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to connect is the outage
 /// itself — the wording is for the human, the reason of the connect goes to the log.
-/// reason of the connect goes to the log.
 async fn daemon_available(home: &Home) -> bool {
     match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(home.socket_file())).await {
         Ok(Ok(_stream)) => true,

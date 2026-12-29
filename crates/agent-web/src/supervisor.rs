@@ -68,15 +68,12 @@ pub(crate) fn page_markup(view: &View<'_>) -> Markup {
     html.finish()
 }
 
-/// The live block: the same content as the page's list plus the write form, so a page opened
-/// during an outage gains the form when the block reloads; `hx-preserve` keeps the drafted text.
+/// The live block: the same content as the page, rendered by `turn_and_room`, which carries the
+/// write form inside its section — `hx-preserve` keeps the drafted text across the reloads.
 #[must_use]
 pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
     let mut html = Html::new();
     turn_and_room(&mut html, view);
-    if view.configured {
-        say_form_slot(&mut html, &view.supervisors);
-    }
     html.finish()
 }
 

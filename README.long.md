@@ -660,7 +660,9 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. Sequential replies are not active yet.
 
-**The supervisors' room.** The supervision room is a shared space where the human and supervisors exchange messages.
+### The supervisors' room
+
+The supervision room is a shared space where the human and supervisors exchange messages.
 The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `posts_per_hour` (default 6, 1–60)
 and `room_keep` (default 200, 20–2000). The human adds a message with `agent say --to-supervisor [NAME] "text"`;
 a present `NAME` is validated against the configured supervisors and recorded on the entry as
@@ -681,7 +683,8 @@ and it answers 503 when its data cannot be read so the outage wording stays unti
 The page offers the write form when supervisors are configured: a recipient select (one supervisor, or
 "all supervisors" when no name is picked) and the message field. Submitting is a `POST /supervisor/say`
 that the answer form's guard wraps: only the logins of `[web] allowed_logins` can write, and the request
-must carry the dashboard's own `Origin`, so a page a host script wrote alone can still not write.
+must carry the dashboard's own `Origin`: a request with a foreign `Origin` is refused, so a page from
+somewhere else on the host cannot write through a signed-in browser.
 The body is limited to 16 KiB, the room's text bound. The dashboard sends the message to the daemon with
 the owner's `control.token` and the signed-in Tailscale login, which the entry records as its author
 (`human (<login>)`); a refused post writes no entry, and the form asks again with the daemon's reason.
@@ -1729,7 +1732,7 @@ word: the page says `The daemon does not answer: the room cannot be read or writ
 block, so the page recovers on its own when the daemon comes back. A state that does not read while the daemon is
 running is reported with its reason, the way every other error page does. The live block also carries the write
 form (`POST /supervisor/say`, wrapped so its draft survives the reloads); the room's commands and who may write
-are under [the commands of the room](#the-supervisors-room).
+are under [the supervisors' room](#the-supervisors-room).
 
 The Stats page (`/stats`) plots the average prompt size per role by local day, in separate character and estimated
 token charts. Each chart has a folded table with the daily average, number of runs and longest prompt; hover over
