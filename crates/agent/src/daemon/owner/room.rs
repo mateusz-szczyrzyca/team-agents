@@ -3,6 +3,7 @@ use super::{Client, DecidedBy, Failure, FailureKind, Owner, OwnerError, Reply};
 use agent_core::decide::turn::Turn;
 use agent_core::protocol::RoomRequest;
 
+mod actions;
 mod turns;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp};
 use agent_runtime::history::{PersistLogError, RoomAppendError};
