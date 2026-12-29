@@ -1,7 +1,7 @@
 //! Sandboxed model execution for `agent supervise`: prepares the working directory, builds full Landlock rules, invokes the configured CLI through `agent sandbox-exec`, and enforces `run_minutes`.
 use crate::daemon::owner::start::new_session_id;
 use crate::environment::{ROOM_TURN_FROM_STDIN_VARIABLE, ROOM_TURN_VARIABLE, SUPERVISOR_DIR_VARIABLE};
-use agent_core::cli::{BuildRunError, RunMode, RunRequest};
+use agent_core::cli::{BuildRunError, RunFile, RunMode, RunRequest};
 use agent_core::config::{AbsolutePath, CliArgs, EnvName, InvalidValue, ModelName, Program, SupervisorName};
 use agent_core::ids::{GenerateIdError, RunId, TaskId};
 use agent_core::kinds::CliKind;
@@ -154,12 +154,7 @@ impl SandboxedModelRun {
         let spec = adapter_for(cfg.cli).build_run(&request).map_err(ModelError::BuildRun)?;
         let rules_path = run_dir.join("sandbox-rules.json");
         write_sandbox_rules(cfg, &run_dir, &rules_path)?;
-        for file in &spec.files {
-            if let Some(p) = file.path.as_path().parent() {
-                ensure_real_dir(p, "create run file dir")?;
-            }
-            write_regular_file(file.path.as_path(), &file.content, "write run file")?;
-        }
+        write_run_files(&spec.files)?;
         let mut guard = RunGuard {
             cgroup: self.create_cgroup(&mut rng).await?,
             group: None,
@@ -225,6 +220,16 @@ impl SandboxedModelRun {
             }
         }
     }
+}
+/// Writes adapter files only beneath real parent directories before spawning the CLI.
+fn write_run_files(files: &[RunFile]) -> Result<(), ModelError> {
+    for file in files {
+        if let Some(parent) = file.path.as_path().parent() {
+            ensure_real_dir(parent, "create run file dir")?;
+        }
+        write_regular_file(file.path.as_path(), &file.content, "write run file")?;
+    }
+    Ok(())
 }
 /// Creates the private run directory, refusing an existing non-directory entry.
 fn prepare_run_directory(cfg: &SandboxedRunConfig) -> Result<PathBuf, ModelError> {
