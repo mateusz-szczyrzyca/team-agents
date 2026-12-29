@@ -48,7 +48,7 @@ impl SupervisorSay {
     /// a text over the room's bound.
     pub(crate) fn parse(fields: &Fields) -> Result<Self, SayError> {
         let supervisor = match fields.get("to").map(String::as_str).unwrap_or_default() {
-            "" | "all" => None,
+            "" => None,
             name => Some(name.parse::<SupervisorName>()?),
         };
         let text = fields.get("text").ok_or(SayError::MissingText)?.clone().try_into()?;

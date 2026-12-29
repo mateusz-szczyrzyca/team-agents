@@ -636,13 +636,15 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// room it keeps is not writable and no later word reaches it.
 async fn supervisor_route(State(home): State<Home>) -> Response {
     if !daemon_available(&home).await {
+        let configured = supervisors_configured(&home).await;
+        let names = crate::supervisor::configured_names(&home).await;
         return page_response(
             StatusCode::OK,
             crate::menu_counts::MenuBadges::StateUnreadable {
                 instances: crate::menu_counts::ANSWERING_HOSTS,
             },
             |html| {
-                html.trusted(&crate::supervisor::outage_page());
+                html.trusted(&crate::supervisor::outage_page(configured, &names));
             },
         );
     }
@@ -682,7 +684,8 @@ fn say_routes(home: Home, answer_timeout: std::time::Duration) -> Router {
         .with_state(home)
 }
 
-/// Receives one filled write form from the `/supervisor` page. The POST auth layer has already/// checked the login and the Origin; the handler decodes the fields, sends them to the daemon with
+/// Receives one filled write form from the `/supervisor` page. The POST auth layer has already
+/// checked the login and the Origin; the handler decodes the fields, sends them to the daemon with
 /// the owner's token, and answers with the posting, the daemon's reason, or the outage wording.
 ///
 /// A refused or oversized post writes no entry: the middleware and the body limit refuse before the
@@ -717,39 +720,48 @@ async fn supervisor_say_route(
         Ok(say) => say,
         Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
     };
+    // Every post is an htmx swap of the form itself, so an answer comes as HTML with the form: a
+    // refusal keeps the form with the daemon's reason, an outage with the daemon-down wording, and
+    // a successful post with the note. As with the answers route, these are 200 responses; htmx
+    // swaps no non-2xx answer, and a plain-text one would leave the form without a word on the page.
     match crate::say::send(&home, identity, say, say_timeout).await {
         Ok(crate::say::Posting::Posted) => {
+            let names = crate::supervisor::configured_names(&home).await;
             let mut html = Html::new();
-            html.raw("<p class=\"answered\">Posted by ").text(&login);
+            html.raw("<p class=\"answered\">").text(&format!("Posted by {login}"));
             if let Some(now) = page_clock() {
                 html.raw(" at ")
                     .text(&crate::when::shown(machine_zone(), now, Some(now)));
             }
             html.raw(".</p>");
+            crate::supervisor::write_form(&mut html, &names);
             ResponseHtml(html.finish().into_string()).into_response()
         }
-        Ok(crate::say::Posting::Refused(message)) => {
-            let names = crate::supervisor::configured_names(&home).await;
-            let mut html = Html::new();
-            html.raw("<p class=\"error\">").text(&message).raw("</p>");
-            crate::supervisor::write_form(&mut html, &names);
-            // The POST is a plain form, not an htmx swap, so the refusal is a real non-2xx status:
-            // the reason and the form stay in the body either way.
-            (StatusCode::CONFLICT, html.finish().into_string()).into_response()
-        }
+        Ok(crate::say::Posting::Refused(message)) => refused_form(&home, &message).await,
         Err(error) => {
             tracing::warn!(%error, "the write form could not reach the daemon");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
+            refused_form(
+                &home,
                 "the daemon does not answer: the room cannot be read or written now",
             )
-                .into_response()
+            .await
         }
     }
 }
 
+/// The write form, above it the reason the last post was not kept: one `ResponseHtml` answer for a
+/// daemon refusal and for a daemon the dashboard could not reach, so the form stays usable.
+async fn refused_form(home: &Home, reason: &str) -> Response {
+    let names = crate::supervisor::configured_names(home).await;
+    let mut html = Html::new();
+    html.raw("<p class=\"error\">").text(reason).raw("</p>");
+    crate::supervisor::write_form(&mut html, &names);
+    ResponseHtml(html.finish().into_string()).into_response()
+}
+
 /// Whether the daemon answers: one connect to `agent.sock`, bounded by
-/// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to/// connect is the outage itself — the wording is for the human, the
+/// [`CONNECT_TIMEOUT`], and the connection dropped again. A failure to connect is the outage
+/// itself — the wording is for the human, the reason of the connect goes to the log.
 /// reason of the connect goes to the log.
 async fn daemon_available(home: &Home) -> bool {
     match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(home.socket_file())).await {
@@ -784,8 +796,17 @@ async fn supervisors_configured(home: &Home) -> bool {
 /// htmx swaps nothing into `#supervisor-room` then, so the automatic reload lives on and the page
 /// recovers when the state reads again.
 async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
+    let configured = supervisors_configured(&home).await;
+    let names = if configured {
+        crate::supervisor::configured_names(&home).await
+    } else {
+        Vec::new()
+    };
     if !daemon_available(&home).await {
-        return ResponseHtml(crate::supervisor::outage_section().into_string()).into_response();
+        return ResponseHtml(
+            crate::supervisor::outage_section(configured, &names).into_string(),
+        )
+        .into_response();
     }
     match read_state(&home).await {
         Ok(state) => {
@@ -793,8 +814,8 @@ async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
                 &state,
                 machine_zone(),
                 page_clock(),
-                supervisors_configured(&home).await,
-                Vec::new(),
+                configured,
+                names,
             );
             ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
         }

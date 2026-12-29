@@ -65,42 +65,54 @@ pub(crate) fn page_markup(view: &View<'_>) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Supervisor").raw("</h1>");
     turn_and_room(&mut html, view);
-    if view.configured {
-        write_form(&mut html, &view.supervisors);
-    }
     html.finish()
 }
 
-/// The live block: the same content as the page's list, for the htmx reload on state changes.
+/// The live block: the same content as the page's list plus the write form, so a page opened
+/// during an outage gains the form when the block reloads; `hx-preserve` keeps the drafted text.
 #[must_use]
 pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
     let mut html = Html::new();
     turn_and_room(&mut html, view);
+    if view.configured {
+        say_form_slot(&mut html, &view.supervisors);
+    }
     html.finish()
 }
 
-/// The outage answer: the outage wording lives inside the section that reloads itself, so a stopped
-/// daemon is named on the page and the page recovers on its own when the daemon comes back — on a
-/// full load and through htmx both.
+/// The outage answer: the outage wording and, when supervisors are configured, the form live inside
+/// the section that reloads itself, so the page is ready to write the moment the daemon is back.
 #[must_use]
-pub(crate) fn outage_section() -> Markup {
+pub(crate) fn outage_section(
+    configured: bool,
+    supervisors: &[SupervisorName],
+) -> Markup {
     let mut html = Html::new();
     live_section_open(&mut html);
     html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
-    html.raw("</p></section>");
+    html.raw("</p>");
+    if configured {
+        say_form_slot(&mut html, supervisors);
+    }
+    html.raw("</section>");
     html.finish()
 }
 
-/// The outage page: its heading and the live block that carries the outage wording.
+/// The outage page: its heading and the live block that carries the outage wording and the form
+/// when supervisors are configured.
 #[must_use]
-pub(crate) fn outage_page() -> Markup {
+pub(crate) fn outage_page(configured: bool, supervisors: &[SupervisorName]) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Supervisor").raw("</h1>");
     live_section_open(&mut html);
     html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
-    html.raw("</p></section>");
+    html.raw("</p>");
+    if configured {
+        say_form_slot(&mut html, supervisors);
+    }
+    html.raw("</section>");
     html.finish()
 }
 
@@ -126,7 +138,11 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
     for entry in view.entries() {
         render_entry(html, view, entry);
     }
-    html.raw("</div></section>");
+    html.raw("</div>");
+    if view.configured {
+        say_form_slot(html, &view.supervisors);
+    }
+    html.raw("</section>");
 }
 
 /// The state's open turn, which names whose part it is; the newest human entry's id in a `data-*`
@@ -240,11 +256,19 @@ fn author_wording(html: &mut Html, author: &RoomAuthor) {
     }
 }
 
-/// The guarded write form, after the room's section on the page alone (the live fragment carries no
-/// form, so a reload never swaps one into the section): every POST goes through the answer form's
-/// middleware, and the submit carries the message to one supervisor or to all of them.
+/// The guarded write form, wrapped so that htmx keeps it with its draft across the live reloads of
+/// its section: every reload of the room re-uses the element with this id.
+pub(crate) fn say_form_slot(html: &mut Html, supervisors: &[SupervisorName]) {
+    html.raw("<div id=\"supervisor-say-form\" hx-preserve=\"true\">");
+    write_form(html, supervisors);
+    html.raw("</div>");
+}
+
+/// The guarded write form, after the room inside the live section: every POST goes through the
+/// answer form's middleware, its submit is an htmx post that swaps the form with the answer, and
+/// the recipient names one supervisor or stays empty for all of them.
 pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
-    html.raw("<form class=\"answer\" method=\"post\" action=\"/supervisor/say\">");
+    html.raw("<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\">");
     html.raw("<label>To: <select name=\"to\"><option value=\"\">all supervisors</option>");
     for name in supervisors {
         html.raw("<option value=\"").attr(name.as_str()).raw("\">");
