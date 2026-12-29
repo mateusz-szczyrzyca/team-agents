@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.474.0 · agent-runtime 0.314.0 — 29.12.2026 — PR #1253
+
+### Enhancements
+- [agent] [agent-runtime] Prepare complete retained room context for future supervisor wakes; current wakes are unchanged.
+
 ## agent-core 0.406.0 — 28.12.2026 — PR #1246
 
 ### Enhancements
