@@ -20,6 +20,8 @@ pub enum WakeEvent {
     Stall,
     /// The daemon did not answer for two minutes.
     DaemonSilent,
+    /// An assigned part of the supervisors' room turn.
+    Room,
     /// The hourly tick.
     Tick,
 }

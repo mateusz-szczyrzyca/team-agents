@@ -447,6 +447,7 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
             WakeEvent::Merge => "- merge\n",
             WakeEvent::Stall => "- stall\n",
             WakeEvent::DaemonSilent => "- daemon_silent\n",
+            WakeEvent::Room => "- room\n",
             WakeEvent::Tick => "- tick\n",
         })
         .collect()

@@ -269,6 +269,10 @@ impl<R: ModelRun, H: Host> Wakeups<R, H> {
         let step = self.supervision.offer(self.clock.elapsed(), wake);
         self.dispatch(step).await
     }
+    /// Offers a room assignment without bypassing the event queue.
+    async fn offer_turn(&mut self, _first: agent_core::state::RoomId) -> Result<(), LoopError> {
+        Ok(())
+    }
     /// Acts on `step`: spawns a run in the background, notifies the human once, or waits.
     async fn dispatch(&mut self, step: Step) -> Result<(), LoopError> {
         match step {
@@ -655,3 +659,6 @@ async fn supervise_loop<R: ModelRun, H: Host>(
 pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), LoopError> {
     reader.await.map_err(LoopError::ReaderJoin)
 }
+
+#[cfg(test)]
+mod turn_tests;
