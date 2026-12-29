@@ -23,7 +23,6 @@ fn assignment() -> RoomTurnAssignment {
         ],
         through: None,
         more: false,
-        turn_token: None,
     }
 }
 

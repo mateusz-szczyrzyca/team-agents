@@ -1,4 +1,4 @@
-//! Tests for the room turn paging protocol, ensuring compatibility of pagination and credential handling.
+//! Tests for the room turn paging protocol, ensuring compatibility of pagination.
 
 #[cfg(test)]
 mod tests {
@@ -13,11 +13,11 @@ mod tests {
         text.parse().expect("a room identifier")
     }
 
-    /// Tests that a `Request` JSON with optional top-level `turn_token` plus `PollTurn` `after` and `through` room
+    /// Tests that a `Request` JSON with `PollTurn` `after` and `through` room
     /// IDs can be deserialized and serialized while preserving all supplied fields.
     #[test]
     fn request_with_turn_token_and_poll_turn_pagination_preserves_fields() {
-        // Sample JSON representing a Request with turn_token and PollTurn pagination fields
+        // Sample JSON representing a Request with PollTurn pagination fields
         let request_json = json!({
             "protocol": PROTOCOL_VERSION,
             "id": 12345,
@@ -26,7 +26,6 @@ mod tests {
                 "task": "task-20261111-153002-k3x9"
             },
             "token": "control-token-value",
-            "turn_token": "turn-credential-value",
             "request": {
                 "command": "room",
                 "action": "poll_turn",
@@ -49,7 +48,6 @@ mod tests {
         );
 
         // Specifically check the presence of our key fields
-        assert_eq!(serialized["turn_token"], "turn-credential-value");
         assert_eq!(serialized["request"]["after"], "M-5");
         assert_eq!(serialized["request"]["through"], "M-10");
 
@@ -58,10 +56,6 @@ mod tests {
         assert_eq!(
             parsed.token.as_ref().map(ControlToken::expose),
             Some("control-token-value")
-        );
-        assert_eq!(
-            parsed.turn_token.as_ref().map(ControlToken::expose),
-            Some("turn-credential-value")
         );
         let Command::Room(RoomRequest::PollTurn {
             include_context,
@@ -77,7 +71,7 @@ mod tests {
     }
 
     /// Tests that a `RoomTurnAssignment` JSON with `first`, empty `preceding` and `turn`, `through` `M-9`, `more`
-    /// true and `turn_token` can be deserialized and serialized while preserving all supplied fields.
+    /// true can be deserialized and serialized while preserving all supplied fields.
     #[test]
     fn room_turn_assignment_preserves_all_fields() {
         // Sample JSON representing a RoomTurnAssignment with all relevant fields
@@ -95,7 +89,6 @@ mod tests {
             ],
             "through": "M-9",
             "more": true,
-            "turn_token": "assignment-turn-token-value"
         });
 
         // Deserialize the JSON as the protocol type
@@ -115,19 +108,14 @@ mod tests {
         assert_eq!(serialized["first"], "M-1");
         assert_eq!(serialized["through"], "M-9");
         assert_eq!(serialized["more"], true);
-        assert_eq!(serialized["turn_token"], "assignment-turn-token-value");
         assert_eq!(serialized["preceding"].as_array().unwrap().len(), 0);
 
-        // The decoded assignment carries the same boundary, flag, credential and entries
+        // The decoded assignment carries the same boundary, flag and entries
         assert_eq!(parsed.first, room_id("M-1"));
         assert_eq!(parsed.through, Some(room_id("M-9")));
         assert!(parsed.more);
         assert_eq!(parsed.preceding.len(), 0);
         assert_eq!(parsed.turn.len(), 1);
-        assert_eq!(
-            parsed.turn_token.as_ref().map(ControlToken::expose),
-            Some("assignment-turn-token-value")
-        );
     }
 
     /// Legacy test ensuring byte-equivalent JSON values for backwards compatibility.
@@ -159,6 +147,5 @@ mod tests {
         // The legacy wire form names no new field at all
         assert_eq!(parsed.through, None);
         assert!(!parsed.more);
-        assert_eq!(parsed.turn_token, None);
     }
 }

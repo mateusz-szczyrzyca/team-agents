@@ -37,7 +37,6 @@ async fn room_poll_carries_the_supervisor_token_and_context_choice() {
         turn: vec![],
         through: None,
         more: false,
-        turn_token: None,
     };
     let server = serve(
         &socket,

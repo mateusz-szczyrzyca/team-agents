@@ -25,7 +25,6 @@ fn serve_pages(path: &Path, inconsistent: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let first: RoomId = "M-1".parse().unwrap();
         let through: RoomId = "M-350".parse().unwrap();
-        let credential = ControlToken::new("invented-carrying-token".into());
         for start in (0..NUM_ENTRIES).step_by(PAGE_SIZE) {
             let (stream, _) = listener.accept().await.unwrap();
             let (read, mut write) = stream.into_split();
@@ -47,11 +46,6 @@ fn serve_pages(path: &Path, inconsistent: bool) -> tokio::task::JoinHandle<()> {
                 request.token,
                 Some(ControlToken::new("invented-supervisor-token".into()))
             );
-            if start == 0 {
-                assert!(request.turn_token.is_some());
-            } else {
-                assert_eq!(request.turn_token, Some(credential.clone()));
-            }
             let end = (start + PAGE_SIZE).min(NUM_ENTRIES);
             let assignment = RoomTurnAssignment {
                 first: first.clone(),
@@ -63,7 +57,6 @@ fn serve_pages(path: &Path, inconsistent: bool) -> tokio::task::JoinHandle<()> {
                     through.clone()
                 }),
                 more: end < NUM_ENTRIES,
-                turn_token: Some(credential.clone()),
             };
             let frame = Frame::Response(Response::ok(
                 REQUEST_ID,
@@ -96,10 +89,6 @@ async fn snapshot_transfer_returns_complete_ordered_entries() {
     server.await.unwrap();
     assert_eq!(assignment.first, "M-1".parse().unwrap());
     assert_eq!(assignment.through, Some("M-350".parse().unwrap()));
-    assert_eq!(
-        assignment.turn_token,
-        Some(ControlToken::new("invented-carrying-token".into()))
-    );
     assert!(!assignment.more);
     assert_eq!(assignment.preceding, Vec::new());
     assert_eq!(assignment.turn.len(), NUM_ENTRIES);
