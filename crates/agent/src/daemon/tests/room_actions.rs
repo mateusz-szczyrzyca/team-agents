@@ -397,6 +397,13 @@ async fn an_asynchronous_run_refusal_is_recorded_before_the_response() -> io::Re
         ),
     )?;
     f.start().await;
+    tokio::time::timeout(PATIENCE, async {
+        while !f.home.supervisor_socket_file().exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?;
     let alpha = token(&f, "supervisors/alpha/token")?;
     let mut connection = connect(&f.home.supervisor_socket_file()).await?;
     let missing = f.home.root().join("missing-checkout");
