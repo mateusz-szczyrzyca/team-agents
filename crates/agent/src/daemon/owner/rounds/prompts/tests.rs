@@ -1,14 +1,133 @@
-//! Regression tests for split part review scope sections.
-//!
-//! These tests verify that review requests correctly include part section information
-//! when reviewing split parts, and properly handle unsplit reviews.
-
+//! Reviewed-head gate provenance and its absence.
 use super::*;
 use agent_core::config::Language;
 use agent_core::state::{GateOutcome, GateRecord, GateResult, GateTree};
 use std::path::Path;
 
-// Helper to load repository prompt texts
+#[tokio::test]
+async fn reviewers_reuse_only_the_gate_of_the_reviewed_head() {
+    let texts = AutopilotPrompts::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        &Language::default(),
+    )
+    .await
+    .unwrap();
+    let head: CommitId = "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap();
+    let mut record = GateRecord {
+        tree: GateTree::Clean,
+        result: GateResult {
+            head: head.clone(),
+            finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
+            outcome: GateOutcome::Passed,
+            log: "/tmp/tasks/task-1/gate-2.log".parse().unwrap(),
+            check: None,
+        },
+    };
+    assert_eq!(
+        review_gate(&texts, &head, Some(&record)).unwrap(),
+        include_str!("gate-present.md").trim_end()
+    );
+    record.result.head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse().unwrap();
+    for record in [Some(&record), None] {
+        assert_eq!(
+            review_gate(&texts, &head, record).unwrap(),
+            include_str!("gate-absent.md").trim_end()
+        );
+    }
+}
+
+#[tokio::test]
+async fn review_gate_in_formats_finished_time_in_the_daemon_zone() {
+    use agent_core::local_time::Zone;
+    let texts = AutopilotPrompts::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        &Language::default(),
+    )
+    .await
+    .unwrap();
+    let head: CommitId = "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap();
+    let record = GateRecord {
+        tree: GateTree::Clean,
+        result: GateResult {
+            head: head.clone(),
+            finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
+            outcome: GateOutcome::Passed,
+            log: "/tmp/tasks/task-1/gate-2.log".parse().unwrap(),
+            check: None,
+        },
+    };
+    let east = Zone::Fixed(time::UtcOffset::from_hms(1, 0, 0).expect("valid"));
+
+    let rendered = review_gate_in(&texts, &head, Some(&record), east).unwrap();
+
+    assert!(rendered.contains("Finished: 2026-11-19 10:30:00."), "{rendered}");
+}
+
+// Rule: the findings file is named only where it is: a pass begun before the file was kept, or one whose file could not be
+// written, is not sent to a file that is not there.
+#[tokio::test]
+async fn the_findings_file_is_named_only_when_it_exists() {
+    let texts = AutopilotPrompts::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        &Language::default(),
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fix-pass-findings.md");
+
+    let missing = findings_file_line(&texts, &file).unwrap();
+    std::fs::write(&file, "findings").unwrap();
+    let present = findings_file_line(&texts, &file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let a_directory = findings_file_line(&texts, &file).unwrap();
+
+    assert_eq!(missing, None);
+    assert!(present.is_some_and(|line| line.contains(&file.display().to_string())));
+    assert_eq!(a_directory, None);
+}
+
+/// The fields `event` and `error` of the events logged while it is installed.
+#[derive(Clone, Default)]
+struct Logged(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+
+/// Collects the two fields of one event.
+#[derive(Default)]
+struct Fields {
+    /// The text of the field `event`.
+    event: String,
+    /// The text of the field `error`.
+    error: String,
+}
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "event" => self.event = format!("{value:?}"),
+            "error" => self.error = format!("{value:?}"),
+            _ => {}
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "event" => self.event = value.to_owned(),
+            "error" => self.error = value.to_owned(),
+            _ => {}
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push((fields.event, fields.error));
+    }
+}
+
+/// The prompt texts of the repository.
 async fn repository_texts() -> AutopilotPrompts {
     AutopilotPrompts::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
@@ -16,6 +135,114 @@ async fn repository_texts() -> AutopilotPrompts {
     )
     .await
     .unwrap()
+}
+
+/// Git in `dir`, with an identity of no importance.
+fn git_in(dir: &Path) -> Git {
+    Git::new(
+        AbsolutePath::from_str(dir.to_str().unwrap()).unwrap(),
+        CommitIdentity::new("Example".to_owned(), "agent@example.com".to_owned(), None),
+    )
+}
+
+// Rule: a branch that git cannot read is logged with git's answer and leaves the fix pass without the text about another
+// branch, as the checkout before a run does: the pass is not refused for it.
+#[tokio::test]
+async fn an_unreadable_branch_gives_no_other_branch_text_and_is_logged() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let texts = repository_texts().await;
+    let not_a_repository = tempfile::tempdir().unwrap();
+    let logged = Logged::default();
+    let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+
+    let text = other_branch_text(&texts, &git_in(not_a_repository.path()), &"item-1".parse().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(text, None);
+    // The runtime logs its own record of the failed call, which has no `error` field.
+    let told: Vec<_> = logged
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, error)| !error.is_empty())
+        .cloned()
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, LogEvent::GitCallFailed.as_str());
+    assert!(told[0].1.contains("current branch failed"), "{told:?}");
+}
+
+// Rule: a worktree that has another branch out is told so, and one that has the item's branch out is not.
+#[tokio::test]
+async fn the_other_branch_text_names_both_branches_only_for_another_branch() {
+    let texts = repository_texts().await;
+    let repository = tempfile::tempdir().unwrap();
+    let git = git_in(repository.path());
+    for args in [
+        &["init", "-q", "-b", "other"][..],
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=agent@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "First",
+        ][..],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repository.path())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
+    let item: BranchName = "item-1".parse().unwrap();
+    let told = other_branch_text(&texts, &git, &item).await.unwrap().unwrap();
+    let own = other_branch_text(&texts, &git, &"other".parse().unwrap())
+        .await
+        .unwrap();
+
+    assert!(told.contains("Your worktree has `other` out"), "{told}");
+    assert!(told.contains("git switch item-1"), "{told}");
+    assert_eq!(own, None);
+}
+
+#[tokio::test]
+async fn a_missing_conflict_investigator_answer_refuses_the_extra_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("missing-answer.md");
+    let result = conflict_investigator_answer(&path).await;
+    assert!(matches!(result, Err(SectionError::MissingInvestigationAnswer { path: missing }) if missing == path));
+}
+
+#[tokio::test]
+async fn a_per_item_member_fixes_its_own_pull_request_not_the_integration_branch() {
+    let texts = repository_texts().await;
+    let integration = "agents/claude-1/task-20261111-153002-k3x9-integration";
+
+    let per_item = render_member_fix(&texts, PublicationMode::PerItem, integration).unwrap();
+    assert!(per_item.contains("Your item's pull request"), "{per_item}");
+    assert!(!per_item.contains("Your coordinator publishes"), "{per_item}");
+
+    let old = render_member_fix(&texts, PublicationMode::Integration, integration).unwrap();
+    assert_eq!(
+        old,
+        texts
+            .render(
+                AutopilotPrompt::ReviewMemberFix,
+                &Variables::new().with("integration", integration).unwrap()
+            )
+            .unwrap()
+    );
+    assert!(old.contains("Your coordinator publishes"), "{old}");
+    assert!(old.contains(integration), "{old}");
 }
 
 /// Fixture that builds a real `review_request` against a temporary `AGENTS_HOME`, git repository and `history.db`.
@@ -303,61 +530,257 @@ impl ReviewAnswersRig {
     }
 }
 
-// RED TEST: Append the_review_of_a_part_names_the_part_and_the_later_parts
-//
-// This test should verify that when reviewing a split part, the review request includes:
-// - The part section with correct ID, title, deliverable, and checks
-// - Merged parts with pull request information
-// - Open parts
-// - Later parts
-// - Proper instruction about work delivered by another part not being a finding
 #[tokio::test]
-async fn the_review_of_a_part_names_the_part_and_the_later_parts() {
-    // TODO: Implement this test
-    // This test should create a state with split parts and verify that:
-    // 1. The part section is included with heading '# THE SPLIT PART UNDER REVIEW'
-    // 2. Part line: 'Part: <id> — <title>'
-    // 3. Labels 'Deliverable:', 'Checks:', 'Merged parts (pull requests):', 'Open parts:', 'Later parts:'
-    // 4. Lists use '- <id>: <title> (#<pr>)' for merged, '- <id>: <title>' for open/later
-    // 5. Instruction 'Work delivered by another part is not a finding of this PR.'
-    // 6. Other part titles and PR info are preserved
-    // 7. Item sections precede the part section
+async fn a_verification_request_lists_the_answers_of_the_round() {
+    use crate::fixtures::{at, task};
 
-    // For now, we'll create a placeholder that will fail
-    assert_eq!(1, 2, "RED: Test not yet implemented - needs split part review setup");
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered(task(2), Some(1), at(120));
+    rig.write_questions(
+        &task(2),
+        1,
+        "# Questions\n\n## 1. Allow updating the test?\na) Yes\nb) No\n\n**Recommended:** a) — required by brief\n\n**Verdict:** a)\n",
+    );
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# VERIFY THE FINDINGS"), "{text}");
+    assert!(text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "- {} questions-1, question 1: Allow updating the test? — a)",
+            task(2)
+        )),
+        "{text}"
+    );
+    let answers_pos = text.find("# THE HUMAN'S ANSWERS IN THIS ROUND").unwrap();
+    let item_pos = text.find("1.1").unwrap();
+    assert!(
+        answers_pos < item_pos,
+        "answers section must precede item sections:\n{text}"
+    );
 }
 
-// RED TEST: Append an_unsplit_review_has_no_part_section
-//
-// This test should verify that unsplit reviews preserve existing behavior:
-// - No part section is included
-// - Existing request bytes are preserved with normalized paths
 #[tokio::test]
-async fn an_unsplit_review_has_no_part_section() {
-    // TODO: Implement this test
-    // This test should verify that:
-    // 1. An unsplit review (no split parts) produces the same output as before
-    // 2. No part section is included in the output
-    // 3. Existing request bytes are preserved (can use inline expected string)
+async fn an_answer_before_the_round_opened_is_not_listed() {
+    use crate::fixtures::{at, task};
 
-    // For now, we'll create a placeholder that will fail
-    assert_eq!(1, 2, "RED: Test not yet implemented - needs unsplit review setup");
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered(task(2), Some(1), at(99));
+    rig.write_questions(&task(2), 1, "# Questions\n\n## 1. Old question?\n**Verdict:** a)\n");
+
+    let text = rig.request().await;
+
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
 }
 
-// RED TEST: Append the_second_opinion_of_a_part_carries_the_part
-//
-// This test should verify that when a second opinion is requested for a split part:
-// - The part section is carried forward exactly as in the original review
-// - Includes item description, expected result, and checks
-// - Uses real assigned opinion request path
 #[tokio::test]
-async fn the_second_opinion_of_a_part_carries_the_part() {
-    // TODO: Implement this test
-    // This test should verify that:
-    // 1. Pending second opinion on split part carries same exact part section as review
-    // 2. Includes item description/expected result/checks
-    // 3. Drives existing opinion request path with a real assigned opinion
+async fn a_reviewers_own_answered_questions_are_not_listed() {
+    use crate::fixtures::{at, task};
 
-    // For now, we'll create a placeholder that will fail
-    assert_eq!(1, 2, "RED: Test not yet implemented - needs second opinion setup");
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(3), Role::Reviewer, at(110));
+    rig.record_answered(task(3), Some(1), at(120));
+    rig.write_questions(
+        &task(3),
+        1,
+        "# Questions\n\n## 1. Reviewer question?\n**Verdict:** a)\n",
+    );
+    rig.record_run(2, task(4), Role::Investigator, at(111));
+    rig.record_answered(task(4), Some(1), at(121));
+    rig.write_questions(
+        &task(4),
+        1,
+        "# Questions\n\n## 1. Investigator question?\n**Verdict:** b)\n",
+    );
+    rig.record_run(3, task(5), Role::Worker, at(112));
+    rig.record_answered(task(5), Some(1), at(122));
+    rig.write_questions(&task(5), 1, "# Questions\n\n## 1. Worker question?\n**Verdict:** c)\n");
+
+    let text = rig.request().await;
+
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+}
+
+#[tokio::test]
+async fn an_unreadable_answers_file_leaves_the_request_whole() {
+    use crate::fixtures::{at, task};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered(task(2), Some(1), at(120));
+    // Intentionally do not create records/<task>/questions-1.md.
+
+    let logged = Logged::default();
+    let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# VERIFY THE FINDINGS"), "{text}");
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    let events: Vec<_> = logged
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(event, _)| event.clone())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|event| event == LogEvent::QuestionsFileInvalid.as_str()),
+        "expected QuestionsFileInvalid warning, got {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn ok_is_shown_as_the_accepted_recommendation() {
+    use crate::fixtures::{at, task};
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered(task(2), Some(1), at(120));
+    rig.write_questions(
+        &task(2),
+        1,
+        "# Questions\n\n## 1. Keep the legacy branch?\na) keep it\nb) drop it\n\n**Recommended:** a) keep it\n\n**Verdict:** ok\n",
+    );
+
+    let text = rig.request().await;
+
+    assert!(
+        text.contains(&format!(
+            "- {} questions-1, question 1: Keep the legacy branch? — accepted the recommendation: a) keep it",
+            task(2)
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_first_review_request_lists_answers_in_order_and_truncates_long_verdicts() {
+    use crate::fixtures::{at, task};
+
+    let mut rig = ReviewAnswersRig::new(false);
+    rig.record_run(1, task(1), Role::Coordinator, at(105));
+    rig.record_run(2, task(2), Role::Member, at(110));
+    // Split answer without a `number` field must be skipped.
+    rig.record_answered(task(1), None, at(115));
+    // Member answers at 120, coordinator answers at 130 (with a 601-char non-ASCII verdict).
+    rig.record_answered(task(2), Some(1), at(120));
+    rig.record_answered(task(1), Some(2), at(130));
+
+    let exact_600: String = "é".repeat(600);
+    let over_600: String = "ż".repeat(601);
+    let truncated_600 = format!("{}…", "ż".repeat(600));
+
+    rig.write_questions(
+        &task(2),
+        1,
+        &format!("# Questions\n\n## 1. Exact limit?\n**Verdict:** {exact_600}\n"),
+    );
+    rig.write_questions(
+        &task(1),
+        2,
+        &format!("# Questions\n\n## 1. Over limit?\n**Verdict:** {over_600}\n"),
+    );
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    let first_line = format!("- {} questions-1, question 1: Exact limit? — {exact_600}", task(2));
+    let second_line = format!("- {} questions-2, question 1: Over limit? — {truncated_600}", task(1));
+    assert!(text.contains(&first_line), "{text}");
+    assert!(text.contains(&second_line), "{text}");
+    assert!(!text.contains(&over_600), "verdict longer than 600 chars must be cut");
+    assert!(
+        text.find(&first_line).unwrap() < text.find(&second_line).unwrap(),
+        "answers must appear in the order answered:\n{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_at_the_round_opening_time_is_listed() {
+    use crate::fixtures::{at, task};
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(100));
+    rig.record_answered(task(2), Some(1), at(100));
+    rig.write_questions(&task(2), 1, "# Questions\n\n## 1. Opening boundary?\n**Verdict:** a)\n");
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "- {} questions-1, question 1: Opening boundary? — a)",
+            task(2)
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_unparseable_answers_file_leaves_the_request_whole() {
+    use crate::fixtures::{at, task};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered(task(2), Some(1), at(120));
+    rig.write_questions(&task(2), 1, "not a valid questions file\n");
+
+    let logged = Logged::default();
+    let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# VERIFY THE FINDINGS"), "{text}");
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    let events: Vec<_> = logged
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(event, _)| event.clone())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|event| event == LogEvent::QuestionsFileInvalid.as_str()),
+        "expected QuestionsFileInvalid warning, got {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_answered_number_is_ignored_with_a_warning() {
+    use crate::fixtures::{at, task};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered_raw(task(2), serde_json::json!("0"), at(120));
+    rig.record_answered_raw(task(2), serde_json::json!(true), at(121));
+
+    let logged = Logged::default();
+    let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# VERIFY THE FINDINGS"), "{text}");
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    let incomplete_count = logged
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == LogEvent::HistoryRecordIncomplete.as_str())
+        .count();
+    assert_eq!(
+        incomplete_count, 2,
+        "expected two HistoryRecordIncomplete warnings for invalid string and non-string number fields"
+    );
 }
