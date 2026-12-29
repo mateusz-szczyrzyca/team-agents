@@ -89,7 +89,7 @@ impl Fixture {
             captured,
             accepted,
             reached,
-            task,
+            task: Some(task),
         })
     }
 
@@ -109,7 +109,7 @@ struct FakeService {
     /// The signal of every accepted connection, so that a test can observe that none arrived.
     reached: Arc<Notify>,
     /// The accepting task.
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<Result<(), TestError>>>,
 }
 
 impl FakeService {
@@ -129,12 +129,24 @@ impl FakeService {
     }
 
     /// Aborts the accepting task and waits for it to end: the task is cancelled, which is not a failure.
-    async fn stop(self) {
-        self.task.abort();
-        if let Err(error) = self.task.await
-            && !error.is_cancelled()
-        {
-            panic!("the fake host service ended abnormally: {error}");
+    async fn stop(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            match timeout(EXCHANGE_TIMEOUT, task)
+                .await
+                .expect("fake service exits within its deadline")
+            {
+                Ok(result) => result.expect("fake service exchanges succeeded"),
+                Err(error) => assert!(error.is_cancelled(), "fake service failed: {error}"),
+            }
+        }
+    }
+}
+
+impl Drop for FakeService {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
         }
     }
 }
@@ -152,22 +164,14 @@ async fn serve_requests(
     captured: Arc<Mutex<Vec<String>>>,
     accepted: Arc<AtomicUsize>,
     reached: Arc<Notify>,
-) {
+) -> Result<(), TestError> {
     for _ in 0..limit {
-        let Ok((stream, _peer)) = listener.accept().await else {
-            return;
-        };
+        let (stream, _peer) = listener.accept().await?;
         accepted.fetch_add(1, Ordering::Relaxed);
         reached.notify_one();
-        match timeout(EXCHANGE_TIMEOUT, serve_exchange(stream, &captured)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(error = %error, "the fake host service could not answer a request");
-                return;
-            }
-            Err(_elapsed) => return,
-        }
+        timeout(EXCHANGE_TIMEOUT, serve_exchange(stream, &captured)).await??;
     }
+    Ok(())
 }
 
 /// Captures the one raw request line of `stream` and answers it with the typed done reply.
