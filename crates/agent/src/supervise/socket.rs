@@ -159,6 +159,13 @@ impl SupervisorLink {
     }
     /// Sends `command` with the supervisor's token and waits up to [`REQUEST_TIMEOUT`] for its reply.
     async fn request(&mut self, command: Command) -> Result<Reply, LinkError> {
+        match self.request_outcome(command).await? {
+            Outcome::Ok { reply } => Ok(reply),
+            Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
+        }
+    }
+    /// Retains typed refusals for assignment acknowledgements that may have become stale.
+    async fn request_outcome(&mut self, command: Command) -> Result<Outcome, LinkError> {
         let mut req = Request::new(REQUEST_ID, Client::Cli, command);
         req.token = Some(self.token.clone());
         let line = req.to_line().map_err(LinkError::Encode)?;
@@ -174,10 +181,7 @@ impl SupervisorLink {
         else {
             return Err(LinkError::Timeout);
         };
-        match outcome? {
-            Outcome::Ok { reply } => Ok(reply),
-            Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
-        }
+        outcome
     }
     /// The next event of the subscription (cancel-safe); `None` when the daemon closes the connection.
     pub(crate) async fn next_event(&mut self) -> Result<Option<Event>, LinkError> {
@@ -212,17 +216,40 @@ impl RoomTurnSession {
     /// Polls the current queued part, optionally including retained room context.
     pub(crate) async fn assignment(
         &self,
-        _include_context: bool,
+        include_context: bool,
     ) -> Result<Option<agent_core::protocol::RoomTurnAssignment>, LinkError> {
-        Ok(None)
+        let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
+        match link
+            .request(Command::Room(agent_core::protocol::RoomRequest::PollTurn {
+                include_context,
+            }))
+            .await?
+        {
+            Reply::RoomTurn { assignment } => Ok(assignment),
+            _ => Err(LinkError::Refused("unexpected reply to room poll".to_owned())),
+        }
     }
     /// Acknowledges an actual launch; false means the assignment already advanced.
     pub(crate) async fn started(
         &self,
-        _first: agent_core::state::RoomId,
-        _started: Timestamp,
+        first: agent_core::state::RoomId,
+        started: Timestamp,
     ) -> Result<bool, LinkError> {
-        Ok(false)
+        let mut link = SupervisorLink::connect(&self.socket, self.token.clone()).await?;
+        match link
+            .request_outcome(Command::Room(agent_core::protocol::RoomRequest::StartTurn {
+                first,
+                started,
+            }))
+            .await?
+        {
+            Outcome::Ok {
+                reply: Reply::Applied { .. },
+            } => Ok(true),
+            Outcome::Error { error } if error.kind == agent_core::protocol::FailureKind::Conflict => Ok(false),
+            Outcome::Error { error } => Err(LinkError::Refused(format!("{:?}", error.kind))),
+            Outcome::Ok { .. } => Err(LinkError::Refused("unexpected reply to room start".to_owned())),
+        }
     }
 }
 #[cfg(test)]
