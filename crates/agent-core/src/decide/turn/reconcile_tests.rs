@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::Config;
 use crate::state::{RoomId, Timestamp};
+use std::fmt::Write;
 
 /// Creates a test configuration with zeta, alpha, and middle supervisors.
 fn config() -> Config {
@@ -18,11 +19,14 @@ fn zeta_alpha_middle_turn(first: RoomId) -> Turn {
     Turn::open(&config, first, None).unwrap()
 }
 
-/// Creates a configuration using Config::from_toml_str with full sandbox and require_token enabled.
+/// Creates a configuration using `Config::from_toml_str` with full sandbox and `require_token` enabled.
 fn full_sandbox_require_token_config(supervisors: &[(&str, &str)]) -> Config {
     let mut toml_string = String::from("[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n");
     for (name, cli) in supervisors {
-        toml_string.push_str(&format!("[supervisors.{}]\ncli = '{}'\n", name, cli));
+        match write!(toml_string, "[supervisors.{name}]\ncli = '{cli}'\n") {
+            Ok(()) => {}
+            Err(e) => panic!("failed to write to string: {e}"),
+        }
     }
     Config::from_toml_str(&toml_string).unwrap()
 }
@@ -127,7 +131,7 @@ fn removing_all_supervisors_closes_the_turn_and_reports_zeta_alpha_middle_in_ori
 #[test]
 fn unchanged_config_preserves_the_complete_turn_and_reports_no_removals() {
     // Arrange
-    let _config = config();
+    let config = config();
     let first: RoomId = "M-1".parse().unwrap();
     let latest: RoomId = "M-5".parse().unwrap();
     let mut turn = zeta_alpha_middle_turn(first.clone());
@@ -137,10 +141,10 @@ fn unchanged_config_preserves_the_complete_turn_and_reports_no_removals() {
     let running_turn = turn.started(started_at); // Now it's running
 
     // Act
-    let (result, removed) = running_turn.reconcile_configured(&_config);
+    let (result, removed) = running_turn.reconcile_configured(&config);
 
     // Assert
-    assert!(removed.is_empty()); // No removals
+    assert_eq!(removed, Vec::<SupervisorName>::new()); // No removals
     assert!(result.is_some()); // Turn preserved
     let result_turn = result.unwrap();
     assert_eq!(*result_turn.current(), "zeta".parse().unwrap());
