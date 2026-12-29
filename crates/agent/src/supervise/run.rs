@@ -180,6 +180,15 @@ impl HostClient {
             name,
         }
     }
+    /// Names the directory of the supervisor's private credential, where the credential of every request is read.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tests of the credential transport use it")
+    )]
+    pub(crate) fn credential_directory(self, directory: PathBuf) -> Self {
+        drop(directory);
+        self
+    }
 }
 impl Host for HostClient {
     fn supervisor_name(&self) -> Option<&str> {
@@ -706,5 +715,7 @@ pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), Loop
     reader.await.map_err(LoopError::ReaderJoin)
 }
 
+#[cfg(test)]
+mod host_credentials_tests;
 #[cfg(test)]
 mod turn_tests;
