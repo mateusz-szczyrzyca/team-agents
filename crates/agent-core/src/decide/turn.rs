@@ -36,6 +36,9 @@ pub struct Turn {
     remaining: VecDeque<SupervisorName>,
     /// Queueing or the start time of the carrying run.
     phase: Phase,
+    /// Credential of the running carrier; absent in legacy persisted turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<ControlToken>,
 }
 
 /// Serialized turn fields checked before creating a valid turn.
@@ -52,6 +55,9 @@ struct TurnWire {
     remaining: VecDeque<SupervisorName>,
     /// Carrying run status.
     phase: Phase,
+    /// Optional credential from state written by credential-aware daemons.
+    #[serde(default)]
+    credential: Option<ControlToken>,
 }
 
 /// Persisted turn bounds or participants violate the turn invariants.
@@ -77,6 +83,7 @@ impl TryFrom<TurnWire> for Turn {
             current: raw.current,
             remaining: raw.remaining,
             phase: raw.phase,
+            credential: raw.credential,
         })
     }
 }
@@ -120,6 +127,7 @@ impl Turn {
             first: message.clone(),
             latest: message,
             phase: Phase::Queued,
+            credential: None,
         })
     }
 
@@ -147,11 +155,14 @@ impl Turn {
     /// The credential of the current carrying run, absent on legacy running turns.
     #[must_use]
     pub const fn credential(&self) -> Option<&ControlToken> {
-        None
+        self.credential.as_ref()
     }
 
     /// Attaches a credential only to a running part, preserving an existing credential.
-    pub fn with_credential(self, _credential: ControlToken) -> Self {
+    pub fn with_credential(mut self, credential: ControlToken) -> Self {
+        if matches!(self.phase, Phase::Running { .. }) && self.credential.is_none() {
+            self.credential = Some(credential);
+        }
         self
     }
 
@@ -173,6 +184,7 @@ impl Turn {
     pub fn advance(mut self) -> Option<Self> {
         self.current = self.remaining.pop_front()?;
         self.phase = Phase::Queued;
+        self.credential = None;
         Some(self)
     }
 
