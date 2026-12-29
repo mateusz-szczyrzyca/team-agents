@@ -5,7 +5,7 @@
 //! thread and `exec` replaces the single-threaded process image.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
@@ -143,11 +143,23 @@ fn write_oom_warning(err: &mut impl Write, error: &dyn std::error::Error) -> Res
 fn exec_program(program: &OsStr, args: &[OsString]) -> Result<(), SandboxExecError> {
     use std::os::unix::process::CommandExt;
 
-    let source = Command::new(program)
+    use crate::environment::{ROOM_TURN_FROM_STDIN_VARIABLE, ROOM_TURN_VARIABLE};
+    let credential = if std::env::var_os(ROOM_TURN_FROM_STDIN_VARIABLE).is_some() {
+        room_credential(io::stdin().lock())?
+    } else {
+        None
+    };
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove(STRIPPED_DBUS_ENV)
         .env_remove(agent_runtime::verification::VERIFY_DIAGNOSTICS)
-        .exec();
+        .env_remove(ROOM_TURN_FROM_STDIN_VARIABLE)
+        .env_remove(ROOM_TURN_VARIABLE);
+    if let Some(credential) = credential {
+        command.env(ROOM_TURN_VARIABLE, credential);
+    }
+    let source = command.exec();
     Err(SandboxExecError::Exec {
         program: program.to_os_string(),
         source,
@@ -161,8 +173,22 @@ fn exec_program(_program: &OsStr, _args: &[OsString]) -> Result<(), SandboxExecE
 }
 
 /// Reads a bounded credential without including its bytes in any error.
-fn room_credential(_input: impl std::io::Read) -> Result<Option<OsString>, SandboxExecError> {
-    Ok(None)
+fn room_credential(input: impl Read) -> Result<Option<OsString>, SandboxExecError> {
+    /// Maximum bytes accepted from the private pipe, bounding allocation before validation.
+    const LIMIT: usize = 4096;
+    let mut bytes = Vec::new();
+    input
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(SandboxExecError::CredentialRead)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() > LIMIT || !bytes.iter().all(u8::is_ascii_graphic) {
+        return Err(SandboxExecError::CredentialFormat);
+    }
+    let text: String = bytes.into_iter().map(char::from).collect();
+    Ok(Some(OsString::from(text)))
 }
 #[cfg(test)]
 mod tests;

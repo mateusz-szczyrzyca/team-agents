@@ -1263,8 +1263,7 @@ impl Owner {
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
             supervisor_notices: Box::default(),
-            /// Successful outside-turn posts in the last hour; resets on restart.
-    room_posts: HashMap::new(),
+            room_posts: HashMap::new(),
             room_secrets: agent_runtime::control_tokens::RuntimeSecrets::default(),
             room_token_factory: crate::control_tokens::generate,
             bus_notices_told: HashSet::new(),

@@ -401,3 +401,8 @@ pub(crate) const RUN_TASK_VARIABLE: &str = "AGENT_RUN_TASK";
 pub(crate) const RUN_TOKEN_VARIABLE: &str = "AGENT_RUN_TOKEN";
 /// The daemon home to which the inherited run credential belongs.
 pub(crate) const RUN_HOME_VARIABLE: &str = "AGENT_RUN_HOME";
+
+/// Authority of the one model run carrying a supervisor room part.
+pub(crate) const ROOM_TURN_VARIABLE: &str = "AGENT_ROOM_TURN";
+/// Requests a private stdin handover before sandbox-exec starts the carrying model.
+pub(crate) const ROOM_TURN_FROM_STDIN_VARIABLE: &str = "AGENT_ROOM_TURN_FROM_STDIN";

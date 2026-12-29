@@ -1391,7 +1391,10 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
             } else {
                 commands::room::ReadMode::Once
             };
-            let request = args.request()?;
+            let request = commands::room::with_turn(
+                args.request()?,
+                std::env::var_os(environment::ROOM_TURN_VARIABLE).as_deref(),
+            )?;
             commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await?;
         }
         Steer::Say(args) => {
