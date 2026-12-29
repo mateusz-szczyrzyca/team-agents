@@ -167,8 +167,10 @@ async fn the_carrying_run_completes_its_part_after_a_restart() {
     opening(&mut owner).await;
     let credential = launch(&mut owner, &daemon).await;
     let saved = owner.parts.store.load().await.unwrap();
+    let history = owner.history.clone();
+    drop(owner);
     let (mut restarted, _sinks) = daemon.bare_owner().await;
-    restarted.history = owner.history.clone();
+    restarted.history = history;
     restarted.parts.state = saved;
     daemon.clock.advance(time::Duration::minutes(9));
     ask(&mut restarted, carried("reply", credential), supervisor("zeta"))
