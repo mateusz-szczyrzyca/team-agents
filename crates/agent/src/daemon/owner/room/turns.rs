@@ -34,7 +34,13 @@ impl Owner {
                     && lease.supervisor == *turn.current()
                     && token.is_some_and(|token| lease.token.authenticates(token))
             }
-            None => matches!(turn.phase(), Phase::Running { .. }) && token.is_none(),
+            None => {
+                matches!(turn.phase(), Phase::Running { .. })
+                    && match turn.carrier() {
+                        Some(expected) => token.is_some_and(|token| expected.authenticates(token)),
+                        None => token.is_none(),
+                    }
+            }
         }
     }
 
@@ -161,7 +167,9 @@ impl Owner {
                 message: "room assignment has advanced or belongs to another supervisor".into(),
             }));
         };
-        if (token.is_some() || self.room_turn_lease.is_some()) && !self.owns_room_part(author, token) {
+        if (token.is_some() || self.room_turn_lease.is_some() || turn.carrier().is_some())
+            && !self.owns_room_part(author, token)
+        {
             return Ok(Err(Failure {
                 kind: FailureKind::Conflict,
                 message: "room carrying-run credential does not match".into(),
@@ -171,7 +179,9 @@ impl Owner {
             return Ok(Err(refused("a room launch cannot start in the future")));
         }
         if turn.phase() == Phase::Queued {
-            self.parts.state.set_room_turn(Some(turn.started(started)));
+            self.parts
+                .state
+                .set_room_turn(Some(turn.started(started).carried_by(token.cloned())));
             self.save().await?;
         }
         Ok(Ok(Reply::Applied { tasks: vec![] }))

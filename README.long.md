@@ -675,7 +675,7 @@ entries from history, even with `room_keep = 20`. Missing retained context or a 
 configured skips that part with a daemon `turn` entry.
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances to the next supervisor; pass and timeout
-add daemon `turn` entries. Queued and running turns survive daemon restarts; failed spawns stay queued.
+add daemon `turn` entries. Queued and running turns survive daemon restarts, including the carrying run’s completion credential; failed spawns stay queued.
 Posts outside the supervisor's part wake nobody and count against `posts_per_hour`, whose in-memory
 budget resets on daemon restart. Entry text is limited to 16 KiB. The room keeps at most `room_keep`
 entries, oldest first, and masks every `secrets.toml` value, `control.token` and

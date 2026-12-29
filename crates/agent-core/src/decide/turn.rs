@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, SupervisionSettings, SupervisorName};
+use crate::protocol::ControlToken;
 use crate::state::{RoomId, Timestamp};
 
 /// Whether the current supervisor's carrying run has started.
@@ -35,6 +36,9 @@ pub struct Turn {
     remaining: VecDeque<SupervisorName>,
     /// Queueing or the start time of the carrying run.
     phase: Phase,
+    /// Completion authority retained across daemon restarts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carrier: Option<ControlToken>,
 }
 
 /// Serialized turn fields checked before creating a valid turn.
@@ -51,6 +55,9 @@ struct TurnWire {
     remaining: VecDeque<SupervisorName>,
     /// Carrying run status.
     phase: Phase,
+    /// Absent in turns written before carrying credentials were persisted.
+    #[serde(default)]
+    carrier: Option<ControlToken>,
 }
 
 /// Persisted turn bounds or participants violate the turn invariants.
@@ -76,6 +83,7 @@ impl TryFrom<TurnWire> for Turn {
             current: raw.current,
             remaining: raw.remaining,
             phase: raw.phase,
+            carrier: raw.carrier,
         })
     }
 }
@@ -119,6 +127,7 @@ impl Turn {
             first: message.clone(),
             latest: message,
             phase: Phase::Queued,
+            carrier: None,
         })
     }
 
@@ -143,6 +152,20 @@ impl Turn {
         self
     }
 
+    /// The credential of the current carrying run, absent in legacy turns.
+    #[must_use]
+    pub fn carrier(&self) -> Option<&ControlToken> {
+        self.carrier.as_ref()
+    }
+
+    /// Retains completion authority only after the carrying run starts.
+    pub fn carried_by(mut self, token: Option<ControlToken>) -> Self {
+        if matches!(self.phase, Phase::Running { .. }) {
+            self.carrier = token;
+        }
+        self
+    }
+
     /// Whether a running part has reached its configured deadline at the supplied time.
     /// Queued parts never expire, and a clock before the start is not a timeout.
     #[must_use]
@@ -161,6 +184,7 @@ impl Turn {
     pub fn advance(mut self) -> Option<Self> {
         self.current = self.remaining.pop_front()?;
         self.phase = Phase::Queued;
+        self.carrier = None;
         Some(self)
     }
 

@@ -337,6 +337,9 @@ State
 
 The optional `supervision.turn` field stores the open turn: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`, with `started` the launch of the run that carries the current part and the start of its turn deadline. An absent turn is omitted on save, so state written before this field remains unchanged. A queued or running turn survives a daemon restart; a part whose spawn failed stays queued for a retry.
 
+Running turns optionally store `carrier`, a redacted-debug completion credential cleared when the part advances.
+Old turns without it still round-trip unchanged. Finish an active turn before downgrading to a daemon that rejects this field.
+
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
 `[supervision] room_keep`, so adding room activity does not change the representation of installations that have not

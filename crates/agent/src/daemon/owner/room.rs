@@ -11,7 +11,7 @@ pub(super) struct RoomTurnLease {
     supervisor: agent_core::ids::SupervisorName,
     /// Last entry pinned for context continuation.
     through: RoomId,
-    /// Unprinted completion credential, deliberately not persisted.
+    /// Unprinted completion credential, copied into the turn at launch acknowledgement.
     token: ControlToken,
 }
 mod turns;
