@@ -1613,3 +1613,69 @@ async fn a_new_item_still_raises_the_floor() {
         "the records of the item the holder leaves were kept"
     );
 }
+
+/// Scope changes pin the old plan and clear every record; another run of the same part preserves existing files.
+#[tokio::test]
+async fn worker_scope_reset_pins_the_plan_and_preserves_same_part_files() {
+    use agent_core::decide::worker_steps::{RefusedSteps, RequestFloor, RequestId};
+
+    for next in [round_of_first_part(), round_of_second_part()] {
+        let same_part = next == round_of_first_part();
+        let (daemon, dispatcher) = setup_split(true, 2);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        let request = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+        let directory = daemon.home.records_dir(&task(2));
+        std::fs::write(directory.join("worker-step-claims.json"), "[]").unwrap();
+        std::fs::write(directory.join("worker-step-returns.json"), r#"{"notices":{}}"#).unwrap();
+        let names = [
+            "worker-step-claims.json",
+            "worker-steps.json",
+            "worker-step-notices.json",
+            "worker-step-returns.json",
+        ];
+        let before: Vec<_> = names
+            .iter()
+            .map(|name| std::fs::read(directory.join(name)).unwrap())
+            .collect();
+        let floor = RequestFloor {
+            request: Some(RequestId(request.id.number())),
+        };
+        let floor_path = directory.join("worker-step-floor.json");
+        let refused_path = directory.join("worker-step-refusals.json");
+        let old_refusal = RefusedSteps {
+            plan: "An earlier plan".into(),
+            steps: Default::default(),
+        };
+        if same_part {
+            std::fs::write(&floor_path, serde_json::to_vec(&floor).unwrap()).unwrap();
+            std::fs::write(&refused_path, serde_json::to_vec(&old_refusal).unwrap()).unwrap();
+        }
+
+        owner
+            .forget_worker_steps_of_another_item(&task(2), &[next])
+            .await
+            .unwrap();
+
+        if same_part {
+            let after: Vec<_> = names
+                .iter()
+                .map(|name| std::fs::read(directory.join(name)).unwrap())
+                .collect();
+            assert_eq!(after, before);
+            assert_eq!(std::fs::read(&floor_path).unwrap(), serde_json::to_vec(&floor).unwrap());
+            assert_eq!(
+                std::fs::read(&refused_path).unwrap(),
+                serde_json::to_vec(&old_refusal).unwrap()
+            );
+        } else {
+            assert_eq!(names.map(|name| directory.join(name).exists()), [false; 4]);
+            let actual: RequestFloor = serde_json::from_slice(&std::fs::read(&floor_path).unwrap()).unwrap();
+            assert_eq!(actual, floor);
+            let actual: RefusedSteps = serde_json::from_slice(&std::fs::read(&refused_path).unwrap()).unwrap();
+            assert_eq!(actual.plan, PLAN);
+            assert_eq!(actual.steps, ["1.1".parse().unwrap()].into());
+        }
+    }
+}
