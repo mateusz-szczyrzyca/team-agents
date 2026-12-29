@@ -335,7 +335,7 @@ State
 - `text`: content up to 16KiB, redacted with `***` for secrets
 - `reply_to`: optional reference to another entry's ID
 
-The optional `supervision.turn` field stores a turn foundation: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`. An absent turn is omitted on save, so state written before this field remains unchanged. This release does not create turns or wake supervisors from room messages.
+The optional `supervision.turn` field stores the open turn: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`, with `started` the launch of the run that carries the current part and the start of its turn deadline. An absent turn is omitted on save, so state written before this field remains unchanged. A queued or running turn survives a daemon restart; a part whose spawn failed stays queued for a retry.
 
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
@@ -345,10 +345,12 @@ from the same release and retain a backup before downgrading.
 
 The human appends a room entry with `agent say --to-supervisor [NAME] "text"`, where a present `NAME` is
 validated against the configured supervisors and stored on the entry as `to: supervisor:<name>` (an absent
-one means everyone), and the supervisor appends one with `agent room post "text" [--reply-to M-n]`; a say
-and a post wake no one. Both read the recent entries with `agent room [--since M-n] [--follow]`, which
-pages the entries after the one named by `--since` and polls while `--follow` is set. No turn exists in
-this release, so `agent room pass "reason"` is refused with "no turn is open", and every supervisor post
+one means everyone), and the supervisor appends one with `agent room post "text" [--reply-to M-n]`. A say
+opens a turn in supervisor declaration order when none is open and joins the open turn when there is one;
+only the turn's current supervisor is woken, by a queued room event behind an existing run. Both read the
+recent entries with `agent room [--since M-n] [--follow]`, which pages the entries after the one named by
+`--since` and polls while `--follow` is set. A post or pass by the supervisor whose part is open advances
+the turn, a pass or a timeout is recorded by the daemon as a `turn` entry, and every supervisor post
 counts against `[supervision] posts_per_hour` in a rate kept in memory that resets when the daemon restarts.
 Entry text is redacted before persistence and limited to 16 KiB; the source, kind, timestamp, increasing
 positive ID, optional `to` and optional `reply_to` are stored with it. The room limit bounds only entries
