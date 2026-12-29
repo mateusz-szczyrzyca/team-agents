@@ -55,14 +55,13 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, and task 4, the supervisors' room, their turns one after another, their socket and `hostctl` actions in the room and the `/supervisor` page, are in `WhatsNew.md`); the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, and task 4, the supervisors' room, their turns one after another, their socket and `hostctl` actions in the room and the `/supervisor` page, and task 4b, the carrying run's authority over its room part, are in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| 4b | a supervisor's part of a room turn is completed only by the run that carries it, also after a daemon restart, with that run's token masked in the room | in progress (team j66c since 29.12) |
-| pilot | one supervisor on its own subscription answers questions and posts in the room (no `hostctl`), its decisions compared with the human's helper's | after 4b |
+| pilot | one supervisor on its own subscription answers questions and posts in the room (no `hostctl`), its decisions compared with the human's helper's | in progress: set-up since 30.12 |
 | 5 | agreement of several supervisors with blind votes, shown in the room | after the pilot |
 
 # Planned
