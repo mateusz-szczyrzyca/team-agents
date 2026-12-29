@@ -296,12 +296,16 @@ async fn replace_stale(socket: &Path) -> Result<(), ServeError> {
 /// [`ServeError::Encode`] when the answer cannot be encoded.
 async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(), ServeError> {
     let (reader, mut writer) = stream.into_split();
-    let (verb, requester, carried) = match read_request(reader).await {
+    let (verb, requester, carried, audit_request) = match read_request(reader).await {
         Ok(None) => return Ok(()),
         Ok(Some((mut request, token))) => {
             match auth::authenticate(service.daemon_socket.parent().unwrap_or(Path::new("/")), token.as_ref()) {
                 Ok(identity) => {
-                    if let auth::Identity::Supervisor(name) = identity {
+                    let supervisor = match identity {
+                        auth::Identity::Supervisor(name) => Some(name),
+                        auth::Identity::Host => None,
+                    };
+                    if let Some(name) = &supervisor {
                         match &mut request {
                             HostRequest::Status { from }
                             | HostRequest::Notify { from, .. }
@@ -312,12 +316,18 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
                         }
                     }
                     let carried = carry_out(&request, &service).await;
-                    (request.verb().name(), request.from().to_owned(), carried)
+                    (
+                        request.verb().name(),
+                        request.from().to_owned(),
+                        carried,
+                        supervisor.map(|name| (name, request)),
+                    )
                 }
                 Err(error) => (
                     request.verb().name(),
                     NO_REQUESTER.to_owned(),
                     Carried::unlogged(failure(&error)),
+                    None,
                 ),
             }
         }
@@ -325,6 +335,7 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
             INVALID_VERB,
             NO_REQUESTER.to_owned(),
             Carried::unlogged(failure(&error)),
+            None,
         ),
     };
     // The log comes before the answer, so a client that has its answer finds the request in the log. A request that
@@ -337,6 +348,13 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
             Err(error) => failure(&error),
         }
     };
+    if let Some((name, request)) = audit_request
+        && let Err(error) = super::audit::record(&service.daemon_socket, name, &request, &reply).await
+    {
+        // Host recovery remains available while the daemon and its room are unavailable.
+        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
+            "hostctl room audit failed");
+    }
     tracing::info!(
         verb,
         from = requester.as_str(),
