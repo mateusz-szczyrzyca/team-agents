@@ -77,12 +77,17 @@ async fn start_service(root: &Path, agents_home: &Path) -> Result<(Child, PathBu
         .kill_on_drop(true)
         .spawn()?;
     timeout(IO_TIMEOUT, async {
-        while !serves_privately(&socket).await {
+        while !serves_privately(&socket).await || !host_token_ready(agents_home) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
     Ok((child, socket))
+}
+
+/// True once the service has created its persistent private recovery token in `agents_home`.
+fn host_token_ready(agents_home: &Path) -> bool {
+    std::fs::metadata(agents_home.join("hostctl.token")).is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600)
 }
 
 /// True once the service accepts a connection on `socket` and the socket's mode is 0600. The service creates the socket
@@ -514,6 +519,106 @@ async fn second_service_failing_to_bind_cannot_replace_token() -> Result<(), Tes
 
     // Ensure first service is still running
     drop(service1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn supervisors_directory_without_configured_supervisors_refuses_tokenless_request() -> Result<(), TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+
+    std::fs::write(home.join("agents.toml"), r#"language = "English""#)?;
+    std::fs::create_dir(home.join("supervisors"))?;
+
+    let (_service, socket) = start_service(&root, &home).await?;
+
+    let notify_request = r#"{"verb":"notify","title":"test","text":"test"}"#;
+    let reply = ask(&socket, notify_request).await?;
+    assert_auth_failed(&reply);
+    assert_no_notification_files(&root.join("service"))?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_supervisor_token_is_refused() -> Result<(), TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
+    let shared = invent_token();
+    let mut tokens = BTreeMap::new();
+    tokens.insert("alpha".parse()?, shared.clone());
+    tokens.insert("beta".parse()?, shared.clone());
+    write_supervisor_tokens(&home, &tokens)?;
+
+    let (_service, socket) = start_service(&root, &home).await?;
+
+    let notify_request = format!(r#"{{"verb":"notify","title":"test","text":"test","token":"{shared}"}}"#);
+    let reply = ask(&socket, &notify_request).await?;
+    assert_auth_failed(&reply);
+    assert_no_notification_files(&root.join("service"))?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn supervisor_token_with_mode_0644_is_refused() -> Result<(), TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
+    let alpha_token = invent_token();
+    let beta_token = invent_token();
+    let mut tokens = BTreeMap::new();
+    tokens.insert("alpha".parse()?, alpha_token.clone());
+    tokens.insert("beta".parse()?, beta_token);
+    write_supervisor_tokens(&home, &tokens)?;
+    let alpha_token_file = home.join("supervisors").join("alpha").join("token");
+    std::fs::set_permissions(&alpha_token_file, std::fs::Permissions::from_mode(0o644))?;
+
+    let (_service, socket) = start_service(&root, &home).await?;
+
+    let notify_request = format!(r#"{{"verb":"notify","title":"test","text":"test","token":"{alpha_token}"}}"#);
+    let reply = ask(&socket, &notify_request).await?;
+    assert_auth_failed(&reply);
+    assert_no_notification_files(&root.join("service"))?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_recovery_token_with_mode_0644_is_refused() -> Result<(), TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
+    let mut tokens = BTreeMap::new();
+    tokens.insert("alpha".parse()?, invent_token());
+    tokens.insert("beta".parse()?, invent_token());
+    write_supervisor_tokens(&home, &tokens)?;
+
+    let (_service, socket) = start_service(&root, &home).await?;
+    let host_token_file = home.join("hostctl.token");
+    let host_token = std::fs::read_to_string(&host_token_file)?;
+    std::fs::set_permissions(&host_token_file, std::fs::Permissions::from_mode(0o644))?;
+
+    let notify_request = format!(
+        r#"{{"verb":"notify","title":"test","text":"test","token":"{}"}}"#,
+        host_token.trim()
+    );
+    let reply = ask(&socket, &notify_request).await?;
+    assert_auth_failed(&reply);
+    assert_no_notification_files(&root.join("service"))?;
 
     Ok(())
 }

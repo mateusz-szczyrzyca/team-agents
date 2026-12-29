@@ -137,12 +137,17 @@ async fn start_service(root: &Path, agents_home: &Path) -> Result<RunningService
         .stderr(std::process::Stdio::piped())
         .spawn()?;
     timeout(IO_TIMEOUT, async {
-        while !serves_privately(&socket).await {
+        while !serves_privately(&socket).await || !host_token_ready(agents_home) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
     Ok(RunningService { child, socket })
+}
+
+/// True once the service has created its persistent private recovery token in `agents_home`.
+fn host_token_ready(agents_home: &Path) -> bool {
+    std::fs::metadata(agents_home.join("hostctl.token")).is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600)
 }
 
 /// Serves one fake owner listener, capturing raw `HostAction` request lines and answering successful room replies.
