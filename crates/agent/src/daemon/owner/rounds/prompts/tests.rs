@@ -786,7 +786,7 @@ async fn a_malformed_answered_number_is_ignored_with_a_warning() {
 }
 
 /// The exact scope shared by first reviews, verification, and second opinions.
-const SPLIT_REVIEW_SCOPE: &str = "# THE SPLIT PART UNDER REVIEW\n\nPart: 1.1b — Café renderer\n\nDeliverable:\nRender café reports.\n\nChecks:\nRun renderer checks.\n\nMerged parts (pull requests):\n- 1.1a: Foundation (#7)\n\nOpen parts:\n\n\nLater parts:\n- 1.1c: Publishing\n\nWork delivered by another part is not a finding of this PR.";
+const SPLIT_REVIEW_SCOPE: &str = "# THE SPLIT PART UNDER REVIEW\n\nPart: 1.1b — Café renderer\n\nDeliverable:\nRender café reports.\n\nChecks:\nRun renderer checks.\n\nMerged parts (pull requests):\n- 1.1a: Foundation (#7)\n\nOpen parts:\nnone\n\nLater parts:\n- 1.1c: Publishing\n\nWork delivered by another part is not a finding of this PR.";
 
 /// The three approved deliverables and their dependencies.
 fn split_review_plan(item: ItemId) -> agent_core::state::split::SplitPlan {
