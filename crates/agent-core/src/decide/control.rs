@@ -232,7 +232,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::RestartCheck
         | Command::Unhold(_) => SupervisorRule::Never,
         Command::Room(request) => match request {
-            RoomRequest::Say { .. } => SupervisorRule::Never,
+            RoomRequest::Say { .. } | RoomRequest::HostAction { .. } => SupervisorRule::Never,
             RoomRequest::Read { .. }
             | RoomRequest::Post { .. }
             | RoomRequest::Pass { .. }
@@ -318,6 +318,17 @@ pub fn authorize(
     runs: &[LiveRun<'_>],
     supervisors: &[LiveSupervisor<'_>],
 ) -> Result<Authority, Refusal> {
+    // Audit authorship requires positive owner proof even when ordinary control reads are optional.
+    if matches!(request.command, Command::Room(RoomRequest::HostAction { .. })) {
+        return if listener == Listener::Control
+            && matches!(request.client, Client::Cli)
+            && request.token.as_ref().is_some_and(|token| owner.authenticates(token))
+        {
+            Ok(Authority::Owner)
+        } else {
+            Err(Refusal::InvalidOwnerToken)
+        };
+    }
     match listener {
         Listener::Supervisor => {
             let Some(token) = &request.token else {

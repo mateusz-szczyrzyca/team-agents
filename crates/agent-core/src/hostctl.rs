@@ -349,7 +349,8 @@ impl RateLimit {
 }
 
 /// The verbs of `agent hostctl` that the service carries out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HostVerb {
     /// Asks the daemon what it is and what a restart would cut now.
     Status,

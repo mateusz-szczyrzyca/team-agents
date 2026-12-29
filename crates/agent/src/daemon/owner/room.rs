@@ -29,6 +29,39 @@ impl Owner {
         request: RoomRequest,
         authority: &agent_core::decide::control::Authority,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
+        if let RoomRequest::HostAction {
+            supervisor,
+            verb,
+            mode,
+            outcome,
+            detail,
+        } = &request
+        {
+            if !matches!(authority, agent_core::decide::control::Authority::Owner)
+                || !self.parts.settings.config.supervisors().contains_key(supervisor)
+            {
+                return Ok(Err(refused(
+                    "host actions require the owner and a configured supervisor",
+                )));
+            }
+            let outcome = match outcome {
+                agent_core::hostctl::HostOutcome::Done => "done",
+                agent_core::hostctl::HostOutcome::Refused => "refused",
+                agent_core::hostctl::HostOutcome::Failed => "failed",
+            };
+            let mode = match mode {
+                Some(agent_core::hostctl::RestartMode::Wait) => " mode=wait",
+                Some(agent_core::hostctl::RestartMode::Force) => " mode=force",
+                None => "",
+            };
+            let text = format!(
+                "supervisor={supervisor} hostctl {} target=daemon{mode} {outcome} {}",
+                verb.name(),
+                detail.as_ref().map_or("", agent_core::state::RoomText::as_str)
+            );
+            // Host operations have already ended. Retention neither expires nor advances an open turn.
+            return self.record_room_action(&text).await;
+        }
         self.room_request(client, request, DecidedBy::from(authority)).await
     }
 
@@ -104,6 +137,7 @@ impl Owner {
             RoomRequest::Pass { reason } if matches!(author, RoomAuthor::Supervisor(_)) => {
                 return self.pass_room_turn(&author, &reason).await;
             }
+            RoomRequest::HostAction { .. } => return Ok(Err(refused("host actions require proven owner authority"))),
             RoomRequest::Say { .. } | RoomRequest::Post { .. } | RoomRequest::Pass { .. } => {
                 return Ok(Err(refused("say is human only; post and pass are supervisor only")));
             }
