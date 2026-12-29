@@ -56,7 +56,7 @@ cli = "claude"
                     .await
                     .unwrap();
             }
-            _ => unreachable!(),
+            _ => panic!("unknown completion case: {completion}"),
         }
         assert_eq!(owner.parts.state.room_turn().unwrap().credential(), None);
         // Fill the registry's documented 64-entry expired bound: a retired carrier is then evicted,

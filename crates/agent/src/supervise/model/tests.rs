@@ -3,7 +3,7 @@ use super::*;
 use agent_core::protocol::{ControlToken, Frame, Reply, Request, Response, RoomTurnAssignment};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-async fn session() -> (
+fn session() -> (
     tempfile::TempDir,
     super::super::socket::RoomTurnSession,
     tokio::task::JoinHandle<()>,
@@ -49,7 +49,7 @@ fn assignment() -> RoomTurnAssignment {
 
 #[tokio::test]
 async fn missing_handover_is_reported_instead_of_discarding_issued_authority() {
-    let (_directory, session, server) = session().await;
+    let (_directory, session, server) = session();
     let result = acknowledge_room(Some(&session), Some(&assignment()), None).await;
     server.await.unwrap();
     assert!(matches!(result, Err(ModelError::RoomHandover(source)) if source.kind() == io::ErrorKind::BrokenPipe));
@@ -57,7 +57,7 @@ async fn missing_handover_is_reported_instead_of_discarding_issued_authority() {
 
 #[tokio::test]
 async fn a_closed_handover_preserves_the_pipe_error() {
-    let (_directory, session, server) = session().await;
+    let (_directory, session, server) = session();
     let mut child = Command::new("/bin/sh")
         .args(["-c", "exit 0"])
         .stdin(Stdio::piped())

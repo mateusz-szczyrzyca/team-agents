@@ -14,7 +14,7 @@ async fn launch(owner: &mut Owner, daemon: &Daemon) -> ControlToken {
     .unwrap();
     assert!(matches!(&reply, Reply::RoomTurnStarted { .. }), "{reply:?}");
     let Reply::RoomTurnStarted { credential } = reply else {
-        unreachable!()
+        panic!("expected a credential acknowledgement: {reply:?}")
     };
     credential
 }
@@ -31,7 +31,7 @@ async fn a_launch_issues_one_credential_for_the_part() {
     let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
     opening(&mut owner).await;
     let credential = launch(&mut owner, &daemon).await;
-    assert!(!credential.expose().is_empty());
+    assert_ne!(credential.expose().len(), 0);
     let saved = owner.parts.store.load().await.unwrap();
     assert_eq!(saved.room_turn().unwrap().credential(), Some(&credential));
     assert_eq!(
