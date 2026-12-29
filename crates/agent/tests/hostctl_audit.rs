@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use agent_core::hostctl::{HostOutcome, HostReply};
 use agent_core::ids::SupervisorName;
-use serde_json::{Value, json};
+use agent_core::protocol::{Command as DaemonCommand, Frame, Reply, Request, Response, RoomRequest};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -69,31 +69,6 @@ cli = "codex"
     .to_owned()
 }
 
-/// Starts `agent hostctl serve` with a configuration in `root` that names `agents_home`, and waits until its socket
-/// accepts connections. The socket is in `root/service`, which the service makes itself. The child is killed when the
-/// returned handle is dropped.
-async fn start_service(root: &Path, agents_home: &Path) -> Result<(Child, PathBuf), TestError> {
-    let service = root.join("service");
-    let socket = service.join("hostctl.sock");
-    let config = root.join("hostctl.toml");
-    std::fs::write(&config, configuration(&service, agents_home))?;
-    let child = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("hostctl")
-        .arg("serve")
-        .arg("--config")
-        .arg(&config)
-        .current_dir(root)
-        .kill_on_drop(true)
-        .spawn()?;
-    timeout(IO_TIMEOUT, async {
-        while !serves_privately(&socket).await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    Ok((child, socket))
-}
-
 /// True once the service accepts a connection on `socket` and the socket's mode is 0600. The service creates the socket
 /// file in `bind` and sets its mode afterwards, so a connection alone can precede the mode.
 async fn serves_privately(socket: &Path) -> bool {
@@ -140,134 +115,134 @@ fn invent_token() -> String {
     format!("token-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Asserts that a reply indicates authentication failure.
-fn assert_auth_failed(reply: &HostReply) {
-    assert_eq!(reply.outcome, HostOutcome::Failed);
-}
-
 /// Asserts that a reply indicates successful authentication.
 fn assert_auth_succeeded(reply: &HostReply) {
-    assert_eq!(reply.outcome, HostOutcome::Done);
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
 }
 
-/// Captures raw owner HostAction requests sent through the fake owner socket.
+/// Owns the service and its fake daemon until explicit bounded cleanup.
 struct OwnerAuditCapture {
-    /// The join handle of the fake owner server.
+    /// Real temporary host service, killed on drop after a failed assertion.
+    child: Child,
+    /// Fake daemon listener, aborted on drop and explicitly joined on success.
     server: JoinHandle<Result<(), TestError>>,
-    /// The path to the fake owner socket.
-    socket: PathBuf,
-    /// The captured audit messages.
-    captured: Arc<Mutex<Vec<CapturedRequest>>>,
 }
 
-impl Drop for OwnerAuditCapture {
-    fn drop(&mut self) {
-        // Abort the fake owner server. We don't wait for it since this is a test fixture.
+impl OwnerAuditCapture {
+    /// Stops both fixture tasks and observes their termination.
+    async fn shutdown(mut self) -> Result<(), TestError> {
+        self.child.start_kill()?;
+        timeout(IO_TIMEOUT, self.child.wait()).await??;
         self.server.abort();
-    }
-}
-
-/// A captured host action request from the audit.
-#[derive(Debug)]
-struct CapturedRequest {
-    /// The supervisor name from the request.
-    supervisor: String,
-    /// The verb from the request.
-    verb: String,
-    /// The mode from the request (if any).
-    mode: Option<String>,
-    /// The outcome from the request.
-    outcome: String,
-    /// The detail from the request (if any).
-    detail: Option<String>,
-}
-
-/// Serves the fake owner socket that captures HostAction requests and responds with successful replies.
-async fn serve_owner_audit(
-    listener: UnixListener,
-    _capture: Arc<Mutex<Vec<CapturedRequest>>>,
-) -> Result<(), TestError> {
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let (reader, mut writer) = stream.into_split();
-        let mut lines = BufReader::new(reader).lines();
-        loop {
-            let line = match lines.next_line().await {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(error) if client_is_gone(&error) => break,
-                Err(error) => return Err(error.into()),
-            };
-            let _response = parse_host_action_request(&line, &_capture).await?;
-            let text = format!(
-                "{}",
-                json!({
-                    "outcome": "done",
-                    "text": "audit success"
-                })
-            );
-            writer.write_all(text.as_bytes()).await?;
+        match timeout(IO_TIMEOUT, &mut self.server).await? {
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(error) => Err(error.into()),
+            Ok(result) => result,
         }
     }
 }
 
-/// Parses a HostAction request and captures it for audit.
-async fn parse_host_action_request(line: &str, capture: &Arc<Mutex<Vec<CapturedRequest>>>) -> Result<Value, TestError> {
-    let request: Value =
-        serde_json::from_str(line).map_err(|error| format!("the fake owner cannot read a request: {error}"))?;
-
-    let command = request
-        .get("command")
-        .ok_or_else(|| "request missing command".to_string())?;
-    let room = command.get("room").ok_or_else(|| "command missing room".to_string())?;
-    let host_action = room
-        .get("host_action")
-        .ok_or_else(|| "room missing host_action".to_string())?;
-
-    let supervisor = host_action.get("supervisor").and_then(|v| v.as_str()).unwrap_or("");
-    let verb = host_action.get("verb").and_then(|v| v.as_str()).unwrap_or("");
-    let mode = host_action.get("mode").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let outcome = host_action.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
-    let detail = host_action
-        .get("detail")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let mut captured = capture.lock().unwrap();
-    captured.push(CapturedRequest {
-        supervisor: supervisor.to_string(),
-        verb: verb.to_string(),
-        mode,
-        outcome: outcome.to_string(),
-        detail,
-    });
-
-    Ok(request)
+impl Drop for OwnerAuditCapture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
 }
 
-/// Whether an I/O error says that the client left the connection: the connection ends, the daemon goes on serving.
-fn client_is_gone(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-    )
+/// One authenticated owner request, captured before its successful response.
+#[derive(Debug, Clone)]
+struct CapturedRequest {
+    /// Credential supplied to the owner listener.
+    token: String,
+    /// Canonical supervisor, independent of caller-supplied from text.
+    supervisor: String,
+    /// Host verb.
+    verb: String,
+    /// Restart mode, absent for other verbs.
+    mode: Option<String>,
+    /// Actual host operation outcome.
+    outcome: String,
 }
 
-/// Runs `agent hostctl serve` with the configuration at `config` and a fake owner that captures audit requests.
+/// Writes a private fixture credential.
+fn write_token(path: &Path, token: &str) -> Result<(), TestError> {
+    std::fs::write(path, token)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Answers real daemon protocol lines, retaining only owner HostAction requests.
+async fn serve_owner_audit(listener: UnixListener, capture: Arc<Mutex<Vec<CapturedRequest>>>) -> Result<(), TestError> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        while let Some(line) = timeout(IO_TIMEOUT, lines.next_line()).await?? {
+            let (request, format) = Request::from_line_negotiated(&line)?;
+            let reply = match request.command {
+                DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
+                DaemonCommand::RestartCheck => Reply::RestartCheck { blockers: vec![] },
+                DaemonCommand::Room(RoomRequest::HostAction {
+                    supervisor,
+                    verb,
+                    mode,
+                    outcome,
+                    detail,
+                }) => {
+                    let token = request.token.ok_or("owner audit lacks a credential")?;
+                    if detail.as_ref().is_some_and(|text| text.as_str().is_empty()) {
+                        return Err("present audit detail must describe the outcome".into());
+                    }
+                    capture
+                        .lock()
+                        .map_err(|error| error.to_string())?
+                        .push(CapturedRequest {
+                            token: token.expose().to_owned(),
+                            supervisor: supervisor.to_string(),
+                            verb: verb.name().to_owned(),
+                            mode: mode.map(|value| match value {
+                                agent_core::hostctl::RestartMode::Wait => "wait".to_owned(),
+                                agent_core::hostctl::RestartMode::Force => "force".to_owned(),
+                            }),
+                            outcome: match outcome {
+                                HostOutcome::Done => "done",
+                                HostOutcome::Refused => "refused",
+                                HostOutcome::Failed => "failed",
+                            }
+                            .to_owned(),
+                        });
+                    Reply::Room {
+                        entries: vec![],
+                        more: false,
+                    }
+                }
+                other => return Err(format!("unexpected fake-owner command: {other:?}").into()),
+            };
+            let response = Response::ok(request.id, reply);
+            let line = Frame::Response(response).to_line_for(format)?;
+            writer.write_all(line.as_bytes()).await?;
+        }
+    }
+}
+
+/// Starts the temporary service with an owner token and a joined fake daemon.
 async fn run_with_fake_owner(
     root: &Path,
     agents_home: &Path,
     capture: Arc<Mutex<Vec<CapturedRequest>>>,
-) -> Result<(Child, PathBuf), TestError> {
+) -> Result<(OwnerAuditCapture, PathBuf), TestError> {
     let service = root.join("service");
     let socket = service.join("hostctl.sock");
     let config = root.join("hostctl.toml");
     std::fs::write(&config, configuration(&service, agents_home))?;
-
+    write_token(&agents_home.join("control.token"), "owner-invented-initial")?;
+    // Every configured supervisor needs its private credential, even when a test uses only alpha.
+    let beta_dir = agents_home.join("supervisors/beta");
+    if !beta_dir.join("token").exists() {
+        std::fs::create_dir_all(&beta_dir)?;
+        write_token(&beta_dir.join("token"), "beta-invented-unused")?;
+    }
     let listener = UnixListener::bind(agents_home.join("agent.sock"))?;
-    let capture_clone = Arc::clone(&capture);
-    let _server = tokio::spawn(serve_owner_audit(listener, capture_clone));
-
+    let server = tokio::spawn(serve_owner_audit(listener, capture));
     let child = Command::new(env!("CARGO_BIN_EXE_agent"))
         .arg("hostctl")
         .arg("serve")
@@ -277,15 +252,14 @@ async fn run_with_fake_owner(
         .kill_on_drop(true)
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-
+    let fixture = OwnerAuditCapture { child, server };
     timeout(IO_TIMEOUT, async {
         while !serves_privately(&socket).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
-
-    Ok((child, socket))
+    Ok((fixture, socket))
 }
 
 /// Asserts that the captured request has the expected supervisor identity.
@@ -300,35 +274,10 @@ fn assert_verb(captured: &[CapturedRequest], expected: &str) {
     assert_eq!(captured[0].verb, expected, "verb mismatch");
 }
 
-/// Asserts that the captured request has the expected mode.
-fn assert_mode(captured: &[CapturedRequest], expected: Option<&str>) {
-    assert_eq!(captured.len(), 1, "expected exactly one captured request");
-    assert_eq!(captured[0].mode.as_deref(), expected, "mode mismatch");
-}
-
 /// Asserts that the captured request has the expected outcome.
 fn assert_outcome(captured: &[CapturedRequest], expected: &str) {
     assert_eq!(captured.len(), 1, "expected exactly one captured request");
     assert_eq!(captured[0].outcome, expected, "outcome mismatch");
-}
-
-/// Asserts that no notification files were created.
-fn assert_no_notification_files(service_dir: &Path) -> Result<(), TestError> {
-    for entry in std::fs::read_dir(service_dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("notification-") {
-            return Err(
-                std::io::Error::other(format!("unexpected notification file: {}", entry.path().display())).into(),
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Asserts that no secret appears in the log.
-fn assert_no_secret_in_log(log_content: &str) {
-    assert!(!log_content.contains("token-"), "secret found in log: {log_content}");
 }
 
 #[tokio::test]
@@ -352,7 +301,7 @@ async fn hostctl_audit_captures_status_request_as_alpha_host_action() -> Result<
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Send a status request as beta but authenticated with alpha token
     let status_request = format!(r#"{{"verb":"status","from":"beta","token":"{alpha_token}"}}"#);
@@ -360,11 +309,13 @@ async fn hostctl_audit_captures_status_request_as_alpha_host_action() -> Result<
     assert_auth_succeeded(&reply);
 
     // Verify the captured audit shows alpha identity, not spoofed beta
-    let captured = capture.lock().unwrap();
-    assert_supervisor_identity(&*captured, "alpha");
-    assert_verb(&*captured, "status");
-    assert_outcome(&*captured, "done");
-
+    {
+        let captured = capture.lock().unwrap();
+        assert_supervisor_identity(&*captured, "alpha");
+        assert_verb(&*captured, "status");
+        assert_outcome(&*captured, "done");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -389,7 +340,7 @@ async fn hostctl_audit_captures_notify_request_as_alpha_host_action() -> Result<
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Send a notify request as beta but authenticated with alpha token
     let notify_request =
@@ -398,11 +349,13 @@ async fn hostctl_audit_captures_notify_request_as_alpha_host_action() -> Result<
     assert_auth_succeeded(&reply);
 
     // Verify the captured audit shows alpha identity, not spoofed beta
-    let captured = capture.lock().unwrap();
-    assert_supervisor_identity(&*captured, "alpha");
-    assert_verb(&*captured, "notify");
-    assert_outcome(&*captured, "done");
-
+    {
+        let captured = capture.lock().unwrap();
+        assert_supervisor_identity(&*captured, "alpha");
+        assert_verb(&*captured, "notify");
+        assert_outcome(&*captured, "done");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -425,20 +378,27 @@ async fn hostctl_audit_refuses_force_restart_when_allow_force_is_false() -> Resu
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Send a restart request with force mode - should be refused
     let restart_request = format!(r#"{{"verb":"restart","mode":"force","from":"beta","token":"{alpha_token}"}}"#);
     let reply = ask(&socket, &restart_request).await?;
-    assert_eq!(reply.outcome, HostOutcome::Refused, "force restart should be refused");
+    assert_eq!(
+        reply.outcome,
+        HostOutcome::Refused,
+        "force restart should be refused: {}",
+        reply.text
+    );
 
     // Verify the captured audit shows the refusal
-    let captured = capture.lock().unwrap();
-    assert_supervisor_identity(&*captured, "alpha");
-    assert_verb(&*captured, "restart");
-    assert_eq!(captured[0].mode.as_deref(), Some("force"));
-    assert_eq!(captured[0].outcome, "refused");
-
+    {
+        let captured = capture.lock().unwrap();
+        assert_supervisor_identity(&*captured, "alpha");
+        assert_verb(&*captured, "restart");
+        assert_eq!(captured[0].mode.as_deref(), Some("force"));
+        assert_eq!(captured[0].outcome, "refused");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -472,7 +432,7 @@ cli = "claude"
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Send a rebuild request - should be refused due to no origin configured
     let rebuild_request = format!(r#"{{"verb":"rebuild","from":"beta","token":"{alpha_token}"}}"#);
@@ -484,11 +444,13 @@ cli = "claude"
     );
 
     // Verify the captured audit shows the refusal
-    let captured = capture.lock().unwrap();
-    assert_supervisor_identity(&*captured, "alpha");
-    assert_verb(&*captured, "rebuild");
-    assert_eq!(captured[0].outcome, "refused");
-
+    {
+        let captured = capture.lock().unwrap();
+        assert_supervisor_identity(&*captured, "alpha");
+        assert_verb(&*captured, "rebuild");
+        assert_eq!(captured[0].outcome, "refused");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -512,31 +474,29 @@ async fn hostctl_audit_rotates_control_token_between_calls() -> Result<(), TestE
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
-    // First call with old token
-    let first_request = format!(r#"{{"verb":"status","from":"beta","token":"{old_token}"}}"#);
-    let reply1 = ask(&socket, &first_request).await?;
+    let request = format!(r#"{{"verb":"status","from":"beta","token":"{old_token}"}}"#);
+    let reply1 = ask(&socket, &request).await?;
     assert_auth_succeeded(&reply1);
-
-    // Verify the captured audit shows alpha identity
-    let captured1 = capture.lock().unwrap();
-    assert_supervisor_identity(&*captured1, "alpha");
-
-    // Rotate the token on disk
-    tokens.clear();
-    tokens.insert("alpha".parse()?, new_token.clone());
-    write_supervisor_tokens(&home, &tokens)?;
-
-    // Second call with new token
-    let second_request = format!(r#"{{"verb":"status","from":"beta","token":"{new_token}"}}"#);
-    let reply2 = ask(&socket, &second_request).await?;
+    {
+        let first = capture.lock().unwrap();
+        assert_supervisor_identity(&first, "alpha");
+        assert_eq!(first[0].token, "owner-invented-initial");
+    }
+    write_token(&home.join("control.token"), &new_token)?;
+    let reply2 = ask(&socket, &request).await?;
     assert_auth_succeeded(&reply2);
+    {
+        let both = capture.lock().unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].supervisor, "alpha");
+        assert_eq!(both[1].supervisor, "alpha");
+        assert_eq!(both[0].token, "owner-invented-initial");
+        assert_eq!(both[1].token, new_token);
+    }
 
-    // Verify the captured audit still shows alpha identity
-    let captured2 = capture.lock().unwrap();
-    assert_supervisor_identity(&*captured2, "alpha");
-
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -560,7 +520,7 @@ async fn hostctl_audit_old_token_after_rotation_fails() -> Result<(), TestError>
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Request with old token should succeed initially
     let request_old = format!(r#"{{"verb":"status","from":"beta","token":"{old_token}"}}"#);
@@ -580,6 +540,13 @@ async fn hostctl_audit_old_token_after_rotation_fails() -> Result<(), TestError>
         "old token should be rejected after rotation"
     );
 
+    {
+        let retained = capture.lock().unwrap();
+        assert_supervisor_identity(&retained, "alpha");
+        assert_eq!(retained[0].verb, "status");
+        assert_eq!(retained[0].outcome, "done");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -602,7 +569,7 @@ async fn hostctl_audit_wrong_supervisor_credentials_cause_no_owner_audit() -> Re
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Send a request with wrong supervisor credentials (wrong token for beta)
     let wrong_token = invent_token();
@@ -611,9 +578,11 @@ async fn hostctl_audit_wrong_supervisor_credentials_cause_no_owner_audit() -> Re
     assert_eq!(reply.outcome, HostOutcome::Failed, "wrong credentials should fail");
 
     // Verify no owner audit was captured for failed authentication
-    let captured = capture.lock().unwrap();
-    assert_eq!(captured.len(), 0, "failed authentication should not create owner audit");
-
+    {
+        let captured = capture.lock().unwrap();
+        assert_eq!(captured.len(), 0, "failed authentication should not create owner audit");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
 
@@ -632,7 +601,7 @@ async fn hostctl_audit_missing_supervisor_credentials_cause_no_owner_audit() -> 
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
 
-    let (_service, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
 
     // Send a request without any token
     let no_token_request = r#"{"verb":"status","from":"beta"}"#;
@@ -640,8 +609,10 @@ async fn hostctl_audit_missing_supervisor_credentials_cause_no_owner_audit() -> 
     assert_eq!(reply.outcome, HostOutcome::Failed, "missing credentials should fail");
 
     // Verify no owner audit was captured for failed authentication
-    let captured = capture.lock().unwrap();
-    assert_eq!(captured.len(), 0, "failed authentication should not create owner audit");
-
+    {
+        let captured = capture.lock().unwrap();
+        assert_eq!(captured.len(), 0, "failed authentication should not create owner audit");
+    }
+    fixture.shutdown().await?;
     Ok(())
 }
