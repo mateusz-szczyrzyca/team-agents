@@ -35,6 +35,9 @@ type TestError = Box<dyn std::error::Error + Send + Sync>;
 /// Maximum duration of an external process or socket operation in this fixture.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The short bound for a reply that must not wait for the room audit's ten-second deadline.
+const REPLY_BEFORE_AUDIT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The configuration of the fixture: every key, with the socket and the `AGENTS_HOME` in `dir`.
 fn configuration(dir: &Path, agents_home: &Path) -> String {
     format!(
@@ -591,6 +594,52 @@ async fn hostctl_audit_wrong_supervisor_credentials_cause_no_owner_audit() -> Re
         let captured = capture.lock().unwrap();
         assert_eq!(captured.len(), 0, "failed authentication should not create owner audit");
     }
+    fixture.shutdown().await?;
+    Ok(())
+}
+
+/// The answer of a supervisor host action is written before the room audit waits on a hung daemon.
+#[tokio::test]
+async fn hostctl_reply_is_written_before_a_hung_owner_audit_completes() -> Result<(), TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
+    let mut tokens = BTreeMap::new();
+    let alpha_token = invent_token();
+    tokens.insert("alpha".parse()?, alpha_token.clone());
+    tokens.insert("beta".parse()?, invent_token());
+    write_supervisor_tokens(&home, &tokens)?;
+    write_token(&home.join("control.token"), "owner-invented-hung")?;
+    let listener = UnixListener::bind(home.join("agent.sock"))?;
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await?;
+        std::future::pending::<Result<(), TestError>>().await
+    });
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, &home))?;
+    let child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(&root)
+        .kill_on_drop(true)
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let fixture = OwnerAuditCapture { child, server };
+    timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let status_request = format!(r#"{{"verb":"status","from":"beta","token":"{alpha_token}"}}"#);
+    let reply = timeout(REPLY_BEFORE_AUDIT_TIMEOUT, ask(&socket, &status_request)).await??;
+    assert_auth_succeeded(&reply);
     fixture.shutdown().await?;
     Ok(())
 }
