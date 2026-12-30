@@ -15,6 +15,7 @@ use agent_core::kinds::Role;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, FailureKind, Removal, RemoveRequest, Reply, Target};
 use agent_core::state::{CommitId, ItemPhase, StopCause, Team, WakeDelivery};
+use agent_runtime::agentbus::{DelegationStatus, DelegationUpdate};
 use agent_runtime::disk::directory_size;
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, GitError, RemoveMode, Revision, StatusEntry, TreeState};
 use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
@@ -1210,6 +1211,31 @@ impl Owner {
             }
             Err(error) => removal.left_behind.push(format!(
                 "open investigations on the bus cannot be read: {}",
+                error_chain(&error)
+            )),
+        }
+        match self.parts.bus.helper_list(false).await {
+            Ok(requests) => {
+                for request in requests {
+                    if tasks.contains(&request.from_task) {
+                        let update = DelegationUpdate {
+                            status: Some(DelegationStatus::Failed),
+                            task: None,
+                            summary: Some(format!("the requester's task ended: team {team} was removed")),
+                        };
+                        match self.parts.bus.helper_set(request.id, &update).await {
+                            Ok(()) => self.forget_wait(&request).await,
+                            Err(error) => removal.left_behind.push(format!(
+                                "worker request {} could not be failed: {}",
+                                request.id,
+                                error_chain(&error)
+                            )),
+                        }
+                    }
+                }
+            }
+            Err(error) => removal.left_behind.push(format!(
+                "open worker requests on the bus cannot be read: {}",
                 error_chain(&error)
             )),
         }

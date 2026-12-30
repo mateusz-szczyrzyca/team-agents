@@ -2904,7 +2904,7 @@ removal reaches the repository through the checkout the daemon saved in `snapsho
 **Current limitations:** when no worktree of the repository is left and no checkout was saved for it, removal refuses
 without deleting state or files and names the known local branches: keep one worktree, or bundle and delete the
 branches by hand.
-The command marks the team done on the bus, but **the bus itself is neither read for wake-ups nor cleaned**.
+The command marks the team done on the bus and fails the team's open worker requests so that their workers are freed, but **the bus itself is neither read for wake-ups nor cleaned**.
 The output reports known reservations with their paths and each removed task's persisted wake-up budget
 (task, message number, count and state-file path). Bus unread messages and reservations remain; reservations
 last until expiry or manual release. Releasing these bus records is a separate follow-up.
