@@ -231,6 +231,61 @@ async fn removing_a_build_directory_is_logged_as_build_directory_removed() {
     assert!(observed.contains(&LogEvent::BuildDirectoryRemoved));
 }
 
+/// Falls below `disk.low_free_gb` with a reviewer build directory waiting and records `DiskReclaimed` in `observed`
+/// once its row is found at its level, so the record of one reclaim of a crossing stands in the daemon log.
+pub(super) async fn record_disk_reclaimed(observed: &mut BTreeSet<LogEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&team_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    let worktree_dir = daemon.home.worktree_dir(&repo(), &task(4));
+    let target = worktree_dir.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("output.bin"), b"build output").unwrap();
+
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(
+        agent_runtime::disk::FakeFreeSpace::new(50 * agent_runtime::disk::GIBIBYTE),
+    );
+    async {
+        owner.check_free_space();
+        let joined = owner
+            .disk_jobs
+            .join_next_with_id()
+            .await
+            .expect("the crossing started the reviewer's removal");
+        owner.disk_job_done(joined).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed = row(&logs, LogEvent::DiskReclaimed);
+    assert_eq!(reclaimed.level(), LogEvent::DiskReclaimed.level(), "{reclaimed:?}");
+    assert!(reclaimed.fields()["freed_bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+    assert_eq!(reclaimed.fields()["build_dirs"].as_i64(), Some(1));
+    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(0));
+    observed.insert(LogEvent::DiskReclaimed);
+}
+
 /// The rows of `daemon_logs` in the history file `path`.
 fn logs_in(path: &Path) -> Vec<LogEntry> {
     Reader::open(path).unwrap().daemon_logs().unwrap()
