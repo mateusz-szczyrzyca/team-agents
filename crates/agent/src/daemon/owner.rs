@@ -4936,7 +4936,7 @@ impl Owner {
                         Command::Renew(request) => self.renew_request(&client, request, decided_by).await?,
                         Command::Say(request) => self.say_request(&client, request, decided_by).await?,
                         Command::Room(request) => self.authorized_room_request(&client, request, &authority).await?,
-                        Command::Remove(request) => self.remove_reply(&client, request, decided_by).await?,
+                        Command::Remove(req) => return self.remove_deferred(&client, req, decided_by, reply).await,
                         Command::Swap(request) => self.swap_request(&client, request, decided_by).await?,
                         Command::Add(request) => self.add_request(request, decided_by).await?,
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
