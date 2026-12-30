@@ -359,3 +359,66 @@ fn votes_from_unknown_supervisors_are_ignored() {
         Outcome::Unresolved
     );
 }
+
+#[test]
+fn the_objection_deadline_uses_the_configured_minutes() {
+    let supervisors = order(&["alpha", "beta", "gamma"]);
+    let proposer = supervisor("alpha");
+    let lead = supervisor("alpha");
+    let votes = [];
+    let before = Input {
+        supervisors: &supervisors,
+        proposer: &proposer,
+        lead: &lead,
+        votes: &votes,
+        opened_at: at(OPENED),
+        objection_minutes: 5,
+        now: at("2026-12-30T10:04:59Z"),
+    };
+    let exact = Input {
+        now: at("2026-12-30T10:05:00Z"),
+        ..before
+    };
+
+    assert_eq!(decide(Agreement::Lead, &before), Outcome::Wait);
+    assert_eq!(decide(Agreement::Lead, &exact), Outcome::Run);
+}
+
+#[test]
+fn the_lead_passes_on_after_the_configured_lead_hours() {
+    let supervisors = order(&["alpha", "beta", "gamma"]);
+    let since = at("2026-12-30T00:00:00Z");
+
+    assert_eq!(
+        current_lead(&supervisors, 6, since, at("2026-12-30T05:59:59Z")),
+        Some(&supervisors[0])
+    );
+    assert_eq!(
+        current_lead(&supervisors, 6, since, at("2026-12-30T06:00:00Z")),
+        Some(&supervisors[1])
+    );
+    assert_eq!(
+        current_lead(&supervisors, 6, since, at("2026-12-30T18:00:00Z")),
+        Some(&supervisors[0])
+    );
+}
+
+#[test]
+fn agreement_and_vote_use_their_configuration_names() {
+    let agreements = [
+        (Agreement::Lead, "lead"),
+        (Agreement::ConsensusOrHuman, "consensus_or_human"),
+        (Agreement::Majority, "majority"),
+    ];
+    for (agreement, name) in agreements {
+        assert_eq!(serde_json::to_string(&agreement).unwrap(), format!("\"{name}\""));
+        let parsed: Agreement = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+        assert_eq!(parsed, agreement);
+    }
+    let votes = [(Vote::Yes, "yes"), (Vote::No, "no")];
+    for (vote, name) in votes {
+        assert_eq!(serde_json::to_string(&vote).unwrap(), format!("\"{name}\""));
+        let parsed: Vote = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+        assert_eq!(parsed, vote);
+    }
+}
