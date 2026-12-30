@@ -39,14 +39,14 @@ fn a_state_with_a_proposal_round_trips() {
             reason: "the part is done".to_owned().try_into().unwrap(),
         })
     );
-    assert_eq!(proposal.reason, "the human asked for it");
+    assert_eq!(proposal.reason.as_str(), "the human asked for it");
     assert_eq!(proposal.votes.len(), 2);
     assert_eq!(proposal.votes[0].by, RoomAuthor::Supervisor("zeta".parse().unwrap()));
     assert!(proposal.votes[0].yes);
-    assert_eq!(proposal.votes[0].reason, "ja, ich bin einverstanden ☕");
+    assert_eq!(proposal.votes[0].reason.as_str(), "ja, ich bin einverstanden ☕");
     assert_eq!(proposal.votes[1].by, RoomAuthor::Human { login: None });
     assert!(!proposal.votes[1].yes);
-    assert_eq!(proposal.votes[1].reason, "nä, ünïcode é");
+    assert_eq!(proposal.votes[1].reason.as_str(), "nä, ünïcode é");
     let mut state = State::from_json(before).unwrap();
     state.set_proposals(vec![proposal.clone()]);
     assert_eq!(state.proposals(), [proposal.clone()].as_slice());
