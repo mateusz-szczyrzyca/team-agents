@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.485.0 — 30.12.2026 — PR #1289
+
+### Bug fixes
+- [agent] While the harness lists the tests of a round before its review, `agent status` says the round waits for "a gate of the harness, owed by the harness", no longer for an answer of the human that nobody asked for.
+
 ## agent 0.484.0 — 30.12.2026 — PR #1288
 
 ### Bug fixes
