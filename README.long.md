@@ -1775,8 +1775,11 @@ The Supervisor page (`/supervisor`) shows the supervision room the human and the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
 entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
 oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
-`human (<login>)`, `supervisor <name>` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark where the entry
-carries them, the time, and the entry's text rendered as Markdown.
+`human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
+where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
+its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
+shown as `supervisor <name>`, and so is every supervisor when the configuration does not read. A supervisor's entries
+stand out in yellow, in the light and the dark theme, and the open turn names its supervisor the same way.
 With no supervisor configured the page says `No supervisor is configured.`. The page asks the daemon for itself —
 a bounded connect to `agent.sock`, like the answers — so a daemon that is stopped never shows the room without a
 word: the page says `The daemon does not answer: the room cannot be read or written now.`, and so does the live
