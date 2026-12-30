@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use agent_core::history::{HistoryEvent, Record};
+use agent_core::ids::AgentName;
+use agent_core::kinds::Role;
 use agent_core::protocol::{Client, Command, ControlRequest, FailureKind, Reply, Target};
 use agent_core::questions::{QuestionsFile, Verdict};
 use agent_core::state::{AnsweredVia, QuestionState, State};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 
-use super::super::fixture::{Daemon, PATIENCE, answer, n};
+use super::super::fixture::{Daemon, PATIENCE, agentbus_binary, answer, n, pair_state};
 use crate::client::ClientError;
 use crate::daemon::questions::watch::Report;
 use crate::fixtures::{solo_state, task};
@@ -1697,4 +1699,116 @@ async fn a_supervisor_allowance_notice_names_the_round_of_the_latest_run() {
             "The checks before the review of item 1.1 found `tests/zażółć-0.rs`; supervisor alpha allowed them with the permission checks = \"test_changes\". Run agent status {round} to see them."
         )
     );
+}
+
+/// The chats of the harness on the bus, oldest first: the recipient and the text.
+fn bus_chats(daemon: &Daemon) -> Vec<(String, String)> {
+    let file = daemon.home.root().join("bus").join("messages.jsonl");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["from"] == "agentbus")
+        .map(|message| {
+            (
+                message["to"].as_str().unwrap_or_default().to_owned(),
+                message["text"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Waits until `ready` holds, polling; it never sleeps for a fixed time.
+async fn until_chat(what: &str, daemon: &Daemon, ready: impl Fn(&[(String, String)]) -> bool) -> Vec<(String, String)> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let chats = bus_chats(daemon);
+        if ready(&chats) {
+            return chats;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until task number `n` runs, polling: the chat for the answers is pushed only while the coordinator is not done.
+async fn until_running(daemon: &Daemon, n_task: u32) {
+    let deadline = Instant::now() + PATIENCE;
+    while daemon.state().find_task(&task(n_task)).unwrap().member.status() != TaskStatus::Running {
+        assert!(Instant::now() < deadline, "timed out waiting for task {n_task} to run");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test]
+fn the_coordinators_own_answer_is_not_sent_back_to_it() {
+    let lead: AgentName = "claude-1".parse().unwrap();
+    assert_eq!(
+        super::member_answered_coordinator(Role::Coordinator, false, Some((lead, TaskStatus::Running))),
+        None
+    );
+}
+
+#[test]
+fn a_solo_tasks_answer_sends_no_coordinator_chat() {
+    let solo: AgentName = "claude-1".parse().unwrap();
+    assert_eq!(
+        super::member_answered_coordinator(Role::Solo, false, Some((solo, TaskStatus::Running))),
+        None
+    );
+}
+
+#[test]
+fn a_members_checks_answer_sends_no_coordinator_chat() {
+    let lead: AgentName = "claude-1".parse().unwrap();
+    assert_eq!(
+        super::member_answered_coordinator(Role::Member, true, Some((lead, TaskStatus::Running))),
+        None
+    );
+}
+
+#[test]
+fn a_member_answer_waits_until_the_coordinator_is_done_is_not_sent() {
+    let lead: AgentName = "claude-1".parse().unwrap();
+    assert_eq!(
+        super::member_answered_coordinator(Role::Member, false, Some((lead, TaskStatus::Done))),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_members_answer_is_sent_to_the_coordinator() {
+    let mut daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    daemon.scenario(1, "hold");
+    let questions = daemon.run_questions_file(2, 1);
+    daemon.scenario(2, &format!("questions {}", questions.display()));
+    daemon.start().await;
+    until_running(&daemon, 1).await;
+    daemon.status_is(2, TaskStatus::Questions).await;
+
+    let reply = daemon.ask(answer(2, 1, &[(1, "ok")])).await.unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+
+    let heading = "THE HUMAN ANSWERED YOUR MEMBER claude-2";
+    let chats = until_chat("the chat for the coordinator", &daemon, |chats| {
+        chats
+            .iter()
+            .any(|(to, text)| to == "claude-1" && text.contains(heading))
+    })
+    .await;
+    let chat = &chats
+        .iter()
+        .find(|(to, text)| to == "claude-1" && text.contains(heading))
+        .unwrap()
+        .1;
+    assert!(
+        chat.contains("questions number 1 of task-20261111-153002-k3x9"),
+        "{chat}"
+    );
+    assert!(chat.contains("Which store?"), "{chat}");
+    assert!(
+        chat.contains("ok — the human accepts the recommendation: a) — simpler (fake)"),
+        "{chat}"
+    );
+    daemon.stop().await.unwrap();
 }

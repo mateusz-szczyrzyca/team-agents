@@ -17,7 +17,8 @@ use std::str::FromStr;
 use agent_core::config::{AbsolutePath, ChecksPermission};
 use agent_core::decide::control::{DecidedBy, Refusal};
 use agent_core::history::HistoryEvent;
-use agent_core::ids::TaskId;
+use agent_core::ids::{AgentName, TaskId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
@@ -78,6 +79,19 @@ fn not_waiting_message(task: &TaskId, status: TaskStatus) -> String {
         | TaskStatus::Failed
         | TaskStatus::Done => refusal,
     }
+}
+
+/// The agent the chat of a member's answered questions goes to: the team's coordinator, for a member whose file is no
+/// checks file, while the coordinator is not done. `role` is the asker's role and `coordinator` what the team's crew
+/// holds; `None` for a task without one.
+fn member_answered_coordinator(
+    role: Role,
+    checks: bool,
+    coordinator: Option<(AgentName, TaskStatus)>,
+) -> Option<AgentName> {
+    // Stub until the delivery is built: it names the coordinator whatever the case, so the absence tests fail.
+    let _ = (role, checks);
+    coordinator.map(|(name, _)| name)
 }
 
 impl Owner {
