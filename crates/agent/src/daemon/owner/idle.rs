@@ -1,7 +1,7 @@
 //! Automatic idle removal uses the same safeguards as the human command.
 use super::removal::Measurement;
 use super::{IDLE_REMOVALS_PER_SCAN, IDLE_SCAN_SECONDS, Owner, OwnerError};
-use agent_core::decide::idle::{Decision, DiskReclaim, Hold, decide_reclaim};
+use agent_core::decide::idle::{Decision, DiskReclaim, Hold, TeamState, decide_reclaim};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::TeamId;
 use agent_core::prompt::{HarnessPrompt, Variables};
@@ -23,9 +23,18 @@ enum DueReason {
     LowDisk,
 }
 
+/// Whether a team has finished its work, as the idle scan sees it.
+fn team_state(team: &Team) -> TeamState {
+    if crate::daemon::team::is_finished(team) {
+        TeamState::Finished
+    } else {
+        TeamState::Unfinished
+    }
+}
+
 /// Why a team that [`decide_reclaim`] removes is due.
-fn due_reason(disk: DiskReclaim, finished: bool, hold: Hold) -> DueReason {
-    if disk.active() && finished && hold == Hold::None {
+fn due_reason(disk: DiskReclaim, state: TeamState, hold: Hold) -> DueReason {
+    if disk.active() && state == TeamState::Finished && hold == Hold::None {
         DueReason::LowDisk
     } else {
         DueReason::Idle
@@ -75,8 +84,8 @@ impl Owner {
                 .limits()
                 .idle_team_minutes
                 .as_duration();
-            let finished = crate::daemon::team::is_finished(team);
-            if limit.is_zero() && !(disk.active() && finished) {
+            let state = team_state(team);
+            if limit.is_zero() && !(disk.active() && state == TeamState::Finished) {
                 continue;
             }
             save_after_scan = true;
@@ -97,12 +106,12 @@ impl Owner {
                 }
             };
             let idle_since = watch.last_activity.max(started_at);
-            let decision = decide_reclaim(now, idle_since, limit, hold, finished, disk);
+            let decision = decide_reclaim(now, idle_since, limit, hold, state, disk);
             if let Some(mut team) = self.parts.state.team_mut(&id) {
                 team.record_idle_watch(watch);
             }
             if decision == Decision::Remove {
-                due.push((idle_since, id, due_reason(disk, finished, hold)));
+                due.push((idle_since, id, due_reason(disk, state, hold)));
             }
         }
         // One save for the whole scan: the watches are in memory, and a failed save still fails the scan.
