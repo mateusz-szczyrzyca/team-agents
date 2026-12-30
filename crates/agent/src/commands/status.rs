@@ -32,6 +32,7 @@ use agent_runtime::process::error_chain;
 use agent_runtime::run::activity::last_activity;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
+use agent_runtime::text_file::TextFileError;
 use time::UtcOffset;
 
 use crate::client::{ClientError, Connection};
@@ -172,15 +173,20 @@ impl Activity {
         }
     }
 
-    /// The state of the daemon and the time of the status, read once; `None` when no state is written yet.
+    /// The state of the daemon and the time of the status, read once; `None` when state is missing or access is denied.
     ///
     /// # Errors
-    /// [`StatusError::Refusals`] when the state file exists but cannot be read, [`StatusError::Clock`] when the time
+    /// [`StatusError::Refusals`] for state errors other than denied access, [`StatusError::Clock`] when the time
     /// cannot be read.
     async fn state_now(&self) -> Result<Option<(agent_core::state::State, Timestamp)>, StatusError> {
         let state = match load_debug_state(&self.home).await {
             Ok(state) => state,
             Err(DebugRuntimeError::Missing { .. }) => return Ok(None),
+            // Supervisor runs intentionally cannot read the daemon's state.
+            Err(DebugRuntimeError::Input {
+                source: TextFileError::Read(source),
+                ..
+            }) if source.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
             Err(source) => return Err(StatusError::Refusals(source)),
         };
         let now = Timestamp::now(&self.clock).map_err(StatusError::Clock)?;
@@ -188,10 +194,10 @@ impl Activity {
     }
 
     /// The line of the agents their provider refused at the time of the status, read from the state of the daemon; `None`
-    /// when no state is written yet or no agent is refused.
+    /// when state is missing, access is denied or no agent is refused.
     ///
     /// # Errors
-    /// [`StatusError::Refusals`] when the state file exists but cannot be read.
+    /// [`StatusError::Refusals`] for state errors other than denied access.
     #[cfg_attr(
         not(test),
         expect(
@@ -210,7 +216,7 @@ impl Activity {
     /// the line counting the runs going per configured CLI across `teams` (when at least one run is going), the account
     /// each agent and investigator runs with, the lines of the paused accounts, of the agents their provider refused
     /// and of the limit readings the state keeps (`None` when there is none of them), and what each queued task of `teams` whose account has its `max_runs`
-    /// going says of it. A missing configuration or state file is the only reason one of them is omitted.
+    /// going says of it. Missing files and denied state access omit the details that depend on them.
     ///
     /// # Errors
     /// [`StatusError::ConfigRead`] when the configuration cannot be read, [`StatusError::ConfigParse`] when it is
@@ -267,7 +273,7 @@ impl Activity {
     ///
     /// # Errors
     /// [`StatusError::ConfigRead`] when the configuration cannot be read, [`StatusError::ConfigParse`] when it is invalid,
-    /// [`StatusError::Refusals`] when the state file exists but cannot be read, [`StatusError::Clock`] when the time
+    /// [`StatusError::Refusals`] for state errors other than denied access, [`StatusError::Clock`] when the time
     /// cannot be read.
     pub(crate) async fn accounts_lines(&self) -> Result<Option<String>, StatusError> {
         let config = self.config().await?;
@@ -322,8 +328,8 @@ impl Activity {
     /// [`StatusError::ConfigRead`] when the file cannot be read, [`StatusError::ConfigParse`] when it is invalid, or
     /// [`StatusError::Settings`] when another settings file cannot be used.
     async fn config(&self) -> Result<Option<agent_core::config::Config>, StatusError> {
-        match Settings::load(&self.home).await {
-            Ok(settings) => Ok(Some(settings.config)),
+        match Settings::load_config(&self.home).await {
+            Ok(config) => Ok(Some(config)),
             Err(SettingsError::MissingConfig { .. }) => Ok(None),
             Err(SettingsError::Config { path, source }) => Err(StatusError::ConfigParse { path, source }),
             Err(SettingsError::Read { path, source }) => Err(StatusError::ConfigRead { path, source }),
@@ -669,20 +675,26 @@ async fn running_text(
         .collect();
     // The short view names the workers that serve: under a listed team those that took its requests, in the pool the
     // busy ones of the other teams; a free worker is not named.
-    let observed = if detail == Detail::Short {
-        observe_pool(activity).await?
+    let (observed, unreadable) = if detail == Detail::Short {
+        match observe_pool(activity).await {
+            Ok(observed) => (observed, None),
+            Err(StatusError::Bus(error)) => (None, Some(unreadable_pool(error))),
+            Err(error) => return Err(error),
+        }
     } else {
-        None
+        (None, None)
     };
-    let pool = observed.as_ref().and_then(|observed| {
-        let helpers = observed.entries();
-        pool::render_busy(
-            &observed.workers,
-            &listing.teams,
-            Some(&helpers),
-            Some(&observed.unsettled),
-            &listed,
-        )
+    let pool = unreadable.or_else(|| {
+        observed.as_ref().and_then(|observed| {
+            let helpers = observed.entries();
+            pool::render_busy(
+                &observed.workers,
+                &listing.teams,
+                Some(&helpers),
+                Some(&observed.unsettled),
+                &listed,
+            )
+        })
     });
     let served = served_lines(activity, &listed, observed.as_ref()).await;
     let text = if listed.is_empty() {
@@ -777,17 +789,17 @@ impl PoolObservation {
 /// Reads the configured pool of workers of the home of `activity` and the requests for them; `None` when the home has
 /// no configuration or configures no worker.
 async fn observe_pool(activity: &Activity) -> Result<Option<PoolObservation>, StatusError> {
-    let settings = match Settings::load(&activity.home).await {
-        Ok(s) => s,
+    let config = match Settings::load_config(&activity.home).await {
+        Ok(config) => config,
         Err(SettingsError::MissingConfig { .. }) => return Ok(None),
         Err(err) => return Err(StatusError::Settings(err)),
     };
-    let workers = settings.config.worker_agents().to_vec();
+    let workers = config.worker_agents().to_vec();
     if workers.is_empty() {
         return Ok(None);
     }
     let bus = AgentBus::new(
-        settings.config.binaries().agentbus.clone(),
+        config.binaries().agentbus.clone(),
         activity.home.absolute_root().clone(),
     );
     let records = bus.helper_records(true).await.map_err(StatusError::Bus)?;
@@ -802,8 +814,11 @@ async fn observe_pool(activity: &Activity) -> Result<Option<PoolObservation>, St
 
 /// Observes the configured pool of workers and reads helper requests asynchronously.
 async fn pool_line(activity: &Activity, teams: &[TeamSummary]) -> Result<Option<String>, StatusError> {
-    let Some(observed) = observe_pool(activity).await? else {
-        return Ok(None);
+    let observed = match observe_pool(activity).await {
+        Ok(Some(observed)) => observed,
+        Ok(None) => return Ok(None),
+        Err(StatusError::Bus(error)) => return Ok(Some(unreadable_pool(error))),
+        Err(error) => return Err(error),
     };
     Ok(pool::render_pool_with_unsettled(
         &observed.workers,
@@ -811,6 +826,11 @@ async fn pool_line(activity: &Activity, teams: &[TeamSummary]) -> Result<Option<
         Some(&observed.entries()),
         Some(&observed.unsettled),
     ))
+}
+
+/// Names the unreadable pool where its normal line belongs, preserving the operation and its causes.
+fn unreadable_pool(error: AgentBusError) -> String {
+    format!("pool: not readable here ({})\n", error_chain(&StatusError::Bus(error)))
 }
 
 /// The lines of the workers that served each team of `teams`, as `observed` lists their requests, with the times of
@@ -971,9 +991,9 @@ pub(crate) async fn status_investigators(
     zone: Zone,
     out: &mut impl Write,
 ) -> Result<(), StatusError> {
-    let settings = Settings::load(home).await.map_err(StatusError::Settings)?;
+    let config = Settings::load_config(home).await.map_err(StatusError::Settings)?;
     // The configuration keeps the investigators by name: the view lists them in that order.
-    let configured: Vec<_> = settings.config.investigators().keys().cloned().collect();
+    let configured: Vec<_> = config.investigators().keys().cloned().collect();
     let listing = teams(connection, None, VersionsQuery::Omit).await?;
     let text = investigators::render(&listing.teams, &configured, zone);
     out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
