@@ -35,6 +35,9 @@ const MAX_GITHUB_LOGIN_LEN: usize = 39;
 /// Longest Tailscale login, in bytes: the limit of an e-mail address.
 const MAX_TAILSCALE_LOGIN_LEN: usize = 254;
 
+/// The longest Tailscale tag, `tag:` and its name, in bytes.
+const MAX_TAILSCALE_TAG_LEN: usize = 128;
+
 /// Longest name template, in bytes.
 const MAX_TEMPLATE_LEN: usize = 200;
 
@@ -111,6 +114,9 @@ pub enum ValueRule {
     /// The text is not of the form `user@example.com`.
     #[error("it must look like user@example.com")]
     NotLogin,
+    /// The text is not of the form `tag:name`.
+    #[error("it must look like tag:name")]
+    NotTag,
     /// The path is not absolute.
     #[error("it must be an absolute path")]
     NotAbsolute,
@@ -369,6 +375,26 @@ fn check_tailscale_login(text: &str) -> Result<(), InvalidValue> {
 }
 
 text_value!(TailscaleLogin, check_tailscale_login, lowercase);
+
+/// A Tailscale tag of a device, such as `tag:trusted`, kept in lowercase.
+///
+/// `tag:` and a name of ASCII letters, digits and `-`, up to 128 bytes. Refused, with the [`ValueRule`] it breaks: the
+/// empty text, a longer one, any other character, and a text that is not `tag:` and a non-empty name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
+pub struct TailscaleTag(String);
+
+fn check_tailscale_tag(text: &str) -> Result<(), InvalidValue> {
+    check_text("Tailscale tag", text, MAX_TAILSCALE_TAG_LEN, |c| {
+        c.is_ascii_alphanumeric() || c == '-' || c == ':'
+    })?;
+    match text.strip_prefix("tag:") {
+        Some(name) if !name.is_empty() && !name.contains(':') => Ok(()),
+        _ => Err(refuse("Tailscale tag", text, ValueRule::NotTag)),
+    }
+}
+
+text_value!(TailscaleTag, check_tailscale_tag, lowercase);
 
 /// The URL of the GitHub API, such as `https://github.example.com/api/v3`, when it is not the public one.
 ///
