@@ -189,6 +189,12 @@ async fn the_reminder_of_a_run_that_ended_is_a_chat_of_the_harness_on_the_bus() 
     let task = tasks[0].clone();
     let expected = reminder_text(SEARCHES).await;
 
+    rig.state_where("the first run of the task", |state| {
+        state
+            .find_task(&task)
+            .is_some_and(|found| found.member.runs().last().is_some())
+    })
+    .await;
     let run = last_run(&rig, &task);
     let before = std::fs::metadata(rig.home.state_file())
         .and_then(|meta| meta.modified())

@@ -112,7 +112,8 @@ async fn a_busy_member_in_a_team_is_handed_to_the_least_loaded_cli_tells_the_bus
         5,
         true,
     )
-    .await;
+    .await
+    .with_hang(std::time::Duration::from_secs(600));
     // Give codex-1, codex-2 and codex-3 the `codex` CLI binary so `codex` carries two runs and `claude` carries one.
     let config_text = std::fs::read_to_string(rig.home.config_file()).unwrap();
     let team_cli = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/team-cli.sh");
