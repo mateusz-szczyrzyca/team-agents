@@ -412,6 +412,7 @@ impl Owner {
                 task: Some(task.clone()),
                 agent: Some(review.reviewer.as_str().parse()?),
                 state: SecurityState::Running,
+                fix_passes: None,
             };
             let mut state = self.parts.state.clone();
             for member in prepared.members() {

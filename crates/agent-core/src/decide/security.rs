@@ -75,27 +75,19 @@ pub fn answer_allows(verdict: Option<&Verdict>) -> bool {
 
 /// Returns the current security check if it is still valid, or `None` if a later fix pass invalidated it.
 ///
-/// A check saved at a different fix-pass count than the item's current count is stale.
-/// Only Blocked and Refused states are invalidated by a mismatched fix pass count;
-/// other states survive across fix passes.
+/// Only blocked or refused checks saved before the item's current fix pass are stale.
+/// Legacy checks without a recorded count and all other states remain current.
 #[must_use]
 pub fn current_check(current: Option<&SecurityCheckState>, fix_passes: usize) -> Option<&SecurityCheckState> {
-    match current {
-        Some(check) => {
-            match check.fix_passes {
-                // If the check has no fix_passes recorded (legacy), it's always valid
-                None => Some(check),
-                // For Blocked and Refused states, invalidate if fix_passes don't match
-                Some(count)
-                    if matches!(check.state, SecurityState::Blocked | SecurityState::Refused)
-                        && count as usize != fix_passes =>
-                {
-                    None
-                }
-                // For all other states, they survive across fix passes
-                _ => Some(check),
-            }
-        }
-        None => None,
-    }
+    current.filter(|check| match check.state {
+        SecurityState::Blocked | SecurityState::Refused => !check.fix_passes.is_some_and(|count| {
+            // A recorded count beyond this platform's usize range cannot be older than the current count.
+            usize::try_from(count).is_ok_and(|count| count < fix_passes)
+        }),
+        SecurityState::Running
+        | SecurityState::Passed
+        | SecurityState::Skipped
+        | SecurityState::AskingHuman { .. }
+        | SecurityState::Allowed => true,
+    })
 }
