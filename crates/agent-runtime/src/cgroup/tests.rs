@@ -217,6 +217,58 @@ fn setup_tree_returns_not_applied_for_read_only_missing_controller_and_shared_cg
 }
 
 #[test]
+fn setup_tree_waits_for_a_short_lived_process_before_it_calls_the_cgroup_shared() {
+    let limits = RunLimits {
+        memory_max_mib: 128,
+        cpu_percent: 100,
+        tasks_max: 32,
+    };
+
+    // A `podman exec` process (PID 999) is in the container's cgroup at the first read and gone at the next (#1277).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().join("container");
+    make_fake_base(&base, "1\n42\n999\n", "cpu memory pids\n");
+    let procs = base.join("cgroup.procs");
+    let mut polled = Vec::new();
+    let mut ops = FakeCgroupFs::new(|dir: &Path, attempt| {
+        polled.push((dir.to_path_buf(), attempt));
+        fs::write(&procs, "1\n42\n").expect("the exec process leaves");
+    });
+    let outcome = setup_tree_with_fs(&base, 42, limits, 3, &mut ops);
+    assert!(
+        matches!(outcome, SetupOutcome::Applied(_)),
+        "a process that leaves while the daemon polls must not cost the run limits, got {outcome:?}"
+    );
+    assert_eq!(
+        polled,
+        vec![(base.clone(), 1)],
+        "one poll on the base, then the cgroup is the daemon's"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("daemon").join("cgroup.procs")).expect("daemon procs"),
+        "1\n42\n",
+        "only the processes that stayed are moved"
+    );
+
+    // A process that stays through every poll still makes the cgroup shared, after exactly `max_polls` polls.
+    let stay_dir = tempfile::tempdir().expect("tempdir");
+    let stay_base = stay_dir.path().join("session");
+    make_fake_base(&stay_base, "1\n42\n999\n", "cpu memory pids\n");
+    let mut stay_polls = 0;
+    let mut stay_ops = FakeCgroupFs::new(|_: &Path, _| stay_polls += 1);
+    let stayed = setup_tree_with_fs(&stay_base, 42, limits, 3, &mut stay_ops);
+    assert!(
+        matches!(stayed, SetupOutcome::NotApplied(SetupError::Shared { other_count: 1 })),
+        "expected Shared {{ other_count: 1 }}, got {stayed:?}"
+    );
+    assert_eq!(
+        stay_polls, 3,
+        "the shared cgroup is polled max_polls times before the refusal"
+    );
+    assert!(!stay_base.join("daemon").exists(), "a shared cgroup is left as it was");
+}
+
+#[test]
 fn setup_tree_reports_move_pid_failure_and_ignores_esrch() {
     let limits = RunLimits {
         memory_max_mib: 64,
