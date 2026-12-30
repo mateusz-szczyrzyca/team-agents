@@ -1487,10 +1487,21 @@ fn review_part_section(
         .with("title", &part.title)?
         .with("delivers", &part.delivers)?
         .with("checks", &part.checks)?
-        .with("merged", merged.join("\n"))?
-        .with("open", open.join("\n"))?
-        .with("later", later.join("\n"))?;
+        .with("merged", review_part_group(texts, &merged)?)?
+        .with("open", review_part_group(texts, &open)?)?
+        .with("later", review_part_group(texts, &later)?)?;
     Ok(Some(texts.render(AutopilotPrompt::ReviewPart, &values)?))
+}
+
+/// Lists a sibling group, explicitly naming an empty group instead of leaving a bare heading.
+fn review_part_group(texts: &AutopilotPrompts, parts: &[String]) -> Result<String, SectionError> {
+    if parts.is_empty() {
+        return Ok(texts
+            .render(AutopilotPrompt::ReviewPartNone, &Variables::new())?
+            .trim_end()
+            .to_owned());
+    }
+    Ok(parts.join("\n"))
 }
 
 /// The commit the worktree of the task `found` has out, which is the one a reviewer reviews.
