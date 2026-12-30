@@ -935,3 +935,82 @@ fn writable_no_remove_accepts_empty_lists_and_boundary_paths() {
         );
     }
 }
+
+#[test]
+fn a_path_created_between_the_checks_is_resolved() {
+    for failures in [1, 2] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("żółć");
+        let mut calls = 0;
+        let result = resolved_with(&path, |prefix| {
+            assert_eq!(prefix, path);
+            calls += 1;
+            if calls <= failures {
+                if calls == 1 {
+                    std::fs::create_dir(&path).unwrap();
+                }
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+            }
+            std::fs::canonicalize(prefix)
+        });
+        assert_eq!(
+            result.map_err(|error| error.kind()),
+            Ok(std::fs::canonicalize(&path).unwrap())
+        );
+        assert_eq!(calls, failures + 1);
+    }
+}
+
+#[test]
+fn resolution_stops_after_three_attempts_on_an_existing_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let mut calls = 0;
+    let error = resolved_with(root.path(), |prefix| {
+        assert_eq!(prefix, root.path());
+        calls += 1;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            std::io::Error::from_raw_os_error(calls),
+        ))
+    })
+    .unwrap_err();
+    assert_eq!(calls, 3);
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(
+        error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .unwrap()
+            .raw_os_error(),
+        Some(3)
+    );
+}
+
+#[test]
+fn a_dangling_symlink_is_still_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("dangling");
+    std::os::unix::fs::symlink(root.path().join("missing"), &path).unwrap();
+    let mut calls = 0;
+    let error = resolved_with(&path, |prefix| {
+        calls += 1;
+        std::fs::canonicalize(prefix)
+    })
+    .unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_missing_leaf_resolves_under_its_ancestor() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias");
+    let parent = root.path().join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    assert_eq!(
+        resolved(&alias.join("new/leaf")).unwrap(),
+        std::fs::canonicalize(parent).unwrap().join("new/leaf")
+    );
+}
