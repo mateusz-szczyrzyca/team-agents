@@ -115,6 +115,9 @@ pub(super) struct Reviewing<'a> {
 pub(super) enum Held {
     /// The round waits on a question that is open, and nothing is to be done.
     Waiting,
+    /// The round waits for the test census of its commits, which runs in the background, and nothing is to be done:
+    /// the harness owes it, not the human (#1069).
+    Census,
     /// The round waits for the report of a worker's checklist on its diff, and nothing is to be done: the worker reads
     /// the diff, and the report comes to the lead.
     Checklist,
@@ -205,7 +208,7 @@ impl Owner {
             }
         }
         let Some((gathered, assessed)) = self.assess_round(site, reviewing, &mut record, &rules).await? else {
-            return Ok(Some(Held::Waiting));
+            return Ok(Some(Held::Census));
         };
         let Assessed {
             issues,
@@ -868,7 +871,7 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         match held {
-            Held::Waiting | Held::Checklist => Ok(()),
+            Held::Waiting | Held::Census | Held::Checklist => Ok(()),
             Held::WakeLead => self.release(&lead.task, Why::Checks, look),
             Held::Notify => {
                 let announcement = Announcement::NotAsked {
