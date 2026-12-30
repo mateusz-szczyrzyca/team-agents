@@ -630,3 +630,49 @@ async fn an_action_that_is_not_an_answer_is_shown_as_before() -> Result<(), Box<
     assert!(html.contains("supervisor:rex room post: accepted"), "{html}");
     Ok(())
 }
+
+/// The owner (30.12): "it should be always all supervisors, no separate option" — the form names no
+/// recipient, so every configured supervisor receives the post.
+#[tokio::test]
+async fn the_write_form_offers_no_recipient_choice() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "hello",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert!(
+        html.contains("hx-post=\"/supervisor/say\""),
+        "the form is there: {html}"
+    );
+    assert!(!html.contains("name=\"to\""), "no recipient field: {html}");
+    assert!(!html.contains("<select"), "no recipient choice: {html}");
+    Ok(())
+}
+
+/// A supervisor's multi-line Markdown post keeps its lines, lists and bold on the page.
+#[tokio::test]
+async fn a_supervisors_markdown_post_keeps_its_formatting() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "State at 13:30:\n\n1. **2c7i** gating\n2. ia5c running\n\n- no questions\n- no stall",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert!(html.contains("<p>State at 13:30:</p>"), "{html}");
+    assert!(
+        html.contains("<ol><li><strong>2c7i</strong> gating</li><li>ia5c running</li></ol>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<ul><li>no questions</li><li>no stall</li></ul>"),
+        "{html}"
+    );
+    Ok(())
+}
