@@ -69,7 +69,8 @@ Secret=team-agents-supervisor-alpha-gh,type=env,target=GH_TOKEN
 # `agent supervise` runs until stopped; after a crash the unit starts it again, so a dead loop is not silent.
 # FILE is the host configuration (`hostctl.toml`), copied into the state volume: its socket carries the one notice
 # to the human when the hourly limit holds the queue back; its directory is the state volume whose `work/` holds the files.
-Exec=agent supervise --name alpha --hostctl /var/lib/team-agents-supervisor/hostctl.toml
+# The image's entrypoint is `agent`, so Exec= names only the subcommand, as `Exec=serve` of the dashboard does.
+Exec=supervise --name alpha --hostctl /var/lib/team-agents-supervisor/hostctl.toml
 
 [Service]
 # Start the container again after a crash or a failure, but not after a stop by the human.
