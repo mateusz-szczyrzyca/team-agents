@@ -88,6 +88,15 @@ pub enum Outcome {
     Drop,
 }
 
+/// Whether the objection time of a proposal has passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deadline {
+    /// The objection time is still open.
+    Open,
+    /// The objection time has passed.
+    Due,
+}
+
 /// Decides what becomes of a proposal under `rule`.
 ///
 /// A proposal whose proposer or lead is not in `supervisors` is dropped. The human's vote decides at once whatever
@@ -121,18 +130,22 @@ pub fn decide(rule: Agreement, input: &Input<'_>) -> Outcome {
     }
     let elapsed = input.now.as_utc() - input.opened_at.as_utc();
     let objection = Duration::minutes(i64::from(input.objection_minutes));
-    let due = elapsed >= objection;
+    let deadline = if elapsed >= objection {
+        Deadline::Due
+    } else {
+        Deadline::Open
+    };
     match rule {
-        Agreement::Lead => decide_lead(input, &ballots, due),
-        Agreement::ConsensusOrHuman => decide_consensus(input, &ballots, due),
-        Agreement::Majority => decide_majority(input, &ballots, due),
+        Agreement::Lead => decide_lead(input, &ballots, deadline),
+        Agreement::ConsensusOrHuman => decide_consensus(input, &ballots, deadline),
+        Agreement::Majority => decide_majority(input, &ballots, deadline),
     }
 }
 
 /// The `lead` rule: the lead's own proposal runs at the deadline without a no; another runs on the lead's yes.
-fn decide_lead(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, due: bool) -> Outcome {
+fn decide_lead(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, deadline: Deadline) -> Outcome {
     if input.proposer == input.lead {
-        if !due {
+        if deadline == Deadline::Open {
             return Outcome::Wait;
         }
         let stopped = input
@@ -145,27 +158,30 @@ fn decide_lead(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, due
     if ballots.get(input.lead) == Some(&Vote::Yes) {
         return Outcome::Run;
     }
-    if due { Outcome::Unresolved } else { Outcome::Wait }
+    match deadline {
+        Deadline::Due => Outcome::Unresolved,
+        Deadline::Open => Outcome::Wait,
+    }
 }
 
 /// The `consensus_or_human` rule: runs once every other supervisor voted yes, otherwise waits for the deadline.
-fn decide_consensus(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, due: bool) -> Outcome {
+fn decide_consensus(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, deadline: Deadline) -> Outcome {
     let all_yes = input
         .supervisors
         .iter()
         .filter(|name| *name != input.proposer)
         .all(|name| ballots.get(name) == Some(&Vote::Yes));
     if all_yes {
-        Outcome::Run
-    } else if due {
-        Outcome::Unresolved
-    } else {
-        Outcome::Wait
+        return Outcome::Run;
+    }
+    match deadline {
+        Deadline::Due => Outcome::Unresolved,
+        Deadline::Open => Outcome::Wait,
     }
 }
 
 /// The `majority` rule: runs once more than half of all supervisors, the proposer included, voted yes.
-fn decide_majority(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, due: bool) -> Outcome {
+fn decide_majority(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>, deadline: Deadline) -> Outcome {
     let mut yes = 1_usize;
     for name in input.supervisors.iter().filter(|name| *name != input.proposer) {
         if ballots.get(name) == Some(&Vote::Yes) {
@@ -173,18 +189,19 @@ fn decide_majority(input: &Input<'_>, ballots: &BTreeMap<&SupervisorName, Vote>,
         }
     }
     if yes > input.supervisors.len() / 2 {
-        Outcome::Run
-    } else if due {
-        Outcome::Unresolved
-    } else {
-        Outcome::Wait
+        return Outcome::Run;
+    }
+    match deadline {
+        Deadline::Due => Outcome::Unresolved,
+        Deadline::Open => Outcome::Wait,
     }
 }
 
 /// The supervisor leading the table order at `now`, passing to the next supervisor every `lead_hours`.
 ///
 /// The first supervisor leads from `since` until `lead_hours` have passed; a clock before `since` keeps the first.
-/// Zero `lead_hours` keeps the first supervisor. Returns `None` for an empty order.
+/// Zero `lead_hours` keeps the first supervisor. Returns `None` for an empty order or when the elapsed rotation
+/// count does not fit a `usize`.
 #[must_use]
 pub fn current_lead(
     order: &[SupervisorName],
@@ -199,11 +216,6 @@ pub fn current_lead(
     let elapsed = (now.as_utc() - since.as_utc()).whole_seconds().max(0);
     let period = i64::from(lead_hours).saturating_mul(SECONDS_PER_HOUR);
     let steps = if period > 0 { elapsed / period } else { 0 };
-    let slot = match usize::try_from(steps) {
-        Ok(steps) => steps % count,
-        // `steps` is at most about 88 million for the years a timestamp holds, so only a target with a 16-bit
-        // `usize` can fail this conversion; there the first supervisor leads.
-        Err(_error) => 0,
-    };
-    order.get(slot)
+    let steps = usize::try_from(steps).ok()?;
+    order.get(steps % count)
 }
