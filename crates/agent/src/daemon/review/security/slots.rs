@@ -36,6 +36,7 @@ fn record(state: &mut State, verdict: SecurityState) {
             task: Some(task(31)),
             agent: Some("inv-security".parse().unwrap()),
             state: verdict,
+            fix_passes: None,
         });
 }
 

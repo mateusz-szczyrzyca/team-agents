@@ -201,6 +201,8 @@ async fn stage_owner(
                 task: Some(task(20)),
                 agent: Some("inv-1".parse().unwrap()),
                 state: SecurityState::Passed,
+                fix_passes: None,
+                fix_passes: None,
             });
     }
     (daemon, owner, sinks, tip)
@@ -1234,6 +1236,7 @@ async fn stage_owner_with_stages(stages: &str) -> (Daemon, Owner, crate::daemon:
             task: Some(task(20)),
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Passed,
+            fix_passes: None,
         });
     (daemon, owner, sinks, tip)
 }
@@ -1570,6 +1573,7 @@ pub(super) fn approve_at(owner: &mut Owner, tip: &CommitId) {
             task: Some(task(20)),
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Passed,
+            fix_passes: None,
         });
 }
 

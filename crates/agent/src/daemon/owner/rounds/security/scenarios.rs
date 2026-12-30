@@ -202,6 +202,7 @@ async fn security_merge_waits_for_a_verdict_of_the_reviewed_tip() {
                 task: None,
                 agent: None,
                 state: state.clone(),
+                fix_passes: None,
             });
         assert_eq!(
             owner.security_merge_ready(&team_id(0), &[id], &tip),

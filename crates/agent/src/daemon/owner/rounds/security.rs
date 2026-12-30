@@ -240,6 +240,7 @@ impl Owner {
                 task: None,
                 agent: None,
                 state: SecurityState::Skipped,
+                fix_passes: None,
             });
         // A skipped check waits for no checker, even one that a look before the tip moved was waiting for.
         self.watch.waits.remove(&round);
@@ -336,6 +337,7 @@ impl Owner {
                     task: Some(task.clone()),
                     agent: Some(review.reviewer.as_str().parse()?),
                     state: SecurityState::Running,
+                    fix_passes: None,
                 });
             state.record_activities(now);
             let previous = std::mem::replace(&mut self.parts.state, state);
