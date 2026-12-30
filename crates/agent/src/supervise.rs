@@ -119,20 +119,22 @@ pub(crate) fn execute_with_agent(
     execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, cgroup_base)
 }
 
-/// The read-only places of a supervisor's model run: the entries of [`HOME_READABLE_ENTRIES`], the prompts and each
-/// configured repository clone under `projects`.
+/// The read-only places of a supervisor's model run: the entries of [`HOME_READABLE_ENTRIES`], the prompts, each
+/// configured repository clone under `projects`, and the `hostctl.toml` that `agent supervise` was started with — the
+/// file alone, not the state volume around it — so that `agent hostctl --config FILE` works inside the run (#1282).
 pub(crate) fn readable_mounts(
     home: &Home,
     prompts_dir: &Path,
     projects: Option<&Path>,
     config: &Config,
-    _hostctl_file: &Path,
+    hostctl_file: &Path,
 ) -> Vec<PathBuf> {
     let mut mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
     mounts.push(prompts_dir.to_path_buf());
     if let Some(projects) = projects {
         mounts.extend(config.repo_names().map(|repo| projects.join(repo.as_str())));
     }
+    mounts.push(hostctl_file.to_path_buf());
     mounts
 }
 
