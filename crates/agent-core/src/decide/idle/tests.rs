@@ -47,17 +47,31 @@ fn a_finished_team_is_due_at_once_when_disk_is_low() {
         reclaim: true,
     };
     assert_eq!(
-        decide_reclaim(now, last, Duration::from_secs(7200), Hold::None, true, low),
+        decide_reclaim(
+            now,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            low
+        ),
         Decision::Remove,
         "a finished team without a hold is due at once below the low limit"
     );
     assert_eq!(
-        decide_reclaim(now, last, Duration::ZERO, Hold::None, true, low),
+        decide_reclaim(now, last, Duration::ZERO, Hold::None, TeamState::Finished, low),
         Decision::Remove,
         "zero idle_team_minutes still removes a finished team below the low limit"
     );
     assert_eq!(
-        decide_reclaim(now, last, Duration::from_secs(7200), Hold::None, false, low),
+        decide_reclaim(
+            now,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Unfinished,
+            low
+        ),
         Decision::Keep,
         "an unfinished team is not due below the low limit"
     );
@@ -79,7 +93,7 @@ fn low_disk_does_not_override_a_hold() {
         Hold::ExternalMerge,
     ] {
         assert_eq!(
-            decide_reclaim(now, last, Duration::ZERO, hold, true, low),
+            decide_reclaim(now, last, Duration::ZERO, hold, TeamState::Finished, low),
             Decision::Keep,
             "{hold:?}"
         );
@@ -95,12 +109,19 @@ fn low_disk_with_reclaim_off_decides_as_before() {
         reclaim: false,
     };
     assert_eq!(
-        decide_reclaim(now, last, Duration::from_secs(7200), Hold::None, true, disk_off),
+        decide_reclaim(
+            now,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            disk_off
+        ),
         Decision::Keep,
         "before the idle limit the team is kept"
     );
     assert_eq!(
-        decide_reclaim(now, last, Duration::ZERO, Hold::None, true, disk_off),
+        decide_reclaim(now, last, Duration::ZERO, Hold::None, TeamState::Finished, disk_off),
         Decision::Keep,
         "a zero idle limit disables removal as before"
     );
@@ -132,17 +153,38 @@ fn low_disk_at_or_above_the_limit_decides_as_before() {
         "reclaim on with free space at or above the limit is not active"
     );
     assert_eq!(
-        decide_reclaim(before_limit, last, Duration::from_secs(7200), Hold::None, true, not_low),
+        decide_reclaim(
+            before_limit,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            not_low
+        ),
         Decision::Keep,
         "with free space at or above the limit the idle interval still holds"
     );
     assert_eq!(
-        decide_reclaim(before_limit, last, Duration::ZERO, Hold::None, true, not_low),
+        decide_reclaim(
+            before_limit,
+            last,
+            Duration::ZERO,
+            Hold::None,
+            TeamState::Finished,
+            not_low
+        ),
         Decision::Keep,
         "with free space at or above the limit a zero idle limit still disables removal"
     );
     assert_eq!(
-        decide_reclaim(at_limit, last, Duration::from_secs(7200), Hold::None, true, not_low),
+        decide_reclaim(
+            at_limit,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            not_low
+        ),
         Decision::Remove,
         "at the idle limit the team is due as before"
     );
