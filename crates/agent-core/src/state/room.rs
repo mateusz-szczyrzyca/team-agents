@@ -229,7 +229,7 @@ impl State {
     /// Replaces the open room turn without changing retained room entries.
     pub fn set_room_turn(&mut self, turn: Option<crate::decide::turn::Turn>) {
         match turn {
-            Some(turn) => self.supervision.get_or_insert_with(RoomState::default).turn = Some(turn),
+            Some(turn) => self.supervision.get_or_insert_default().turn = Some(turn),
             None => {
                 if let Some(supervision) = &mut self.supervision {
                     supervision.turn = None;
@@ -239,7 +239,7 @@ impl State {
     }
     /// Retains an accepted entry, keeping the newest `keep` entries.
     pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
-        let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
+        let room = &mut self.supervision.get_or_insert_default().room;
         room.push(entry);
         room.drain(..room.len().saturating_sub(keep.get()));
     }

@@ -1,6 +1,6 @@
 //! The persisted proposals of the global supervisors room: a supervisor's command offered to the room, its reason
 //! and the votes on it.
-use super::room::{RoomAuthor, RoomState};
+use super::room::RoomAuthor;
 use super::{State, Timestamp};
 use crate::ids::SupervisorName;
 use crate::protocol::Command;
@@ -110,7 +110,7 @@ impl State {
                 room.proposals.clear();
             }
         } else {
-            self.supervision.get_or_insert_with(RoomState::default).proposals = proposals;
+            self.supervision.get_or_insert_default().proposals = proposals;
         }
     }
 }

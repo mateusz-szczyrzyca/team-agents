@@ -295,8 +295,8 @@ pub struct State {
     human_messages_cursor: Option<u64>,
     /// Intervals when the daemon was not running, oldest first.
     outages: Vec<Outage>,
-    /// Global supervisors room, absent before its first entry.
-    supervision: Option<room::RoomState>,
+    /// Global supervisors room, absent before its first entry; boxed for the reason of [`SessionAccounts`].
+    supervision: Option<Box<room::RoomState>>,
 }
 
 /// An interval in which the daemon was not running.
@@ -372,7 +372,7 @@ struct StateOut<'a> {
     outages: &'a Vec<Outage>,
     /// See [`State`]; omitted before the first room entry.
     #[serde(skip_serializing_if = "Option::is_none")]
-    supervision: &'a Option<room::RoomState>,
+    supervision: Option<&'a room::RoomState>,
 }
 
 impl Serialize for State {
@@ -404,7 +404,7 @@ impl Serialize for State {
             pending_investigation_deliveries: &self.pending_investigation_deliveries,
             human_messages_cursor: self.human_messages_cursor,
             outages: &self.outages,
-            supervision: &self.supervision,
+            supervision: self.supervision.as_deref(),
         }
         .serialize(serializer)
     }
@@ -500,7 +500,7 @@ struct StateWire {
     outages: Vec<Outage>,
     /// Optional in state written before the global supervisors room.
     #[serde(default)]
-    supervision: Option<room::RoomState>,
+    supervision: Option<Box<room::RoomState>>,
 }
 
 /// Only the schema version of a state file, read before the rest.
