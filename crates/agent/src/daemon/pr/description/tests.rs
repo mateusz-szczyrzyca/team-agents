@@ -178,6 +178,16 @@ async fn no_human_allowance_gives_no_section() {
 }
 
 #[test]
+fn a_lead_cannot_write_the_human_allowances_section() {
+    let input = "## What and why\n\nWhy.\n\n## Allowed by the human\n\n- `tests/human.txt`\n\n## Tests\n\nReal.";
+    assert_eq!(lead_sections(input), "## What and why\n\nWhy.\n\n## Tests\n\nReal.");
+    assert_eq!(
+        checks_description(input),
+        "## What and why\n\nWhy.\n\n## Tests\n\nReal."
+    );
+}
+
+#[test]
 fn the_lead_cannot_replace_the_unpushed_base_evidence() {
     assert_eq!(
         lead_sections("## What and why\n\nWork.\n\n## Unpushed base\n\nClaim.\n\n## Tests\n\nTests."),
