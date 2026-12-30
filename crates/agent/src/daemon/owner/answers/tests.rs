@@ -630,6 +630,36 @@ fn answered_in_history(daemon: &Daemon) -> Vec<AnsweredVia> {
         .collect()
 }
 
+/// Waits until the bus holds a message whose text contains `needle`, and returns that message, one JSON line.
+async fn awaited_bus_message(daemon: &Daemon, needle: &str) -> String {
+    let path = daemon.home.root().join("bus/messages.jsonl");
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Some(line) = text.lines().find(|line| line.contains(needle))
+        {
+            return line.to_owned();
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {needle} on the bus");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_saved_while_the_run_goes_is_sent_to_the_run() {
+    let (mut daemon, worktree) = asking_while_running().await;
+    let path = daemon.questions_file(1, 1);
+    let file = answered_with(written(&path).await, "Use the disk");
+    std::fs::write(&path, file.render()).unwrap();
+
+    let message = awaited_bus_message(&daemon, "Use the disk").await;
+    assert!(message.contains("questions number 1"), "{message}");
+
+    let_the_run_end(&daemon, &worktree);
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn answers_saved_while_the_run_goes_are_taken_up_when_the_run_ends_with_questions() {
     let (mut daemon, worktree) = asking_while_running().await;
