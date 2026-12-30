@@ -10,7 +10,6 @@ use std::num::NonZeroUsize;
 
 use agent_core::cli::RunUsage;
 use agent_core::config::SecurityLevel;
-use agent_core::decide::checks::Subject;
 use agent_core::decide::control::DecidedBy;
 use agent_core::history::HistoryHealth;
 use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
@@ -1498,17 +1497,6 @@ fn short_commit(commit: &agent_core::state::CommitId) -> String {
     commit.as_str().chars().take(7).collect()
 }
 
-/// What a checks subject is called on a status line.
-fn subject_text(subject: &Subject) -> String {
-    match subject {
-        Subject::Path(path) => format!("`{path}`"),
-        Subject::RemovedTest { name } => format!("the test `{name}`"),
-        Subject::NoTests => "no tests for the code the round changes".to_owned(),
-        Subject::CodeBeforeRed => "code before the `RED:` commit with its test".to_owned(),
-        Subject::Commit { commit, path } => format!("commit {} in `{path}`", short_commit(commit)),
-    }
-}
-
 /// What the line of an accepting team says after its counts, or nothing for a team that is not accepting.
 fn acceptance_line(acceptance: Option<&AcceptanceSummary>) -> String {
     match acceptance {
@@ -1969,11 +1957,7 @@ fn render_round_with_profiles(
         .iter()
         .filter(|entry| !matches!(entry.by, DecidedBy::Human))
     {
-        lines.push(format!(
-            "  allowed by {}: {}",
-            allowance.by,
-            subject_text(&allowance.subject)
-        ));
+        lines.push(format!("  allowed by {}: {}", allowance.by, allowance.subject.text()));
     }
     if let Some(pr) = &detail.pr {
         lines.push(format!("  pull request #{} on {}", pr.number, pr.branch));
