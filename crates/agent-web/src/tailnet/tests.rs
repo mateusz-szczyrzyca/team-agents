@@ -30,7 +30,9 @@ pub(crate) fn fake_tailscaled(socket: &std::path::Path, name: &str, tags: &[&str
                 request.extend_from_slice(&buffer[..read]);
             }
             let text = String::from_utf8_lossy(&request);
-            seen.lock().unwrap().push(text.lines().next().unwrap_or_default().to_owned());
+            seen.lock()
+                .unwrap()
+                .push(text.lines().next().unwrap_or_default().to_owned());
             let reply = format!(
                 "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
@@ -69,7 +71,10 @@ fn an_address_tailscaled_does_not_know_is_an_error() {
 
     let error = device_of(reply).unwrap_err();
 
-    assert!(matches!(&error, WhoisError::Status(status) if status.contains("404")), "{error}");
+    assert!(
+        matches!(&error, WhoisError::Status(status) if status.contains("404")),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -93,7 +98,9 @@ async fn a_missing_socket_is_an_error_naming_it() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("absent.sock");
 
-    let error = whois(&socket, "100.64.0.9".parse::<IpAddr>().unwrap()).await.unwrap_err();
+    let error = whois(&socket, "100.64.0.9".parse::<IpAddr>().unwrap())
+        .await
+        .unwrap_err();
 
     assert!(error.to_string().contains("absent.sock"), "{error}");
 }

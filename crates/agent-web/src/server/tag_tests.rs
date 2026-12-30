@@ -11,7 +11,10 @@ use crate::tailnet::tests::fake_tailscaled;
 /// Who may post: `logins` and the devices tagged `tag:trusted`, asked of the tailscaled on `socket`.
 fn trusting(logins: &[&str], socket: &std::path::Path) -> AuthLayerState {
     AuthLayerState {
-        allowed: logins.iter().map(|login| TailscaleLogin::from_str(login).unwrap()).collect(),
+        allowed: logins
+            .iter()
+            .map(|login| TailscaleLogin::from_str(login).unwrap())
+            .collect(),
         tags: vec![TailscaleTag::from_str("tag:trusted").unwrap()],
         socket: socket.to_path_buf(),
     }
