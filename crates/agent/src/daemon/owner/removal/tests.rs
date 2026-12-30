@@ -2639,3 +2639,117 @@ async fn an_unrelated_merge_receipt_does_not_prove_a_branch_merged() {
 }
 
 mod background;
+
+#[tokio::test]
+async fn removing_a_team_fails_its_queued_and_running_worker_requests() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scripts = tempfile::tempdir().unwrap();
+    let bus = scripts.path().join("bus");
+    let list = serde_json::json!([
+        {"id": 1, "from": "claude-1", "from_task": task(1), "repo": "team-agents", "branch": "main", "status": "queued"},
+        {"id": 2, "from": "claude-2", "from_task": task(2), "repo": "team-agents", "branch": "main", "status": "running"},
+        {"id": 3, "from": "claude-1", "from_task": task(9), "repo": "team-agents", "branch": "main", "status": "queued"}
+    ]);
+    std::fs::write(
+        &bus,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *inv-list*) printf '\n' ;;
+  *helper-list*) printf '%s\n' '{}' ;;
+  *helper-set*) printf '%s\n' "$*" >> "$(dirname "$0")/set.log" ;;
+  *team-done*) printf '\n' ;;
+  *status*) printf '\n' ;;
+  *) exit 1 ;;
+esac
+"#,
+            list
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state = pair_state();
+    let daemon = Daemon::new(&state, Some(&bus));
+    let dir = checkout();
+    make_team_files(&daemon, dir.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let calls = std::fs::read_to_string(scripts.path().join("set.log")).unwrap_or_default();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.len(), 2, "{calls}");
+    let summary = format!("the requester's task ended: team {} was removed", team_id(0));
+    for (line, id) in lines.iter().zip(["1", "2"]) {
+        assert!(line.contains(&format!("--id {id}")), "{line}");
+        assert!(line.contains("--status failed"), "{line}");
+        assert!(line.contains(&summary), "{line}");
+    }
+    assert!(!calls.contains("--id 3"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_removal_that_cannot_set_a_worker_request_names_it_left_behind() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scripts = tempfile::tempdir().unwrap();
+    let bus = scripts.path().join("bus");
+    let list = serde_json::json!([
+        {"id": 7, "from": "claude-1", "from_task": task(1), "repo": "team-agents", "branch": "main", "status": "queued"}
+    ]);
+    std::fs::write(
+        &bus,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *inv-list*) printf '\n' ;;
+  *helper-list*) printf '%s\n' '{}' ;;
+  *helper-set*) exit 1 ;;
+  *team-done*) printf '\n' ;;
+  *status*) printf '\n' ;;
+  *) exit 1 ;;
+esac
+"#,
+            list
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state = pair_state();
+    let daemon = Daemon::new(&state, Some(&bus));
+    let dir = checkout();
+    make_team_files(&daemon, dir.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        removal
+            .left_behind
+            .iter()
+            .any(|line| line.contains("worker request 7") && line.contains("could not be failed")),
+        "{:?}",
+        removal.left_behind
+    );
+}
