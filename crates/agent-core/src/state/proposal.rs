@@ -1,6 +1,6 @@
 //! The persisted proposals of the global supervisors room: a supervisor's command offered to the room, its reason
 //! and the votes on it.
-use super::room::RoomAuthor;
+use super::room::{RoomAuthor, RoomText};
 use super::{State, Timestamp};
 use crate::ids::SupervisorName;
 use crate::protocol::Command;
@@ -72,8 +72,8 @@ pub struct Vote {
     pub by: RoomAuthor,
     /// Whether the author is for the proposal.
     pub yes: bool,
-    /// The author's words; the human's vote in their own text.
-    pub reason: String,
+    /// The author's words, limited to 16 KiB of UTF-8 text.
+    pub reason: RoomText,
     /// Time the daemon accepted the vote.
     pub at: Timestamp,
 }
@@ -87,8 +87,8 @@ pub struct Proposal {
     pub by: SupervisorName,
     /// The command the proposal offers.
     pub command: Command,
-    /// The supervisor's reason for the command.
-    pub reason: String,
+    /// The supervisor's reason for the command, limited to 16 KiB of UTF-8 text.
+    pub reason: RoomText,
     /// Time the daemon accepted the proposal.
     pub at: Timestamp,
     /// The votes on the proposal, oldest first.
