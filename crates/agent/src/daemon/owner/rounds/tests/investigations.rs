@@ -1441,7 +1441,7 @@ async fn a_waiting_member_is_woken_when_its_investigation_runs_out_of_time() {
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     std::fs::write(
         rig.home.config_file(),
-        format!("{config}\n[investigations]\nanswer_minutes = 2880\n"),
+        format!("{config}\n[investigations]\nanswer_minutes = 1440\n"),
     )
     .unwrap();
     rig.start().await;
@@ -1460,13 +1460,15 @@ async fn a_waiting_member_is_woken_when_its_investigation_runs_out_of_time() {
         })
         .await;
     let started = state.team(&team).unwrap().investigations()[0].started;
-    rig.advance_history_days(1);
+    for _ in 0..time::Duration::hours(12).whole_seconds() {
+        let _advanced = rig.clock_of().now();
+    }
     let asked = rig.clock_of().now();
-    rig.wait_for("ten minutes after the first day", || {
+    rig.wait_for("ten minutes after half the answer period", || {
         rig.clock_of().now() > asked + time::Duration::minutes(10)
     })
     .await;
-    assert!(rig.clock_of().now() < started.as_utc() + time::Duration::minutes(2880));
+    assert!(rig.clock_of().now() < started.as_utc() + time::Duration::minutes(1440));
     assert_eq!(bus_state(&rig)["investigations"]["1"]["status"], "running");
     assert_eq!(rig.runs(&tasks[1]), 1);
 
@@ -1496,7 +1498,7 @@ async fn a_waiting_member_is_woken_when_its_investigation_runs_out_of_time() {
     assert_eq!(notices[0]["task"], tasks[1].as_str());
     assert_eq!(
         notices[0]["text"],
-        "Investigation #1 failed: no answer in 2880 minutes.\n\nYou must decide yourself, or ask the human in your questions file."
+        "Investigation #1 failed: no answer in 1440 minutes.\n\nYou must decide yourself, or ask the human in your questions file."
     );
     assert!(prompt.contains("# YOU HAVE BEEN WOKEN UP"), "{prompt}");
     assert_eq!(rig.runs(&tasks[1]), 2);
