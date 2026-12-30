@@ -1098,19 +1098,25 @@ impl Owner {
         self.move_after_answer(task, &open.located, next, cause, events)
     }
 
-    /// Puts the chat of the answers of a member on the outbox for the team's coordinator (see
-    /// [`Self::member_answered_with_text`]); a rendering failure keeps the answer, and is only warned about.
+    /// Puts the chat of a member's answers on the outbox for the team's coordinator (#1223). A rendering failure keeps
+    /// the answer and is only warned about.
     fn tell_the_coordinator_of_member_answers(
         &mut self,
         task: &TaskId,
         open: &WaitingQuestions,
         file: &agent_core::questions::QuestionsFile,
     ) {
-        let Some(chat) = self.member_answered_with_text(task, open, file) else {
+        let coordinator = self.parts.state.team(&open.located.team).and_then(|found| {
+            found
+                .crew()
+                .coordinator()
+                .map(|lead| (lead.agent().agent_name(), lead.status()))
+        });
+        let Some(to) = member_answered_coordinator(open.located.role, file.is_checks(), coordinator) else {
             return;
         };
-        match chat {
-            Ok((to, text)) => self.outbox.push_back(Outbound {
+        match self.member_answered_text(task, open, file) {
+            Ok(text) => self.outbox.push_back(Outbound {
                 team: open.located.team.clone(),
                 job: BusJob::Chat { to, text },
             }),
@@ -1123,46 +1129,25 @@ impl Owner {
         }
     }
 
-    /// The chat for the team's coordinator when the human answered a member's questions: the member's name, the task,
-    /// the number and the answers, as the run of the member is told them. `None` when no coordinator is told: the
-    /// asker is not a member, the file is a checks file, or the coordinator is not there or is done.
-    fn member_answered_with_text(
-        &self,
-        task: &TaskId,
-        open: &WaitingQuestions,
-        file: &agent_core::questions::QuestionsFile,
-    ) -> Option<Result<(AgentName, String), MemberAnsweredError>> {
-        let (to, status) = self.parts.state.team(&open.located.team).and_then(|found| {
-            found
-                .crew()
-                .coordinator()
-                .map(|lead| (lead.agent().agent_name(), lead.status()))
-        })?;
-        let to = member_answered_coordinator(open.located.role, file.is_checks(), Some((to, status)))?;
-        Some(self.member_answered_text(to, task, open, file))
-    }
-
-    /// Renders [`TeamPrompt::MemberAnswered`] for the answers `record_answer` has just taken.
+    /// Renders [`TeamPrompt::MemberAnswered`] with the member, the task, the number and the verdicts of `file`.
     ///
     /// # Errors
-    /// [`MemberAnsweredError`] when the answers cannot be handed to a run or a text cannot be rendered.
+    /// [`MemberAnsweredError`] when the answers cannot be expanded or the text cannot be rendered.
     fn member_answered_text(
         &self,
-        to: AgentName,
         task: &TaskId,
         open: &WaitingQuestions,
         file: &agent_core::questions::QuestionsFile,
-    ) -> Result<(AgentName, String), MemberAnsweredError> {
+    ) -> Result<String, MemberAnsweredError> {
         let answers = questions::expanded_answers(file, &self.parts.question_texts)?;
-        let text = self.parts.team_texts.render(
+        Ok(self.parts.team_texts.render(
             TeamPrompt::MemberAnswered,
             &Variables::new()
                 .with("member", open.located.agent.as_str())?
                 .with("task", task.as_str())?
                 .with("number", open.number.to_string())?
                 .with("answers", answers)?,
-        )?;
-        Ok((to, text))
+        )?)
     }
 
     /// Records that the human answered `open` through `via` and queues the task, which goes on with the answers.
