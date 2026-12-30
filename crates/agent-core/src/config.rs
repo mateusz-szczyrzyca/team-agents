@@ -1104,6 +1104,8 @@ pub struct Disk {
     pub low_free_gb: u64,
     /// Free space in gigabytes below which new runs are not started.
     pub min_free_gb: u64,
+    /// Whether the daemon frees disk space below `low_free_gb` itself.
+    pub reclaim: bool,
 }
 
 /// Default free space threshold in gigabytes for low-space warnings and reviewer target cleanup.
@@ -1117,6 +1119,7 @@ impl Default for Disk {
         Self {
             low_free_gb: DEFAULT_LOW_FREE_GB,
             min_free_gb: DEFAULT_MIN_FREE_GB,
+            reclaim: false,
         }
     }
 }
@@ -3422,6 +3425,26 @@ workers = ["qwen", "qwen"]"#,
         let config = Config::from_toml_str(text).unwrap();
         assert_eq!(config.disk().low_free_gb, 50);
         assert_eq!(config.disk().min_free_gb, 10);
+    }
+
+    #[test]
+    fn disk_reclaim_is_on_by_default() {
+        let config = config("[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n");
+        assert!(config.disk().reclaim);
+    }
+
+    #[test]
+    fn disk_reclaim_can_be_switched_off() {
+        let text =
+            "[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n\n[disk]\nreclaim = false\n";
+        let config = config(text);
+        assert!(!config.disk().reclaim);
+    }
+
+    #[test]
+    fn disk_reclaim_must_be_a_boolean() {
+        let error = failure("[disk]\nreclaim = \"yes\"\n");
+        assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
     }
 
     #[test]
