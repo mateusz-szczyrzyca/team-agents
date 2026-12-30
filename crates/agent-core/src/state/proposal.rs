@@ -24,9 +24,9 @@ impl ProposalId {
             .ok_or(InvalidProposalId)
     }
 }
-/// The identifier is not a canonical positive decimal u64 after `P-`.
+/// A proposal identifier is not a canonical positive decimal u64 after `P-`, or its sequence is exhausted.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid proposal identifier")]
+#[error("invalid proposal identifier or exhausted proposal sequence")]
 pub struct InvalidProposalId;
 impl FromStr for ProposalId {
     type Err = InvalidProposalId;

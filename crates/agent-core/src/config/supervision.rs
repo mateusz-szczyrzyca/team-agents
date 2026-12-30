@@ -32,7 +32,7 @@ pub enum Agreement {
 
 /// Why an `[supervision] agreement` text is not a valid [`Agreement`].
 #[derive(Debug, thiserror::Error)]
-#[error("invalid [supervision] agreement {text:?}")]
+#[error("invalid [supervision] agreement {text:?}; expected lead, consensus_or_human or majority")]
 pub struct InvalidAgreement {
     /// The rejected text.
     pub text: String,
@@ -168,7 +168,7 @@ impl RawSupervision {
             room_keep: bounded(SupervisionKey::RoomKeep, self.room_keep, 20..=2000)?,
             agreement: match self.agreement {
                 Some(text) => text.parse()?,
-                None => Agreement::Lead,
+                None => SupervisionSettings::default().agreement,
             },
             objection_minutes: bounded(SupervisionKey::ObjectionMinutes, self.objection_minutes, 1..=240)?,
             lead_hours: bounded(SupervisionKey::LeadHours, self.lead_hours, 1..=168)?,
