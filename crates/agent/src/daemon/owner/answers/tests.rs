@@ -671,6 +671,20 @@ b) disk
 **Verdict:**
 ";
 
+/// The acceptance question of failed `before_task_closes` checks, as the team template writes it, with a blank verdict.
+const ACCEPTANCE_WHILE_RUNNING: &str = "\
+# Questions — fake
+
+## 1. Every item of team team-1 is merged, but these before_task_closes checks failed on 0123456789abcdef0123456789abcdef01234567 of the base branch: what now?
+
+a) Run the failed checks again.
+b) Accept the team as done.
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
 /// A state whose solo task 1 runs: the questions its run writes are number 1, so a save of them is for the run while it
 /// goes. No question is recorded yet — the run's questions are taken into the state when it ends.
 fn running_state() -> State {
@@ -814,6 +828,21 @@ async fn a_checks_answer_while_the_run_goes_is_not_sent() {
 
     // A checks file is judged by the steps of the run, never answered to it on the bus.
     owner.reported(saved_answer(&daemon, &checks.render())).await.unwrap();
+
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_acceptance_answer_while_the_run_goes_is_not_sent() {
+    let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let acceptance = answered_with(QuestionsFile::parse(ACCEPTANCE_WHILE_RUNNING).unwrap(), "a");
+
+    // The acceptance question is judged by the steps of the run, never answered to it on the bus.
+    owner
+        .reported(saved_answer(&daemon, &acceptance.render()))
+        .await
+        .unwrap();
 
     assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
 }
