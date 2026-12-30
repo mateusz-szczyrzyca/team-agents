@@ -56,9 +56,9 @@ mod secrets;
 mod serena;
 mod stages;
 mod values;
+mod verify;
 #[cfg(test)]
 mod web_tags_tests;
-mod verify;
 
 #[cfg(test)]
 #[path = "config/worker_steps/tests.rs"]

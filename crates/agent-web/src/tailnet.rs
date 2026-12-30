@@ -86,8 +86,37 @@ async fn ask(socket: &Path, address: IpAddr) -> Result<Device, WhoisError> {
 /// # Errors
 /// [`WhoisError::Status`] for an answer other than 200, [`WhoisError::Reply`] for one that cannot be read.
 pub(crate) fn device_of(reply: &[u8]) -> Result<Device, WhoisError> {
-    let _ = reply;
-    Ok(Device { name: String::new(), tags: Vec::new() })
+    let text = std::str::from_utf8(reply).map_err(|error| WhoisError::Reply(error.to_string()))?;
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| WhoisError::Reply("it has no end of its headers".to_owned()))?;
+    let status = head.lines().next().unwrap_or_default();
+    if status.split_whitespace().nth(1) != Some("200") {
+        return Err(WhoisError::Status(status.to_owned()));
+    }
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|error| WhoisError::Reply(error.to_string()))?;
+    let node = value.get("Node");
+    let field = |key: &str| node.and_then(|node| node.get(key));
+    let tags = field("Tags")
+        .and_then(serde_json::Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_lowercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let name = field("ComputedName")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            field("Name")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|name| name.split('.').next())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or("device")
+        .to_lowercase();
+    Ok(Device { name, tags })
 }
 
 #[cfg(test)]

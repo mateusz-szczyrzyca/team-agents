@@ -1439,8 +1439,21 @@ async fn authorize(auth: &AuthLayerState, headers: &axum::http::HeaderMap) -> Re
 
 /// Who the device that sent `headers` is, `<device>@<tag>`, when it carries one of the allowed tags.
 async fn trusted_device(auth: &AuthLayerState, headers: &axum::http::HeaderMap) -> Result<String, PostRefusal> {
-    let _ = (auth, headers, forwarded_address);
-    Err(PostRefusal::NoTailnetAddress)
+    let address = forwarded_address(headers).ok_or(PostRefusal::NoTailnetAddress)?;
+    let device = crate::tailnet::whois(&auth.socket, address)
+        .await
+        .map_err(|error| PostRefusal::DeviceUnknown(error.to_string()))?;
+    let Some(tag) = auth
+        .tags
+        .iter()
+        .find(|tag| device.tags.iter().any(|carried| carried == tag.as_str()))
+    else {
+        return Err(PostRefusal::DeviceNotAllowed(device.name));
+    };
+    TailscaleLogin::from_str(&format!("{}@{tag}", device.name))
+        .map(|identity| identity.to_string())
+        // A device name that cannot make an identity is refused like an untrusted device.
+        .map_err(|_invalid_identity| PostRefusal::DeviceNotAllowed(device.name))
 }
 
 /// The address `tailscale serve` put last in `X-Forwarded-For`: the tailnet address of the device that sent the request.
@@ -1755,6 +1768,6 @@ async fn stats_route(
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod tag_tests;
+#[cfg(test)]
+mod tests;
