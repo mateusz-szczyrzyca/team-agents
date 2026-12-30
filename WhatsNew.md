@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.159.0 — 30.12.2026 — PR #1300
+
+### New features
+- [agent-web] The Supervisor page shows the teams' questions among the room's entries, at the time they were asked: one folded line with the task, its first question's title and `open` or `answered` (and by which supervisor); the arrow opens the whole file with its verdicts.
+- [agent-web] A supervisor's answer in the room no longer reads only `supervisor:pilot answer task-… questions-1: accepted`: it shows `supervisor pilot (claude opus) answered question 1 of task-…: <title>` and the outcome, with the questions and their verdicts behind the arrow.
+
 ## agent 0.489.0 — 30.12.2026 — PR #1299
 
 ### Bug fixes
