@@ -139,7 +139,7 @@ impl Settings {
     /// [`SettingsError::InvalidRulesFile`], or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
         let configs = read_in_run_configs(home).await?;
-        Ok(configs.global().clone())
+        Ok(configs.into_config_with_effective())
     }
 
     /// Reads the configuration of `home` for `repo`, with its rules file laid over `agents.toml`.
