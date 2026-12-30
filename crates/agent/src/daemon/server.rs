@@ -598,7 +598,15 @@ async fn answer_gated(
         let id = request.id;
         tracing::Span::current().record("request_id", id.0);
         let (authority, action) = match actions::authorize(access, listener_kind, &request, inbox).await {
-            Ok(authorized) => authorized,
+            Ok(actions::Authorized::Dispatch(authority, action)) => (authority, action),
+            Ok(actions::Authorized::Proposed(id)) => {
+                return send_for(
+                    write,
+                    &Frame::Response(Response::ok(request.id, Reply::Proposed { id })),
+                    format,
+                )
+                .await;
+            }
             Err(failure) => return send_for(write, &Frame::Response(Response::error(id, failure)), format).await,
         };
         let client = request.client;
