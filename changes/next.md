@@ -1,0 +1,2 @@
+### Bug fixes
+- [agent] Removing a team ends its worker requests and frees their workers, and a request whose task no longer exists is failed instead of being queued again; before, such a request blocked the worker queue of every other team.
