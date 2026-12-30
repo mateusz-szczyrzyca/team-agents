@@ -9,6 +9,58 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.492.0 · agent-web 0.160.0 — 30.12.2026 — PR #1303
+
+### Enhancements
+- [agent-web] The Supervisor page's message form has no `To:` choice any more: a post always goes to every configured supervisor, and the form names them (`To: all supervisors (pilot)`).
+- [agent-web] Room entries show numbered (`1. `) and `* ` lists as lists, besides paragraphs, line breaks, `- ` lists, bold, code and headings.
+- [agent] A supervisor is told that the room shows Markdown, and to write its posts with real line breaks, lists and bold where that makes them clearer.
+
+### Bug fixes
+- [agent-web] An open dashboard page no longer asks the server for its menu counts nonstop (about 190 requests a second); the counts reload once per state change, and the live blocks, the Supervisor room among them, update at once again.
+
+## agent 0.491.0 · agent-core 0.414.0 — 30.12.2026 — PR #1302
+
+### Bug fixes
+- [agent] [agent-core] The PR description lists, under "Allowed by the human", the files and kinds the human allowed in answer to the checks, so the security checker no longer blocks a change for an approval the human already gave.
+
+## agent 0.490.0 — 30.12.2026 — PR #1307
+
+### New features
+- [agent] A supervisor can notify the human from its run: `agent notify "<title>" [text…]` (with the `notify` permission). Before, it had no command for it. The notice's second line, `From: supervisor <name>`, lets a notification command mark it; the installation's ntfy script starts such a title with ⭐⭐⭐.
+
+### Bug fixes
+- [agent] The host helper (`agent hostctl serve`) refused every request once a project's keys had moved into its rules file ("missing field `base_branch`"); it now reads `agents.toml` together with the rules files, as the daemon does.
+
+## agent-web 0.159.0 — 30.12.2026 — PR #1300
+
+### New features
+- [agent-web] The Supervisor page shows the teams' questions among the room's entries, at the time they were asked: one folded line with the task, its first question's title and `open` or `answered` (and by which supervisor); the arrow opens the whole file with its verdicts.
+- [agent-web] A supervisor's answer in the room no longer reads only `supervisor:pilot answer task-… questions-1: accepted`: it shows `supervisor pilot (claude opus) answered question 1 of task-…: <title>` and the outcome, with the questions and their verdicts behind the arrow.
+
+## agent 0.489.0 — 30.12.2026 — PR #1299
+
+### Bug fixes
+- [agent] Removing a team ends its worker requests and frees their workers, and a request whose task no longer exists is failed instead of being queued again; before, such a request blocked the worker queue of every other team.
+
+## agent 0.488.0 · agent-core 0.413.0 — 30.12.2026 — PR #1301
+
+### Bug fixes
+- [agent] [agent-core] A security block whose fix changed only the PR description is checked again once the reviewers approve the fix; before, the item waited for the human with no question to answer.
+
+## agent-core 0.412.0 · agent-web 0.158.0 — 30.12.2026 — PR #1295
+
+### New features
+- [agent-core] [agent-web] A tagged Tailscale device can answer and post on the dashboard: list its tag in `[web] allowed_tags`, for example `["tag:trusted"]`. `tailscale serve` gives tagged devices no login, so before only untagged devices of a listed login could post. The dashboard asks the local tailscaled which device sent the request, and the answer is recorded as `<device>@<tag>`.
+
+### Configuration
+- [agent-core] new: `[web] allowed_tags` (default `[]`) — Tailscale tags whose devices may answer on the dashboard. **Action:** the dashboard must read `/var/run/tailscale/tailscaled.sock`; in a container, mount it.
+
+## agent-web 0.157.0 — 30.12.2026 — PR #1294
+
+### Enhancements
+- [agent-web] The Supervisor page names what a supervisor runs after its name, for example `supervisor pilot (claude opus)`, and shows a supervisor's entries in yellow, so it is clear who speaks in the room.
+
 ## agent 0.487.0 — 30.12.2026 — PR #1293
 
 ### Bug fixes

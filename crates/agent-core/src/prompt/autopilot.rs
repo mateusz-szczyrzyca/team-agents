@@ -104,6 +104,8 @@ pub enum AutopilotPrompt {
     PrSize,
     /// Task-authored path allowances used by this round.
     PrAllowedBeforehand,
+    /// What the human allowed in the checks for the items of this round.
+    PrAllowedByTheHuman,
     /// Durable evidence that this team started with unpublished base commits.
     PrUnpushedBase,
     /// The steps of the round's plans that workers did, as the harness lists them.
@@ -388,6 +390,7 @@ impl AutopilotPrompt {
         Self::StageQuestion,
         Self::PrSize,
         Self::PrAllowedBeforehand,
+        Self::PrAllowedByTheHuman,
         Self::PrUnpushedBase,
         Self::PrWorkerSteps,
         Self::PrReturnedSteps,
@@ -600,6 +603,7 @@ impl AutopilotPrompt {
             Self::StageQuestion => "harness/pr/stage-question.md",
             Self::PrSize => "harness/pr/size.md",
             Self::PrAllowedBeforehand => "harness/pr/allowed-beforehand.md",
+            Self::PrAllowedByTheHuman => "harness/pr/allowed-by-the-human.md",
             Self::PrUnpushedBase => "harness/pr/unpushed-base.md",
             Self::PrWorkerSteps => "harness/pr/worker-steps.md",
             Self::PrReturnedSteps => "harness/pr/returned-steps.md",
@@ -795,6 +799,7 @@ impl AutopilotPrompt {
             Self::PrUpdate => &["head", "pass", "gate"],
             Self::PrSize => &["size"],
             Self::PrAllowedBeforehand => &["paths"],
+            Self::PrAllowedByTheHuman => &["subjects"],
             Self::PrUnpushedBase => &["base", "count", "first", "subject"],
             Self::PrWorkerSteps | Self::PrReturnedSteps => &["steps"],
             Self::PrSplit => &["split"],

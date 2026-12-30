@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use agent_core::decide::worker_wait::{WaitVerdict, wait_verdict};
+use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_core::state::Timestamp;
 use agent_runtime::agentbus::{DelegationStatus, DelegationUpdate, HelperEntry, RequestId};
@@ -24,8 +25,13 @@ const NO_STEP: &str = "no step";
 impl Owner {
     /// Forgets the note of the wait of a request that is no longer queued.
     pub(super) async fn forget_wait(&mut self, request: &HelperEntry) {
-        let task_dir = self.parts.store.home().task_dir(&request.from_task);
-        self.clear_wait(request.id, task_dir).await;
+        self.forget_wait_of(request.id, &request.from_task).await;
+    }
+
+    /// Forgets the note of the wait of request `request` of task `task` once it is no longer queued.
+    pub(super) async fn forget_wait_of(&mut self, request: RequestId, task: &TaskId) {
+        let task_dir = self.parts.store.home().task_dir(task);
+        self.clear_wait(request, task_dir).await;
     }
 
     /// Takes away the notes of requests that are not queued: those the daemon holds (the bus lists only open requests, so

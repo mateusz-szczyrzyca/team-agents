@@ -362,6 +362,7 @@ async fn stage_owner(
                 task: Some(task(20)),
                 agent: Some("inv-1".parse().unwrap()),
                 state: SecurityState::Passed,
+                fix_passes: None,
             });
     }
     (daemon, owner, sinks, tip)

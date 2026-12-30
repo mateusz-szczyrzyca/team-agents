@@ -395,3 +395,19 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
 .profile-bar { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--series-1); opacity: .25; pointer-events: none; }
 .profile-value { position: relative; }
 .profile-cover { color: var(--level-debug); white-space: nowrap; }
+
+/* The supervisors' room: a supervisor's entries stand out in yellow, so the human sees at a glance who speaks. */
+.room-entry[data-author^="supervisor:"] {
+    border-inline-start: 4px solid #d4a106;
+    background: #fff8db;
+    padding-inline-start: .6rem;
+}
+.room-entry[data-author^="supervisor:"] .from { color: #8a6100; font-weight: 650; }
+@media (prefers-color-scheme: dark) {
+    .room-entry[data-author^="supervisor:"] { border-inline-start-color: #facc15; background: #2e2a12; }
+    .room-entry[data-author^="supervisor:"] .from { color: #fde047; }
+}
+.room-question, .room-answer { border-inline-start: 4px solid var(--state-question, #facc15); }
+.room-question { background: var(--surface); }
+.room-question > summary, .room-answer > summary { cursor: pointer; }
+.room-question .title { font-weight: 600; }

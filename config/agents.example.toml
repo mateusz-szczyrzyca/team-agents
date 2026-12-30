@@ -455,11 +455,14 @@ tries = 3
 # --- Dashboard -----------------------------------------------------------------------------------------------------
 # It listens on loopback only; remote access goes through `tailscale serve`.
 # Only these Tailscale logins may answer; an empty allowed_logins list turns answering off.
+# Tagged devices get no login from `tailscale serve`: allowed_tags lets in a device carrying one of these tags, as the
+# local tailscaled names the device (mount /var/run/tailscale/tailscaled.sock into the dashboard's container).
 # Reading pages stays open. POST requests also require an Origin matching the request Host.
 
 [web]
 listen = "127.0.0.1:8787"
 allowed_logins = ["you@example.com"]
+allowed_tags = []
 
 # --- Repositories --------------------------------------------------------------------------------------------------
 # One table per repository, named as GitHub names it. `gate` is the command (a program and its arguments, never a

@@ -3,6 +3,7 @@
 //! not configured. The human writes through the guarded form of `POST /supervisor/say`.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use crate::html::{Html, Markup};
@@ -12,6 +13,8 @@ use agent_core::ids::SupervisorName;
 use agent_core::local_time::Zone;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
 use agent_runtime::store::Home;
+
+mod room_questions;
 
 /// The wording when no supervisor is configured, so there is no room to show.
 pub(crate) const NO_SUPERVISORS: &str = "No supervisor is configured.";
@@ -29,8 +32,13 @@ pub(crate) struct View<'a> {
     now: Option<Timestamp>,
     /// Whether supervisors are configured; a view of a home without them names it so.
     configured: bool,
-    /// The configured supervisors, for the write form's recipient select; empty when none are.
+    /// The configured supervisors, named by the write form as its recipients; empty when none are.
     supervisors: Vec<SupervisorName>,
+    /// What each supervisor of the configuration runs, as `claude opus`, shown after its name; a supervisor missing
+    /// from it is shown by its name alone.
+    labels: BTreeMap<SupervisorName, String>,
+    /// The teams' questions files, oldest first, shown among the entries at the time they were asked.
+    questions: Vec<crate::questions::Row>,
 }
 
 impl<'a> View<'a> {
@@ -50,7 +58,24 @@ impl<'a> View<'a> {
             now,
             configured,
             supervisors,
+            labels: BTreeMap::new(),
+            questions: Vec::new(),
         }
+    }
+
+    /// The view with the teams' questions files `rows`, placed among the entries by when they were asked.
+    #[must_use]
+    pub(crate) fn with_questions(mut self, mut rows: Vec<crate::questions::Row>) -> Self {
+        rows.sort_by_key(crate::questions::Row::asked_at);
+        self.questions = rows;
+        self
+    }
+
+    /// The view with `labels`, what each supervisor runs, shown after its name.
+    #[must_use]
+    pub(crate) fn with_labels(mut self, labels: BTreeMap<SupervisorName, String>) -> Self {
+        self.labels = labels;
+        self
     }
 
     /// The entries of the room, oldest first.
@@ -129,8 +154,18 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
     }
     open_turn(html, view);
     html.raw("<div class=\"room\">");
+    let mut questions = view.questions.iter().peekable();
     for entry in view.entries() {
-        render_entry(html, view, entry);
+        while let Some(row) = questions.next_if(|row| row.asked_at() <= entry.at) {
+            room_questions::render_question(html, view, row);
+        }
+        match room_questions::answer_action(entry) {
+            Some(action) => room_questions::render_answer(html, view, entry, &action),
+            None => render_entry(html, view, entry),
+        }
+    }
+    for row in questions {
+        room_questions::render_question(html, view, row);
     }
     html.raw("</div>");
     if view.configured {
@@ -150,8 +185,8 @@ fn open_turn(html: &mut Html, view: &View<'_>) {
         .attr(&open.latest().to_string())
         .raw("\"><h2>")
         .text("Turn")
-        .raw("</h2><p class=\"room-meta\"><span class=\"from\">supervisor ");
-    html.text(open.current().as_str());
+        .raw("</h2><p class=\"room-meta\"><span class=\"from\">");
+    supervisor_wording(html, view, open.current());
     html.raw("</span><span class=\"when\">");
     match open.phase() {
         Phase::Queued => {
@@ -176,7 +211,7 @@ fn render_entry(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     html.raw("\"><p class=\"room-meta\"><span class=\"kind\">");
     text_kind(html, entry.kind);
     html.raw("</span> · <span class=\"from\">");
-    author_wording(html, &entry.from);
+    author_wording(html, view, &entry.from);
     html.raw("</span> · <span class=\"when\">");
     html.text(&when::shown(view.zone, entry.at, view.now));
     html.raw("</span>");
@@ -230,7 +265,7 @@ fn attr_author(html: &mut Html, author: &RoomAuthor) {
 
 /// The author of `entry` as shown: the word, and the login or the supervisor's name where the state
 /// carries one. Quoting the human inside a supervisor's text stays that supervisor's words.
-fn author_wording(html: &mut Html, author: &RoomAuthor) {
+fn author_wording(html: &mut Html, view: &View<'_>, author: &RoomAuthor) {
     match author {
         RoomAuthor::Human { login: Some(login) } => {
             html.text("human (");
@@ -240,14 +275,45 @@ fn author_wording(html: &mut Html, author: &RoomAuthor) {
         RoomAuthor::Human { login: None } => {
             html.text("human");
         }
-        RoomAuthor::Supervisor(name) => {
-            html.text("supervisor ");
-            html.text(name.as_ref());
-        }
+        RoomAuthor::Supervisor(name) => supervisor_wording(html, view, name),
         RoomAuthor::Daemon => {
             html.text("daemon");
         }
     }
+}
+
+/// A supervisor as shown: `supervisor <name>`, then what it runs in brackets when the configuration names it.
+fn supervisor_wording(html: &mut Html, view: &View<'_>, name: &SupervisorName) {
+    html.text("supervisor ");
+    html.text(name.as_ref());
+    if let Some(label) = view.labels.get(name) {
+        html.text(&format!(" ({label})"));
+    }
+}
+
+/// What each supervisor of `home`'s configuration runs, as `claude opus` (the CLI alone without a model). A
+/// configuration that does not read names none: the room then shows the supervisors by name.
+pub(crate) async fn labels(home: &Home) -> BTreeMap<SupervisorName, String> {
+    let config = match agent_runtime::settings::Settings::load_config(home).await {
+        Ok(config) => config,
+        Err(error) => {
+            // The labels only add to the names: without a configuration the room shows the names alone.
+            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read the supervisors' configuration for their labels");
+            return BTreeMap::new();
+        }
+    };
+    config
+        .supervisors()
+        .iter()
+        .map(|(name, supervisor)| {
+            let cli = supervisor.investigator.cli.as_str();
+            let label = match &supervisor.investigator.model {
+                Some(model) => format!("{cli} {}", model.as_str()),
+                None => cli.to_owned(),
+            };
+            (name.clone(), label)
+        })
+        .collect()
 }
 
 /// The guarded write form, wrapped so that htmx keeps it with its draft across the live reloads of
@@ -259,23 +325,24 @@ pub(crate) fn say_form_slot(html: &mut Html, supervisors: &[SupervisorName]) {
 }
 
 /// The guarded write form, after the room inside the live section: every POST goes through the
-/// answer form's middleware, its submit is an htmx post that swaps the form with the answer, and
-/// the recipient names one supervisor or stays empty for all of them.
+/// answer form's middleware and its submit is an htmx post that swaps the form with the answer. It
+/// names no recipient, so a post reaches every configured supervisor (the owner, 30.12: one
+/// supervisor receives it when one is configured, all of them when there are more); the line above
+/// the text names who that is now.
 pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
     html.raw("<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\">");
-    html.raw("<label>To: <select name=\"to\"><option value=\"\">all supervisors</option>");
-    for name in supervisors {
-        html.raw("<option value=\"").attr(name.as_str()).raw("\">");
-        html.text(name.as_str());
-        html.raw("</option>");
+    html.raw("<p class=\"to\">To: all supervisors");
+    let names: Vec<&str> = supervisors.iter().map(SupervisorName::as_str).collect();
+    if !names.is_empty() {
+        html.raw(" (").text(&names.join(", ")).raw(")");
     }
-    html.raw("</select></label>");
+    html.raw("</p>");
     html.raw("<textarea name=\"text\" rows=\"4\" maxlength=\"16384\"></textarea>");
     html.raw("<button type=\"submit\">Post to the room</button></form>");
 }
 
-/// The configured supervisors, sorted, for the write form's recipients. An unreadable home offers
-/// only the all-supervisors entry: the daemon verifies every name the form sends anyway.
+/// The configured supervisors, sorted, for the write form's recipients line. An unreadable home
+/// names none: the post still goes to all supervisors the daemon knows.
 pub(crate) async fn configured_names(home: &Home) -> Vec<SupervisorName> {
     let mut names = Vec::new();
     let mut read = match tokio::fs::read_dir(home.root().join(agent_runtime::control_tokens::SUPERVISORS_DIR)).await {

@@ -358,7 +358,7 @@ async fn in_run_is_refused() {
     let mut rig = Rig::new(
         &[
             normal("claude-1", "busy"),
-            normal("claude-2", "busy"),
+            normal("claude-2", "hold"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],

@@ -355,15 +355,324 @@ async fn the_page_has_the_write_form_when_supervisors_are_configured() -> Result
         "the form's draft survives the live reload: {html}"
     );
     assert!(html.contains("name=\"text\""), "the message field: {html}");
-    let select = html.split("name=\"to\"").nth(1).expect("the recipient field");
+    // The owner (30.12): no recipient choice; the form names who every post reaches.
     assert!(
-        select.contains("value=\"rex\""),
-        "the configured supervisor is offered: {html}"
+        html.contains("<p class=\"to\">To: all supervisors (rex)</p>"),
+        "the configured supervisor is named as a recipient: {html}"
     );
     let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
     assert!(
         fragment.contains("hx-post=\"/supervisor/say\""),
         "the fragment carries the form, so a page opened during an outage gains it: {fragment}"
+    );
+    Ok(())
+}
+
+/// The `.from` span of the room entry whose text holds `text` in `html`.
+fn author_of<'a>(html: &'a str, text: &str) -> &'a str {
+    let entry = html
+        .split("<article class=\"room-entry\"")
+        .skip(1)
+        .find(|part| part.contains(text))
+        .unwrap_or_default();
+    entry
+        .split_once("<span class=\"from\">")
+        .and_then(|(_, rest)| rest.split_once("</span>"))
+        .map_or("", |(from, _)| from)
+}
+
+#[tokio::test]
+async fn a_supervisor_entry_names_its_cli_and_model() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "Supervisor here",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    std::fs::write(
+        home.root().join("agents.toml"),
+        "[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n[supervisors.rex]\ncli = 'claude'\nmodel = 'opus'\n",
+    )?;
+    let _daemon = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(
+        author_of(&html, "Supervisor here"),
+        "supervisor rex (claude opus)",
+        "{html}"
+    );
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(
+        author_of(&fragment, "Supervisor here"),
+        "supervisor rex (claude opus)",
+        "{fragment}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_supervisor_missing_from_the_config_is_named_alone() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "An old word",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(author_of(&html, "An old word"), "supervisor rex", "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn supervisor_entries_are_highlighted() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(&[], true)?;
+    let (status, css) = body(&home, "/static/app.css").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(css.contains(".room-entry[data-author^=\"supervisor:\"]"), "{css}");
+    Ok(())
+}
+
+/// The state of the team pages: a question of task `193002` answered (asked 19:36), one of task `193011` open (asked
+/// 19:48), both teams open.
+const TEAMS: &str = include_str!("fixtures/state-teams.json");
+
+/// The task whose question is answered in [`TEAMS`].
+const ANSWERED_TASK: &str = "task-20261111-193002-k3x9";
+
+/// The task whose question is open in [`TEAMS`].
+const OPEN_TASK: &str = "task-20261111-193011-k3x9";
+
+/// A home with the teams of [`TEAMS`], their questions files `answered` and `open`, the room `entries`, supervisors
+/// configured and a daemon that accepts.
+fn home_with_questions(
+    answered: &str,
+    open: &str,
+    entries: &[RoomEntry],
+) -> Result<(tempfile::TempDir, Home, tokio::net::UnixListener), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().to_str().ok_or("non-UTF-8 temp path")?;
+    let home = Home::new(&root.parse::<AbsolutePath>()?);
+    std::fs::write(home.root().join("agents.toml"), "[web]\nlisten = \"127.0.0.1:8787\"\n")?;
+    let mut state = State::from_json(&TEAMS.replace("/home/dev/agents-test", root))?;
+    for entry in entries {
+        state.record_room(entry.clone(), 200.try_into()?);
+    }
+    std::fs::write(home.state_file(), state.to_json()?)?;
+    for (task, text) in [(ANSWERED_TASK, answered), (OPEN_TASK, open)] {
+        let dir = home.root().join("tasks").join(task);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("questions-1.md"), text)?;
+    }
+    std::fs::create_dir_all(home.root().join("supervisors").join("rex"))?;
+    let daemon = bind_daemon(&home)?;
+    Ok((directory, home, daemon))
+}
+
+/// The room entry at `at` with `kind`, `from` and `text`.
+fn entry_at(
+    id: &str,
+    at: &str,
+    kind: RoomKind,
+    from: RoomAuthor,
+    text: &str,
+) -> Result<RoomEntry, Box<dyn std::error::Error>> {
+    Ok(RoomEntry {
+        at: at.parse()?,
+        ..entry(id, kind, from, text)?
+    })
+}
+
+/// The element of `html` that starts at the last `<details` before `marker`, up to its `</details>`.
+fn details_with<'a>(html: &'a str, marker: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
+    let at = html
+        .find(marker)
+        .ok_or_else(|| format!("{marker} is not on the page: {html}"))?;
+    let before = html.get(..at).ok_or("the marker is not on a character boundary")?;
+    let start = before.rfind("<details").ok_or("no entry starts before the marker")?;
+    let from = html.get(start..).ok_or("the entry is not on a character boundary")?;
+    let end = from.find("</details>").ok_or("the entry does not end")?;
+    Ok(from.get(..end).ok_or("the end is not on a character boundary")?)
+}
+
+#[tokio::test]
+async fn an_open_question_is_a_folded_entry_with_its_title() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home, _daemon) = home_with_questions(
+        "## 1. Done?\n\n**ANSWERED**\n",
+        "## 1. Split <b>now</b>?\n\nBecause.\n\n## 2. And then?\n",
+        &[],
+    )?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+
+    let open = details_with(&html, OPEN_TASK)?;
+    assert!(
+        open.starts_with("<details class=\"room-entry room-question\""),
+        "{open}"
+    );
+    assert!(open.contains("data-state=\"open\""), "{open}");
+    assert!(open.contains("Split &lt;b&gt;now&lt;/b&gt;? (+1 more)"), "{open}");
+    let (_summary, folded) = open.split_once("</summary>").ok_or("no summary")?;
+    assert!(
+        folded.contains("Because."),
+        "the whole file is behind the arrow: {open}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answered_question_shows_its_verdict_behind_the_arrow() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home, _daemon) = home_with_questions(
+        "## 1. Done?\n\n**Verdict:** a) Yes, merge it.\n\n**ANSWERED**\n",
+        "## 1. Split?\n",
+        &[],
+    )?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+
+    let answered = details_with(&html, ANSWERED_TASK)?;
+    assert!(answered.contains("data-state=\"answered\""), "{answered}");
+    let (_summary, folded) = answered.split_once("</summary>").ok_or("no summary")?;
+    assert!(folded.contains("Yes, merge it."), "{answered}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_questions_file_the_state_names_is_shown() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home, _daemon) = home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &[])?;
+    let records = home.root().join("records").join(OPEN_TASK);
+    std::fs::create_dir_all(&records)?;
+    std::fs::write(records.join("questions-1.published.md"), "## 1. The published copy?\n")?;
+    std::fs::write(
+        records.join("questions-2.md"),
+        "## 1. A file the state does not name?\n",
+    )?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+
+    assert!(!html.contains("The published copy"), "{html}");
+    assert!(!html.contains("A file the state does not name"), "{html}");
+    assert_eq!(html.matches("data-kind=\"question\"").count(), 2, "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn questions_take_their_place_among_the_messages_by_time() -> Result<(), Box<dyn std::error::Error>> {
+    let message = entry_at(
+        "M-1",
+        "2026-11-11T19:40:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "Between the two questions",
+    )?;
+    let (_directory, home, _daemon) =
+        home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &[message])?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+
+    let answered = html.find(ANSWERED_TASK).ok_or("no answered question")?;
+    let between = html.find("Between the two questions").ok_or("no message")?;
+    let open = html.find(OPEN_TASK).ok_or("no open question")?;
+    assert!(answered < between && between < open, "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_supervisors_answer_shows_the_question_and_its_verdict() -> Result<(), Box<dyn std::error::Error>> {
+    let action = entry_at(
+        "M-2",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Action,
+        RoomAuthor::Daemon,
+        &format!("supervisor:rex answer {ANSWERED_TASK} questions-1: accepted"),
+    )?;
+    let (_directory, home, _daemon) = home_with_questions(
+        "## 1. Done?\n\n**Verdict:** a) Yes, merge it.\n\n**ANSWERED**\n",
+        "## 1. Split?\n",
+        &[action],
+    )?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+
+    let answer = details_with(&html, "answered question 1 of")?;
+    let (summary, folded) = answer.split_once("</summary>").ok_or("no summary")?;
+    assert!(summary.contains("supervisor rex"), "{answer}");
+    assert!(summary.contains(": Done?"), "{answer}");
+    assert!(summary.contains("accepted"), "{answer}");
+    assert!(folded.contains("Yes, merge it."), "{answer}");
+    let question = details_with(
+        &html,
+        "class=\"room-entry room-question\" data-kind=\"question\" data-state=\"answered\"",
+    )?;
+    assert!(question.contains(" by supervisor rex"), "{question}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_action_that_is_not_an_answer_is_shown_as_before() -> Result<(), Box<dyn std::error::Error>> {
+    let action = entry_at(
+        "M-2",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Action,
+        RoomAuthor::Daemon,
+        "supervisor:rex room post: accepted",
+    )?;
+    let (_directory, home, _daemon) =
+        home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &[action])?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+
+    assert!(
+        html.contains("<article class=\"room-entry\" data-kind=\"action\""),
+        "{html}"
+    );
+    assert!(html.contains("supervisor:rex room post: accepted"), "{html}");
+    Ok(())
+}
+
+/// The owner (30.12): "it should be always all supervisors, no separate option" — the form names no
+/// recipient, so every configured supervisor receives the post.
+#[tokio::test]
+async fn the_write_form_offers_no_recipient_choice() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "hello",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert!(
+        html.contains("hx-post=\"/supervisor/say\""),
+        "the form is there: {html}"
+    );
+    assert!(!html.contains("name=\"to\""), "no recipient field: {html}");
+    assert!(!html.contains("<select"), "no recipient choice: {html}");
+    Ok(())
+}
+
+/// A supervisor's multi-line Markdown post keeps its lines, lists and bold on the page.
+#[tokio::test]
+async fn a_supervisors_markdown_post_keeps_its_formatting() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "State at 13:30:\n\n1. **2c7i** gating\n2. ia5c running\n\n- no questions\n- no stall",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _keep = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert!(html.contains("<p>State at 13:30:</p>"), "{html}");
+    assert!(
+        html.contains("<ol><li><strong>2c7i</strong> gating</li><li>ia5c running</li></ol>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<ul><li>no questions</li><li>no stall</li></ul>"),
+        "{html}"
     );
     Ok(())
 }

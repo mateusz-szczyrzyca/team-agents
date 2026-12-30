@@ -503,7 +503,7 @@ out of the run's readable places, so a run cannot steal a supervisor's credentia
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
 `status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
-other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify` permission lets a supervisor report to the human: the daemon files a notification whose body names the sender (`From: supervisor alpha`) and runs the notification command; a notice outside `agent hostctl notify`'s bounds (a one-line title of at most 120 characters, plain text of at most 8 KiB) is refused without anything filed. Each supervisor is limited to the same 30 notifications an hour as `agent hostctl notify`; the 31st in the hour is refused until the hour has passed. Supervisor notices keep room in the notification queue for the daemon's task notifications, so they cannot make a task notification be dropped. A command the
+other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify` permission lets a supervisor report to the human with `agent notify "<title>" [text…]`: the daemon files a notification whose body names the sender on its first line (`From: supervisor alpha`, the file's second line — a notification command can mark a supervisor's call by it, as the ntfy example of the installation starts its title with `⭐⭐⭐`) and runs the notification command; a notice outside `agent hostctl notify`'s bounds (a one-line title of at most 120 characters, plain text of at most 8 KiB) is refused without anything filed. Each supervisor is limited to the same 30 notifications an hour as `agent hostctl notify`; the 31st in the hour is refused until the hour has passed. Supervisor notices keep room in the notification queue for the daemon's task notifications, so they cannot make a task notification be dropped. A command the
 supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
@@ -719,8 +719,12 @@ human and the supervisors share, as the CLI's `agent room` does — the same ent
 room list keeps itself current: it reloads whenever the state changes and on the dashboard's slow tick,
 and it answers 503 when its data cannot be read so the outage wording stays until the data is right.
 
-The page offers the write form when supervisors are configured: a recipient select (one supervisor, or
-"all supervisors" when no name is picked) and the message field. Submitting is a `POST /supervisor/say`
+The page offers the write form when supervisors are configured: the message field, under a line that
+names its recipients (`To: all supervisors (pilot)`). A post always goes to every configured supervisor —
+one when one is configured, all of them when there are more; there is no choice of a single one
+(`agent room post <name> "…"` still addresses one supervisor from the CLI). Entries are rendered as the
+room's Markdown subset: paragraphs and line breaks, `- `, `* ` and `1. ` lists, `**bold**`, `` `code` ``,
+fenced code, `#`–`###` headings and `http(s)` links; anything else stays plain text. Submitting is a `POST /supervisor/say`
 that the answer form's guard wraps: only the logins of `[web] allowed_logins` can write, and the request
 must carry the dashboard's own `Origin`: a request with a foreign `Origin` is refused, so a page from
 somewhere else on the host cannot write through a signed-in browser.
@@ -1752,7 +1756,16 @@ that is listed in `[web] allowed_logins` and an `Origin` header equal to `https:
 `http://<Host>` for the request's `Host` (including its port when present).
 A request without a header or with a login not listed answers `403 login <login> may not answer`
 (or `403 no Tailscale login`); with an empty list, `403 answering is off: [web] allowed_logins is empty`;
-and with another origin, `403 wrong origin`. `GET` requests are not checked; the menu shows
+and with another origin, `403 wrong origin`.
+`tailscale serve` sets no `Tailscale-User-Login` for a **tagged** device. For those, list tags in `[web] allowed_tags`
+(for example `["tag:trusted"]`): a `POST` without a listed login is then let in when the device of the last
+`X-Forwarded-For` address (which `tailscale serve` sets) carries one of the tags, as the local tailscaled's whois
+names it (the dashboard asks `/var/run/tailscale/tailscaled.sock`, which any local user may read; mount it into the
+dashboard's container). The request acts as `<device>@<tag>`, such as `laptop@tag:trusted`, and still needs the
+right `Origin`. Refused: `403 no Tailscale login and no tailnet address of the device`, `403 the device of the request
+cannot be named: <reason>`, `403 device <name> has none of the tags of [web] allowed_tags`. Anything on this machine
+that reaches the loopback port can set these headers itself, as it can set the login header. `GET` requests are not
+checked; the menu shows
 `signed in as <login>` when the header names an allowed login, else nothing.
 `POST /answer/<task>/<number>` currently returns `501 not implemented` after these checks pass;
 the answer form and daemon socket client come in the next dashboard item. The dashboard still writes no files.
@@ -1775,8 +1788,20 @@ The Supervisor page (`/supervisor`) shows the supervision room the human and the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
 entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
 oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
-`human (<login>)`, `supervisor <name>` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark where the entry
-carries them, the time, and the entry's text rendered as Markdown.
+`human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
+where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
+its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
+shown as `supervisor <name>`, and so is every supervisor when the configuration does not read. A supervisor's entries
+stand out in yellow, in the light and the dark theme, and the open turn names its supervisor the same way.
+The teams' questions files (the `records/<task>/questions-N.md` the state names, the ones the Questions page lists)
+take their place among the entries at the time they were asked, each folded: the line shows `question`, the task and
+its team, the number, the first question's title (`+N more` when there are several) and `open` or `answered` — with
+the supervisor and the time when the room records that supervisor's answer; the arrow opens the whole file, with its
+options, the recommendation and the `**Verdict:**` lines. A supervisor's answer, which the daemon records as the
+action `supervisor:<name> answer <task> questions-<n>: accepted` (or the kind of its refusal), is folded the same
+way: `supervisor <name> (<cli> <model>) answered question <n> of <task>: <first title>` and the outcome, with the
+answered file behind the arrow (only the task and the number when the file cannot be read). Every other action is
+shown as its text.
 With no supervisor configured the page says `No supervisor is configured.`. The page asks the daemon for itself —
 a bounded connect to `agent.sock`, like the answers — so a daemon that is stopped never shows the room without a
 word: the page says `The daemon does not answer: the room cannot be read or written now.`, and so does the live
@@ -2892,7 +2917,7 @@ removal reaches the repository through the checkout the daemon saved in `snapsho
 **Current limitations:** when no worktree of the repository is left and no checkout was saved for it, removal refuses
 without deleting state or files and names the known local branches: keep one worktree, or bundle and delete the
 branches by hand.
-The command marks the team done on the bus, but **the bus itself is neither read for wake-ups nor cleaned**.
+The command marks the team done on the bus and fails the team's open worker requests so that their workers are freed, but **the bus itself is neither read for wake-ups nor cleaned**.
 The output reports known reservations with their paths and each removed task's persisted wake-up budget
 (task, message number, count and state-file path). Bus unread messages and reservations remain; reservations
 last until expiry or manual release. Releasing these bus records is a separate follow-up.
@@ -3350,7 +3375,11 @@ An item's progress keeps the security check of the item's reviewed tip ([`docs/s
 checker's `task` and `agent`, and the `state` of the check — `running`, `passed`, `skipped`, `blocked`,
 `asking_human` with its `question` for the human, then `allowed` or `refused` on the answer; absent when no check
 was asked. A check belongs to the tip it ran on: reopening the review or starting a fix pass clears it, and
-a different reviewed tip requires a new check. The checker has a role of its own, `security`: its task is not one
+a different reviewed tip requires a new check. The block of a security check is the exception: it survives the fix
+pass the check itself asked for, and a saved check records the item's fix-pass count in `fix_passes`. When the item is
+reapproved with a higher count, the recorded block or refusal is stale and another check starts even at an unchanged
+tip — so a fix that changed only the pull request description is checked again. A check saved by an older version
+records no count and keeps the previous behaviour. The checker has a role of its own, `security`: its task is not one
 of the round's reviews and its verdict is not one of the approvals. An older `state.json` has no recorded check and loads as "no check"; with the
 default `check = "off"` nothing is asked and approved items are merged exactly as before.
 With `check = "always"`, an investigator outside the crew and the last review pass checks the approved tip.
@@ -3903,6 +3932,10 @@ restart, and `agent run` prints them. They permit covered test and protected-pat
 all markers still follow the checks above. Human answers continue to be recorded per path in the unchanged
 `checks.json`. The harness lists changed covered paths with their covering directives under `## Allowed beforehand`
 in each pull request; it omits the heading when none changed. See [the task-list format](docs/task-list.md).
+
+The approvals you give in answer to the round's checks reach the same description: each pull request lists, under
+`## Allowed by the human`, the files and kinds you allowed, so reviewers and the security checker see the approval
+instead of blocking a change you already allowed. The heading appears only when such an approval exists.
 
 A two-parent merge counts changes its resolution made beyond git's automatic merge, on paths the round itself changes
 against the base. A clean merge of the base branch brings no edit of a frozen test of its own, even when the round changed the
