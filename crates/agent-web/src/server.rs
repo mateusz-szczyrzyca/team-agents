@@ -138,13 +138,18 @@ pub(crate) async fn serve_listening(
     })?;
     let readings = Arc::new(crate::instances::Readings::default());
     let hub = Arc::new(crate::live::Hub::start(home));
-    let allowed = settings.config.web().allowed_logins.clone();
+    let web = settings.config.web();
+    let auth = AuthLayerState {
+        allowed: web.allowed_logins.clone(),
+        tags: web.allowed_tags.clone(),
+        socket: std::path::PathBuf::from(crate::tailnet::SOCKET),
+    };
     let router = router_with_auth_within(
         home.clone(),
         machine_zone(),
         Arc::clone(&readings),
         Arc::clone(&hub),
-        allowed,
+        auth,
         answer_timeout,
     );
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
@@ -234,7 +239,7 @@ pub fn router_with_log_program(home: Home, program: std::path::PathBuf) -> Route
         machine_zone(),
         Arc::new(crate::instances::Readings::default()),
         hub,
-        Vec::new(),
+        AuthLayerState::logins(Vec::new()),
         TaskLogs::new(program),
         ANSWER_TIMEOUT,
     )
@@ -272,16 +277,17 @@ fn router_with_auth(
     hub: Arc<crate::live::Hub>,
     allowed: Vec<TailscaleLogin>,
 ) -> Router {
-    router_with_auth_within(home, zone, host, hub, allowed, ANSWER_TIMEOUT)
+    router_with_auth_within(home, zone, host, hub, AuthLayerState::logins(allowed), ANSWER_TIMEOUT)
 }
 
-/// [`router_with_auth`] with `answer_timeout` as the deadline of one answer sent to the daemon.
+/// [`router_with_auth`] with `auth` deciding who may post and `answer_timeout` as the deadline of one answer sent to
+/// the daemon.
 fn router_with_auth_within(
     home: Home,
     zone: Zone,
     host: Arc<crate::instances::Readings>,
     hub: Arc<crate::live::Hub>,
-    allowed: Vec<TailscaleLogin>,
+    auth: AuthLayerState,
     answer_timeout: std::time::Duration,
 ) -> Router {
     router_with_logs(
@@ -289,7 +295,7 @@ fn router_with_auth_within(
         zone,
         host,
         hub,
-        allowed,
+        auth,
         TaskLogs::new(task_log::default_program()),
         answer_timeout,
     )
@@ -302,7 +308,7 @@ fn router_with_logs(
     zone: Zone,
     host: Arc<crate::instances::Readings>,
     hub: Arc<crate::live::Hub>,
-    allowed: Vec<TailscaleLogin>,
+    auth: AuthLayerState,
     logs: TaskLogs,
     answer_timeout: std::time::Duration,
 ) -> Router {
@@ -399,10 +405,7 @@ fn router_with_logs(
         )
         .merge(say_routes(say_home, answer_timeout))
         .fallback(async || not_found())
-        .layer(axum::middleware::from_fn_with_state(
-            AuthLayerState { allowed },
-            post_auth_middleware,
-        ))
+        .layer(axum::middleware::from_fn_with_state(auth, post_auth_middleware))
 }
 
 /// The models pages, which read `dashboard.home` and show their times in `dashboard.zone`.
@@ -1356,6 +1359,15 @@ enum PostRefusal {
     /// The `Origin` header is missing, or does not match `https://<Host>` or `http://<Host>` of the request.
     #[error("wrong origin")]
     WrongOrigin,
+    /// No listed login, and no tailnet address in `X-Forwarded-For` to name the device by.
+    #[error("no Tailscale login and no tailnet address of the device")]
+    NoTailnetAddress,
+    /// No listed login, and tailscaled cannot name the device of the request's address.
+    #[error("the device of the request cannot be named: {0}")]
+    DeviceUnknown(String),
+    /// No listed login, and the device carries none of the allowed tags.
+    #[error("device {0} has none of the tags of [web] allowed_tags")]
+    DeviceNotAllowed(String),
 }
 
 impl axum::response::IntoResponse for PostRefusal {
@@ -1367,8 +1379,23 @@ impl axum::response::IntoResponse for PostRefusal {
 /// The state shared by the POST auth middleware and login extractor.
 #[derive(Clone)]
 struct AuthLayerState {
-    /// The allowed Tailscale logins; empty means answering is off.
+    /// The allowed Tailscale logins; with no `tags` either, answering is off.
     allowed: Vec<TailscaleLogin>,
+    /// The tags whose devices may post; empty means only `allowed` may.
+    tags: Vec<agent_core::config::TailscaleTag>,
+    /// The socket of the local tailscaled, asked for the device of a request.
+    socket: std::path::PathBuf,
+}
+
+impl AuthLayerState {
+    /// Who may post with logins alone: `allowed`, and no tags.
+    fn logins(allowed: Vec<TailscaleLogin>) -> Self {
+        Self {
+            allowed,
+            tags: Vec::new(),
+            socket: std::path::PathBuf::from(crate::tailnet::SOCKET),
+        }
+    }
 }
 
 tokio::task_local! {
@@ -1382,17 +1409,64 @@ async fn post_auth_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if request.method() == axum::http::Method::POST
-        && let Err(refusal) = check_auth(
-            &auth.allowed,
-            request.headers(),
-            request.headers().get(axum::http::header::HOST),
-        )
-    {
-        return refusal.into_response();
-    }
-    let login = signed_in_display(request.headers(), &auth.allowed);
+    let login = if request.method() == axum::http::Method::POST {
+        match authorize(&auth, request.headers()).await {
+            Ok(login) => login,
+            Err(refusal) => return refusal.into_response(),
+        }
+    } else {
+        signed_in_display(request.headers(), &auth.allowed)
+    };
     SIGNED_IN.scope(login, next.run(request)).await
+}
+
+/// Checks a POST: a listed login, as [`check_auth`] does, or else a device that carries one of the allowed tags. Gives
+/// who the request acts as: the login, or `<device>@<tag>` for a device.
+async fn authorize(auth: &AuthLayerState, headers: &axum::http::HeaderMap) -> Result<Option<String>, PostRefusal> {
+    let host = headers.get(axum::http::header::HOST);
+    let refusal = match check_auth(&auth.allowed, headers, host) {
+        Ok(()) => return Ok(signed_in_display(headers, &auth.allowed)),
+        Err(refusal) => refusal,
+    };
+    // A wrong origin comes after a listed login: the device does not change it.
+    if auth.tags.is_empty() || refusal == PostRefusal::WrongOrigin {
+        return Err(refusal);
+    }
+    let identity = trusted_device(auth, headers).await?;
+    check_origin(headers, host)?;
+    Ok(Some(identity))
+}
+
+/// Who the device that sent `headers` is, `<device>@<tag>`, when it carries one of the allowed tags.
+async fn trusted_device(auth: &AuthLayerState, headers: &axum::http::HeaderMap) -> Result<String, PostRefusal> {
+    let address = forwarded_address(headers).ok_or(PostRefusal::NoTailnetAddress)?;
+    let device = crate::tailnet::whois(&auth.socket, address)
+        .await
+        .map_err(|error| PostRefusal::DeviceUnknown(error.to_string()))?;
+    let Some(tag) = auth
+        .tags
+        .iter()
+        .find(|tag| device.tags.iter().any(|carried| carried == tag.as_str()))
+    else {
+        return Err(PostRefusal::DeviceNotAllowed(device.name));
+    };
+    TailscaleLogin::from_str(&format!("{}@{tag}", device.name))
+        .map(|identity| identity.to_string())
+        // A device name that cannot make an identity is refused like an untrusted device.
+        .map_err(|_invalid_identity| PostRefusal::DeviceNotAllowed(device.name))
+}
+
+/// The address `tailscale serve` put last in `X-Forwarded-For`: the tailnet address of the device that sent the request.
+fn forwarded_address(headers: &axum::http::HeaderMap) -> Option<std::net::IpAddr> {
+    headers
+        .get("X-Forwarded-For")?
+        .to_str()
+        .ok()?
+        .rsplit(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Checks the Tailscale login and Origin headers against `allowed`.
@@ -1422,7 +1496,14 @@ fn check_auth(
     if !allowed.iter().any(|a| a.as_str() == login.as_str()) {
         return Err(PostRefusal::LoginNotAllowed(login));
     }
-    // Origin: must be https://<Host> or http://<Host>. No Host or no origin → wrong origin.
+    check_origin(headers, host_header)
+}
+
+/// Checks that the `Origin` header is `https://<Host>` or `http://<Host>`. No Host or no origin → wrong origin.
+fn check_origin(
+    headers: &axum::http::HeaderMap,
+    host_header: Option<&axum::http::HeaderValue>,
+) -> Result<(), PostRefusal> {
     let host = host_header
         .and_then(|v| v.to_str().ok())
         .ok_or(PostRefusal::WrongOrigin)?;
@@ -1686,5 +1767,7 @@ async fn stats_route(
     }
 }
 
+#[cfg(test)]
+mod tag_tests;
 #[cfg(test)]
 mod tests;
