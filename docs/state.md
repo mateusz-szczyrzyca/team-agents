@@ -342,7 +342,8 @@ The optional `supervision.proposals` array is omitted when empty and contains `P
 `reason` (text), `at` (`Timestamp`), and `votes` (list of `Vote` records). Each `Vote` has `by` (`RoomAuthor`,
 either human or supervisor), `yes` (boolean), `reason` (text), and `at` (`Timestamp`). Existing states load/save
 unchanged and schema 15 stays unchanged; fixture `crates/agent-core/tests/fixtures/state-before-proposals.json`
-guards pre-field representation.
+guards pre-field representation. Both reason fields use RoomText and accept at most 16,384 UTF-8 bytes,
+including an empty string.
 
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
