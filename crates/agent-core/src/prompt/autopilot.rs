@@ -181,6 +181,10 @@ pub enum AutopilotPrompt {
     NoticeClosed,
     /// What a reviewer is told about the pull request it reviews.
     ReviewRequest,
+    /// The reviewed split part and the scope delivered by its siblings.
+    ReviewPart,
+    /// The explicit value of an empty sibling group in a split review.
+    ReviewPartNone,
     /// Independence instructions for first-pass reviewers without a bus.
     ReviewIndependent,
     /// A later pass checks findings and the changes since the preceding review.
@@ -422,6 +426,8 @@ impl AutopilotPrompt {
         Self::NoticeWaitNothing,
         Self::NoticeClosed,
         Self::ReviewRequest,
+        Self::ReviewPart,
+        Self::ReviewPartNone,
         Self::ReviewIndependent,
         Self::ReviewVerification,
         Self::ReviewVerificationChanges,
@@ -634,6 +640,8 @@ impl AutopilotPrompt {
             Self::NoticeMerged => "harness/pr/notice-merged.md",
             Self::NoticeStageFailed => "harness/pr/notice-stage-failed.md",
             Self::ReviewRequest => "harness/review/request.md",
+            Self::ReviewPart => "harness/review/part.md",
+            Self::ReviewPartNone => "harness/review/part-none.md",
             Self::ReviewVerification => "harness/review/verification.md",
             Self::ReviewVerificationChanges => "harness/review/verification-changes.md",
             Self::ReviewVerificationRewritten => "harness/review/verification-rewritten.md",
@@ -743,6 +751,7 @@ impl AutopilotPrompt {
             | Self::ReviewOpinionOffer
             | Self::ReviewResponseOpinion
             | Self::ReviewIndependent
+            | Self::ReviewPartNone
             | Self::ReviewResponseNumbers
             | Self::ReviewResponseExplain
             | Self::ReviewResponseFixed
@@ -829,6 +838,7 @@ impl AutopilotPrompt {
             Self::NoticeMerged => &["team", "pr", "url", "items"],
             Self::NoticeStageFailed => &["check", "pr", "team", "stage", "commit", "outcome", "log"],
             Self::ReviewRequest => &["team", "pr", "branch", "base", "head", "pass"],
+            Self::ReviewPart => &["part", "title", "delivers", "checks", "merged", "open", "later"],
             Self::ReviewVerification => VERIFICATION_VARIABLES,
             Self::ReviewVerificationChanges => &["previous"],
             Self::ReviewVerificationRewritten => &["base"],
