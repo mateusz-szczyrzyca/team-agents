@@ -1,0 +1,2 @@
+### Bug fixes
+- [agent] [agent-core] A security block whose fix changed only the PR description is checked again once the reviewers approve the fix; before, the item waited for the human with no question to answer.
