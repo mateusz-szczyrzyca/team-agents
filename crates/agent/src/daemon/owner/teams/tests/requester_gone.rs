@@ -45,6 +45,10 @@ fn daemon_with_recording_bus(dir: &std::path::Path) -> Daemon {
 async fn a_claimed_request_of_a_gone_task_is_failed_not_requeued() {
     let scripts = tempfile::tempdir().unwrap();
     let daemon = daemon_with_recording_bus(scripts.path());
+    let task_dir = daemon.home.task_dir(&task(59));
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let note = task_dir.join("worker-wait-1.json");
+    std::fs::write(&note, "{}").unwrap();
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
     let taken = owner
@@ -52,6 +56,7 @@ async fn a_claimed_request_of_a_gone_task_is_failed_not_requeued() {
         .await;
 
     assert!(matches!(taken, Taken::Held));
+    assert!(!note.exists(), "the wait note was not removed");
     let calls = std::fs::read_to_string(scripts.path().join("set.log")).unwrap();
     assert!(calls.contains("--status failed"), "{calls}");
     assert!(!calls.contains("--status queued"), "{calls}");
