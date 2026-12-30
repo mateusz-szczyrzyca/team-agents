@@ -13,6 +13,7 @@ pub(crate) mod gate;
 pub(crate) mod guard;
 pub(crate) mod hostctl;
 pub(crate) mod log;
+pub(crate) mod notify;
 pub(crate) mod pause;
 pub(crate) mod remove;
 pub(crate) mod renew;

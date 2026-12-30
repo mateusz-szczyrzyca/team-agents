@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.490.0 — 30.12.2026 — PR #1297
+
+### New features
+- [agent] A supervisor can notify the human from its run: `agent notify "<title>" [text…]` (with the `notify` permission). Before, it had no command for it. The notice's second line, `From: supervisor <name>`, lets a notification command mark it; the installation's ntfy script starts such a title with ⭐⭐⭐.
+
 ## agent 0.489.0 — 30.12.2026 — PR #1299
 
 ### Bug fixes
