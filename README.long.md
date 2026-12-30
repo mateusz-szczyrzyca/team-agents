@@ -2858,6 +2858,8 @@ that work before deleting files. Previously halted checks are joined even withou
 finishes before the freed bytes are measured. Plain document or artwork directories are removed without Git inspection,
 including teams whose worktrees are all plain directories. Their freed bytes are included in the result.
 
+The command waits until the files are deleted. The daemon answers other commands meanwhile.
+
 Before deletion, unmerged local branches and worktree HEAD commits go into `AGENTS_HOME/removed/<team>.bundle`.
 A branch or worktree HEAD counts as merged when it is an ancestor of the base branch or when it equals or precedes
 a recorded merged head of a pull request of the same team whose merge commit is still in the base; a squash-merged
@@ -2912,7 +2914,7 @@ refusals after a restart, follow in order of least recent attempt. Refusals ther
 A burst of idle teams is worked through over several scans, limiting how long removals hold the daemon's socket
 and every decision. A removal does its state and bus work inline — enough to refuse one that cannot proceed — but
 measures the directories and deletes the files in a background job, so walking a large tree or removing a worktree
-does not hold the daemon's socket. While that job runs, the team's tasks count as pending and are not started. The daemon answers other commands while the files are being deleted.
+does not hold the daemon's socket. While that job runs, the team's tasks count as pending and are not started.
 
 Before automatic deletion, enabled history must acknowledge a snapshot of the last activity, items, split parts,
 rounds and branches. If history or removal fails, the team stays and one notification names the refusal and its
