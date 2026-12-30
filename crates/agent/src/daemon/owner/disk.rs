@@ -230,9 +230,21 @@ impl Owner {
                 self.pending_removals.finish(job);
                 super::removal::log_team_removed(&removal, &reason);
                 self.removal_notice(&removal, &reason).await;
+                if let Some(reply) = self.removal_waiters.remove(&job) {
+                    super::deliver_answer(reply, Ok(agent_core::protocol::Reply::Removed { removal }));
+                }
             }
             Err(error) => {
                 self.pending_removals.finish(error.id());
+                if let Some(reply) = self.removal_waiters.remove(&error.id()) {
+                    super::deliver_answer(
+                        reply,
+                        Err(super::removal::internal(
+                            "the removal job failed after the team left the state; files may remain",
+                            &error,
+                        )),
+                    );
+                }
                 tracing::warn!(error = %error_chain(&error), "a disk job ended without an outcome");
             }
         }

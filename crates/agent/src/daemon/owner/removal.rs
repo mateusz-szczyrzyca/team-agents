@@ -21,9 +21,11 @@ use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
+use tokio::sync::oneshot;
+use tokio::task::Id;
 
 use super::start::work_branch;
-use super::{Owner, OwnerError};
+use super::{Owner, OwnerError, deliver_answer};
 use crate::daemon::control::Steer;
 
 /// What a removal decides before it changes anything: the directories to delete, the branches, the bundle, and the
@@ -347,22 +349,53 @@ pub(super) async fn checkout_of(git: &Git) -> Result<AbsolutePath, Failure> {
 }
 
 impl Owner {
-    /// The answer to `remove`: what the removal took away, or the refusal.
+    /// Starts a requested removal and keeps its reply until the deletion job has ended.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn remove_deferred(
+        &mut self,
+        client: &Client,
+        request: RemoveRequest,
+        decided_by: DecidedBy,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+    ) -> Result<(), OwnerError> {
+        match self.start_requested_removal(client, request, decided_by).await? {
+            Ok(job) => {
+                self.removal_waiters.insert(job, reply);
+            }
+            Err(failure) => deliver_answer(reply, Err(failure)),
+        }
+        Ok(())
+    }
+
+    /// Waits for the removal job in tests that drive the owner without its event loop.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    #[cfg(test)]
     pub(super) async fn remove_reply(
         &mut self,
         client: &Client,
         request: RemoveRequest,
         decided_by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
-        Ok(self
-            .remove_request_for(client, request, decided_by)
-            .await?
-            .map(|removal| Reply::Removed {
-                removal: Box::new(removal),
-            }))
+        let job = match self.start_requested_removal(client, request, decided_by).await? {
+            Ok(job) => job,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let (reply, mut answer) = oneshot::channel();
+        self.removal_waiters.insert(job, reply);
+        while self.removal_waiters.contains_key(&job) {
+            let Some(joined) = self.disk_jobs.join_next_with_id().await else {
+                break;
+            };
+            self.disk_job_done(joined).await;
+        }
+        match answer.try_recv() {
+            Ok(answer) => Ok(answer),
+            Err(error) => Ok(Err(internal("the removal job ended without an answer", &error))),
+        }
     }
 
     /// Removes the team `request.team` as the human did.
@@ -375,20 +408,31 @@ impl Owner {
         client: &Client,
         request: RemoveRequest,
     ) -> Result<Result<Removal, Failure>, OwnerError> {
-        self.remove_request_for(client, request, DecidedBy::Human).await
+        Ok(self
+            .remove_reply(client, request, DecidedBy::Human)
+            .await?
+            .and_then(|reply| {
+                if let Reply::Removed { removal } = reply {
+                    Ok(*removal)
+                } else {
+                    Err(Failure {
+                        kind: FailureKind::Internal,
+                        message: "the removal job returned an unexpected answer".to_owned(),
+                    })
+                }
+            }))
     }
 
-    /// Removes the team `request.team` and reports what it took away, bundled, closed and kept. The human waits for
-    /// the sizes and the deletion, so they run inline here.
+    /// Performs the safeguards and size measurement for a requested removal, then starts its deletion job.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
-    async fn remove_request_for(
+    async fn start_requested_removal(
         &mut self,
         client: &Client,
         request: RemoveRequest,
         decided_by: DecidedBy,
-    ) -> Result<Result<Removal, Failure>, OwnerError> {
+    ) -> Result<Result<Id, Failure>, OwnerError> {
         let reason = match &decided_by {
             DecidedBy::Human => "requested by the human".to_owned(),
             DecidedBy::Supervisor { name } => format!("requested by supervisor {name}"),
@@ -401,16 +445,12 @@ impl Owner {
             Ok(state) => state,
             Err(failure) => return Ok(Err(failure)),
         };
-        let RemovalState { plan, removal, git } = state;
-        let removal = delete_local(self.parts.store.home().clone(), git, plan, removal).await;
-        log_team_removed(&removal, &reason);
-        self.removal_notice(&removal, &reason).await;
-        Ok(Ok(removal))
+        Ok(Ok(self.start_removal_job(state, reason)))
     }
 
     /// The steps of a removal that the human command and an idle team run inline: the safeguards, the plan (with the
     /// directory bytes only for [`Measurement::Before`]), the bundle, the pull requests, the state and the bus. The
-    /// caller then deletes the files, inline for the human command and in a background job for an idle team.
+    /// caller then deletes the files in a background job.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the inner [`Failure`] refuses the removal and leaves everything
@@ -515,8 +555,8 @@ impl Owner {
 
     /// Starts the background job that deletes the files of a removal whose inline half is done, reading each directory
     /// it was not measured for right before it removes it. The tasks count as pending until the job ends, so no run
-    /// starts on a directory that is being deleted.
-    pub(super) fn start_removal_job(&mut self, state: RemovalState, reason: String) {
+    /// starts on a directory that is being deleted. Returns the job identity for clients waiting for its outcome.
+    pub(super) fn start_removal_job(&mut self, state: RemovalState, reason: String) -> Id {
         let RemovalState { plan, removal, git } = state;
         let home = self.parts.store.home().clone();
         let tasks = removal.tasks.clone();
@@ -527,6 +567,7 @@ impl Owner {
             }
         });
         self.pending_removals.start_all(job.id(), &tasks);
+        job.id()
     }
 
     /// Active pool worker tasks currently running, serving a request, or running a result check for `team`, excluding

@@ -2637,3 +2637,5 @@ async fn an_unrelated_merge_receipt_does_not_prove_a_branch_merged() {
     assert_eq!(removal.bundled, vec![first_branch]);
     assert_eq!(removal.bundle, Some(abs(&daemon.home.removed_bundle(&team_id(0)))));
 }
+
+mod background;

@@ -2,7 +2,7 @@
 //!
 //! One [`Connection`] sends requests, one at a time, and reads their answers: the control protocol of
 //! `docs/state.md`, one JSON line each way. Every wait is bounded, except the wait for a command whose answer comes when
-//! work is over ([`Connection::request_until_answered`]): the daemon bounds that one.
+//! work is over, including `agent remove` ([`Connection::request_until_answered`]): those wait for the daemon's outcome.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -222,9 +222,8 @@ impl Connection {
     /// Sends `command` like [`Connection::request`] and waits for the answer for as long as the daemon takes.
     ///
     /// For a command whose answer comes when work is over: a gate waits for the gates asked before it, and then runs;
-    /// a start fetches the base from `origin` first. The wait is bounded by the daemon (its queue, the timeout of the
-    /// gate, the timeout of the fetch), and a daemon that ends closes the
-    /// connection, which [`ClientError::Closed`] reports.
+    /// a start fetches the base from `origin` first; a removal waits until its files are deleted. The daemon controls
+    /// those operations, and a daemon that ends closes the connection, which [`ClientError::Closed`] reports.
     ///
     /// # Errors
     /// [`ClientError`]: the conversation failed, or the daemon answered with an error.

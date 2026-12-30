@@ -9,6 +9,9 @@ use agent_core::protocol::{Command, RemoveRequest, Reply};
 use super::control::{CLIENT, ControlError, unexpected};
 use crate::client::Connection;
 
+#[cfg(test)]
+mod tests;
+
 /// Sends the removal of `team` and prints its outcome: the bundle, the branches, the pull requests closed, the bytes freed,
 /// the dirty worktrees removed with their changes, and what was left behind.
 ///
@@ -21,7 +24,7 @@ pub(crate) async fn remove(
     out: &mut impl Write,
 ) -> Result<(), ControlError> {
     let reply = connection
-        .request(CLIENT, Command::Remove(RemoveRequest { team, force }))
+        .request_until_answered(CLIENT, Command::Remove(RemoveRequest { team, force }))
         .await?;
     let Reply::Removed { removal } = reply else {
         return Err(unexpected(&reply));

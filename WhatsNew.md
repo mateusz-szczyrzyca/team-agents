@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.484.0 — 30.12.2026 — PR #1288
+
+### Bug fixes
+- [agent] `agent remove` no longer holds the daemon while a team's files are deleted: other commands are answered meanwhile, and the command waits for the end instead of giving up after 30 seconds.
+
 ## agent 0.483.0 — 30.12.2026 — PR #1286
 
 ### Bug fixes

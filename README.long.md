@@ -2858,6 +2858,8 @@ that work before deleting files. Previously halted checks are joined even withou
 finishes before the freed bytes are measured. Plain document or artwork directories are removed without Git inspection,
 including teams whose worktrees are all plain directories. Their freed bytes are included in the result.
 
+The command waits until the files are deleted. The daemon answers other commands meanwhile.
+
 Before deletion, unmerged local branches and worktree HEAD commits go into `AGENTS_HOME/removed/<team>.bundle`.
 A branch or worktree HEAD counts as merged when it is an ancestor of the base branch or when it equals or precedes
 a recorded merged head of a pull request of the same team whose merge commit is still in the base; a squash-merged
