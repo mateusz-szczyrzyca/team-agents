@@ -11,6 +11,31 @@ pub enum SupervisionKey {
     PostsPerHour,
     /// Entries kept in the room.
     RoomKeep,
+    /// Minutes a supervisor may object to a proposal.
+    ObjectionMinutes,
+    /// Hours before the lead role rotates to the next supervisor.
+    LeadHours,
+}
+
+/// How the supervisors agree before a change runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, serde::Serialize, serde::Deserialize)]
+#[strum(serialize_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum Agreement {
+    /// The lead decides, after the objection window has passed.
+    Lead,
+    /// The supervisors agree, or the human decides when they do not.
+    ConsensusOrHuman,
+    /// The majority of the supervisors agrees.
+    Majority,
+}
+
+/// Why an `[supervision] agreement` text is not a valid [`Agreement`].
+#[derive(Debug, thiserror::Error)]
+#[error("invalid [supervision] agreement {text:?}; expected lead, consensus_or_human or majority")]
+pub struct InvalidAgreement {
+    /// The rejected text.
+    pub text: String,
 }
 
 /// A supervision configuration value lies outside its permitted range.
@@ -35,6 +60,12 @@ pub struct SupervisionSettings {
     posts_per_hour: u16,
     /// Room entries kept, 20 through 2000.
     room_keep: u16,
+    /// Rule used to agree on a supervisor's proposed change.
+    agreement: Agreement,
+    /// Voting window in minutes, 1 through 240.
+    objection_minutes: u16,
+    /// Lead rotation interval in hours, 1 through 168.
+    lead_hours: u16,
 }
 impl Default for SupervisionSettings {
     fn default() -> Self {
@@ -42,6 +73,9 @@ impl Default for SupervisionSettings {
             turn_minutes: 10,
             posts_per_hour: 6,
             room_keep: 200,
+            agreement: Agreement::Lead,
+            objection_minutes: 15,
+            lead_hours: 24,
         }
     }
 }
@@ -61,6 +95,34 @@ impl SupervisionSettings {
     pub const fn room_keep(self) -> u16 {
         self.room_keep
     }
+    /// The kind of agreement the supervisors reach before a change runs.
+    #[must_use]
+    pub const fn agreement(self) -> Agreement {
+        self.agreement
+    }
+    /// The minutes a supervisor may object to a proposal, 1 through 240.
+    #[must_use]
+    pub const fn objection_minutes(self) -> u16 {
+        self.objection_minutes
+    }
+    /// Hours before the lead role rotates in table order, 1 through 168; used only by [`Agreement::Lead`].
+    #[must_use]
+    pub const fn lead_hours(self) -> u16 {
+        self.lead_hours
+    }
+}
+
+impl std::str::FromStr for Agreement {
+    type Err = InvalidAgreement;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "lead" => Ok(Self::Lead),
+            "consensus_or_human" => Ok(Self::ConsensusOrHuman),
+            "majority" => Ok(Self::Majority),
+            _ => Err(InvalidAgreement { text: text.to_owned() }),
+        }
+    }
 }
 
 /// Unchecked TOML numbers; validation precedes construction of [`SupervisionSettings`].
@@ -73,6 +135,12 @@ pub(super) struct RawSupervision {
     posts_per_hour: i64,
     /// The unchecked room size.
     room_keep: i64,
+    /// The unchecked agreement text.
+    agreement: Option<String>,
+    /// The unchecked objection window.
+    objection_minutes: i64,
+    /// The unchecked lead rotation interval.
+    lead_hours: i64,
 }
 impl Default for RawSupervision {
     fn default() -> Self {
@@ -81,6 +149,9 @@ impl Default for RawSupervision {
             turn_minutes: i64::from(defaults.turn_minutes),
             posts_per_hour: i64::from(defaults.posts_per_hour),
             room_keep: i64::from(defaults.room_keep),
+            agreement: None,
+            objection_minutes: i64::from(defaults.objection_minutes),
+            lead_hours: i64::from(defaults.lead_hours),
         }
     }
 }
@@ -88,12 +159,19 @@ impl RawSupervision {
     /// Checks all bounds before making settings available to decisions.
     ///
     /// # Errors
-    /// Returns [`InvalidSupervision`] naming the first key outside its inclusive bounds.
-    pub(super) fn validate(self) -> Result<SupervisionSettings, InvalidSupervision> {
+    /// Returns [`super::ConfigError::Supervision`] for a number outside its inclusive bounds,
+    /// or [`super::ConfigError::SupervisionAgreement`] for an unknown agreement rule.
+    pub(super) fn validate(self) -> Result<SupervisionSettings, super::ConfigError> {
         Ok(SupervisionSettings {
             turn_minutes: bounded(SupervisionKey::TurnMinutes, self.turn_minutes, 1..=60)?,
             posts_per_hour: bounded(SupervisionKey::PostsPerHour, self.posts_per_hour, 1..=60)?,
             room_keep: bounded(SupervisionKey::RoomKeep, self.room_keep, 20..=2000)?,
+            agreement: match self.agreement {
+                Some(text) => text.parse()?,
+                None => SupervisionSettings::default().agreement,
+            },
+            objection_minutes: bounded(SupervisionKey::ObjectionMinutes, self.objection_minutes, 1..=240)?,
+            lead_hours: bounded(SupervisionKey::LeadHours, self.lead_hours, 1..=168)?,
         })
     }
 }

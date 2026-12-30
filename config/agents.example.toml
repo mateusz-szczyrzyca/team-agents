@@ -78,6 +78,9 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 # turn_minutes = 10    # 1-60: timeout from the start of the run carrying a turn part
 # posts_per_hour = 6   # 1-60: posts outside a supervisor's part; they wake no one
 # room_keep = 200      # 20-2000: newest entries retained in state; history uses its own retention
+# agreement = "lead"  # lead, consensus_or_human, majority: agreement before a change runs
+# objection_minutes = 15 # 1-240: minutes the other supervisors have to vote on a proposal
+# lead_hours = 24     # 1-168: lead rotation interval in table order; used only with agreement = "lead"
 
 # --- Accounts (optional) ------------------------------------------------------------------------------------------
 # An account is one subscription or key. A run of an agent with an account gets the account's variables in its

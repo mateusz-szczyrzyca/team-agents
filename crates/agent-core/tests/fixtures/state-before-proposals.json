@@ -1,0 +1,15 @@
+{
+  "schema_version": 15,
+  "teams": [],
+  "supervision": {
+    "room": [
+      {
+        "id": "M-1",
+        "at": "2026-12-28T12:00:00Z",
+        "from": "human",
+        "kind": "message",
+        "text": "hello supervisors"
+      }
+    ]
+  }
+}
