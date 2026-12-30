@@ -314,7 +314,7 @@ pub(super) fn answered_during_run_prompt(
 }
 
 /// The verdicts of an answered `file`, expanded for a reader: each accepted recommendation in the words of its
-/// template, without the trailing blank. Both answers texts and the coordinator's chat of a member use it.
+/// template, without the trailing blank. Both answers texts use it.
 ///
 /// # Errors
 /// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a recommendation cannot be rendered.
