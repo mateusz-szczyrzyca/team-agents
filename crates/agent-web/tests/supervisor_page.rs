@@ -484,12 +484,16 @@ fn entry_at(
     })
 }
 
-/// The element of `html` that starts at the first `<details` after `marker`'s position, up to its `</details>`.
-fn details_with<'a>(html: &'a str, marker: &str) -> &'a str {
-    let at = html.find(marker).unwrap_or_else(|| panic!("{marker} is not on the page: {html}"));
-    let start = html[..at].rfind("<details").expect("an entry starts before it");
-    let end = html[start..].find("</details>").expect("the entry ends") + start;
-    &html[start..end]
+/// The element of `html` that starts at the last `<details` before `marker`, up to its `</details>`.
+fn details_with<'a>(html: &'a str, marker: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
+    let at = html
+        .find(marker)
+        .ok_or_else(|| format!("{marker} is not on the page: {html}"))?;
+    let before = html.get(..at).ok_or("the marker is not on a character boundary")?;
+    let start = before.rfind("<details").ok_or("no entry starts before the marker")?;
+    let from = html.get(start..).ok_or("the entry is not on a character boundary")?;
+    let end = from.find("</details>").ok_or("the entry does not end")?;
+    Ok(from.get(..end).ok_or("the end is not on a character boundary")?)
 }
 
 #[tokio::test]
@@ -502,12 +506,18 @@ async fn an_open_question_is_a_folded_entry_with_its_title() -> Result<(), Box<d
 
     let (_status, html) = body(&home, "/supervisor").await?;
 
-    let open = details_with(&html, OPEN_TASK);
-    assert!(open.starts_with("<details class=\"room-entry room-question\""), "{open}");
+    let open = details_with(&html, OPEN_TASK)?;
+    assert!(
+        open.starts_with("<details class=\"room-entry room-question\""),
+        "{open}"
+    );
     assert!(open.contains("data-state=\"open\""), "{open}");
     assert!(open.contains("Split &lt;b&gt;now&lt;/b&gt;? (+1 more)"), "{open}");
-    let summary_end = open.find("</summary>").ok_or("no summary")?;
-    assert!(open[summary_end..].contains("Because."), "the whole file is behind the arrow: {open}");
+    let (_summary, folded) = open.split_once("</summary>").ok_or("no summary")?;
+    assert!(
+        folded.contains("Because."),
+        "the whole file is behind the arrow: {open}"
+    );
     Ok(())
 }
 
@@ -521,10 +531,10 @@ async fn an_answered_question_shows_its_verdict_behind_the_arrow() -> Result<(),
 
     let (_status, html) = body(&home, "/supervisor").await?;
 
-    let answered = details_with(&html, ANSWERED_TASK);
+    let answered = details_with(&html, ANSWERED_TASK)?;
     assert!(answered.contains("data-state=\"answered\""), "{answered}");
-    let summary_end = answered.find("</summary>").ok_or("no summary")?;
-    assert!(answered[summary_end..].contains("Yes, merge it."), "{answered}");
+    let (_summary, folded) = answered.split_once("</summary>").ok_or("no summary")?;
+    assert!(folded.contains("Yes, merge it."), "{answered}");
     Ok(())
 }
 
@@ -534,7 +544,10 @@ async fn only_the_questions_file_the_state_names_is_shown() -> Result<(), Box<dy
     let records = home.root().join("records").join(OPEN_TASK);
     std::fs::create_dir_all(&records)?;
     std::fs::write(records.join("questions-1.published.md"), "## 1. The published copy?\n")?;
-    std::fs::write(records.join("questions-2.md"), "## 1. A file the state does not name?\n")?;
+    std::fs::write(
+        records.join("questions-2.md"),
+        "## 1. A file the state does not name?\n",
+    )?;
 
     let (_status, html) = body(&home, "/supervisor").await?;
 
@@ -582,13 +595,16 @@ async fn a_supervisors_answer_shows_the_question_and_its_verdict() -> Result<(),
 
     let (_status, html) = body(&home, "/supervisor").await?;
 
-    let answer = details_with(&html, "answered question 1 of");
-    let summary_end = answer.find("</summary>").ok_or("no summary")?;
-    assert!(answer[..summary_end].contains("supervisor rex"), "{answer}");
-    assert!(answer[..summary_end].contains(": Done?"), "{answer}");
-    assert!(answer[..summary_end].contains("accepted"), "{answer}");
-    assert!(answer[summary_end..].contains("Yes, merge it."), "{answer}");
-    let question = details_with(&html, "class=\"room-entry room-question\" data-kind=\"question\" data-state=\"answered\"");
+    let answer = details_with(&html, "answered question 1 of")?;
+    let (summary, folded) = answer.split_once("</summary>").ok_or("no summary")?;
+    assert!(summary.contains("supervisor rex"), "{answer}");
+    assert!(summary.contains(": Done?"), "{answer}");
+    assert!(summary.contains("accepted"), "{answer}");
+    assert!(folded.contains("Yes, merge it."), "{answer}");
+    let question = details_with(
+        &html,
+        "class=\"room-entry room-question\" data-kind=\"question\" data-state=\"answered\"",
+    )?;
     assert!(question.contains(" by supervisor rex"), "{question}");
     Ok(())
 }
@@ -607,7 +623,10 @@ async fn an_action_that_is_not_an_answer_is_shown_as_before() -> Result<(), Box<
 
     let (_status, html) = body(&home, "/supervisor").await?;
 
-    assert!(html.contains("<article class=\"room-entry\" data-kind=\"action\""), "{html}");
+    assert!(
+        html.contains("<article class=\"room-entry\" data-kind=\"action\""),
+        "{html}"
+    );
     assert!(html.contains("supervisor:rex room post: accepted"), "{html}");
     Ok(())
 }
