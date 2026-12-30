@@ -24,7 +24,7 @@ pub(crate) async fn remove(
     out: &mut impl Write,
 ) -> Result<(), ControlError> {
     let reply = connection
-        .request(CLIENT, Command::Remove(RemoveRequest { team, force }))
+        .request_until_answered(CLIENT, Command::Remove(RemoveRequest { team, force }))
         .await?;
     let Reply::Removed { removal } = reply else {
         return Err(unexpected(&reply));
