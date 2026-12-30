@@ -318,10 +318,7 @@ pub(super) fn answered_during_run_prompt(
 ///
 /// # Errors
 /// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a recommendation cannot be rendered.
-pub(super) fn expanded_answers(
-    file: &QuestionsFile,
-    texts: &QuestionsPrompts,
-) -> Result<String, TextError> {
+pub(super) fn expanded_answers(file: &QuestionsFile, texts: &QuestionsPrompts) -> Result<String, TextError> {
     // `expand` takes words that cannot fail; a rendering that does is kept and reported after it.
     let failed = RefCell::new(None);
     let expanded = file.expand(|recommendation| {
