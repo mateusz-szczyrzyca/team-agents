@@ -1104,7 +1104,8 @@ pub struct Disk {
     pub low_free_gb: u64,
     /// Free space in gigabytes below which new runs are not started.
     pub min_free_gb: u64,
-    /// Whether the daemon frees disk space itself below `low_free_gb`; `false` keeps only the low-space warning.
+    /// Whether the daemon frees disk space itself below `low_free_gb`; `false` preserves the existing behaviour
+    /// (the low-space warning, reviewer build-directory cleanup and minimum-space launch guards).
     pub reclaim: bool,
 }
 
