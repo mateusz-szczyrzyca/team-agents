@@ -438,8 +438,9 @@ pub fn validate_cgroup_base(base: &Path) -> Result<(), CgroupBaseError> {
 
 /// Sets up the daemon's cgroup v2 tree under `base` using production poll bounds.
 ///
-/// When cleaning up populated leftover run cgroups, this blocks the calling thread in `std::thread::sleep` for up to
-/// [`DEFAULT_UNPOPULATED_POLLS`] × [`DEFAULT_POLL_INTERVAL`] (2 s) per leftover; async callers must run this via
+/// While another process is in the base's `cgroup.procs`, and when cleaning up populated leftover run cgroups, this
+/// blocks the calling thread in `std::thread::sleep` for up to [`DEFAULT_UNPOPULATED_POLLS`] × [`DEFAULT_POLL_INTERVAL`]
+/// (2 s) each; async callers must run this via
 /// `tokio::task::spawn_blocking`.
 #[must_use]
 pub fn setup_tree(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome {
@@ -561,19 +562,7 @@ fn try_setup_tree(
     max_polls: usize,
     ops: &mut impl CgroupFs,
 ) -> Result<CgroupTree, SetupError> {
-    let procs_path = base.join("cgroup.procs");
-    let procs_text = fs::read_to_string(&procs_path).map_err(|source| SetupError::Read {
-        path: procs_path.clone(),
-        source,
-    })?;
-    let pids = parse_cgroup_procs(&procs_text).map_err(|source| SetupError::ParseProcs {
-        path: procs_path,
-        source,
-    })?;
-    match check_own_cgroup(&pids, self_pid) {
-        OwnCgroup::Owned => {}
-        OwnCgroup::Shared { other_count } => return Err(SetupError::Shared { other_count }),
-    }
+    let pids = read_owned_procs(base, self_pid, max_polls, ops)?;
 
     let needed = limits.needed_controllers();
     let controllers_path = base.join("cgroup.controllers");
@@ -614,6 +603,40 @@ fn try_setup_tree(
         runs_dir,
         limits,
     })
+}
+
+/// Reads `<base>/cgroup.procs` until only the daemon and PID 1 are in it, polling up to `max_polls` times.
+///
+/// A short-lived process in the base — a `podman exec` into the daemon's container — must not cost the daemon its run
+/// limits until the next restart (#1277); a cgroup that stays shared through every poll is refused as before.
+fn read_owned_procs(
+    base: &Path,
+    self_pid: u32,
+    max_polls: usize,
+    ops: &mut impl CgroupFs,
+) -> Result<Vec<u32>, SetupError> {
+    let procs_path = base.join("cgroup.procs");
+    let mut attempt = 0;
+    loop {
+        let procs_text = fs::read_to_string(&procs_path).map_err(|source| SetupError::Read {
+            path: procs_path.clone(),
+            source,
+        })?;
+        let pids = parse_cgroup_procs(&procs_text).map_err(|source| SetupError::ParseProcs {
+            path: procs_path.clone(),
+            source,
+        })?;
+        match check_own_cgroup(&pids, self_pid) {
+            OwnCgroup::Owned => return Ok(pids),
+            OwnCgroup::Shared { other_count } if attempt >= max_polls => {
+                return Err(SetupError::Shared { other_count });
+            }
+            OwnCgroup::Shared { .. } => {
+                attempt += 1;
+                ops.on_poll(base, attempt);
+            }
+        }
+    }
 }
 
 /// Moves `pids` into `daemon_procs`, ignoring `ESRCH` for processes that exited mid-move.

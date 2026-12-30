@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.319.0 — 30.12.2026 — PR #1278
+
+### Bug fixes
+- [agent-runtime] A short-lived process in the daemon's cgroup at its start, such as a `podman exec` into its container, no longer leaves every run without its memory, CPU and task limits until the next restart.
+
 ## agent 0.480.0 · agent-core 0.410.0 · agent-runtime 0.318.0 — 29.12.2026 — PR #1274
 
 ### Bug fixes
