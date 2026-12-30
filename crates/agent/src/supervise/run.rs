@@ -424,10 +424,26 @@ async fn record_outage(since: &mut Option<Instant>, notified: &mut bool, events:
     }
     true
 }
+/// The token in the token file of `dir`, which the daemon rewrites at every start; `last` when there is no directory,
+/// or when the file cannot be read (logged), so that a passing read failure does not drop a token that may still work.
+async fn current_token(dir: Option<&Path>, last: &ControlToken) -> ControlToken {
+    let Some(dir) = dir else {
+        return last.clone();
+    };
+    match super::socket::read_token(dir).await {
+        Ok(token) => token,
+        Err(error) => {
+            tracing::warn!(error = %error, "cannot read the supervisor's token again; the last one is kept");
+            last.clone()
+        }
+    }
+}
 /// Keeps a subscription to the daemon open, probing every [`POLL_EVERY`] and reporting [`SILENT_AFTER`] once per outage.
-async fn feed(socket: PathBuf, token: ControlToken, events: mpsc::Sender<FeedItem>) {
+/// Each new connection presents the token of `token_dir` as it is then (#1291).
+async fn feed(socket: PathBuf, mut token: ControlToken, token_dir: Option<PathBuf>, events: mpsc::Sender<FeedItem>) {
     let (mut since, mut notified) = (None, false);
     loop {
+        token = current_token(token_dir.as_deref(), &token).await;
         match SupervisorLink::open(&socket, token.clone()).await {
             Ok(mut link) => {
                 (since, notified) = (None, false);
@@ -509,6 +525,9 @@ pub(crate) struct Sources {
     pub(crate) socket: PathBuf,
     /// The token that the subscription presents.
     pub(crate) token: ControlToken,
+    /// The directory of the supervisor's token file, read again before each new connection because the daemon issues a
+    /// new token at every start (#1291); `None` keeps `token` for good.
+    pub(crate) token_dir: Option<PathBuf>,
     /// The directory of the notification files.
     pub(crate) notifications: PathBuf,
 }
@@ -672,10 +691,16 @@ async fn supervise_loop<R: ModelRun, H: Host>(
     host: Arc<H>,
     revive: Revive,
 ) -> Result<(), LoopError> {
-    let (stall_socket, stall_token) = (sources.socket.clone(), sources.token.clone());
+    let (stall_socket, mut stall_token) = (sources.socket.clone(), sources.token.clone());
+    let token_dir = sources.token_dir.clone();
     let mut reported_stalls = BTreeSet::new();
     let (sender, mut receiver) = mpsc::channel(FEED_CAPACITY);
-    let mut reader = AbortOnDrop(Some(tokio::spawn(feed(sources.socket, sources.token, sender))));
+    let mut reader = AbortOnDrop(Some(tokio::spawn(feed(
+        sources.socket,
+        sources.token,
+        sources.token_dir,
+        sender,
+    ))));
     let mut dead_watch: Option<AbortOnDrop<()>> = None;
     let watch_host = Arc::clone(&host);
     let mut wakeups = Wakeups::new(limits, runner, host);
@@ -703,6 +728,9 @@ async fn supervise_loop<R: ModelRun, H: Host>(
                 },
                 _ = tick.tick() => wakeups.offer(WakeEvent::Tick).await?,
                 _ = poll.tick() => {
+                    // The stall polls and the room turns present the token the daemon issued last (#1291).
+                    stall_token = current_token(token_dir.as_deref(), &stall_token).await;
+                    wakeups.room = Some(RoomTurnSession { socket: stall_socket.clone(), token: stall_token.clone() });
                     for _ in 0..notices.new_files().await? { wakeups.offer(WakeEvent::Notice).await?; }
                     let step = wakeups.supervision.poll(wakeups.clock.elapsed());
                     wakeups.dispatch(step).await?;

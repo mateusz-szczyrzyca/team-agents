@@ -492,6 +492,7 @@ fn sources_without_daemon(dir: &Path) -> super::run::Sources {
     super::run::Sources {
         socket: dir.join("supervisor.sock"),
         token: ControlToken::new("token-alpha".to_owned()),
+        token_dir: None,
         notifications: dir.join("notifications"),
     }
 }
@@ -4246,4 +4247,76 @@ fn a_supervisor_run_can_read_its_hostctl_file() {
         mounts.contains(&projects.join("example")),
         "the clone stays readable: {mounts:?}"
     );
+}
+
+/// Accepts every connection on `socket` and records the token of its request. The first time, it writes `new_token`
+/// into `token_file`, as a restarted daemon does; each connection gets a subscription answer and is closed.
+fn serve_recording_tokens(
+    socket: &Path,
+    token_file: PathBuf,
+    new_token: &'static str,
+    tokens: Arc<std::sync::Mutex<Vec<String>>>,
+) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).expect("bind the fake socket");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (read, mut write) = stream.into_split();
+            let Ok(Some(line)) = BufReader::new(read).lines().next_line().await else {
+                continue;
+            };
+            let request: Request = serde_json::from_str(&line).expect("a request");
+            let presented = request
+                .token
+                .as_ref()
+                .map(|token| token.expose().to_owned())
+                .unwrap_or_default();
+            let first = {
+                let mut seen = tokens.lock().expect("the tokens lock");
+                seen.push(presented);
+                seen.len() == 1
+            };
+            if first {
+                std::fs::write(&token_file, new_token).expect("rewrite the token file");
+            }
+            send_frame(
+                &mut write,
+                &Frame::Response(Response::ok(request.id, Reply::Subscribed { teams: vec![] })),
+            )
+            .await;
+        }
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_daemon_restart_the_subscription_presents_the_new_token() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    std::fs::write(dir.path().join("token"), "token-old\n").expect("write the token file");
+    let tokens = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let daemon = serve_recording_tokens(&socket, dir.path().join("token"), "token-new\n", Arc::clone(&tokens));
+    let sources = super::run::Sources {
+        socket,
+        token: ControlToken::new("token-old".to_owned()),
+        token_dir: Some(dir.path().to_path_buf()),
+        notifications: dir.path().join("notifications"),
+    };
+    let looping = super::run::supervise_with_host(
+        sources,
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::new(SilentDaemonHost::default()),
+        super::run::Revive::Denied,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(3), looping).await;
+    daemon.abort();
+
+    assert!(outcome.is_err(), "the loop goes on while the daemon answers");
+    let seen = tokens.lock().expect("the tokens lock").clone();
+    assert_eq!(seen.first().map(String::as_str), Some("token-old"), "{seen:?}");
+    assert_eq!(seen.last().map(String::as_str), Some("token-new"), "{seen:?}");
 }
