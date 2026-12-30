@@ -376,6 +376,8 @@ keep_days = 0
 [disk]
 low_free_gb = 100
 min_free_gb = 20
+# On by default: below low_free_gb the daemon removes finished teams and reviewers' build directories at once; false keeps the old behaviour.
+# reclaim = true
 
 # --- Snapshots -----------------------------------------------------------------------------------------------------
 # A snapshot keeps everything in a worktree (uncommitted files included) when a run was cut; it is never refused.

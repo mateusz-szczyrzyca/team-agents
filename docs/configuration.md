@@ -888,6 +888,7 @@ Thresholds for filesystem free space in `AGENTS_HOME`.
 |---|---|---|
 | `low_free_gb` | `100` | below this, a notification is sent once with largest worktrees, and `agent status` displays free space |
 | `min_free_gb` | `20` | below this, `agent run` is refused and open rounds wait for disk space |
+| `reclaim` | `true` | below `low_free_gb`, the daemon removes finished teams and the build directories of ended reviewers at once; `false` keeps the old behaviour |
 
 ### `[snapshot]`
 

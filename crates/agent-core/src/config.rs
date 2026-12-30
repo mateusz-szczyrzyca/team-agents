@@ -1108,6 +1108,9 @@ pub struct Disk {
     pub low_free_gb: u64,
     /// Free space in gigabytes below which new runs are not started.
     pub min_free_gb: u64,
+    /// Whether the daemon frees disk space itself below `low_free_gb`; `false` preserves the existing behaviour
+    /// (the low-space warning, reviewer build-directory cleanup and minimum-space launch guards).
+    pub reclaim: bool,
 }
 
 /// Default free space threshold in gigabytes for low-space warnings and reviewer target cleanup.
@@ -1116,11 +1119,15 @@ const DEFAULT_LOW_FREE_GB: u64 = 100;
 /// Default free space threshold in gigabytes for refusing new runs.
 const DEFAULT_MIN_FREE_GB: u64 = 20;
 
+/// Default for [`Disk::reclaim`]: the daemon frees disk space below `low_free_gb` itself.
+const DEFAULT_RECLAIM: bool = true;
+
 impl Default for Disk {
     fn default() -> Self {
         Self {
             low_free_gb: DEFAULT_LOW_FREE_GB,
             min_free_gb: DEFAULT_MIN_FREE_GB,
+            reclaim: DEFAULT_RECLAIM,
         }
     }
 }
@@ -3426,6 +3433,35 @@ workers = ["qwen", "qwen"]"#,
         let config = Config::from_toml_str(text).unwrap();
         assert_eq!(config.disk().low_free_gb, 50);
         assert_eq!(config.disk().min_free_gb, 10);
+    }
+
+    #[test]
+    fn disk_reclaim_is_on_by_default() {
+        let config = config("[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n");
+        assert!(config.disk().reclaim);
+    }
+
+    #[test]
+    fn disk_reclaim_is_on_with_a_legacy_disk_table() {
+        let text = "[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n\n[disk]\nlow_free_gb = 50\nmin_free_gb = 10\n";
+        let config = config(text);
+        assert!(config.disk().reclaim);
+        assert_eq!(config.disk().low_free_gb, 50);
+        assert_eq!(config.disk().min_free_gb, 10);
+    }
+
+    #[test]
+    fn disk_reclaim_can_be_switched_off() {
+        let text =
+            "[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n\n[disk]\nreclaim = false\n";
+        let config = config(text);
+        assert!(!config.disk().reclaim);
+    }
+
+    #[test]
+    fn disk_reclaim_must_be_a_boolean() {
+        let error = failure("[disk]\nreclaim = \"yes\"\n");
+        assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
     }
 
     #[test]
