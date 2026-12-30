@@ -50,3 +50,32 @@ fn run_writable_program_directory_is_refused_through_aliases() {
         panic!("an unrelated place was refused");
     };
 }
+
+#[test]
+fn a_place_that_cannot_be_resolved_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    for target in [root.path().join("missing"), root.path().join("żółć")] {
+        let path = root.path().join("żółć");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let cause = std::fs::canonicalize(&path).unwrap_err();
+        let place: AbsolutePath = path.to_str().unwrap().parse().unwrap();
+        let errors = [
+            check_writable(&[], &path).unwrap_err(),
+            check_writable(std::slice::from_ref(&place), &home).unwrap_err(),
+            check_programs(&[], &[&path]).unwrap_err(),
+            check_programs(&[place], &[&home]).unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.kind(), cause.kind());
+            assert!(error.to_string().contains(path.to_str().unwrap()), "{error}");
+            let context = error.get_ref().unwrap();
+            let source = std::error::Error::source(context).unwrap();
+            let source = source.downcast_ref::<std::io::Error>().unwrap();
+            assert_eq!(source.kind(), cause.kind());
+            assert_eq!(source.raw_os_error(), cause.raw_os_error());
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+}
