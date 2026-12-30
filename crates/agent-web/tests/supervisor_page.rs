@@ -396,9 +396,17 @@ async fn a_supervisor_entry_names_its_cli_and_model() -> Result<(), Box<dyn std:
     )?;
     let _daemon = bind_daemon(&home)?;
     let (_status, html) = body(&home, "/supervisor").await?;
-    assert_eq!(author_of(&html, "Supervisor here"), "supervisor rex (claude opus)", "{html}");
+    assert_eq!(
+        author_of(&html, "Supervisor here"),
+        "supervisor rex (claude opus)",
+        "{html}"
+    );
     let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
-    assert_eq!(author_of(&fragment, "Supervisor here"), "supervisor rex (claude opus)", "{fragment}");
+    assert_eq!(
+        author_of(&fragment, "Supervisor here"),
+        "supervisor rex (claude opus)",
+        "{fragment}"
+    );
     Ok(())
 }
 
