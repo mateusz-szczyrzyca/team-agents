@@ -602,20 +602,33 @@ pub fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), SandboxAppl
 
 /// Canonicalizes existing ancestors without assuming that a future writable leaf exists.
 pub(crate) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    resolved_with(path, |prefix| std::fs::canonicalize(prefix))
+}
+
+/// Resolves ancestors using the supplied canonicalization operation.
+fn resolved_with(
+    path: &Path,
+    mut canonicalize: impl FnMut(&Path) -> std::io::Result<PathBuf>,
+) -> std::io::Result<PathBuf> {
+    /// Bounds retries when an entry appears between canonicalization and metadata.
+    const MAX_ATTEMPTS: u8 = 3;
     let mut prefix = path.to_owned();
     let mut suffix = Vec::new();
+    let mut retries = 1..MAX_ATTEMPTS;
     loop {
-        match std::fs::canonicalize(&prefix) {
+        match canonicalize(&prefix) {
             Ok(mut parent) => {
                 parent.extend(suffix.into_iter().rev());
                 return Ok(parent);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match std::fs::symlink_metadata(&prefix) {
+                    Ok(entry) if !entry.file_type().is_symlink() && retries.next().is_some() => continue,
                     Ok(_) => return Err(error),
                     Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {}
                     Err(other) => return Err(other),
                 }
+                retries = 1..MAX_ATTEMPTS;
                 suffix.push(prefix.file_name().ok_or(error)?.to_owned());
                 if !prefix.pop() {
                     return Err(std::io::Error::other("place has no existing ancestor"));
