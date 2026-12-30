@@ -289,7 +289,11 @@ pub(super) fn answers_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
-    Ok(texts.render(QuestionsPrompt::Answered, &answers_variables(file, number, texts)?)?)
+    let expanded = expanded_answers(file, texts)?;
+    let values = Variables::new()
+        .with("number", number.to_string())?
+        .with("answers", expanded.as_str())?;
+    Ok(texts.render(QuestionsPrompt::Answered, &values)?)
 }
 
 /// What a task whose run still goes is told when the human answered its questions number `number`: the answers of the
@@ -303,23 +307,23 @@ pub(super) fn answered_during_run_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
-    Ok(texts.render(
-        QuestionsPrompt::AnsweredDuringRun,
-        &answers_variables(file, number, texts)?,
-    )?)
+    let expanded = expanded_answers(file, texts)?;
+    let values = Variables::new()
+        .with("number", number.to_string())?
+        .with("answers", expanded.as_str())?;
+    Ok(texts.render(QuestionsPrompt::AnsweredDuringRun, &values)?)
 }
 
-/// The `number` and `answers` an answers text is rendered with: the answers of `file`, each accepted recommendation
-/// replaced by its words from `texts`. Both the text for an answered task and the text for a run that still goes are
-/// made from it, so the two say the same answers.
+/// The verdicts of an answered `file`, expanded for a reader: each accepted recommendation in the words of its
+/// template, without the trailing blank. Both the answers texts and the coordinator's chat of a member use it, so they
+/// say the same answers.
 ///
 /// # Errors
 /// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a recommendation cannot be rendered.
-fn answers_variables(
+pub(super) fn expanded_answers(
     file: &QuestionsFile,
-    number: NonZeroU32,
     texts: &QuestionsPrompts,
-) -> Result<Variables, TextError> {
+) -> Result<String, TextError> {
     // `expand` takes words that cannot fail; a rendering that does is kept and reported after it.
     let failed = RefCell::new(None);
     let expanded = file.expand(|recommendation| {
@@ -339,9 +343,7 @@ fn answers_variables(
     if let Some(error) = failed.into_inner() {
         return Err(error);
     }
-    Ok(Variables::new()
-        .with("number", number.to_string())?
-        .with("answers", expanded.trim_end())?)
+    Ok(expanded.trim_end().to_owned())
 }
 
 pub(super) mod watch;
