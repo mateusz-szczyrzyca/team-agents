@@ -1752,7 +1752,16 @@ that is listed in `[web] allowed_logins` and an `Origin` header equal to `https:
 `http://<Host>` for the request's `Host` (including its port when present).
 A request without a header or with a login not listed answers `403 login <login> may not answer`
 (or `403 no Tailscale login`); with an empty list, `403 answering is off: [web] allowed_logins is empty`;
-and with another origin, `403 wrong origin`. `GET` requests are not checked; the menu shows
+and with another origin, `403 wrong origin`.
+`tailscale serve` sets no `Tailscale-User-Login` for a **tagged** device. For those, list tags in `[web] allowed_tags`
+(for example `["tag:trusted"]`): a `POST` without a listed login is then let in when the device of the last
+`X-Forwarded-For` address (which `tailscale serve` sets) carries one of the tags, as the local tailscaled's whois
+names it (the dashboard asks `/var/run/tailscale/tailscaled.sock`, which any local user may read; mount it into the
+dashboard's container). The request acts as `<device>@<tag>`, such as `laptop@tag:trusted`, and still needs the
+right `Origin`. Refused: `403 no Tailscale login and no tailnet address of the device`, `403 the device of the request
+cannot be named: <reason>`, `403 device <name> has none of the tags of [web] allowed_tags`. Anything on this machine
+that reaches the loopback port can set these headers itself, as it can set the login header. `GET` requests are not
+checked; the menu shows
 `signed in as <login>` when the header names an allowed login, else nothing.
 `POST /answer/<task>/<number>` currently returns `501 not implemented` after these checks pass;
 the answer form and daemon socket client come in the next dashboard item. The dashboard still writes no files.
@@ -1775,8 +1784,11 @@ The Supervisor page (`/supervisor`) shows the supervision room the human and the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
 entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
 oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
-`human (<login>)`, `supervisor <name>` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark where the entry
-carries them, the time, and the entry's text rendered as Markdown.
+`human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
+where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
+its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
+shown as `supervisor <name>`, and so is every supervisor when the configuration does not read. A supervisor's entries
+stand out in yellow, in the light and the dark theme, and the open turn names its supervisor the same way.
 With no supervisor configured the page says `No supervisor is configured.`. The page asks the daemon for itself —
 a bounded connect to `agent.sock`, like the answers — so a daemon that is stopped never shows the room without a
 word: the page says `The daemon does not answer: the room cannot be read or written now.`, and so does the live

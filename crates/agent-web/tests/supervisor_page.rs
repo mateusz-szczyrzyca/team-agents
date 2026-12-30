@@ -367,3 +367,69 @@ async fn the_page_has_the_write_form_when_supervisors_are_configured() -> Result
     );
     Ok(())
 }
+
+/// The `.from` span of the room entry whose text holds `text` in `html`.
+fn author_of<'a>(html: &'a str, text: &str) -> &'a str {
+    let entry = html
+        .split("<article class=\"room-entry\"")
+        .skip(1)
+        .find(|part| part.contains(text))
+        .unwrap_or_default();
+    entry
+        .split_once("<span class=\"from\">")
+        .and_then(|(_, rest)| rest.split_once("</span>"))
+        .map_or("", |(from, _)| from)
+}
+
+#[tokio::test]
+async fn a_supervisor_entry_names_its_cli_and_model() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "Supervisor here",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    std::fs::write(
+        home.root().join("agents.toml"),
+        "[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n[supervisors.rex]\ncli = 'claude'\nmodel = 'opus'\n",
+    )?;
+    let _daemon = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(
+        author_of(&html, "Supervisor here"),
+        "supervisor rex (claude opus)",
+        "{html}"
+    );
+    let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(
+        author_of(&fragment, "Supervisor here"),
+        "supervisor rex (claude opus)",
+        "{fragment}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_supervisor_missing_from_the_config_is_named_alone() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "An old word",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+    let (_status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(author_of(&html, "An old word"), "supervisor rex", "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn supervisor_entries_are_highlighted() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(&[], true)?;
+    let (status, css) = body(&home, "/static/app.css").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(css.contains(".room-entry[data-author^=\"supervisor:\"]"), "{css}");
+    Ok(())
+}

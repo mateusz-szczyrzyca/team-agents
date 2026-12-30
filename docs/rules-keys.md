@@ -204,6 +204,7 @@ sites so that the table covers every section of the rules-file table's last row.
 | `[log] calls_keep_days` | `crates/agent-core/src/config.rs:1332` (accessor `:1343`) | 14 | machine-wide | other: `crates/agent/src/daemon/history.rs:208` |
 | `[web] listen` | `crates/agent-core/src/config.rs:1382` | loopback `127.0.0.1:8787` | machine-wide | other: `crates/agent-web/src/server.rs:113,136` |
 | `[web] allowed_logins` | `crates/agent-core/src/config.rs:1384` | `[]` | machine-wide | other: `crates/agent-web/src/server.rs:141` |
+| `[web] allowed_tags` | `crates/agent-core/src/config.rs:1713` | `[]` | machine-wide | other: `crates/agent-web/src/server.rs:141` |
 | `[sandbox] mode` | `crates/agent-core/src/config/sandbox.rs:181` (accessor `:191`) | `"off"` | machine-wide | other: `crates/agent-runtime/src/run/launch/sandbox.rs:158,559`, `crates/agent/src/daemon/owner.rs:2320` |
 | `[sandbox] extra_writable` | `crates/agent-core/src/config/sandbox.rs:183` (accessor `:197`) | `[]` | machine-wide | other: `crates/agent-runtime/src/run/launch/sandbox.rs:186`, `crates/agent-runtime/src/settings.rs:180`, `crates/agent/src/daemon/bus_host.rs:273` |
 | `[sandbox] extra_readable` | `crates/agent-core/src/config/sandbox.rs:185` (accessor `:203`) | `[]` | machine-wide | other: `crates/agent-runtime/src/run/launch/sandbox.rs:187`, `crates/agent-runtime/src/settings.rs:181` |
