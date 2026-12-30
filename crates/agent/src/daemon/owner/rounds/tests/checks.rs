@@ -1635,6 +1635,54 @@ async fn a_published_pull_names_the_human_allowance() {
 }
 
 #[tokio::test]
+async fn the_human_allowances_follow_the_preallowed_paths_section() {
+    let mut rig = checking_rig("script:edit-both-tests,questions,done", 2, SILENT, SILENT).await;
+    scripts(&rig);
+    std::fs::write(rig.repo.join("tests/other.txt"), "x\ny\nz\n").unwrap();
+    git(&rig.repo, &["add", "tests/other.txt"]);
+    git(&rig.repo, &["commit", "-q", "-m", "Seed another test"]);
+    git(&rig.repo, &["push", "-q", "origin", "main"]);
+    script(
+        &rig,
+        "edit-both-tests",
+        "sed -i 2d tests/existing.txt\nsed -i 2d tests/other.txt\ngit add tests/existing.txt tests/other.txt\ncommit -m 'Change two existing tests'\n",
+    );
+    rig.start().await;
+
+    let list = format!("Allow: tests/existing.txt\n{ONE}");
+    let (team, tasks) = rig.run(&["claude-1"], &list, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    answer(&rig, &tasks[0], 1, "allow").await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+
+    let settings = Settings::load(&rig.home).await.unwrap();
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let mut daemon = crate::daemon::owner::fixture::Daemon::new(&rig.state(), None);
+    daemon.home = rig.home.clone();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.refresh_descriptions(&pulls, &team).await.unwrap();
+    let body = rig.github.pulls()[0].body.clone();
+    let beforehand = body.find("## Allowed beforehand").expect("Allowed beforehand section");
+    let human = body
+        .find("## Allowed by the human")
+        .expect("Allowed by the human section");
+    assert!(beforehand < human, "{body}");
+    assert!(!body[beforehand..human].contains("\n## "), "{body}");
+    assert!(body[beforehand..human].contains("/tests/existing.txt)"), "{body}");
+    assert!(body[human..].contains("/tests/other.txt)"), "{body}");
+}
+
+#[tokio::test]
 async fn a_mixed_first_check_asks_only_the_human_part_before_the_team_fixes_the_rest() {
     let mut rig = checking_rig("script:mixed-first,questions,done,script:add-test", 2, SILENT, SILENT).await;
     scripts(&rig);
