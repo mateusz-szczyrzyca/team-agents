@@ -407,3 +407,7 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
     .room-entry[data-author^="supervisor:"] { border-inline-start-color: #facc15; background: #2e2a12; }
     .room-entry[data-author^="supervisor:"] .from { color: #fde047; }
 }
+.room-question, .room-answer { border-inline-start: 4px solid var(--state-question, #facc15); }
+.room-question { background: var(--surface); }
+.room-question > summary, .room-answer > summary { cursor: pointer; }
+.room-question .title { font-weight: 600; }
