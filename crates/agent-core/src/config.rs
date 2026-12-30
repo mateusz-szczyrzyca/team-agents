@@ -56,6 +56,8 @@ mod secrets;
 mod serena;
 mod stages;
 mod values;
+#[cfg(test)]
+mod web_tags_tests;
 mod verify;
 
 #[cfg(test)]
@@ -89,7 +91,7 @@ use crate::serena::RemindAfter;
 pub use secrets::{InvalidSecret, MAX_SECRETS_BYTES, Position, Secret, Secrets, SecretsError};
 pub use values::{
     AbsolutePath, ApiUrl, CliArgs, CommandLine, EnvName, GithubLogin, InvalidValue, Language, LoopbackAddr, Minutes,
-    ModelName, NameTemplate, Program, RepoName, TailscaleLogin, ValueRule,
+    ModelName, NameTemplate, Program, RepoName, TailscaleLogin, TailscaleTag, ValueRule,
 };
 pub(crate) use values::{check_text, text_value};
 
@@ -1707,6 +1709,10 @@ pub struct Web {
     pub listen: LoopbackAddr,
     /// The Tailscale logins let in through `tailscale serve`; with none, nobody is.
     pub allowed_logins: Vec<TailscaleLogin>,
+    /// The Tailscale tags whose devices are let in through `tailscale serve`: the device of the request's
+    /// `X-Forwarded-For` address, as the local tailscaled names it, must carry one of them. With none, only
+    /// `allowed_logins` are.
+    pub allowed_tags: Vec<TailscaleTag>,
 }
 
 /// The validated contents of `agents.toml`.
