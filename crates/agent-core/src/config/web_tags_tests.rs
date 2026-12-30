@@ -15,7 +15,7 @@ fn allowed_tags_are_read_in_lowercase() {
 fn allowed_tags_default_to_none() {
     let config = Config::from_toml_str("[web]\nallowed_logins = [\"you@example.com\"]\n").unwrap();
 
-    assert!(config.web().allowed_tags.is_empty());
+    assert_eq!(config.web().allowed_tags, Vec::<TailscaleTag>::new());
 }
 
 #[test]
