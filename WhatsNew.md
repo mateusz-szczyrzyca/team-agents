@@ -9,6 +9,21 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.415.0 — 30.12.2026 — PR #1308
+
+### Configuration
+- [agent-core] new: `[disk] reclaim` (default `true`) — below `low_free_gb` the daemon removes finished teams at once and the build directories of ended reviewers; `false` keeps the old behaviour.
+
+## agent 0.492.0 · agent-web 0.160.0 — 30.12.2026 — PR #1303
+
+### Enhancements
+- [agent-web] The Supervisor page's message form has no `To:` choice any more: a post always goes to every configured supervisor, and the form names them (`To: all supervisors (pilot)`).
+- [agent-web] Room entries show numbered (`1. `) and `* ` lists as lists, besides paragraphs, line breaks, `- ` lists, bold, code and headings.
+- [agent] A supervisor is told that the room shows Markdown, and to write its posts with real line breaks, lists and bold where that makes them clearer.
+
+### Bug fixes
+- [agent-web] An open dashboard page no longer asks the server for its menu counts nonstop (about 190 requests a second); the counts reload once per state change, and the live blocks, the Supervisor room among them, update at once again.
+
 ## agent 0.491.0 · agent-core 0.414.0 — 30.12.2026 — PR #1302
 
 ### Bug fixes
