@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-core 0.415.0 — 30.12.2026 — PR #1308
-
-### Configuration
-- [agent-core] new: `[disk] reclaim` (default `true`) — below `low_free_gb` the daemon removes finished teams at once and the build directories of ended reviewers; `false` keeps the old behaviour.
-
 ## agent 0.491.0 · agent-core 0.414.0 — 30.12.2026 — PR #1302
 
 ### Bug fixes
