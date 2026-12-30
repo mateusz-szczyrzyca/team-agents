@@ -441,7 +441,7 @@ was reminded and how many calls of Serena it made after.
 | `limits.turn_limit_resumes` | `3` | maximum consecutive automatic resumes after a turn limit; `0` fails on the first exhaustion; may also be set per repository in `rules/<repo>.toml` |
 | `limits.quota_pause_minutes` | `30` | the pause of an exhausted quota when the CLI gives no reset time; stays machine-wide (only in `agents.toml`) |
 | `limits.rate_limit_pause_minutes` | `5` | the pause of a rate limit (HTTP 429); stays machine-wide (only in `agents.toml`) |
-| `limits.idle_team_minutes` | `120` | minutes without a run or new branch commit before automatic team removal; `0` disables it; may also be set per repository in `rules/<repo>.toml` |
+| `limits.idle_team_minutes` | `120` | minutes without a run or new branch commit before automatic team removal; `0` disables ordinary idle removal, but with `[disk] reclaim` on and free space below `disk.low_free_gb` a finished team without a hold is removed at once — set `[disk] reclaim = false` as well to retain teams indefinitely; may also be set per repository in `rules/<repo>.toml` |
 | `limits.idle_team_restarts` | `1` | reserved replacement budget; unused in this removal-only release; may also be set per repository in `rules/<repo>.toml` |
 | `limits.tail_lines` | `30` | how many of a run's last lines of error output are read to recognise a limit; stays machine-wide (only in `agents.toml`) |
 | `limits.wake_ups_per_message` | `2` | runs a task is woken for one unread message; after that many that end without the message read, the task is not woken for it again, a `bus_down` warning names the task, the message and the count, and the message waits for the task's next run; `0` never wakes a task for a message; may also be set per repository in `rules/<repo>.toml` |
@@ -485,7 +485,9 @@ notification names the reason, bundle and freed bytes. A refusal keeps the team 
 and branches. While the team remains idle, removal is retried once a minute without repeating that notice.
 Repairing the cause allows a later scan to remove the team without new task activity.
 An enabled but unavailable history blocks automatic deletion; `[history] enabled = false` explicitly opts out
-of the history requirement. Set `idle_team_minutes = 0` before upgrading to retain teams indefinitely.
+of the history requirement. Set `idle_team_minutes = 0` before upgrading to retain teams indefinitely, and also
+set `[disk] reclaim = false` if free space may fall below `disk.low_free_gb`, because with `reclaim` on a finished
+team without a hold is then removed at once despite the zero idle limit.
 
 ### `[review]`
 

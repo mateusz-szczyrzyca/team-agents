@@ -445,7 +445,8 @@ rounds awaiting a free investigator are protected through the existing round-obl
 before a reviewer task exists. Questions do not hold the team.
 When `[disk] reclaim` is on and measured free space is below `disk.low_free_gb`, `decide::idle::decide_reclaim`
 makes a finished team without a hold due at once, before the idle limit; the switch off decides as before.
-`idle_team_minutes = 0` disables the scan. Plain document/art directories need no Git inspection.
+`idle_team_minutes = 0` disables the ordinary idle scan, except that a finished unheld team is still removed
+when `[disk] reclaim` is on and free space is below `disk.low_free_gb`. Plain document/art directories need no Git inspection.
 
 The optional persisted `idle_watch` stores the last activity and observed tips. Its first observation uses saved
 activity and commit dates. The owner separately captures its startup time: the pure decision receives the later
