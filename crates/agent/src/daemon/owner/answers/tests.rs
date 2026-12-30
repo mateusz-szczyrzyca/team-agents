@@ -16,7 +16,8 @@ use agent_runtime::history::Reader;
 use super::super::fixture::{Daemon, PATIENCE, agentbus_binary, answer, n, pair_state};
 use crate::client::ClientError;
 use crate::daemon::questions::watch::Report;
-use crate::fixtures::{solo_state, task};
+use crate::fixtures::repo;
+use crate::fixtures::{solo_state, task, team_id};
 
 /// A daemon whose task 1 asked its question and waits for the answers; its next run ends with `DONE`.
 async fn waiting_for_answers() -> Daemon {
@@ -610,6 +611,43 @@ fn answered_with(mut file: QuestionsFile, verdict: &str) -> QuestionsFile {
 fn let_the_run_end(daemon: &Daemon, worktree: &Path) {
     daemon.scenario(1, "done");
     std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+}
+
+/// Tells the bus of the fixture team, whose roster the runs do not introduce: they stand in for the daemon, which
+/// creates the team on the bus when it forms one.
+async fn bus_team_of(daemon: &Daemon) {
+    use agent_runtime::agentbus::{AgentBus, BusTier, MemberState, NewMember, NewTeam};
+    let bus = AgentBus::new(
+        agentbus_binary().to_str().unwrap().parse().unwrap(),
+        daemon.home.absolute_root().clone(),
+    );
+    let member = |name: &str, n_of: u32, state: MemberState| {
+        (
+            name.parse().unwrap(),
+            NewMember {
+                branch: format!("agents/{name}/item-1").parse().unwrap(),
+                worktree: daemon.home.root().to_str().unwrap().parse().unwrap(),
+                task: task(n_of),
+                tier: BusTier::Normal,
+                state,
+                provider: None,
+            },
+        )
+    };
+    let members = [
+        member("claude-1", 1, MemberState::Active),
+        member("claude-2", 2, MemberState::Active),
+    ]
+    .into_iter()
+    .collect();
+    bus.team_create(&NewTeam {
+        id: team_id(0),
+        repo: repo(),
+        lead: Some("claude-1".parse().unwrap()),
+        members,
+    })
+    .await
+    .unwrap();
 }
 
 /// The channels through which the questions of task 1 were recorded as answered in the history, once the daemon has
@@ -1779,6 +1817,7 @@ fn a_member_answer_waits_until_the_coordinator_is_done_is_not_sent() {
 #[tokio::test]
 async fn a_members_answer_is_sent_to_the_coordinator() {
     let mut daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    bus_team_of(&daemon).await;
     daemon.scenario(1, "hold");
     let questions = daemon.run_questions_file(2, 1);
     daemon.scenario(2, &format!("questions {}", questions.display()));
