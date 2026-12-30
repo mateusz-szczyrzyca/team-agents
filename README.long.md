@@ -2597,6 +2597,8 @@ visible after review and restart; facts missing from older states say `not recor
 survive restarts.
 For split items, reviewers and second-opinion investigators receive context about the entire item. First reviews and verifications of a split part see the whole item's sections, then the specific part's ID, title, deliverable, and checks, along with the title and state (merged with PR, open, or later) of every other part. Second opinions receive the same item and part context. Work assigned to other parts is not a finding of the current PR.
 
+Review requirements are encoded as JSON strings in the task list format, particularly in the "checks" field of split part definitions (see [The task list](#the-task-list)).
+
 ### Diagnostics: `agent debug`
 
 `agent debug` writes a read-only diagnostic bundle for one team, round or task — exactly one of them:
