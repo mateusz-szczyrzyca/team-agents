@@ -70,24 +70,18 @@ pub enum TeamState {
     Finished,
 }
 
-impl From<bool> for TeamState {
-    fn from(finished: bool) -> Self {
-        if finished { Self::Finished } else { Self::Unfinished }
-    }
-}
-
 /// Decides whether the idle scan may attempt removal when reclamation may shorten a finished team's idle bound.
 /// A finished team without a hold is due at once when [`DiskReclaim::active`]; otherwise [`decide`] decides.
 #[must_use]
-pub fn decide_reclaim<S: Into<TeamState>>(
+pub fn decide_reclaim(
     now: Timestamp,
     last: Timestamp,
     limit: Duration,
     hold: Hold,
-    state: S,
+    state: TeamState,
     disk: DiskReclaim,
 ) -> Decision {
-    if state.into() == TeamState::Finished && disk.active() && hold == Hold::None {
+    if state == TeamState::Finished && disk.active() && hold == Hold::None {
         return Decision::Remove;
     }
     decide(now, last, limit, hold)
