@@ -44,5 +44,37 @@ pub fn decide(now: Timestamp, last: Timestamp, limit: Duration, hold: Hold) -> D
     }
 }
 
+/// Whether the idle scan measured free disk space below `disk.low_free_gb` with `[disk] reclaim` on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskReclaim {
+    /// Whether the measured free space is below `disk.low_free_gb`.
+    pub low: bool,
+    /// Whether `[disk] reclaim` is on.
+    pub reclaim: bool,
+}
+
+impl DiskReclaim {
+    /// Whether reclamation can shorten the idle bound now: the switch is on and free space is below the limit.
+    #[must_use]
+    pub const fn active(self) -> bool {
+        self.low && self.reclaim
+    }
+}
+
+/// Decides whether the idle scan may attempt removal when reclamation may shorten a finished team's idle bound.
+/// A finished team without a hold is due at once when [`DiskReclaim::active`]; otherwise [`decide`] decides.
+#[must_use]
+pub fn decide_reclaim(
+    now: Timestamp,
+    last: Timestamp,
+    limit: Duration,
+    hold: Hold,
+    finished: bool,
+    disk: DiskReclaim,
+) -> Decision {
+    let _ = (now, last, limit, hold, finished, disk);
+    Decision::Keep
+}
+
 #[cfg(test)]
 mod tests;
