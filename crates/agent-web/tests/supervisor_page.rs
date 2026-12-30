@@ -355,10 +355,10 @@ async fn the_page_has_the_write_form_when_supervisors_are_configured() -> Result
         "the form's draft survives the live reload: {html}"
     );
     assert!(html.contains("name=\"text\""), "the message field: {html}");
-    let select = html.split("name=\"to\"").nth(1).expect("the recipient field");
+    // The owner (30.12): no recipient choice; the form names who every post reaches.
     assert!(
-        select.contains("value=\"rex\""),
-        "the configured supervisor is offered: {html}"
+        html.contains("<p class=\"to\">To: all supervisors (rex)</p>"),
+        "the configured supervisor is named as a recipient: {html}"
     );
     let (_status, fragment) = body(&home, "/fragment/supervisor-room").await?;
     assert!(
