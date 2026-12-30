@@ -254,6 +254,9 @@ pub(super) struct RoomState {
     /// Open turn progress; absent in state written before sequential turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<crate::decide::turn::Turn>,
+    /// Retained change proposals; absent in state written before agreement handling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) proposals: Vec<super::proposal::Proposal>,
 }
 #[cfg(test)]
 mod tests;

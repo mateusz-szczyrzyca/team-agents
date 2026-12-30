@@ -1,6 +1,6 @@
 //! The persisted proposals of the global supervisors room: a supervisor's command offered to the room, its reason
 //! and the votes on it.
-use super::room::RoomAuthor;
+use super::room::{RoomAuthor, RoomState};
 use super::{State, Timestamp};
 use crate::ids::SupervisorName;
 use crate::protocol::Command;
@@ -16,8 +16,12 @@ impl ProposalId {
     ///
     /// # Errors
     /// Returns [`InvalidProposalId`] when the sequence has been exhausted.
-    pub fn next(_after: Option<&Self>) -> Result<Self, InvalidProposalId> {
-        Err(InvalidProposalId)
+    pub fn next(after: Option<&Self>) -> Result<Self, InvalidProposalId> {
+        after
+            .map_or(0, |id| id.0)
+            .checked_add(1)
+            .map(Self)
+            .ok_or(InvalidProposalId)
     }
 }
 /// The identifier is not a canonical positive decimal u64 after `P-`.
@@ -26,8 +30,22 @@ impl ProposalId {
 pub struct InvalidProposalId;
 impl FromStr for ProposalId {
     type Err = InvalidProposalId;
-    fn from_str(_text: &str) -> Result<Self, Self::Err> {
-        Err(InvalidProposalId)
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let digits = text.strip_prefix("P-").ok_or(InvalidProposalId)?;
+        if digits.starts_with('0') || digits.is_empty() {
+            return Err(InvalidProposalId);
+        }
+        let mut value = 0_u64;
+        for byte in digits.bytes() {
+            if !byte.is_ascii_digit() {
+                return Err(InvalidProposalId);
+            }
+            value = value
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(u64::from(byte - b'0')))
+                .ok_or(InvalidProposalId)?;
+        }
+        Ok(Self(value))
     }
 }
 impl TryFrom<String> for ProposalId {
@@ -80,8 +98,19 @@ impl State {
     /// Proposals retained in state, oldest first; empty in state written before proposals.
     #[must_use]
     pub fn proposals(&self) -> &[Proposal] {
-        &[]
+        match &self.supervision {
+            Some(room) => &room.proposals,
+            None => &[],
+        }
     }
     /// Replaces the retained proposals.
-    pub fn set_proposals(&mut self, _proposals: Vec<Proposal>) {}
+    pub fn set_proposals(&mut self, proposals: Vec<Proposal>) {
+        if proposals.is_empty() {
+            if let Some(room) = &mut self.supervision {
+                room.proposals.clear();
+            }
+        } else {
+            self.supervision.get_or_insert_with(RoomState::default).proposals = proposals;
+        }
+    }
 }
