@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.496.0 · agent-web 0.161.0 — 31.12.2026 — PR #1312
+
+### Enhancements
+- [agent] A supervisor answering in the room is given only the room's history of the last 24 hours; older entries stay in the room and on the page.
+- [agent-web] The Supervisor page opens at the newest entry (the oldest are at the top), and every new entry brings the view down to it; a refresh with nothing new leaves the view where you scrolled.
+
 ## agent 0.495.0 · agent-core 0.419.0 — 31.12.2026 — PR #1317
 
 ### New features
