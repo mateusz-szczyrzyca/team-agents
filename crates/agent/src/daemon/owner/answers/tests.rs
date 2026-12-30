@@ -11,10 +11,10 @@ use agent_core::state::{AnsweredVia, QuestionState, State};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 
-use super::super::fixture::{Daemon, PATIENCE, answer, n};
+use super::super::fixture::{Daemon, PATIENCE, agentbus_binary, answer, n};
 use crate::client::ClientError;
-use crate::daemon::questions::watch::Report;
-use crate::fixtures::{solo_state, task};
+use crate::daemon::questions::watch::{Report, Saved};
+use crate::fixtures::{at, run, solo_state, task, team_id};
 
 /// A daemon whose task 1 asked its question and waits for the answers; its next run ends with `DONE`.
 async fn waiting_for_answers() -> Daemon {
@@ -660,70 +660,159 @@ async fn awaited_bus_message(daemon: &Daemon, needle: &str) -> String {
 /// The words that open the text of an answer the human saved while the run goes; only that text carries them.
 const DURING_RUN: &str = "THE HUMAN ANSWERED YOUR QUESTIONS";
 
+/// A questions file with one question and a blank verdict, as the run writes it while it goes.
+const ASKED_WHILE_RUNNING: &str = "\
+# Questions — fake
+
+## 1. Which store?
+a) memory
+b) disk
+
+**Verdict:**
+";
+
+/// A state whose solo task 1 runs: the questions its run writes are number 1, so a save of them is for the run while it
+/// goes. No question is recorded yet — the run's questions are taken into the state when it ends.
+fn running_state() -> State {
+    let mut state = solo_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(1),
+            agent_core::state::NewRun {
+                id: run(1),
+                at: at(0),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+}
+
+/// A state whose solo task 1 does not run: the human saved answers while no run goes.
+fn paused_state() -> State {
+    let mut state = solo_state();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Paused)
+        .unwrap();
+    state
+}
+
+/// Writes `text` as the human's save of questions 1 of task 1, and returns the report of the watch for it. No watcher
+/// and no wait take part: the test hands the report to the owner itself, so nothing depends on timing.
+fn saved_answer(daemon: &Daemon, text: &str) -> Report {
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    Report::Saved(Saved {
+        task: task(1),
+        number: n(1),
+    })
+}
+
+/// The one bus message that carries the answers sent to a run while it goes, as JSON.
+fn during_run_message(daemon: &Daemon) -> serde_json::Value {
+    let lines = bus_lines_with(daemon, DURING_RUN);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    serde_json::from_str(&lines[0]).unwrap()
+}
+
 #[tokio::test]
 async fn an_answer_saved_while_the_run_goes_is_sent_to_the_run() {
-    let (mut daemon, worktree) = asking_while_running().await;
-    let path = daemon.questions_file(1, 1);
-    let file = answered_with(written(&path).await, "Use the disk");
-    std::fs::write(&path, file.render()).unwrap();
+    use super::super::fixture::LogEvents;
+    use tracing_subscriber::layer::SubscriberExt;
 
-    let message = awaited_bus_message(&daemon, "Use the disk").await;
-    assert!(message.contains("questions number 1"), "{message}");
+    let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let file = answered_with(QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap(), "Use the disk");
 
-    let_the_run_end(&daemon, &worktree);
-    daemon.status_is(1, TaskStatus::Done).await;
-    daemon.stop().await.unwrap();
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+    owner.reported(saved_answer(&daemon, &file.render())).await.unwrap();
+
+    // The run's session alone reads it: the message names the task of the run, and the harness as its sender.
+    let message = during_run_message(&daemon);
+    assert_eq!(message["from"], "agentbus", "{message}");
+    assert_eq!(message["to"], "claude-1", "{message}");
+    assert_eq!(message["task"], task(1).to_string(), "{message}");
+    assert_eq!(message["kind"], "chat", "{message}");
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("questions number 1"), "{text}");
+    assert!(text.contains("Use the disk"), "{text}");
+
+    let rows = logs.named("questions_answered");
+    let row = rows.last().expect("a questions_answered row");
+    assert_eq!(row.get("task").map(String::as_str), Some(task(1).to_string().as_str()));
+    assert_eq!(
+        row.get("channel").map(String::as_str),
+        Some("the bus, while the run goes")
+    );
 }
 
 #[tokio::test]
 async fn an_answer_saved_twice_while_the_run_goes_is_sent_once() {
-    let (mut daemon, worktree) = asking_while_running().await;
-    let path = daemon.questions_file(1, 1);
-    let saved = answered_with(written(&path).await, "Use the disk").render();
-    std::fs::write(&path, &saved).unwrap();
-    awaited_bus_message(&daemon, "Use the disk").await;
+    let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let file = answered_with(QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap(), "Use the disk");
 
-    // The human saves the same answers again: the run already has them, so it is not told a second time.
-    std::fs::write(&path, &saved).unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The human saves the same answers twice: the run already has them, so it is not told a second time.
+    owner.reported(saved_answer(&daemon, &file.render())).await.unwrap();
+    owner.reported(saved_answer(&daemon, &file.render())).await.unwrap();
+
     assert_eq!(bus_lines_with(&daemon, DURING_RUN).len(), 1);
-
-    let_the_run_end(&daemon, &worktree);
-    daemon.status_is(1, TaskStatus::Done).await;
-    daemon.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn an_incomplete_answer_while_the_run_goes_is_not_sent() {
-    let (mut daemon, worktree) = asking_while_running().await;
-    let path = daemon.questions_file(1, 1);
-    let mut incomplete = written(&path).await;
+    let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut incomplete = QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap();
     incomplete.mark_answered();
-    std::fs::write(&path, incomplete.render()).unwrap();
 
-    // The daemon has the time it would take to send a complete answer; an incomplete one never reaches the run.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // An incomplete answer never reaches the run: the owner has judged the save by the time it returns.
+    owner
+        .reported(saved_answer(&daemon, &incomplete.render()))
+        .await
+        .unwrap();
+
     assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
-
-    let_the_run_end(&daemon, &worktree);
-    daemon.notification_with("answers are not complete").await;
-    daemon.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_checks_answer_while_the_run_goes_is_not_sent() {
-    let (mut daemon, worktree) = asking_while_running().await;
-    let path = daemon.questions_file(1, 1);
-    let file = answered_with(written(&path).await, "Use the disk").render();
-    let title = file.lines().find(|line| line.starts_with("# ")).unwrap().to_owned();
-    std::fs::write(&path, file.replacen(&title, "# Checks [checks:v1]", 1)).unwrap();
+    let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let answered = answered_with(QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap(), "Use the disk").render();
+    let title = answered.lines().find(|line| line.starts_with("# ")).unwrap().to_owned();
+    let checks = answered.replacen(&title, "# Checks [checks:v1]", 1);
 
     // A checks file is judged by the steps of the run, never answered to it on the bus.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
+    owner.reported(saved_answer(&daemon, &checks)).await.unwrap();
 
-    let_the_run_end(&daemon, &worktree);
-    daemon.stop().await.unwrap();
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_answer_saved_while_the_task_does_not_run_is_not_sent() {
+    let daemon = Daemon::new(&paused_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let file = answered_with(QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap(), "Use the disk");
+
+    // A task that does not run is never told on the bus; its answers are taken when a run goes again.
+    owner.reported(saved_answer(&daemon, &file.render())).await.unwrap();
+
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
 }
 
 #[tokio::test]

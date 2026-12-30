@@ -222,6 +222,18 @@ async fn the_answers_of_the_run_and_the_answers_when_it_ends_say_the_same_answer
     }
     assert!(while_it_runs.contains("questions number 3"), "{while_it_runs}");
     assert!(!while_it_runs.contains("**ANSWERED**"), "{while_it_runs}");
+    // The task's usual answers text is still the template for an answered task: its heading and its instruction to go
+    // on, never the closing of the run that still goes.
+    assert!(
+        when_it_ends.starts_with("# THE HUMAN ANSWERED YOUR QUESTIONS (questions number 3)\n"),
+        "{when_it_ends}"
+    );
+    assert!(
+        when_it_ends.contains("Continue the task from where you stopped"),
+        "{when_it_ends}"
+    );
+    assert!(!when_it_ends.contains("need not end your run"), "{when_it_ends}");
+    assert_ne!(when_it_ends, while_it_runs);
 }
 
 fn marked(text: &str) -> QuestionsFile {
