@@ -630,6 +630,18 @@ fn answered_in_history(daemon: &Daemon) -> Vec<AnsweredVia> {
         .collect()
 }
 
+/// The lines of the bus's log whose text contains `needle`, in the order they were posted.
+fn bus_lines_with(daemon: &Daemon, needle: &str) -> Vec<String> {
+    let path = daemon.home.root().join("bus/messages.jsonl");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| line.contains(needle))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Waits until the bus holds a message whose text contains `needle`, and returns that message, one JSON line.
 async fn awaited_bus_message(daemon: &Daemon, needle: &str) -> String {
     let path = daemon.home.root().join("bus/messages.jsonl");
@@ -645,6 +657,9 @@ async fn awaited_bus_message(daemon: &Daemon, needle: &str) -> String {
     }
 }
 
+/// The words that open the text of an answer the human saved while the run goes; only that text carries them.
+const DURING_RUN: &str = "THE HUMAN ANSWERED YOUR QUESTIONS";
+
 #[tokio::test]
 async fn an_answer_saved_while_the_run_goes_is_sent_to_the_run() {
     let (mut daemon, worktree) = asking_while_running().await;
@@ -658,6 +673,76 @@ async fn an_answer_saved_while_the_run_goes_is_sent_to_the_run() {
     let_the_run_end(&daemon, &worktree);
     daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_saved_twice_while_the_run_goes_is_sent_once() {
+    let (mut daemon, worktree) = asking_while_running().await;
+    let path = daemon.questions_file(1, 1);
+    let saved = answered_with(written(&path).await, "Use the disk").render();
+    std::fs::write(&path, &saved).unwrap();
+    awaited_bus_message(&daemon, "Use the disk").await;
+
+    // The human saves the same answers again: the run already has them, so it is not told a second time.
+    std::fs::write(&path, &saved).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN).len(), 1);
+
+    let_the_run_end(&daemon, &worktree);
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_incomplete_answer_while_the_run_goes_is_not_sent() {
+    let (mut daemon, worktree) = asking_while_running().await;
+    let path = daemon.questions_file(1, 1);
+    let mut incomplete = written(&path).await;
+    incomplete.mark_answered();
+    std::fs::write(&path, incomplete.render()).unwrap();
+
+    // The daemon has the time it would take to send a complete answer; an incomplete one never reaches the run.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
+
+    let_the_run_end(&daemon, &worktree);
+    daemon.notification_with("answers are not complete").await;
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_checks_answer_while_the_run_goes_is_not_sent() {
+    let (mut daemon, worktree) = asking_while_running().await;
+    let path = daemon.questions_file(1, 1);
+    let file = answered_with(written(&path).await, "Use the disk").render();
+    let title = file.lines().find(|line| line.starts_with("# ")).unwrap().to_owned();
+    std::fs::write(&path, file.replacen(&title, "# Checks [checks:v1]", 1)).unwrap();
+
+    // A checks file is judged by the steps of the run, never answered to it on the bus.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
+
+    let_the_run_end(&daemon, &worktree);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_answer_sent_during_the_run_is_still_taken_when_the_run_ends() {
+    let (mut daemon, worktree) = asking_while_running().await;
+    let path = daemon.questions_file(1, 1);
+    let file = answered_with(written(&path).await, "Use the disk");
+    std::fs::write(&path, file.render()).unwrap();
+    awaited_bus_message(&daemon, "Use the disk").await;
+
+    let_the_run_end(&daemon, &worktree);
+
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    assert_eq!(answered_via(&state), AnsweredVia::SavedFile);
+    let prompt = daemon.recorded(1, ".fake-args");
+    assert!(prompt.contains("Use the disk"), "{prompt}");
+    daemon.stop().await.unwrap();
+    // The run was told while it went, but the history still holds exactly one QuestionAnswered, at the run's end.
+    assert_eq!(answered_in_history(&daemon), vec![AnsweredVia::SavedFile]);
 }
 
 #[tokio::test]

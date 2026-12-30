@@ -3237,7 +3237,7 @@ token when `[control] require_token = true`. The questions files of an installat
 task's directory to `records/<task>/` when the daemon starts; an open question keeps waiting there. Only `**ANSWERED**` with both pairs of stars is the marker: a file whose last line is the
 word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
 the right form, once for each saved version. Answers saved in the file while the run that asked is still going — the file is there from the
-moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
+moment the agent wrote it — are sent to that run on the bus as soon as you save them, so the run that is still going follows them at once, and they are taken up when that run ends with its questions; `agent answer` refuses a task that is still
 running and says so. If that run ends without asking them (no status, a crash, a restart of the daemon), a copy you
 already saved is kept for the next run: when it asks the same number again, your answer is taken as soon as it ends with
 its questions. Only a copy you have not changed is removed before the next run. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
