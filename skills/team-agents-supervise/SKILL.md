@@ -28,6 +28,10 @@ for the morning: a stall at night is resolved at night, with reversible means.
 What to look at on every check, the two-hourly status diary and the owner's standing defaults:
 [references/watch-routine.md](references/watch-routine.md).
 
+What works in the installation now (features, live versions, known limits): `docs/capabilities-now.md` of the
+repository, kept current by the owner's assistant after every merge. Read it when a question or a diagnosis needs to
+know what the harness does today; it holds no history and no plans.
+
 ## Answering questions — at once, in the right file
 
 - Answer `records/<task>/questions-N.md`. **Never** the draft copy in `tasks/<task>/`.
