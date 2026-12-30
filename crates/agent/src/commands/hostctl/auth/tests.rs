@@ -30,7 +30,7 @@ fn home_with_rules_file() -> Result<tempfile::TempDir, Box<dyn std::error::Error
     fs::create_dir_all(home.path().join("rules"))?;
     fs::write(
         home.path().join("rules").join("demo.toml"),
-        "[repo]\nbase_branch = \"main\"\n",
+        "[repo]\ngate = [\"true\"]\nbase_branch = \"main\"\n",
     )?;
     write_private(
         &home.path().join("supervisors").join("alpha").join("token"),
