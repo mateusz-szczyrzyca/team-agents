@@ -66,7 +66,7 @@ impl<'a> View<'a> {
     /// The view with the teams' questions files `rows`, placed among the entries by when they were asked.
     #[must_use]
     pub(crate) fn with_questions(mut self, mut rows: Vec<crate::questions::Row>) -> Self {
-        rows.sort_by_key(room_questions::placed_at);
+        rows.sort_by_key(crate::questions::Row::asked_at);
         self.questions = rows;
         self
     }
