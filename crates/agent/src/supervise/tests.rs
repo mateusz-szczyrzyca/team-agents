@@ -2578,7 +2578,7 @@ async fn a_stalled_agent_round_wakes_the_supervisor_once_and_a_harness_round_nev
         Arc::clone(&runner),
         Arc::new(CountingNotifier::default()),
     );
-    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(300), looping).await else {
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(360), looping).await else {
         panic!("the loop goes on while the daemon stays open");
     };
     daemon.abort();
@@ -2601,7 +2601,7 @@ async fn a_stalled_agent_round_wakes_the_supervisor_once_and_a_harness_round_nev
         Arc::clone(&runner),
         Arc::new(CountingNotifier::default()),
     );
-    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(300), looping).await else {
+    let Err(_still_looping) = tokio::time::timeout(std::time::Duration::from_secs(360), looping).await else {
         panic!("the loop goes on while the daemon stays open");
     };
     daemon.abort();
