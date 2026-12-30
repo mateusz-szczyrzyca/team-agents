@@ -177,8 +177,16 @@ pub(super) async fn remove(home: &Home) -> io::Result<()> {
     remove_socket_file(&home.socket_file()).await
 }
 
-/// Removes the supervisors' socket of `home` and its directory when the daemon ends or before a start without
-/// supervisors.
+/// Removes the supervisors' socket of `home` when the daemon ends, keeping its directory: a supervisor container
+/// mounts the directory, and a new one made by the next start would leave that mount on a deleted directory (#1285).
+///
+/// # Errors
+/// The error of the removal, unless the socket is already gone.
+pub(super) async fn remove_supervisor_socket(home: &Home) -> io::Result<()> {
+    remove_socket_file(&home.supervisor_socket_file()).await
+}
+
+/// Removes the supervisors' socket of `home` and its directory before a start without supervisors.
 ///
 /// # Errors
 /// The error of the removal, unless the socket is already gone or the directory is not empty.
