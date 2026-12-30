@@ -305,7 +305,10 @@ pub(super) fn answered_during_run_prompt(
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
     let expanded = expanded_answers(file, texts)?;
-    Ok(texts.render(QuestionsPrompt::AnsweredDuringRun, &answers_variables(number, &expanded)?)?)
+    Ok(texts.render(
+        QuestionsPrompt::AnsweredDuringRun,
+        &answers_variables(number, &expanded)?,
+    )?)
 }
 
 /// The answers of `file`, with each accepted recommendation replaced by its words from `texts`; both the text for an

@@ -213,7 +213,10 @@ async fn the_answers_of_the_run_and_the_answers_when_it_ends_say_the_same_answer
     let while_it_runs = answered_during_run_prompt(&answered, n(3), &texts).unwrap();
 
     // Both texts are made from the same expansion of the answers: the verdicts and the accepted recommendation.
-    for answer in ["Bile, please", "the human accepts the recommendation: a) — simpler (fake)"] {
+    for answer in [
+        "Bile, please",
+        "the human accepts the recommendation: a) — simpler (fake)",
+    ] {
         assert!(when_it_ends.contains(answer), "{when_it_ends}");
         assert!(while_it_runs.contains(answer), "{while_it_runs}");
     }
