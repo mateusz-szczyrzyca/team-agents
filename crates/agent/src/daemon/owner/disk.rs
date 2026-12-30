@@ -460,7 +460,7 @@ impl Owner {
                 .texts
                 .render(HarnessPrompt::NoticeLowDiskReclaimedNone, &Variables::new())
             {
-                Ok(line) => Some(line.trim().to_owned()),
+                Ok(line) => Some(body_of(line)),
                 Err(error) => {
                     tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
                     None
@@ -479,7 +479,7 @@ impl Owner {
             }
         };
         match self.parts.texts.render(HarnessPrompt::NoticeLowDiskReclaimed, &values) {
-            Ok(line) => Some(line.trim().to_owned()),
+            Ok(line) => Some(body_of(line)),
             Err(error) => {
                 tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
                 None
@@ -561,6 +561,13 @@ enum Call {
 #[derive(Debug, thiserror::Error)]
 #[error("the notification was not delivered; the log says why")]
 pub(super) struct NotDelivered;
+
+/// The body of a catalog text whose first line is its title: every notification text of the catalog has a title line
+/// and a body, and the low-space notice adds only the body of its reclaimed line to itself.
+fn body_of(text: String) -> String {
+    let body = text.splitn(2, '\n').nth(1).unwrap_or_default();
+    body.trim().to_owned()
+}
 
 /// Logs one removal of a build directory: released bytes at `info`, a kept directory at `warn`.
 fn log_removal(task: &TaskId, outcome: BuildDirOutcome) {
