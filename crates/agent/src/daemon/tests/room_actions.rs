@@ -11,14 +11,9 @@ use agent_core::state::{Question, RoomAuthor, RoomEntry, RoomKind};
 use agent_runtime::history::Reader;
 use std::{fs, io, num::NonZeroU32, os::unix::fs::PermissionsExt};
 
-/// Creates a daemon with two independently authenticated supervisors and bounded retention.
-async fn setup(state: &State, supervisors: bool) -> io::Result<Fixture> {
+/// Creates a daemon with given supervisors configuration.
+async fn setup_with(state: &State, supervisor_config: &str) -> io::Result<Fixture> {
     let mut f = Fixture::new(state, 3, "done");
-    let supervisor_config = if supervisors {
-        "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n"
-    } else {
-        ""
-    };
     fs::write(
         f.home.config_file(),
         format!(
@@ -68,6 +63,22 @@ async fn setup(state: &State, supervisors: bool) -> io::Result<Fixture> {
     .await?;
     assert!(matches!(outcome, Outcome::Ok { .. }));
     Ok(f)
+}
+
+/// Wrapper selecting original two-supervisor or empty configuration.
+async fn setup(state: &State, supervisors: bool) -> io::Result<Fixture> {
+    let supervisor_config = if supervisors {
+        "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n"
+    } else {
+        ""
+    };
+    setup_with(state, supervisor_config).await
+}
+
+/// Single-supervisor setup.
+async fn setup_single(state: &State) -> io::Result<Fixture> {
+    let supervisor_config = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[accounts.example]\nowner = \"example\"\n";
+    setup_with(state, supervisor_config).await
 }
 
 /// Reads an issued credential without using the current agent's environment.
@@ -159,7 +170,7 @@ fn check_action(entry: &RoomEntry, name: &str, command: &str, target: &str) {
 
 #[tokio::test]
 async fn an_answer_by_a_supervisor_is_an_action_entry() -> io::Result<()> {
-    let mut f = setup(&solo_state(), true).await?;
+    let mut f = setup_single(&solo_state()).await?;
     assert_eq!(member_one(&f.state()).status(), TaskStatus::Questions);
     let alpha = token(&f, "supervisors/alpha/token")?;
     let mut connection = connect(&f.home.supervisor_socket_file()).await?;
