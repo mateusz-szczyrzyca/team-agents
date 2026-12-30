@@ -602,10 +602,18 @@ pub fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), SandboxAppl
 
 /// Canonicalizes existing ancestors without assuming that a future writable leaf exists.
 pub(crate) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    resolved_with(path, |prefix| std::fs::canonicalize(prefix))
+}
+
+/// Resolves ancestors using the supplied canonicalization operation.
+fn resolved_with(
+    path: &Path,
+    mut canonicalize: impl FnMut(&Path) -> std::io::Result<PathBuf>,
+) -> std::io::Result<PathBuf> {
     let mut prefix = path.to_owned();
     let mut suffix = Vec::new();
     loop {
-        match std::fs::canonicalize(&prefix) {
+        match canonicalize(&prefix) {
             Ok(mut parent) => {
                 parent.extend(suffix.into_iter().rev());
                 return Ok(parent);
