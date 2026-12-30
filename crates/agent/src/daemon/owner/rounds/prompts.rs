@@ -1404,10 +1404,14 @@ pub(super) async fn review_request(
         rules: ctx.rules,
     };
     for progress in items {
+        let part = review_part_section(texts, team, progress.id())?;
         if let Some(item) = team.task_list().list().item(progress.id()) {
-            sections.extend(item_sections(&harness, item)?);
+            sections.extend(match &part {
+                Some(_) => item_sections(&harness, &review_requirement_item(item))?,
+                None => item_sections(&harness, item)?,
+            });
         }
-        sections.extend(review_part_section(texts, team, progress.id())?);
+        sections.extend(part);
     }
     sections.extend(review_job_sections(ctx, found, pr.number, u32::try_from(verification.pass)?).await?);
     Ok(Some(
@@ -1437,7 +1441,7 @@ fn review_opinion_request(
     };
     let mut sections = vec![request];
     if let Some(item) = team.task_list().list().item(item) {
-        sections.extend(item_sections(&harness, item)?);
+        sections.extend(item_sections(&harness, &review_requirement_item(item))?);
     }
     sections.push(part);
     Ok(sections
@@ -1466,15 +1470,16 @@ fn review_part_section(
     let mut open = Vec::new();
     let mut later = Vec::new();
     for (other, definition) in plan.entries().filter(|(other, _)| other.key() != key) {
+        let title = review_requirement(&definition.title);
         let rounds = || {
             team.rounds()
                 .iter()
                 .filter(|round| round.item() == Some(item) && round.part() == Some(other.key()))
         };
         if let Some(pr) = rounds().find_map(agent_core::state::Round::part_pull_request) {
-            merged.push(format!("- {other}: {} (#{})", definition.title, pr.number));
+            merged.push(format!("- {other}: {title} (#{})", pr.number));
         } else {
-            let line = format!("- {other}: {}", definition.title);
+            let line = format!("- {other}: {title}");
             if rounds().any(agent_core::state::Round::is_open) {
                 open.push(line);
             } else {
@@ -1484,13 +1489,34 @@ fn review_part_section(
     }
     let values = Variables::new()
         .with("part", id.to_string())?
-        .with("title", &part.title)?
-        .with("delivers", &part.delivers)?
-        .with("checks", &part.checks)?
+        .with("title", review_requirement(&part.title))?
+        .with("delivers", review_requirement(&part.delivers))?
+        .with("checks", review_requirement(&part.checks))?
         .with("merged", review_part_group(texts, &merged)?)?
         .with("open", review_part_group(texts, &open)?)?
         .with("later", review_part_group(texts, &later)?)?;
     Ok(Some(texts.render(AutopilotPrompt::ReviewPart, &values)?))
+}
+
+/// Keeps model-authored requirements on one JSON string line, including Unicode line separators.
+fn review_requirement(text: &str) -> String {
+    serde_json::Value::String(text.to_owned())
+        .to_string()
+        .replace('\u{0085}', "\\u0085")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Encodes free-text item fields for split reviews without changing the general item renderer.
+fn review_requirement_item(item: &agent_core::task_list::Item) -> agent_core::task_list::Item {
+    agent_core::task_list::Item {
+        id: item.id,
+        title: review_requirement(&item.title),
+        mark: item.mark,
+        description: review_requirement(&item.description),
+        expected_result: item.expected_result.as_deref().map(review_requirement),
+        checks: item.checks.as_deref().map(review_requirement),
+    }
 }
 
 /// Lists a sibling group, explicitly naming an empty group instead of leaving a bare heading.
