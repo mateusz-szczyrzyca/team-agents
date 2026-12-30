@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.486.0 · agent-runtime 0.321.0 — 30.12.2026 — PR #1292
+
+### Bug fixes
+- [agent] [agent-runtime] `agent status`, `--running`, `--investigators` and `agent status <id>` work inside a supervisor's run, where the secrets, the state file and the bus cannot be read; what cannot be read there is named in one line instead of failing the command.
+
 ## agent 0.485.0 — 30.12.2026 — PR #1289
 
 ### Bug fixes
