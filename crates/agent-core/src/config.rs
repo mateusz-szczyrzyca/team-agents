@@ -1104,7 +1104,7 @@ pub struct Disk {
     pub low_free_gb: u64,
     /// Free space in gigabytes below which new runs are not started.
     pub min_free_gb: u64,
-    /// Whether the daemon frees disk space below `low_free_gb` itself.
+    /// Whether the daemon frees disk space itself below `low_free_gb`; `false` keeps only the low-space warning.
     pub reclaim: bool,
 }
 
@@ -1114,12 +1114,15 @@ const DEFAULT_LOW_FREE_GB: u64 = 100;
 /// Default free space threshold in gigabytes for refusing new runs.
 const DEFAULT_MIN_FREE_GB: u64 = 20;
 
+/// Default for [`Disk::reclaim`]: the daemon frees disk space below `low_free_gb` itself.
+const DEFAULT_RECLAIM: bool = true;
+
 impl Default for Disk {
     fn default() -> Self {
         Self {
             low_free_gb: DEFAULT_LOW_FREE_GB,
             min_free_gb: DEFAULT_MIN_FREE_GB,
-            reclaim: false,
+            reclaim: DEFAULT_RECLAIM,
         }
     }
 }
