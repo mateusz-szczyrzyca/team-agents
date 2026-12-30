@@ -789,16 +789,31 @@ async fn an_incomplete_answer_while_the_run_goes_is_not_sent() {
     assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
 }
 
+/// A checks file the human answered `allow`: its grouped verdict is complete, so only the checks exclusion keeps it off
+/// the bus — a retitled plain question would be rejected by the judge before the exclusion matters.
+fn checks_file() -> QuestionsFile {
+    let subjects = [agent_core::decide::checks::Subject::Path(
+        "tests/changed.rs".parse().unwrap(),
+    )];
+    QuestionsFile::new(
+        "Checks [checks:v1]",
+        vec![
+            agent_core::questions::Entry::new(n(1), "Changed tests")
+                .unwrap()
+                .with_check_subjects(&subjects),
+        ],
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn a_checks_answer_while_the_run_goes_is_not_sent() {
     let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
-    let answered = answered_with(QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap(), "Use the disk").render();
-    let title = answered.lines().find(|line| line.starts_with("# ")).unwrap().to_owned();
-    let checks = answered.replacen(&title, "# Checks [checks:v1]", 1);
+    let checks = answered_with(checks_file(), "allow");
 
     // A checks file is judged by the steps of the run, never answered to it on the bus.
-    owner.reported(saved_answer(&daemon, &checks)).await.unwrap();
+    owner.reported(saved_answer(&daemon, &checks.render())).await.unwrap();
 
     assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
 }
