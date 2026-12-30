@@ -297,8 +297,7 @@ pub(super) fn answers_prompt(
 }
 
 /// What a task whose run still goes is told when the human answered its questions number `number`: the answers of the
-/// answered `file`, in the words of the template for a run that goes on. The same answers are told the usual way when
-/// the run ends; this text only reaches the run that is still at work.
+/// answered `file`, in the words of the template for a run that goes on. The run-end delivery repeats them.
 ///
 /// # Errors
 /// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a text cannot be rendered.
@@ -315,8 +314,7 @@ pub(super) fn answered_during_run_prompt(
 }
 
 /// The verdicts of an answered `file`, expanded for a reader: each accepted recommendation in the words of its
-/// template, without the trailing blank. Both the answers texts and the coordinator's chat of a member use it, so they
-/// say the same answers.
+/// template, without the trailing blank. Both answers texts and the coordinator's chat of a member use it.
 ///
 /// # Errors
 /// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a recommendation cannot be rendered.

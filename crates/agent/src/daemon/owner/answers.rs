@@ -64,9 +64,8 @@ pub(super) struct RefusedSave {
     told: bool,
 }
 
-/// The answers the human saved while a run still goes that were already sent to that run on the bus, by task and number:
-/// the same save is sent at most once while the run goes. Kept in memory only; a restart of the daemon forgets it, and
-/// the answers are told again in the run that still goes.
+/// The answers already sent to a run that still goes, by task and number; in memory only, so a restart tells them again
+/// in the run that still goes.
 #[derive(Debug, Default)]
 pub(super) struct SentWhileRunning {
     /// The (task, number) answers already sent.
