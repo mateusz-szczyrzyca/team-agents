@@ -271,8 +271,26 @@ fn supervisor_wording(html: &mut Html, view: &View<'_>, name: &SupervisorName) {
 /// What each supervisor of `home`'s configuration runs, as `claude opus` (the CLI alone without a model). A
 /// configuration that does not read names none: the room then shows the supervisors by name.
 pub(crate) async fn labels(home: &Home) -> BTreeMap<SupervisorName, String> {
-    let _ = home;
-    BTreeMap::new()
+    let config = match agent_runtime::settings::Settings::load_config(home).await {
+        Ok(config) => config,
+        Err(error) => {
+            // The labels only add to the names: without a configuration the room shows the names alone.
+            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read the supervisors' configuration for their labels");
+            return BTreeMap::new();
+        }
+    };
+    config
+        .supervisors()
+        .iter()
+        .map(|(name, supervisor)| {
+            let cli = supervisor.investigator.cli.as_str();
+            let label = match &supervisor.investigator.model {
+                Some(model) => format!("{cli} {}", model.as_str()),
+                None => cli.to_owned(),
+            };
+            (name.clone(), label)
+        })
+        .collect()
 }
 
 /// The guarded write form, wrapped so that htmx keeps it with its draft across the live reloads of
