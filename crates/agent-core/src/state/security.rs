@@ -19,6 +19,9 @@ pub struct SecurityCheckState {
     pub agent: Option<AgentName>,
     /// What the check found or is doing.
     pub state: SecurityState,
+    /// The number of item fix passes when this state was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_passes: Option<u32>,
 }
 
 /// What a security check found or is doing.
