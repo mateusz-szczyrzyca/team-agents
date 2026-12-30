@@ -2657,14 +2657,13 @@ async fn removing_a_team_fails_its_queued_and_running_worker_requests() {
             r#"#!/bin/sh
 case "$*" in
   *inv-list*) printf '\n' ;;
-  *helper-list*) printf '%s\n' '{}' ;;
+  *helper-list*) printf '%s\n' '{list}' ;;
   *helper-set*) printf '%s\n' "$*" >> "$(dirname "$0")/set.log" ;;
   *team-done*) printf '\n' ;;
   *status*) printf '\n' ;;
   *) exit 1 ;;
 esac
 "#,
-            list
         ),
     )
     .unwrap();
@@ -2714,14 +2713,13 @@ async fn a_removal_that_cannot_set_a_worker_request_names_it_left_behind() {
             r#"#!/bin/sh
 case "$*" in
   *inv-list*) printf '\n' ;;
-  *helper-list*) printf '%s\n' '{}' ;;
+  *helper-list*) printf '%s\n' '{list}' ;;
   *helper-set*) exit 1 ;;
   *team-done*) printf '\n' ;;
   *status*) printf '\n' ;;
   *) exit 1 ;;
 esac
 "#,
-            list
         ),
     )
     .unwrap();
