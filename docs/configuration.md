@@ -261,9 +261,9 @@ foundation are available; turn handling and room posting are wired in later item
 | `turn_minutes` | integer, 1–60 | `10` | timeout from the start of the run carrying a supervisor's part of a turn |
 | `posts_per_hour` | integer, 1–60 | `6` | posts outside a supervisor's part, per hour; they wake no one |
 | `room_keep` | integer, 20–2000 | `200` | newest room entries kept in state; history has its own retention |
-| `agreement` | `"lead"`, `"unanimous"`, `"majority"` | `"lead"` | how several supervisors agree before a change runs |
-| `objection_minutes` | integer, 1–240 | `15` | minutes a supervisor has to object before a change runs |
-| `lead_hours` | integer, 1–168 | `24` | hours the lead must stay awake for the change after the last objection |
+| `agreement` | `"lead"`, `"consensus_or_human"`, `"majority"` | `"lead"` | how several supervisors agree before a change runs |
+| `objection_minutes` | integer, 1–240 | `15` | minutes the other supervisors have to vote on a proposal |
+| `lead_hours` | integer, 1–168 | `24` | hours before the lead role passes to the next supervisor in table order; used only with `agreement = "lead"` |
 
 ### `[accounts.NAME]`
 
