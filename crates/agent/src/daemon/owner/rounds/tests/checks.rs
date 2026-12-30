@@ -1677,9 +1677,11 @@ async fn the_human_allowances_follow_the_preallowed_paths_section() {
         .find("## Allowed by the human")
         .expect("Allowed by the human section");
     assert!(beforehand < human, "{body}");
-    assert!(!body[beforehand..human].contains("\n## "), "{body}");
-    assert!(body[beforehand..human].contains("/tests/existing.txt)"), "{body}");
-    assert!(body[human..].contains("/tests/other.txt)"), "{body}");
+    let between = body.get(beforehand..human).expect("sections are in order");
+    let after = body.get(human..).expect("human section follows");
+    assert!(!between.contains("\n## "), "{body}");
+    assert!(between.contains("/tests/existing.txt)"), "{body}");
+    assert!(after.contains("/tests/other.txt)"), "{body}");
 }
 
 #[tokio::test]
