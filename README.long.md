@@ -1789,6 +1789,15 @@ where the entry carries them, the time, and the entry's text rendered as Markdow
 its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
 shown as `supervisor <name>`, and so is every supervisor when the configuration does not read. A supervisor's entries
 stand out in yellow, in the light and the dark theme, and the open turn names its supervisor the same way.
+The teams' questions files (the `records/<task>/questions-N.md` the state names, the ones the Questions page lists)
+take their place among the entries at the time they were asked, each folded: the line shows `question`, the task and
+its team, the number, the first question's title (`+N more` when there are several) and `open` or `answered` — with
+the supervisor and the time when the room records that supervisor's answer; the arrow opens the whole file, with its
+options, the recommendation and the `**Verdict:**` lines. A supervisor's answer, which the daemon records as the
+action `supervisor:<name> answer <task> questions-<n>: accepted` (or the kind of its refusal), is folded the same
+way: `supervisor <name> (<cli> <model>) answered question <n> of <task>: <first title>` and the outcome, with the
+answered file behind the arrow (only the task and the number when the file cannot be read). Every other action is
+shown as its text.
 With no supervisor configured the page says `No supervisor is configured.`. The page asks the daemon for itself —
 a bounded connect to `agent.sock`, like the answers — so a daemon that is stopped never shows the room without a
 word: the page says `The daemon does not answer: the room cannot be read or written now.`, and so does the live

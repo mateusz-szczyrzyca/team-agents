@@ -43,6 +43,38 @@ pub(crate) struct Row {
     text: Option<String>,
 }
 
+impl Row {
+    /// The team of the task.
+    pub(crate) const fn team(&self) -> &TeamId {
+        &self.team
+    }
+
+    /// The task that was asked.
+    pub(crate) const fn task(&self) -> &TaskId {
+        &self.task
+    }
+
+    /// The number of the questions file.
+    pub(crate) const fn number(&self) -> NonZeroU32 {
+        self.number
+    }
+
+    /// When the questions were put to the human.
+    pub(crate) const fn asked_at(&self) -> Timestamp {
+        self.asked_at
+    }
+
+    /// Whether the file ends with the `ANSWERED` marker.
+    pub(crate) const fn answered(&self) -> bool {
+        self.answered
+    }
+
+    /// The text of the file; `None` when it cannot be read or is over the size limit.
+    pub(crate) fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+}
+
 /// How long a closed team's questions stay on the page after they were asked.
 const CLOSED_WINDOW: time::Duration = time::Duration::days(7);
 
