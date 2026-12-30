@@ -138,3 +138,6 @@ pub(super) fn authenticate(home: &Path, presented: Option<&ControlToken>) -> Res
         Err(AuthError::Denied)
     }
 }
+
+#[cfg(test)]
+mod tests;
