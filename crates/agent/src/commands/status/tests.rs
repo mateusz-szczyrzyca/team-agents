@@ -3011,3 +3011,138 @@ async fn devices_of_a_daemon_that_refuses_protocol_fourteen_are_an_empty_text() 
 mod strict_profile;
 
 mod strict_profile_security;
+
+/// A configured status home with one worker and a fake bus running `body`.
+fn restricted_status_activity(dir: &std::path::Path, body: &str) -> Activity {
+    use std::os::unix::fs::PermissionsExt;
+
+    let activity = no_activity(dir);
+    let bus = dir.join("fake-agentbus");
+    std::fs::write(&bus, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        activity.home.config_file(),
+        format!(
+            r#"
+[agents.claude-1]
+cli = "claude"
+[agents.glm-1]
+cli = "claude"
+[investigators.inv-opus]
+cli = "claude"
+[tiers]
+normal = ["claude-1"]
+workers = ["glm-1"]
+[repos.example]
+base_branch = "main"
+gate = ["true"]
+[binaries]
+agentbus = "{}"
+"#,
+            bus.display()
+        ),
+    )
+    .unwrap();
+    activity
+}
+
+#[tokio::test]
+async fn the_text_status_works_without_readable_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = restricted_status_activity(dir.path(), "printf '[]\\n'");
+    let path = activity.home.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{config}\n[github]\nagent_access = \"read\"\n")).unwrap();
+    let listed = sample();
+
+    for teams in [listed.clone(), running(listed)] {
+        let reads = activity.reads(&teams).await.unwrap();
+        assert_eq!(reads.security_level, SecurityLevel::Normal);
+        assert_eq!(reads.provider_lines, None);
+        assert_eq!(reads.account_waits, BTreeMap::new());
+        assert_eq!(reads.shifts, BTreeMap::new());
+    }
+    assert_eq!(
+        pool_line(&activity, &[]).await.unwrap(),
+        Some("pool:\n  glm-1  free\n".to_owned())
+    );
+    let daemon = FakeDaemon::serve(&socket(&dir), |request| {
+        Answer::Lines(vec![
+            Frame::Response(Response::ok(request.id, Reply::Teams { teams: Vec::new() }))
+                .to_line()
+                .unwrap(),
+        ])
+    });
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let mut out = Vec::new();
+    status_investigators(&mut connection, &activity.home, activity.zone, &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        investigators::render(&[], &["inv-opus".parse().unwrap()], activity.zone)
+    );
+}
+
+#[tokio::test]
+async fn a_refused_state_file_reads_as_no_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root can read mode-000 files, so it cannot exercise this permission-denial contract.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let activity = no_activity(dir.path());
+    let path = activity.home.state_file();
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    assert!(matches!(
+        load_debug_state(&activity.home).await,
+        Err(DebugRuntimeError::Input {
+            source: agent_runtime::text_file::TextFileError::Read(source),
+            ..
+        }) if source.kind() == io::ErrorKind::PermissionDenied
+    ));
+    assert!(matches!(activity.state_now().await, Ok(None)));
+}
+
+#[tokio::test]
+async fn an_unreadable_bus_gives_a_pool_note_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = restricted_status_activity(dir.path(), "printf 'bus denied' >&2\nexit 8");
+    let expected = Some(
+        "pool: not readable here (cannot read worker requests from the bus: agentbus helper-list failed with status 8 (Storage): bus denied)\n"
+            .to_owned(),
+    );
+
+    assert_eq!(pool_line(&activity, &[]).await.unwrap(), expected);
+    let daemon = FakeDaemon::serve(&socket(&dir), |request| {
+        Answer::Lines(vec![
+            Frame::Response(Response::ok(request.id, Reply::Teams { teams: Vec::new() }))
+                .to_line()
+                .unwrap(),
+        ])
+    });
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let shown = running_text(&mut connection, &activity, Detail::Short, VersionsQuery::Omit)
+        .await
+        .unwrap();
+    assert_eq!(shown.pool, expected);
+    assert_eq!(shown.text, NO_OPEN_ROUNDS);
+    assert_eq!(shown.refused, None);
+    assert_eq!(shown.resources, Vec::new());
+}
+
+#[tokio::test]
+async fn another_state_error_still_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = no_activity(dir.path());
+    std::fs::write(activity.home.state_file(), "not json").unwrap();
+
+    assert!(matches!(
+        activity.state_now().await,
+        Err(StatusError::Refusals(DebugRuntimeError::State(_)))
+    ));
+}
