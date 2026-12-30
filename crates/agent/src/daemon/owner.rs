@@ -1040,12 +1040,8 @@ pub(super) struct Owner {
     /// save is not told twice.
     incomplete: HashMap<TaskId, String>,
     /// The saved questions files whose answers were refused because the history could not be read, by task: the owner
-    /// judges them again on its ticks until they are taken, or the task no longer waits for them. Boxed to keep the
-    /// owner's run futures under the size clippy allows.
-    #[expect(
-        clippy::box_collection,
-        reason = "avoid large_futures on stack-allocated Owner in tests"
-    )]
+    /// judges them again on its ticks until they are taken, or the task no longer waits for them.
+    #[expect(clippy::box_collection, reason = "keep owner futures under the size limit")]
     refused_saves: Box<HashMap<TaskId, answers::RefusedSave>>,
     /// The (task, number) answers that were already sent to a run that still goes, on the bus: the same save is sent at
     /// most once while the run goes. Cleared when the task's watch is released or its next run is prepared; never
