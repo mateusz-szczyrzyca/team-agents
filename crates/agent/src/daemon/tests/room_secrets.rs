@@ -55,9 +55,19 @@ async fn setup() -> io::Result<Fixture> {
 
 /// Connects to either authenticated socket using the existing raw test connection.
 async fn connect(path: &Path) -> io::Result<RawConnection> {
-    let stream = tokio::time::timeout(PATIENCE, tokio::net::UnixStream::connect(path))
-        .await
-        .map_err(io::Error::other)??;
+    let deadline = Instant::now() + PATIENCE;
+    let stream = loop {
+        match tokio::net::UnixStream::connect(path).await {
+            Ok(stream) => break stream,
+            Err(error)
+                if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+                    && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    };
     let (reader, writer) = stream.into_split();
     Ok(RawConnection {
         reader: tokio::io::BufReader::new(reader),
