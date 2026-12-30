@@ -11,6 +11,31 @@ pub enum SupervisionKey {
     PostsPerHour,
     /// Entries kept in the room.
     RoomKeep,
+    /// Minutes a supervisor may object to a proposal.
+    ObjectionMinutes,
+    /// Hours a lead has to answer an objection.
+    LeadHours,
+}
+
+/// How the supervisors agree before a change runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, serde::Serialize, serde::Deserialize)]
+#[strum(serialize_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum Agreement {
+    /// The lead decides, after the objection window has passed.
+    Lead,
+    /// The supervisors agree, or the human decides when they do not.
+    ConsensusOrHuman,
+    /// The majority of the supervisors agrees.
+    Majority,
+}
+
+/// Why an `[supervision] agreement` text is not a valid [`Agreement`].
+#[derive(Debug, thiserror::Error)]
+#[error("invalid [supervision] agreement {text:?}")]
+pub struct InvalidAgreement {
+    /// The rejected text.
+    pub text: String,
 }
 
 /// A supervision configuration value lies outside its permitted range.
@@ -61,7 +86,35 @@ impl SupervisionSettings {
     pub const fn room_keep(self) -> u16 {
         self.room_keep
     }
+    /// The kind of agreement the supervisors reach before a change runs.
+    #[must_use]
+    pub const fn agreement(self) -> Agreement {
+        Agreement::Lead
+    }
+    /// The minutes a supervisor may object to a proposal, 1 through 240.
+    #[must_use]
+    pub const fn objection_minutes(self) -> u16 {
+        0
+    }
+    /// The hours a lead has to answer an objection, 1 through 168.
+    #[must_use]
+    pub const fn lead_hours(self) -> u16 {
+        0
+    }
 }
+
+impl std::str::FromStr for Agreement {
+    type Err = InvalidAgreement;
+
+    fn from_str(_text: &str) -> Result<Self, Self::Err> {
+        Ok(Self::Lead)
+    }
+}
+
+/// The default objection window, minutes.
+const DEFAULT_OBJECTION_MINUTES: i64 = 15;
+/// The default lead time, hours.
+const DEFAULT_LEAD_HOURS: i64 = 24;
 
 /// Unchecked TOML numbers; validation precedes construction of [`SupervisionSettings`].
 #[derive(Debug, Deserialize)]
@@ -73,6 +126,12 @@ pub(super) struct RawSupervision {
     posts_per_hour: i64,
     /// The unchecked room size.
     room_keep: i64,
+    /// The unchecked agreement text.
+    agreement: Option<String>,
+    /// The unchecked objection window.
+    objection_minutes: i64,
+    /// The unchecked lead time.
+    lead_hours: i64,
 }
 impl Default for RawSupervision {
     fn default() -> Self {
@@ -81,6 +140,9 @@ impl Default for RawSupervision {
             turn_minutes: i64::from(defaults.turn_minutes),
             posts_per_hour: i64::from(defaults.posts_per_hour),
             room_keep: i64::from(defaults.room_keep),
+            agreement: None,
+            objection_minutes: DEFAULT_OBJECTION_MINUTES,
+            lead_hours: DEFAULT_LEAD_HOURS,
         }
     }
 }

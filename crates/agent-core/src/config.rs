@@ -21,7 +21,7 @@ pub use idle::IdleMinutes;
 mod findings;
 pub use findings::{Findings, FindingsKey, InvalidFindings};
 mod supervision;
-pub use supervision::{InvalidSupervision, SupervisionKey, SupervisionSettings};
+pub use supervision::{Agreement, InvalidAgreement, InvalidSupervision, SupervisionKey, SupervisionSettings};
 mod commit_reminder;
 pub use commit_reminder::{CommitReminder, DEFAULT_CONTEXT_PERCENT, DEFAULT_CUT_AFTER, DEFAULT_LINES, DEFAULT_MINUTES};
 mod security;
