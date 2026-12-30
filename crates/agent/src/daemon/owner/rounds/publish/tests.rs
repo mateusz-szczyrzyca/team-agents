@@ -2068,7 +2068,7 @@ async fn recorded_wait_after(held: crate::daemon::owner::rounds::checks::Held) -
     let (_daemon, mut owner, _sinks, _pulls) = owner_of(&agent_core::state::State::new()).await;
     let round = agent_core::ids::RoundId::from_str("round-20261230-021358-f4w5").unwrap();
     owner.remember_publication_wait(std::slice::from_ref(&round), &Ok(Attempt::Held(held)));
-    owner.watch.waits.get(&round).cloned()
+    owner.watch.waits.get(&round).copied()
 }
 
 #[tokio::test]
