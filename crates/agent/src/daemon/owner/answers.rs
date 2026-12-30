@@ -70,24 +70,7 @@ pub(super) struct RefusedSave {
 #[derive(Debug, Default)]
 pub(super) struct SentWhileRunning {
     /// The (task, number) answers already sent.
-    sent: HashSet<(TaskId, NonZeroU32)>,
-}
-
-impl SentWhileRunning {
-    /// Whether the answers for `task` number `number` were already sent to its run.
-    fn contains(&self, task: &TaskId, number: NonZeroU32) -> bool {
-        self.sent.contains(&(task.clone(), number))
-    }
-
-    /// Notes that the answers for `task` number `number` were sent to its run.
-    fn remember(&mut self, task: &TaskId, number: NonZeroU32) {
-        self.sent.insert((task.clone(), number));
-    }
-
-    /// Forgets everything noted for `task`, whose watch is released or whose next run is prepared.
-    fn forget(&mut self, task: &TaskId) {
-        self.sent.retain(|(sent, _)| sent != task);
-    }
+    pub(super) sent: HashSet<(TaskId, NonZeroU32)>,
 }
 
 /// Why `task`, which is `status`, does not wait for answers; for a task that is running it says how to answer.
@@ -105,6 +88,19 @@ fn not_waiting_message(task: &TaskId, status: TaskStatus) -> String {
         | TaskStatus::Failed
         | TaskStatus::Done => refusal,
     }
+}
+
+/// Warns that the answers saved for the run of `task` number `number` cannot reach it while it goes, with `what` naming
+/// what failed and `error` why; the answers are still taken when the run ends.
+fn warn_answers_unreachable(task: &TaskId, number: NonZeroU32, what: &str, error: &dyn std::error::Error) {
+    tracing::warn!(
+        event = LogEvent::BusDown.as_str(),
+        task = %task,
+        number = %number,
+        what,
+        error = %error_chain(error),
+        "the answers of the run cannot reach it before it ends"
+    );
 }
 
 impl Owner {
@@ -153,27 +149,26 @@ impl Owner {
         }
     }
 
-    /// Sends the answers the human saved for the running task `saved.task` to its run, on the bus, when the file is
-    /// answered, complete and for the questions the run still holds. The same (task, number) is sent at most once
-    /// while the run goes; a file that cannot be read, or a message the bus refuses, is logged and never fails the
-    /// save: the answers are still taken when the run ends.
+    /// Sends the answers the human saved for the running task `saved.task` to its run, on the bus, when it is answered,
+    /// complete and for the questions the run still holds. The same (task, number) goes at most once while the run goes;
+    /// what cannot reach the run is logged and never fails the save: the answers are still taken when the run ends.
     async fn send_answered_during_run(&mut self, saved: &Saved) {
         let (task, number) = (&saved.task, saved.number);
-        if self.sent_while_running.contains(task, number) {
+        if self.sent_while_running.sent.contains(&(task.clone(), number)) {
             return;
         }
-        // Only the questions of the run that still goes are sent: a save for another number waits for the run to end.
-        let current = self
-            .parts
-            .state
-            .find_task(task)
-            .and_then(|found| super::start::next_number(found.member));
-        if current != Some(number) {
+        // Only the questions of the run that still goes are sent, and only to a task that still runs: a save for another
+        // number, or for a paused, stopped or done task, waits for the run to end.
+        let Some(found) = self.parts.state.find_task(task) else {
+            return;
+        };
+        if found.member.status() != TaskStatus::Running || super::start::next_number(found.member) != Some(number) {
             return;
         }
         let home = self.parts.store.home();
-        let Ok(loaded) = questions::read(&home.questions_file(task, number)).await else {
-            return;
+        let loaded = match questions::read(&home.questions_file(task, number)).await {
+            Ok(loaded) => loaded,
+            Err(error) => return warn_answers_unreachable(task, number, "unreadable", &error),
         };
         // A checks or an acceptance file is judged by the steps of the run, not answered to it on the bus.
         if loaded.file.is_checks() || loaded.file.is_acceptance() {
@@ -184,41 +179,16 @@ impl Owner {
         }
         let text = match questions::answered_during_run_prompt(&loaded.file, number, &self.parts.question_texts) {
             Ok(text) => text,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::QuestionsAnswered.as_str(),
-                    task = %task,
-                    number = %number,
-                    error = %error_chain(&error),
-                    "the answers of the run cannot be rendered for the bus"
-                );
-                return;
-            }
+            Err(error) => return warn_answers_unreachable(task, number, "unrenderable", &error),
         };
-        let recipient = match self.recipient_of(task) {
-            Ok(recipient) => recipient,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::BusDown.as_str(),
-                    task = %task,
-                    number = %number,
-                    error = %error_chain(&error),
-                    "the answers of the run have nowhere to go on the bus"
-                );
-                return;
-            }
+        let sent = match self.recipient_of(task) {
+            Ok(recipient) => self.send_from_harness(&recipient, &Outgoing::Chat { text }).await,
+            Err(error) => Err(error),
         };
-        if let Err(source) = self.send_from_harness(&recipient, &Outgoing::Chat { text }).await {
-            tracing::warn!(
-                event = LogEvent::BusDown.as_str(),
-                task = %task,
-                number = %number,
-                error = %error_chain(&source),
-                "the answers of the run cannot be put on the bus: they are taken when the run ends"
-            );
-            return;
+        if let Err(source) = sent {
+            return warn_answers_unreachable(task, number, "undeliverable", &source);
         }
-        self.sent_while_running.remember(task, number);
+        self.sent_while_running.sent.insert((task.clone(), number));
         self.note_message_to(task);
         tracing::info!(
             event = LogEvent::QuestionsAnswered.as_str(),
@@ -231,7 +201,7 @@ impl Owner {
 
     /// Clears unasked publications and watches both directories before a run starts, allowing publication during it.
     pub(super) async fn prepare_run_questions(&mut self, task: &TaskId) {
-        self.sent_while_running.forget(task);
+        self.sent_while_running.sent.retain(|(sent, _)| sent != task);
         let Ok((_, member)) = self.member_mut(task) else {
             return;
         };
@@ -335,7 +305,7 @@ impl Owner {
     /// Lets go of the watches on the records and the task's directory, if the task holds them. A run that ends without
     /// questions calls it: nothing is waiting for a save then, and the watches would otherwise stay for the daemon's life.
     pub(super) fn release_watch(&mut self, task: &TaskId) {
-        self.sent_while_running.forget(task);
+        self.sent_while_running.sent.retain(|(sent, _)| sent != task);
         if !self.watched.remove(task) {
             return;
         }

@@ -289,8 +289,7 @@ pub(super) fn answers_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
-    let expanded = expanded_answers(file, texts)?;
-    Ok(texts.render(QuestionsPrompt::Answered, &answers_variables(number, &expanded)?)?)
+    Ok(texts.render(QuestionsPrompt::Answered, &answers_variables(file, number, texts)?)?)
 }
 
 /// What a task whose run still goes is told when the human answered its questions number `number`: the answers of the
@@ -304,19 +303,23 @@ pub(super) fn answered_during_run_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
-    let expanded = expanded_answers(file, texts)?;
     Ok(texts.render(
         QuestionsPrompt::AnsweredDuringRun,
-        &answers_variables(number, &expanded)?,
+        &answers_variables(file, number, texts)?,
     )?)
 }
 
-/// The answers of `file`, with each accepted recommendation replaced by its words from `texts`; both the text for an
-/// answered task and the text for a task whose run still goes are made from it, so the two say the same answers.
+/// The `number` and `answers` an answers text is rendered with: the answers of `file`, each accepted recommendation
+/// replaced by its words from `texts`. Both the text for an answered task and the text for a run that still goes are
+/// made from it, so the two say the same answers.
 ///
 /// # Errors
 /// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a recommendation cannot be rendered.
-fn expanded_answers(file: &QuestionsFile, texts: &QuestionsPrompts) -> Result<String, TextError> {
+fn answers_variables(
+    file: &QuestionsFile,
+    number: NonZeroU32,
+    texts: &QuestionsPrompts,
+) -> Result<Variables, TextError> {
     // `expand` takes words that cannot fail; a rendering that does is kept and reported after it.
     let failed = RefCell::new(None);
     let expanded = file.expand(|recommendation| {
@@ -336,12 +339,6 @@ fn expanded_answers(file: &QuestionsFile, texts: &QuestionsPrompts) -> Result<St
     if let Some(error) = failed.into_inner() {
         return Err(error);
     }
-    Ok(expanded)
-}
-
-/// The variables an answers text is rendered with: the `number` of the questions and the `answers`, `expanded` without
-/// its trailing blank.
-fn answers_variables(number: NonZeroU32, expanded: &str) -> Result<Variables, TextError> {
     Ok(Variables::new()
         .with("number", number.to_string())?
         .with("answers", expanded.trim_end())?)
