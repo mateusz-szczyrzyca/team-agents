@@ -1892,3 +1892,111 @@ async fn the_coordinators_chat_carries_the_verdicts_and_not_the_members_resume_t
     );
     daemon.stop().await.unwrap();
 }
+
+/// Records the level and the string fields of every event, for the warnings a test expects.
+#[derive(Clone, Default)]
+struct WarningsRecorded(std::sync::Arc<std::sync::Mutex<Recorded>>);
+
+/// One recorded event: its level and its string fields.
+type Recorded = Vec<(tracing::Level, Vec<(String, String)>)>;
+
+/// Collects the string fields of one event.
+#[derive(Default)]
+struct StringFields(Vec<(String, String)>);
+
+impl tracing::field::Visit for StringFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push((field.name().to_owned(), value.to_owned()));
+    }
+
+    fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarningsRecorded {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        let mut fields = StringFields::default();
+        event.record(&mut fields);
+        let mut recorded = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        recorded.push((*event.metadata().level(), fields.0));
+    }
+}
+
+#[tokio::test]
+async fn a_coordinator_chat_rendering_failure_warns_and_keeps_the_answer() {
+    use std::sync::Arc;
+
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::log::LogEvent;
+    use agent_core::prompt::QuestionsPrompt;
+    use agent_runtime::questions_prompts::QuestionsPrompts;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use crate::daemon::team::BusJob;
+
+    let mut daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    bus_team_of(&daemon).await;
+    daemon.scenario(1, "hold");
+    let questions = daemon.run_questions_file(2, 1);
+    daemon.scenario(2, &format!("questions {}", questions.display()));
+    daemon.start().await;
+    until_running(&daemon, 1).await;
+    daemon.status_is(2, TaskStatus::Questions).await;
+    daemon.stop().await.unwrap();
+
+    // A copy of the prompts whose accepted words are not a verdict: they load, and the expansion of an accepted
+    // recommendation fails only when the chat is made.
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let broken = tempfile::tempdir().unwrap();
+    for id in QuestionsPrompt::ALL {
+        let relative = id.spec().path();
+        let target = broken.path().join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        if *id == QuestionsPrompt::Accepted {
+            std::fs::write(&target, "**Verdict:** {{recommendation}}\n").unwrap();
+        } else {
+            std::fs::copy(prompts.join(relative), &target).unwrap();
+        }
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let language = owner.parts.settings.config.language().clone();
+    owner.parts.question_texts = Arc::new(QuestionsPrompts::load(broken.path(), &language).await.unwrap());
+    let recorded = WarningsRecorded::default();
+    let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let Command::Answer(request) = answer(2, 1, &[(1, "ok")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let Ok((reply, _)) = owner
+        .answer_request(&Client::Cli, request, DecidedBy::Human)
+        .await
+        .unwrap()
+    else {
+        panic!("the answer must be applied");
+    };
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+    assert_eq!(
+        owner.parts.state.find_task(&task(2)).unwrap().member.status(),
+        TaskStatus::Queued
+    );
+    assert!(
+        !owner
+            .outbox
+            .iter()
+            .any(|sent| matches!(&sent.job, BusJob::Chat { to, .. } if to.as_str() == "claude-1")),
+        "no chat for the coordinator when its rendering fails"
+    );
+    let warned = recorded
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(level, fields)| {
+            *level == tracing::Level::WARN
+                && fields
+                    .iter()
+                    .any(|(name, value)| name == "event" && value == LogEvent::QuestionsFileInvalid.as_str())
+        });
+    assert!(warned, "the failed chat is warned about with its event");
+}
