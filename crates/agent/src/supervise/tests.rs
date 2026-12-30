@@ -4198,6 +4198,7 @@ fn document_hash_state_errors_carry_the_path_and_cause() {
     }
 }
 
+mod polling;
 mod room_context_failure;
 mod room_turns;
 
