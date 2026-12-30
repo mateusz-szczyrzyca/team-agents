@@ -289,6 +289,19 @@ pub(super) fn answers_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
+    let expanded = expanded_answers(file, texts)?;
+    let values = Variables::new()
+        .with("number", number.to_string())?
+        .with("answers", expanded.as_str())?;
+    Ok(texts.render(QuestionsPrompt::Answered, &values)?)
+}
+
+/// The verdicts of an answered `file`, expanded for a reader: each accepted recommendation in the words of its template,
+/// without the instructions and the marker, and without the trailing newlines.
+///
+/// # Errors
+/// [`TextError::Expand`] when the file is not answered properly; [`TextError`] when a text cannot be rendered.
+pub(super) fn expanded_answers(file: &QuestionsFile, texts: &QuestionsPrompts) -> Result<String, TextError> {
     // `expand` takes words that cannot fail; a rendering that does is kept and reported after it.
     let failed = RefCell::new(None);
     let expanded = file.expand(|recommendation| {
@@ -308,10 +321,7 @@ pub(super) fn answers_prompt(
     if let Some(error) = failed.into_inner() {
         return Err(error);
     }
-    let values = Variables::new()
-        .with("number", number.to_string())?
-        .with("answers", expanded.trim_end())?;
-    Ok(texts.render(QuestionsPrompt::Answered, &values)?)
+    Ok(expanded.trim_end().to_owned())
 }
 
 pub(super) mod watch;

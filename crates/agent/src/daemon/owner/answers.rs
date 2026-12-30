@@ -1153,7 +1153,7 @@ impl Owner {
         open: &WaitingQuestions,
         file: &agent_core::questions::QuestionsFile,
     ) -> Result<(AgentName, String), MemberAnsweredError> {
-        let answers = questions::answers_prompt(file, open.number, &self.parts.question_texts)?;
+        let answers = questions::expanded_answers(file, &self.parts.question_texts)?;
         let text = self.parts.team_texts.render(
             TeamPrompt::MemberAnswered,
             &Variables::new()
