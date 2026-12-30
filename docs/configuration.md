@@ -734,6 +734,7 @@ Neither text may contain `<`, `>` or control characters.
 | `questions.editor` | `$VISUAL`, then `$EDITOR` | an array: the editor `agent answer` starts, a program and its arguments; the questions file is its last argument |
 | `web.listen` | `127.0.0.1:8787` | a **loopback** `address:port`, port not `0`: `0.0.0.0`, `::` and LAN or Tailscale addresses are refused. Remote access goes through `tailscale serve` |
 | `web.allowed_logins` | `[]` | Tailscale logins (`you@example.com`, kept in lowercase) that may answer questions on the dashboard; `POST` requests without a listed login are refused, and with an empty list answering is off |
+| `web.allowed_tags` | `[]` | Tailscale tags (`tag:trusted`, kept in lowercase) whose devices may answer when `tailscale serve` gives no login (tagged devices): the device of the request's last `X-Forwarded-For` address, as the local tailscaled names it, must carry one; the request acts as `<device>@<tag>` |
 
 ### `[history]`
 
