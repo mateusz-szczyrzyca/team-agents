@@ -728,8 +728,12 @@ human and the supervisors share, as the CLI's `agent room` does — the same ent
 room list keeps itself current: it reloads whenever the state changes and on the dashboard's slow tick,
 and it answers 503 when its data cannot be read so the outage wording stays until the data is right.
 
-The page offers the write form when supervisors are configured: a recipient select (one supervisor, or
-"all supervisors" when no name is picked) and the message field. Submitting is a `POST /supervisor/say`
+The page offers the write form when supervisors are configured: the message field, under a line that
+names its recipients (`To: all supervisors (pilot)`). A post always goes to every configured supervisor —
+one when one is configured, all of them when there are more; there is no choice of a single one
+(`agent room post <name> "…"` still addresses one supervisor from the CLI). Entries are rendered as the
+room's Markdown subset: paragraphs and line breaks, `- `, `* ` and `1. ` lists, `**bold**`, `` `code` ``,
+fenced code, `#`–`###` headings and `http(s)` links; anything else stays plain text. Submitting is a `POST /supervisor/say`
 that the answer form's guard wraps: only the logins of `[web] allowed_logins` can write, and the request
 must carry the dashboard's own `Origin`: a request with a foreign `Origin` is refused, so a page from
 somewhere else on the host cannot write through a signed-in browser.

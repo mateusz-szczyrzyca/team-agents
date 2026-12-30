@@ -166,3 +166,15 @@
         });
     }
 })();
+
+// A menu badge reloads itself with `hx-trigger="load, sse:state"` and replaces itself, so the copy the server
+// returns would fire its `load` again at once: every open page asked for the badges dozens of times a second and
+// starved the live blocks (the room) over a slow link (30.12.2026). The returned copy keeps only the state
+// trigger; the page's own first copy has loaded already.
+document.addEventListener('htmx:beforeSwap', (event) => {
+    const target = event.detail.target;
+    const response = event.detail.serverResponse;
+    if (typeof response === 'string' && target instanceof Element && target.matches('.count-badge, #questions-badge')) {
+        event.detail.serverResponse = response.replace('hx-trigger="load, sse:state"', 'hx-trigger="sse:state"');
+    }
+});
