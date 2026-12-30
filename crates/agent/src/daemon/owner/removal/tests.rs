@@ -2672,14 +2672,25 @@ esac
     let daemon = Daemon::new(&state, Some(&bus));
     let dir = checkout();
     make_team_files(&daemon, dir.path(), &state, 1);
-    let notes: Vec<std::path::PathBuf> = [(1, task(1)), (2, task(2))]
+    let notes: Vec<(
+        agent_runtime::agentbus::RequestId,
+        agent_core::ids::TaskId,
+        std::path::PathBuf,
+    )> = [(1, task(1)), (2, task(2))]
         .map(|(number, task): (u64, agent_core::ids::TaskId)| {
             let note = daemon.home.task_dir(&task).join(format!("worker-wait-{number}.json"));
             std::fs::write(&note, "{}").unwrap();
-            note
+            (
+                agent_runtime::agentbus::RequestId::new(std::num::NonZeroU64::new(number).unwrap()),
+                task,
+                note,
+            )
         })
         .to_vec();
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    for (id, task, _) in &notes {
+        owner.pool_dispatch.waits_noted.insert(*id, task.clone());
+    }
 
     owner
         .remove_request(
@@ -2703,8 +2714,12 @@ esac
         assert!(line.contains(&summary), "{line}");
     }
     assert!(!calls.contains("--id 3"), "{calls}");
-    for note in &notes {
+    for (id, _, note) in &notes {
         assert!(!note.exists(), "the wait note {note:?} was not removed");
+        assert!(
+            !owner.pool_dispatch.waits_noted.contains_key(id),
+            "the wait of request {id} was not forgotten"
+        );
     }
 }
 
