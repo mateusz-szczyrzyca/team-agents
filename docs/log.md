@@ -437,7 +437,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `daemon_stop_requested` | `info` | A signal asks the daemon to stop, with `signal` (`SIGTERM` or `SIGINT`). |
 | `daemon_stopped` | `info` | Everything of the daemon but its history has ended, with `outcome`: the last record of a daemon that ended; its absence after a `daemon_started` means the daemon was killed. |
 | `request_delegated` | `info` | A request for a worker is given to a worker, with `request` and `worker`; also the result of a worker is settled (`request`, `worker`, `requester`, `step`, `outcome`, `run_seconds`). |
-| `questions_answered` | `info` | The open questions of a task are answered, with `number` and `channel`. |
+| `questions_answered` | `info` | The open questions of a task are answered, with `number` and `channel` (`agent answer`, `a saved file`, `the dashboard`, or `the bus, while the run goes` when the answers are sent to a run that still goes). |
 | `control_used` | `info` | The human used a control (stop, pause, unpause, resume), with `action` and the number of `tasks` it reached. For `agent unhold`, `action` is `unhold`, with the `name` given, the `agents` whose provider hold was lifted and `account_pause_ended`. |
 | `serena_reminded` | `info` | A run with Serena made `serena.remind_after` searches of code without calling Serena, and was told once in its session to find code with Serena; logged once per session with the task, the run, the step, the count of searches and the CLI. |
 | `serena_reminder_refused` | `warn` | The bus refused the reminder of Serena for `task` and `run` (`error`); it is dropped and not tried again. Stored in daemon history from schema 65. |
