@@ -1110,6 +1110,9 @@ pub(super) struct Owner {
     solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
     pending_removals: disk::PendingRemovals,
+    /// The reclaim work of the low-space crossing the owner is in: its counts, its removals still out, and the
+    /// low-space notice those removals hold back.
+    reclaim: disk::Reclaim,
     /// Removal clients waiting for the final outcome of their disk job, including during shutdown.
     removal_waiters: HashMap<JoinId, oneshot::Sender<Result<Reply, Failure>>>,
     /// Whether free space was below min threshold on last check.
@@ -1332,6 +1335,7 @@ impl Owner {
             deferred_rounds: BTreeMap::new(),
             solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
+            reclaim: disk::Reclaim::default(),
             removal_waiters: HashMap::new(),
             was_min_space: false,
             task_plans: HashMap::new(),
