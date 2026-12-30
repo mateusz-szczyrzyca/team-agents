@@ -1,0 +1,2 @@
+### New features
+- [agent] [agent-core] Below `disk.low_free_gb` with `disk.reclaim` on (the default), the daemon releases the build directory of every reviewer task whose run has ended at the crossing itself, once per crossing, and the low-space notice says what was reclaimed with one line `Reclaimed: <N> GB from <K> build directories, <T> teams removed` (or `Reclaimed: nothing`); `disk_reclaimed` is logged with `freed_bytes`, `build_dirs` and `teams`. With `reclaim = false` the crossing keeps today's behaviour byte for byte, the notice includes.
