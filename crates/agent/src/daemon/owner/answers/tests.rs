@@ -1806,7 +1806,7 @@ fn a_members_checks_answer_sends_no_coordinator_chat() {
 }
 
 #[test]
-fn a_member_answer_waits_until_the_coordinator_is_done_is_not_sent() {
+fn a_member_answer_is_not_sent_to_a_coordinator_that_is_done() {
     let lead: AgentName = "claude-1".parse().unwrap();
     assert_eq!(
         super::member_answered_coordinator(Role::Member, false, Some((lead, TaskStatus::Done))),
@@ -1814,8 +1814,9 @@ fn a_member_answer_waits_until_the_coordinator_is_done_is_not_sent() {
     );
 }
 
-#[tokio::test]
-async fn a_members_answer_is_sent_to_the_coordinator() {
+/// Has the human answer question 1 of member `claude-2` (task 2), with the coordinator `claude-1` running, and waits
+/// until the chat for the coordinator is on the bus. Returns the daemon, which the test stops, and the chat's text.
+async fn answer_a_members_question_and_wait_for_the_coordinators_chat() -> (Daemon, String) {
     let mut daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
     bus_team_of(&daemon).await;
     daemon.scenario(1, "hold");
@@ -1835,11 +1836,18 @@ async fn a_members_answer_is_sent_to_the_coordinator() {
             .any(|(to, text)| to == "claude-1" && text.contains(heading))
     })
     .await;
-    let chat = &chats
+    let chat = chats
         .iter()
         .find(|(to, text)| to == "claude-1" && text.contains(heading))
         .unwrap()
-        .1;
+        .1
+        .clone();
+    (daemon, chat)
+}
+
+#[tokio::test]
+async fn a_members_answer_is_sent_to_the_coordinator() {
+    let (mut daemon, chat) = answer_a_members_question_and_wait_for_the_coordinators_chat().await;
     assert!(
         chat.contains("questions number 1 of task-20261111-153002-k3x9"),
         "{chat}"
@@ -1854,30 +1862,7 @@ async fn a_members_answer_is_sent_to_the_coordinator() {
 
 #[tokio::test]
 async fn the_coordinators_chat_carries_the_verdicts_and_not_the_members_resume_text() {
-    let mut daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
-    bus_team_of(&daemon).await;
-    daemon.scenario(1, "hold");
-    let questions = daemon.run_questions_file(2, 1);
-    daemon.scenario(2, &format!("questions {}", questions.display()));
-    daemon.start().await;
-    until_running(&daemon, 1).await;
-    daemon.status_is(2, TaskStatus::Questions).await;
-
-    let reply = daemon.ask(answer(2, 1, &[(1, "ok")])).await.unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
-
-    let heading = "THE HUMAN ANSWERED YOUR MEMBER claude-2";
-    let chats = until_chat("the chat for the coordinator", &daemon, |chats| {
-        chats
-            .iter()
-            .any(|(to, text)| to == "claude-1" && text.contains(heading))
-    })
-    .await;
-    let chat = &chats
-        .iter()
-        .find(|(to, text)| to == "claude-1" && text.contains(heading))
-        .unwrap()
-        .1;
+    let (mut daemon, chat) = answer_a_members_question_and_wait_for_the_coordinators_chat().await;
     assert!(
         chat.contains("ok — the human accepts the recommendation: a) — simpler (fake)"),
         "{chat}"
@@ -1999,4 +1984,81 @@ async fn a_coordinator_chat_rendering_failure_warns_and_keeps_the_answer() {
                     .any(|(name, value)| name == "event" && value == LogEvent::QuestionsFileInvalid.as_str())
         });
     assert!(warned, "the failed chat is warned about with its event");
+}
+
+/// Records an answer of task 2 for a question of `role` in a questions file that is a checks file or not, through
+/// `record_answer` as the three answer channels do, and counts the chats for the coordinator `claude-1` it leaves on
+/// the outbox.
+async fn coordinator_chats_for_an_answer(role: Role, checks: bool) -> usize {
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::questions::Entry;
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Question;
+
+    use crate::daemon::team::BusJob;
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let mut state = pair_state();
+    {
+        // Task 2 waits for the answer to question 1, as a run that stopped with `STATUS: QUESTIONS` leaves it.
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+        let path = AbsolutePath::from_str(daemon.questions_file(2, 1).to_str().unwrap()).unwrap();
+        member.ask_question(Question::new(n(1), path, at(0))).unwrap();
+    }
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let entry = Entry::new(n(1), "Which store?").unwrap();
+    let file = if checks {
+        let subject = agent_core::decide::checks::Subject::Path("tests/store.rs".parse().unwrap());
+        QuestionsFile::new("Checks [checks:v1]", vec![entry.with_check_subjects(&[subject])]).unwrap()
+    } else {
+        QuestionsFile::new("Questions", vec![entry]).unwrap()
+    };
+    let open = super::WaitingQuestions {
+        located: super::super::Located {
+            team: team_id(0),
+            role,
+            agent: "claude-2".to_owned(),
+        },
+        number: n(1),
+        path: daemon.questions_file(2, 1),
+        asked_at: "2026-12-30T10:00:00Z".parse().unwrap(),
+    };
+    // A checks question is answered with a verdict of its own grammar: `allow` or `refuse`.
+    let verdict = if checks { "allow" } else { "Use the disk" };
+    let answered = answered_with(file, verdict);
+    owner
+        .record_answer(&task(2), &open, AnsweredVia::SavedFile, &answered, &DecidedBy::Human)
+        .await
+        .expect("the answer is recorded");
+    owner
+        .outbox
+        .iter()
+        .filter(|sent| matches!(&sent.job, BusJob::Chat { to, .. } if to.as_str() == "claude-1"))
+        .count()
+}
+
+#[tokio::test]
+async fn the_coordinators_own_answer_sends_no_chat_through_the_answer_path() {
+    assert_eq!(coordinator_chats_for_an_answer(Role::Coordinator, false).await, 0);
+}
+
+#[tokio::test]
+async fn a_solo_tasks_answer_sends_no_chat_through_the_answer_path() {
+    assert_eq!(coordinator_chats_for_an_answer(Role::Solo, false).await, 0);
+}
+
+#[tokio::test]
+async fn a_members_checks_answer_sends_no_chat_through_the_answer_path() {
+    assert_eq!(coordinator_chats_for_an_answer(Role::Member, true).await, 0);
+}
+
+#[tokio::test]
+async fn a_members_answer_sends_one_chat_through_the_answer_path() {
+    assert_eq!(coordinator_chats_for_an_answer(Role::Member, false).await, 1);
 }
