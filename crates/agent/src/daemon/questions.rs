@@ -289,11 +289,7 @@ pub(super) fn answers_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
-    let expanded = expanded_answers(file, texts)?;
-    let values = Variables::new()
-        .with("number", number.to_string())?
-        .with("answers", expanded.as_str())?;
-    Ok(texts.render(QuestionsPrompt::Answered, &values)?)
+    answers_text(QuestionsPrompt::Answered, file, number, texts)
 }
 
 /// What a task whose run still goes is told when the human answered its questions number `number`: the answers of the
@@ -306,11 +302,21 @@ pub(super) fn answered_during_run_prompt(
     number: NonZeroU32,
     texts: &QuestionsPrompts,
 ) -> Result<String, TextError> {
+    answers_text(QuestionsPrompt::AnsweredDuringRun, file, number, texts)
+}
+
+/// Renders the answers of the answered `file` number `number` in the words of the text `kind`.
+fn answers_text(
+    kind: QuestionsPrompt,
+    file: &QuestionsFile,
+    number: NonZeroU32,
+    texts: &QuestionsPrompts,
+) -> Result<String, TextError> {
     let expanded = expanded_answers(file, texts)?;
     let values = Variables::new()
         .with("number", number.to_string())?
         .with("answers", expanded.as_str())?;
-    Ok(texts.render(QuestionsPrompt::AnsweredDuringRun, &values)?)
+    Ok(texts.render(kind, &values)?)
 }
 
 /// The verdicts of an answered `file`, expanded for a reader: each accepted recommendation in the words of its
