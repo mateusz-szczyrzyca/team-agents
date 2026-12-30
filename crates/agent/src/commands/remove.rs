@@ -9,6 +9,9 @@ use agent_core::protocol::{Command, RemoveRequest, Reply};
 use super::control::{CLIENT, ControlError, unexpected};
 use crate::client::Connection;
 
+#[cfg(test)]
+mod tests;
+
 /// Sends the removal of `team` and prints its outcome: the bundle, the branches, the pull requests closed, the bytes freed,
 /// the dirty worktrees removed with their changes, and what was left behind.
 ///
