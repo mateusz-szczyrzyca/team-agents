@@ -1,9 +1,10 @@
 //! Harness-owned description sections and the lead's editable contribution.
 
 use super::PullTextError;
+use agent_core::decide::checks::Subject;
 use agent_core::ids::{AgentName, ItemId};
 use agent_core::prompt::{AutopilotPrompt, Variables};
-use agent_core::state::GateRecord;
+use agent_core::state::{ChecksRecord, GateRecord};
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
 
@@ -29,6 +30,7 @@ pub(crate) fn lead_sections(text: &str) -> String {
             "Size",
             "Gate",
             "Allowed beforehand",
+            "Allowed by the human",
             "Unpushed base",
             "Split",
             "Steps done by a worker",
@@ -39,7 +41,7 @@ pub(crate) fn lead_sections(text: &str) -> String {
 
 /// Excludes task permissions from marker justifications supplied by the lead or the remote description.
 pub(crate) fn checks_description(text: &str) -> String {
-    without_sections(text, &["Allowed beforehand"])
+    without_sections(text, &["Allowed beforehand", "Allowed by the human"])
 }
 
 /// Removes only the named headings and their children, respecting fenced examples.
@@ -150,6 +152,40 @@ pub(crate) fn allowed_section(
     Ok(Some(texts.render(
         AutopilotPrompt::PrAllowedBeforehand,
         &Variables::new().with("paths", rows)?,
+    )?))
+}
+
+/// Lists the files and kinds the human allowed in the checks for the items of the pull request, one row each.
+///
+/// # Errors
+/// [`PullTextError`] if template rendering or variable construction fails.
+pub(crate) fn allowed_by_human_section(
+    texts: &AutopilotPrompts,
+    record: &ChecksRecord,
+    ids: &[ItemId],
+) -> Result<Option<String>, PullTextError> {
+    let mut subjects: std::collections::BTreeSet<&Subject> = std::collections::BTreeSet::new();
+    for id in ids {
+        let Some(held) = record.items.get(id) else {
+            continue;
+        };
+        for subject in &held.allowed {
+            if !held.allowed_by.iter().any(|entry| entry.subject == *subject) {
+                subjects.insert(subject);
+            }
+        }
+    }
+    if subjects.is_empty() {
+        return Ok(None);
+    }
+    let rows = subjects
+        .into_iter()
+        .map(|subject| format!("- {}", subject.text()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Some(texts.render(
+        AutopilotPrompt::PrAllowedByTheHuman,
+        &Variables::new().with("subjects", rows)?,
     )?))
 }
 

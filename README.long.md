@@ -503,7 +503,7 @@ out of the run's readable places, so a run cannot steal a supervisor's credentia
 
 A supervisor's request is also checked against its `permissions` in `[supervisors.NAME]`, in the daemon before dispatch.
 `status`, `show` and `subscribe` are always allowed to a supervisor, `gate`, `restart_check` and `worker_requests` are never, and every
-other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify` permission lets a supervisor report to the human: the daemon files a notification whose body names the sender (`From: supervisor alpha`) and runs the notification command; a notice outside `agent hostctl notify`'s bounds (a one-line title of at most 120 characters, plain text of at most 8 KiB) is refused without anything filed. Each supervisor is limited to the same 30 notifications an hour as `agent hostctl notify`; the 31st in the hour is refused until the hour has passed. Supervisor notices keep room in the notification queue for the daemon's task notifications, so they cannot make a task notification be dropped. A command the
+other command needs the permission of the same name (`answer` needs `answer`, `pause` needs `pause`). The `notify` permission lets a supervisor report to the human with `agent notify "<title>" [text…]`: the daemon files a notification whose body names the sender on its first line (`From: supervisor alpha`, the file's second line — a notification command can mark a supervisor's call by it, as the ntfy example of the installation starts its title with `⭐⭐⭐`) and runs the notification command; a notice outside `agent hostctl notify`'s bounds (a one-line title of at most 120 characters, plain text of at most 8 KiB) is refused without anything filed. Each supervisor is limited to the same 30 notifications an hour as `agent hostctl notify`; the 31st in the hour is refused until the hour has passed. Supervisor notices keep room in the notification queue for the daemon's task notifications, so they cannot make a task notification be dropped. A command the
 supervisor's permissions do not grant is refused with the permission it lacks (``this supervisor may not send `pause`:
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
@@ -3921,6 +3921,10 @@ restart, and `agent run` prints them. They permit covered test and protected-pat
 all markers still follow the checks above. Human answers continue to be recorded per path in the unchanged
 `checks.json`. The harness lists changed covered paths with their covering directives under `## Allowed beforehand`
 in each pull request; it omits the heading when none changed. See [the task-list format](docs/task-list.md).
+
+The approvals you give in answer to the round's checks reach the same description: each pull request lists, under
+`## Allowed by the human`, the files and kinds you allowed, so reviewers and the security checker see the approval
+instead of blocking a change you already allowed. The heading appears only when such an approval exists.
 
 A two-parent merge counts changes its resolution made beyond git's automatic merge, on paths the round itself changes
 against the base. A clean merge of the base branch brings no edit of a frozen test of its own, even when the round changed the

@@ -2566,6 +2566,31 @@ fn merge_own_empty_does_not_blame_main_for_a_frozen_test_edit() {
 }
 
 #[test]
+fn subject_text_names_every_kind_as_status_does() {
+    assert_eq!(Subject::Path(path("tests/a.rs")).text(), "`tests/a.rs`");
+    assert_eq!(
+        Subject::RemovedTest {
+            name: "tests::a".to_owned()
+        }
+        .text(),
+        "the test `tests::a`"
+    );
+    assert_eq!(Subject::NoTests.text(), "no tests for the code the round changes");
+    assert_eq!(
+        Subject::CodeBeforeRed.text(),
+        "code before the `RED:` commit with its test"
+    );
+    assert_eq!(
+        Subject::Commit {
+            commit: id('a'),
+            path: path("tests/a.rs"),
+        }
+        .text(),
+        "commit aaaaaaa in `tests/a.rs`"
+    );
+}
+
+#[test]
 fn merge_own_removals_edit_a_frozen_test_through_either_parent() {
     for parents in ["12", "21"] {
         let mut merge = merging(

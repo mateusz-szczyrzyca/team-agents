@@ -619,6 +619,9 @@ enum Steer {
     Say(SayArgs),
     /// Reads the supervisors' shared room, posts a reply or passes a turn.
     Room(commands::room::RoomArgs),
+    /// Sends the human a notification through the daemon: for a supervisor with the `notify` permission, about what
+    /// needs the human's decision.
+    Notify(NotifyArgs),
     /// Starts the next run of a task as a new session, briefed from its checkpoint, its commits and its unread messages.
     Renew(RenewArgs),
     /// Changes the agent holding a task.
@@ -722,6 +725,16 @@ struct SayArgs {
     /// Says quoted text to all supervisors, or NAME followed by quoted text to one.
     #[arg(long, num_args = 1..=2)]
     to_supervisor: Option<Vec<String>>,
+}
+
+/// The arguments of `agent notify`.
+#[derive(Debug, Args)]
+struct NotifyArgs {
+    /// The notification's title: one line of at most 120 characters.
+    title: String,
+    /// What follows the title: the words are joined with spaces.
+    #[arg(value_name = "TEXT")]
+    text: Vec<String>,
 }
 
 /// The arguments of `agent daemon`.
@@ -1396,6 +1409,15 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
                 std::env::var_os(environment::ROOM_TURN_VARIABLE).as_deref(),
             )?;
             commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await?;
+        }
+        Steer::Notify(args) => {
+            commands::notify::notify(
+                &mut Connection::connect(&socket).await?,
+                args.title,
+                args.text.join(" "),
+                out,
+            )
+            .await?;
         }
         Steer::Say(args) => {
             if let Some(parts) = args.to_supervisor {

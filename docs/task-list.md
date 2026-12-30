@@ -71,7 +71,9 @@ Both parse with `TaskList::parse`.
   suppressions, skipped tests, test-detection code or missing tests. Later human answers remain per-path decisions.
   `agent run` prints every allowance. Each pull request lists changed covered paths and their `Allow:` line under
   the harness-owned `## Allowed beforehand`; no covered changes means no heading. Reviewers judge those changes
-  on their behavior. A text containing only header directives is empty.
+  on their behavior. An approval the human gives in answer to a round's checks is listed separately, under the
+  harness-owned `## Allowed by the human` heading of the same pull request; no approval means no heading.
+  A text containing only header directives is empty.
 - **`Short desc: TEXT`** — at column 0, among the `Allow:` lines: before the first nonblank line of the brief, and
   in either order with them (`Coordinator:` stays first). It says in one line what the task is; every notification
   and `agent status` show it. At most 70 characters (not bytes), not empty, at most once; the text is trimmed. It is
