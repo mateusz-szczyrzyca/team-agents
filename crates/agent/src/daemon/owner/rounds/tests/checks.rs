@@ -1624,7 +1624,7 @@ async fn a_published_pull_names_the_human_allowance() {
     owner.refresh_descriptions(&pulls, &team).await.unwrap();
     let body = rig.github.pulls()[0].body.clone();
     assert!(
-        body.contains("## Allowed by the human\n\n- `tests/existing.txt`"),
+        body.contains("## Allowed by the human") && body.contains("/tests/existing.txt)"),
         "{body}"
     );
 
