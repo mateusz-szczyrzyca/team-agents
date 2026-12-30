@@ -897,8 +897,10 @@ pub struct ConflictInvestigation {
 pub type ItemMut<'a> = CheckedMut<'a, ItemProgress>;
 
 impl CheckedMut<'_, ItemProgress> {
-    /// Records the security check bound to this item's reviewed tip.
-    pub fn set_security_check(&mut self, check: super::SecurityCheckState) {
+    /// Records the security check bound to this item's reviewed tip and current fix-pass count.
+    pub fn set_security_check(&mut self, mut check: super::SecurityCheckState) {
+        // Counts beyond the persisted field's range saturate rather than wrapping to an earlier pass.
+        check.fix_passes = Some(u32::try_from(self.value.fix_passes.len()).unwrap_or(u32::MAX));
         self.value.security = Some(check);
     }
 
@@ -1954,7 +1956,7 @@ impl ItemProgress {
 
     /// Sends an approved item back to be fixed because its security checker blocked it: the fix pass is requested by
     /// `review`, the checker's review, and the item is fixed by `assignee` on `branch`. Its security check keeps the
-    /// block: the check is started again only at a new tip.
+    /// block: the check is started again after its fix pass, also at the same tip.
     ///
     /// # Errors
     /// [`AdvanceError`] when the item is not approved.
@@ -3310,3 +3312,7 @@ mod tests {
 #[cfg(test)]
 #[path = "item/security/tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "item/security_recording/tests.rs"]
+mod security_recording_tests;
