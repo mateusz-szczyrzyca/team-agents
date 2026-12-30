@@ -1596,6 +1596,45 @@ async fn task_allowances_cover_version_and_golden_changes_in_successive_rounds()
 }
 
 #[tokio::test]
+async fn a_published_pull_names_the_human_allowance() {
+    let mut rig = checking_rig("script:edit-test,questions,done", 2, SILENT, SILENT).await;
+    scripts(&rig);
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    answer(&rig, &tasks[0], 1, "allow").await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+
+    let settings = Settings::load(&rig.home).await.unwrap();
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let mut daemon = crate::daemon::owner::fixture::Daemon::new(&rig.state(), None);
+    daemon.home = rig.home.clone();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.refresh_descriptions(&pulls, &team).await.unwrap();
+    let body = rig.github.pulls()[0].body.clone();
+    assert!(
+        body.contains("## Allowed by the human\n\n- `tests/existing.txt`"),
+        "{body}"
+    );
+
+    std::fs::write(rig.home.checks_file(&tasks[0]), "not a checks record").unwrap();
+    owner.refresh_descriptions(&pulls, &team).await.unwrap();
+    let body = rig.github.pulls()[0].body.clone();
+    assert!(!body.contains("## Allowed by the human"), "{body}");
+}
+
+#[tokio::test]
 async fn a_mixed_first_check_asks_only_the_human_part_before_the_team_fixes_the_rest() {
     let mut rig = checking_rig("script:mixed-first,questions,done,script:add-test", 2, SILENT, SILENT).await;
     scripts(&rig);
