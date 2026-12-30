@@ -2062,3 +2062,25 @@ async fn a_newer_split_round_receipt_wins_over_an_earlier_merged_item() {
     assert_eq!(team.item(item).unwrap().phase().merge_receipt(), Some(receipt.clone()));
     assert_eq!(team.round(&next_round).unwrap().merge_receipt(), Some(&receipt));
 }
+
+/// The wait an idle round's publication attempt records, for the round `round-20261230-021358-f4w5`.
+async fn recorded_wait_after(held: crate::daemon::owner::rounds::checks::Held) -> Option<Obligation> {
+    let (_daemon, mut owner, _sinks, _pulls) = owner_of(&agent_core::state::State::new()).await;
+    let round = agent_core::ids::RoundId::from_str("round-20261230-021358-f4w5").unwrap();
+    owner.remember_publication_wait(std::slice::from_ref(&round), &Ok(Attempt::Held(held)));
+    owner.watch.waits.get(&round).copied()
+}
+
+#[tokio::test]
+async fn a_round_whose_census_runs_waits_for_the_harness_gate() {
+    let found = recorded_wait_after(crate::daemon::owner::rounds::checks::Held::Census).await;
+
+    assert_eq!(found, Some(Obligation::Gate));
+}
+
+#[tokio::test]
+async fn a_round_whose_checks_question_is_open_still_waits_for_the_human() {
+    let found = recorded_wait_after(crate::daemon::owner::rounds::checks::Held::Waiting).await;
+
+    assert_eq!(found, Some(Obligation::Human));
+}

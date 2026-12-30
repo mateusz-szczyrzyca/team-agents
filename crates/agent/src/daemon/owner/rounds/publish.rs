@@ -1160,6 +1160,8 @@ impl Owner {
                 None
             }
             Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
+            // The census lists the tests in the gate service's slot: the harness owes it (#1069).
+            Ok(Attempt::Held(super::checks::Held::Census)) => Some(Obligation::Gate),
             Ok(Attempt::Held(super::checks::Held::Checklist)) | Err(_) => Some(Obligation::Review),
             Ok(
                 Attempt::Held(super::checks::Held::WakeLead)

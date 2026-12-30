@@ -3128,3 +3128,64 @@ async fn generated_supervisor_question(rig: &Rig, team: &agent_core::ids::TeamId
     owner.parts.state = agent_core::state::State::from_json(&wire.to_string()).unwrap();
     stepped
 }
+
+/// The wait line `show` gives for the round `round` while it is idle, once the round has one.
+async fn shown_wait_of(rig: &Rig, round: &agent_core::ids::RoundId) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let reply = crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(
+                Client::Cli,
+                Command::Show(agent_core::protocol::ShowRequest {
+                    target: agent_core::protocol::Target::Round(round.clone()),
+                }),
+            )
+            .await
+            .unwrap();
+        let Reply::Round { round: detail } = reply else {
+            panic!("expected round detail: {reply:?}");
+        };
+        if let Some(waiting) = detail.waiting.filter(|line| line.contains(", owed by ")) {
+            return waiting;
+        }
+        assert!(std::time::Instant::now() < deadline, "the round never showed a wait");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_round_whose_census_runs_is_owed_by_the_harness_not_the_human() {
+    let mut rig = removed_test_rig("script:remove-name,done", "nextest").await;
+    let marker = rig.home.root().join("listing-started");
+    let release = rig.home.root().join("listing-release");
+    let made = std::process::Command::new("mkfifo").arg(&release).status().unwrap();
+    assert!(made.success());
+    let cargo = rig.home.root().join("census-bin/cargo");
+    let original = std::fs::read_to_string(&cargo).unwrap();
+    std::fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\nset -eu\nif grep -qx b names.txt; then\n: > '{}'\nread release < '{}'\nfi\n{}",
+            marker.display(),
+            release.display(),
+            original
+        ),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the blocked base listing", || marker.exists()).await;
+    let round = rig.state().team(&team).unwrap().rounds().last().unwrap().id().clone();
+    let waiting = tokio::time::timeout(std::time::Duration::from_secs(90), shown_wait_of(&rig, &round)).await;
+    // Release the boundary fake whatever the wait was, so a failure leaves no blocked child.
+    std::fs::write(&release, "continue\n").unwrap();
+    rig.stop().await.unwrap();
+
+    let waiting = waiting.expect("the round never showed a wait in time");
+    assert!(
+        waiting.starts_with("a gate of the harness, owed by the harness since "),
+        "{waiting}"
+    );
+}
