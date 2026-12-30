@@ -220,7 +220,7 @@ impl Activity {
     ///
     /// # Errors
     /// [`StatusError::ConfigRead`] when the configuration cannot be read, [`StatusError::ConfigParse`] when it is
-    /// invalid, [`StatusError::Refusals`] when the state file exists but cannot be read.
+    /// invalid, [`StatusError::Refusals`] for state errors other than denied access.
     pub(crate) async fn reads(&self, teams: &[TeamSummary]) -> Result<Reads, StatusError> {
         let config = self.config().await?;
         let state = self.state_now().await?;
