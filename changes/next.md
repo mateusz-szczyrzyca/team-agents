@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] `agent remove` no longer holds the daemon while a team's files are deleted: other commands are answered meanwhile, and the command waits for the end instead of giving up after 30 seconds.
