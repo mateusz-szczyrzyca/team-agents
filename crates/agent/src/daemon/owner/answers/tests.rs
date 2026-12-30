@@ -1851,3 +1851,44 @@ async fn a_members_answer_is_sent_to_the_coordinator() {
     );
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_coordinators_chat_carries_the_verdicts_and_not_the_members_resume_text() {
+    let mut daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    bus_team_of(&daemon).await;
+    daemon.scenario(1, "hold");
+    let questions = daemon.run_questions_file(2, 1);
+    daemon.scenario(2, &format!("questions {}", questions.display()));
+    daemon.start().await;
+    until_running(&daemon, 1).await;
+    daemon.status_is(2, TaskStatus::Questions).await;
+
+    let reply = daemon.ask(answer(2, 1, &[(1, "ok")])).await.unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+
+    let heading = "THE HUMAN ANSWERED YOUR MEMBER claude-2";
+    let chats = until_chat("the chat for the coordinator", &daemon, |chats| {
+        chats
+            .iter()
+            .any(|(to, text)| to == "claude-1" && text.contains(heading))
+    })
+    .await;
+    let chat = &chats
+        .iter()
+        .find(|(to, text)| to == "claude-1" && text.contains(heading))
+        .unwrap()
+        .1;
+    assert!(
+        chat.contains("ok — the human accepts the recommendation: a) — simpler (fake)"),
+        "{chat}"
+    );
+    assert!(
+        !chat.contains("you ended a run with `STATUS: QUESTIONS`"),
+        "the coordinator must not be given the resume text of its member: {chat}"
+    );
+    assert!(
+        !chat.contains("Continue the task from where you stopped"),
+        "the coordinator must not be given the resume text of its member: {chat}"
+    );
+    daemon.stop().await.unwrap();
+}
