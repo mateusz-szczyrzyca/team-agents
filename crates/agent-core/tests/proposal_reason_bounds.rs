@@ -1,9 +1,10 @@
-//! Regression tests for PR1316 finding1: persisted proposal and vote reason texts must use the existing 16384-byte room text limit.
+//! Persisted proposal and vote reasons share the room text byte limit.
 use agent_core::state::{Proposal, Vote};
 use serde_json::error::Category::Data;
 use serde_json::json;
 
-const REASON_LIMIT: usize = 16 * 1024; // 16384 bytes
+/// Maximum number of UTF-8 bytes in a room reason.
+const REASON_LIMIT: usize = 16 * 1024;
 
 #[test]
 fn proposal_reason_rejects_16385_byte_ascii() {
@@ -18,7 +19,6 @@ fn proposal_reason_rejects_16385_byte_ascii() {
         "votes": []
     });
 
-    // Currently this succeeds because reason is String, but should fail when reason becomes RoomText
     let err = serde_json::from_value::<Proposal>(proposal_json).unwrap_err();
     assert_eq!(err.classify(), Data);
 }
@@ -36,7 +36,6 @@ fn proposal_reason_rejects_16386_byte_multibyte() {
         "votes": []
     });
 
-    // Currently this succeeds because reason is String, but should fail when reason becomes RoomText
     let err = serde_json::from_value::<Proposal>(proposal_json).unwrap_err();
     assert_eq!(err.classify(), Data);
 }
@@ -53,7 +52,7 @@ fn proposal_reason_accepts_empty() {
     });
 
     let proposal = serde_json::from_value::<Proposal>(proposal_json).unwrap();
-    assert_eq!(proposal.reason, "");
+    assert_eq!(proposal.reason.as_str(), "");
 
     // Test reserialization works
     let reserialized = serde_json::to_value(&proposal).unwrap();
@@ -73,7 +72,7 @@ fn proposal_reason_accepts_exactly_16384_byte_ascii() {
     });
 
     let proposal = serde_json::from_value::<Proposal>(proposal_json).unwrap();
-    assert_eq!(proposal.reason, exactly_limit);
+    assert_eq!(proposal.reason.as_str(), exactly_limit);
 
     // Test reserialization works
     let reserialized = serde_json::to_value(&proposal).unwrap();
@@ -94,7 +93,7 @@ fn proposal_reason_accepts_exactly_16384_byte_utf8() {
     });
 
     let proposal = serde_json::from_value::<Proposal>(proposal_json).unwrap();
-    assert_eq!(proposal.reason, exactly_limit);
+    assert_eq!(proposal.reason.as_str(), exactly_limit);
 
     // Test reserialization works
     let reserialized = serde_json::to_value(&proposal).unwrap();
@@ -112,7 +111,6 @@ fn vote_reason_rejects_16385_byte_ascii() {
         "at": "2026-12-28T12:03:00Z"
     });
 
-    // Currently this succeeds because reason is String, but should fail when reason becomes RoomText
     let err = serde_json::from_value::<Vote>(vote_json).unwrap_err();
     assert_eq!(err.classify(), Data);
 }
@@ -128,7 +126,6 @@ fn vote_reason_rejects_16386_byte_multibyte() {
         "at": "2026-12-28T12:03:00Z"
     });
 
-    // Currently this succeeds because reason is String, but should fail when reason becomes RoomText
     let err = serde_json::from_value::<Vote>(vote_json).unwrap_err();
     assert_eq!(err.classify(), Data);
 }
@@ -143,7 +140,7 @@ fn vote_reason_accepts_empty() {
     });
 
     let vote = serde_json::from_value::<Vote>(vote_json).unwrap();
-    assert_eq!(vote.reason, "");
+    assert_eq!(vote.reason.as_str(), "");
 
     // Test reserialization works
     let reserialized = serde_json::to_value(&vote).unwrap();
@@ -161,7 +158,7 @@ fn vote_reason_accepts_exactly_16384_byte_ascii() {
     });
 
     let vote = serde_json::from_value::<Vote>(vote_json).unwrap();
-    assert_eq!(vote.reason, exactly_limit);
+    assert_eq!(vote.reason.as_str(), exactly_limit);
 
     // Test reserialization works
     let reserialized = serde_json::to_value(&vote).unwrap();
@@ -180,7 +177,7 @@ fn vote_reason_accepts_exactly_16384_byte_utf8() {
     });
 
     let vote = serde_json::from_value::<Vote>(vote_json).unwrap();
-    assert_eq!(vote.reason, exactly_limit);
+    assert_eq!(vote.reason.as_str(), exactly_limit);
 
     // Test reserialization works
     let reserialized = serde_json::to_value(&vote).unwrap();
