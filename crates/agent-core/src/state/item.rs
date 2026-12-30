@@ -3310,3 +3310,7 @@ mod tests {
 #[cfg(test)]
 #[path = "item/security/tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "item/security_recording/tests.rs"]
+mod security_recording_tests;
