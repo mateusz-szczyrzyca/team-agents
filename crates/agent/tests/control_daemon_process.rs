@@ -538,9 +538,13 @@ mod control_daemon_process {
         entries
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "token"))
-            .map(|path| {
+            .filter_map(|path| {
                 let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-                (name, std::fs::read_to_string(&path).unwrap())
+                match std::fs::read_to_string(&path) {
+                    Ok(token) => Some((name, token)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => panic!("cannot read run token {}: {error}", path.display()),
+                }
             })
             .collect()
     }
