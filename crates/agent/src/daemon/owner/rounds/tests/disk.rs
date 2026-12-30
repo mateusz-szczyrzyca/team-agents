@@ -261,9 +261,9 @@ pub(super) async fn record_disk_reclaimed(observed: &mut BTreeSet<LogEvent>) {
 
     let (owner, _sinks) = daemon.bare_owner().await;
     let mut owner = owner.with_history(started.history.clone());
-    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(
-        agent_runtime::disk::FakeFreeSpace::new(50 * agent_runtime::disk::GIBIBYTE),
-    );
+    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+        50 * agent_runtime::disk::GIBIBYTE,
+    ));
     async {
         owner.check_free_space();
         let joined = owner
@@ -280,7 +280,11 @@ pub(super) async fn record_disk_reclaimed(observed: &mut BTreeSet<LogEvent>) {
     let logs = logs_in(&path);
     let reclaimed = row(&logs, LogEvent::DiskReclaimed);
     assert_eq!(reclaimed.level(), LogEvent::DiskReclaimed.level(), "{reclaimed:?}");
-    assert!(reclaimed.fields()["freed_bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+    assert!(
+        reclaimed.fields()["freed_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0)
+    );
     assert_eq!(reclaimed.fields()["build_dirs"].as_i64(), Some(1));
     assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(0));
     observed.insert(LogEvent::DiskReclaimed);
