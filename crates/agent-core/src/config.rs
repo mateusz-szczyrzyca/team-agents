@@ -3437,6 +3437,16 @@ workers = ["qwen", "qwen"]"#,
     }
 
     #[test]
+    fn disk_reclaim_is_on_with_a_legacy_disk_table() {
+        let text =
+            "[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n\n[disk]\nlow_free_gb = 50\nmin_free_gb = 10\n";
+        let config = config(text);
+        assert!(config.disk().reclaim);
+        assert_eq!(config.disk().low_free_gb, 50);
+        assert_eq!(config.disk().min_free_gb, 10);
+    }
+
+    #[test]
     fn disk_reclaim_can_be_switched_off() {
         let text =
             "[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n\n[disk]\nreclaim = false\n";
