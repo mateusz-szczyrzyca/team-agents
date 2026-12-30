@@ -3217,6 +3217,11 @@ running keeps no wait line, so a round is not told to wait at its provider while
 absent from an older daemon's reply, which keeps the previous behaviour; an older client refuses the field, which matters
 only across an upgrade, since the CLI and the daemon are the same binary.
 
+The text forms of `agent status` still work inside a supervisor's run, which cannot read the secrets, the state file or
+the bus: `agent status`, `--running`, `--investigators` and `agent status <id>` read the configuration without the
+secrets. A state file that cannot be read because of its permissions counts as no state, so the lines that need it are
+left out; other state errors still fail the command. An unreadable bus gives the note `pool: not readable here (<cause>)` where the pool would be listed.
+
 ### Questions
 
 A run that ends with questions writes `questions-<n>.md` in the task's directory, as before, and the daemon takes it from
