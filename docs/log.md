@@ -405,7 +405,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `gate_finished` | `info` | A gate ended. Fields: `task`, `team`, `head`, `outcome`, `log`. |
 | `gate_dropped` | `info` | A queued gate was not run because the reviewer's or investigator's run that asked for it has ended; fields: `task`, `team`. |
 | `state_save_failed` | `error` | The daemon's state file cannot be saved. |
-| `questions_file_invalid` | `warn` | A questions file is missing or not valid, or cannot be prepared, watched or opened. |
+| `questions_file_invalid` | `warn` | A questions file is missing or not valid, or cannot be prepared, watched or opened; a chat text cannot be rendered. |
 | `configuration_name_missing` | `error` | An agent, investigator, or repository named in the state or a request is no longer in `agents.toml`. |
 | `restart_corrected` | `warn` | A start or restart of the daemon found an interrupted run or a host fallback and corrected it. |
 | `snapshot_failed` | `warn` | A snapshot of a task's worktree cannot be taken, or an old snapshot cannot be pruned (its reference stays and the next prune tries again); the daemon goes on without it. |
