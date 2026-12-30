@@ -119,6 +119,23 @@ pub(crate) fn execute_with_agent(
     execute_with_agent_and_cgroup_base(home, prompts_dir, args, agent_bin, cgroup_base)
 }
 
+/// The read-only places of a supervisor's model run: the entries of [`HOME_READABLE_ENTRIES`], the prompts and each
+/// configured repository clone under `projects`.
+pub(crate) fn readable_mounts(
+    home: &Home,
+    prompts_dir: &Path,
+    projects: Option<&Path>,
+    config: &Config,
+    _hostctl_file: &Path,
+) -> Vec<PathBuf> {
+    let mut mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
+    mounts.push(prompts_dir.to_path_buf());
+    if let Some(projects) = projects {
+        mounts.extend(config.repo_names().map(|repo| projects.join(repo.as_str())));
+    }
+    mounts
+}
+
 /// Runs the supervisor named in `args` with the given cgroup base result, refusing to start when no cgroup tree can be set up.
 fn execute_with_agent_and_cgroup_base(
     home: &Home,
@@ -155,11 +172,7 @@ fn execute_with_agent_and_cgroup_base(
             tracing::warn!(path = %fallback.display(), "the supervisor has no skills directory; skill links point to the fallback");
             fallback
         });
-    let mut readable_mounts: Vec<PathBuf> = HOME_READABLE_ENTRIES.iter().map(|e| home.root().join(e)).collect();
-    readable_mounts.push(prompts_dir.to_path_buf());
-    if let Some(projects) = projects {
-        readable_mounts.extend(config.repo_names().map(|repo| projects.join(repo.as_str())));
-    }
+    let readable_mounts = readable_mounts(home, prompts_dir, projects.as_deref(), &config, &args.hostctl);
     let project_documents = project_documents(home, &config);
     let limits = config.limits().run_limits();
     let cgroup_base = cgroup_base.map_err(SuperviseError::CgroupBase)?;
