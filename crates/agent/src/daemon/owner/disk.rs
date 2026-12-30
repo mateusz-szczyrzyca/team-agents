@@ -434,7 +434,57 @@ impl Owner {
         let mut split = rendered.splitn(2, '\n');
         let title = split.next().unwrap_or("Low free disk space").trim();
         let body = split.next().unwrap_or_default().trim();
-        self.deliver(title, body, "low disk notice").await;
+        // The notice of the crossing is sent after its removals have ended, so it can say what was reclaimed; the one
+        // the crossing's removals did not hold back belongs to a `reclaim = false` owner, which does no reclaiming.
+        let body = if self.parts.settings.config.disk().reclaim {
+            match self.reclaimed_line() {
+                Some(line) => format!("{body}\n\n{line}"),
+                None => body.to_owned(),
+            }
+        } else {
+            body.to_owned()
+        };
+        self.deliver(title, &body, "low disk notice").await;
+    }
+
+    /// The `Reclaimed:` line of the low-space notice, rendered from the prompt catalog with the counts of the crossing:
+    /// the freed bytes, the build directories and the teams. `None` when the line cannot be rendered: the log then says
+    /// why, and the notice goes out without it.
+    fn reclaimed_line(&self) -> Option<String> {
+        let freed_gb = self.reclaim.freed_bytes / GIBIBYTE;
+        let (build_dirs, teams) = (self.reclaim.build_dirs, self.reclaim.teams);
+        // Nothing was freed at this crossing: the catalog carries its own text for that.
+        if build_dirs == 0 && teams == 0 {
+            return match self
+                .parts
+                .texts
+                .render(HarnessPrompt::NoticeLowDiskReclaimedNone, &Variables::new())
+            {
+                Ok(line) => Some(line.trim().to_owned()),
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
+                    None
+                }
+            };
+        }
+        let values = match Variables::new()
+            .with("freed", freed_gb.to_string())
+            .and_then(|values| values.with("build_dirs", build_dirs.to_string()))
+            .and_then(|values| values.with("teams", teams.to_string()))
+        {
+            Ok(values) => values,
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "cannot build the reclaimed line's variables");
+                return None;
+            }
+        };
+        match self.parts.texts.render(HarnessPrompt::NoticeLowDiskReclaimed, &values) {
+            Ok(line) => Some(line.trim().to_owned()),
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
+                None
+            }
+        }
     }
 
     /// Sends a notification, logging a failure: a notice that cannot be sent must not stop the owner.
