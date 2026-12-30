@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.483.0 — 30.12.2026 — PR #1286
+
+### Bug fixes
+- [agent] A supervisor running in its own container no longer loses the daemon after every daemon restart: the daemon keeps the supervisors' socket directory the container mounts and replaces only the socket in it.
+
 ## agent 0.482.0 — 30.12.2026 — PR #1284
 
 ### Bug fixes
