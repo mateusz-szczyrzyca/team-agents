@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.489.0 — 30.12.2026 — PR #1299
+
+### Bug fixes
+- [agent] Removing a team ends its worker requests and frees their workers, and a request whose task no longer exists is failed instead of being queued again; before, such a request blocked the worker queue of every other team.
+
+## agent 0.488.0 · agent-core 0.413.0 — 30.12.2026 — PR #1301
+
+### Bug fixes
+- [agent] [agent-core] A security block whose fix changed only the PR description is checked again once the reviewers approve the fix; before, the item waited for the human with no question to answer.
+
 ## agent-core 0.412.0 · agent-web 0.158.0 — 30.12.2026 — PR #1295
 
 ### New features

@@ -248,7 +248,7 @@ impl Owner {
 
     /// Whether every item has a security verdict permitting this reviewed tip to merge.
     pub(super) fn security_merge_ready(&self, team: &TeamId, items: &[ItemId], tip: &CommitId) -> bool {
-        use agent_core::decide::security::{SecurityStep, next};
+        use agent_core::decide::security::{SecurityStep, current_check, next};
         let check = self.config_for_team(team).security().check();
         items.iter().all(|id| {
             self.parts
@@ -256,8 +256,9 @@ impl Owner {
                 .team(team)
                 .and_then(|team| team.item(*id))
                 .is_some_and(|item| {
+                    let current = current_check(item.security.as_ref(), item.fix_passes().len());
                     matches!(
-                        next(check, true, tip, item.security.as_ref()),
+                        next(check, true, tip, current),
                         SecurityStep::NotAsked | SecurityStep::Merge
                     )
                 })

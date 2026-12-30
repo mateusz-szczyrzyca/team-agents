@@ -2904,7 +2904,7 @@ removal reaches the repository through the checkout the daemon saved in `snapsho
 **Current limitations:** when no worktree of the repository is left and no checkout was saved for it, removal refuses
 without deleting state or files and names the known local branches: keep one worktree, or bundle and delete the
 branches by hand.
-The command marks the team done on the bus, but **the bus itself is neither read for wake-ups nor cleaned**.
+The command marks the team done on the bus and fails the team's open worker requests so that their workers are freed, but **the bus itself is neither read for wake-ups nor cleaned**.
 The output reports known reservations with their paths and each removed task's persisted wake-up budget
 (task, message number, count and state-file path). Bus unread messages and reservations remain; reservations
 last until expiry or manual release. Releasing these bus records is a separate follow-up.
@@ -3355,7 +3355,11 @@ An item's progress keeps the security check of the item's reviewed tip ([`docs/s
 checker's `task` and `agent`, and the `state` of the check — `running`, `passed`, `skipped`, `blocked`,
 `asking_human` with its `question` for the human, then `allowed` or `refused` on the answer; absent when no check
 was asked. A check belongs to the tip it ran on: reopening the review or starting a fix pass clears it, and
-a different reviewed tip requires a new check. The checker has a role of its own, `security`: its task is not one
+a different reviewed tip requires a new check. The block of a security check is the exception: it survives the fix
+pass the check itself asked for, and a saved check records the item's fix-pass count in `fix_passes`. When the item is
+reapproved with a higher count, the recorded block or refusal is stale and another check starts even at an unchanged
+tip — so a fix that changed only the pull request description is checked again. A check saved by an older version
+records no count and keeps the previous behaviour. The checker has a role of its own, `security`: its task is not one
 of the round's reviews and its verdict is not one of the approvals. An older `state.json` has no recorded check and loads as "no check"; with the
 default `check = "off"` nothing is asked and approved items are merged exactly as before.
 With `check = "always"`, an investigator outside the crew and the last review pass checks the approved tip.

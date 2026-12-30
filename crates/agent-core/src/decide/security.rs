@@ -72,3 +72,22 @@ pub fn answer_allows(verdict: Option<&Verdict>) -> bool {
     };
     word.trim_end_matches(['.', ')', ',']).eq_ignore_ascii_case("a") || word.eq_ignore_ascii_case("allow")
 }
+
+/// Returns the current security check if it is still valid, or `None` if a later fix pass invalidated it.
+///
+/// Only blocked or refused checks saved before the item's current fix pass are stale.
+/// Legacy checks without a recorded count and all other states remain current.
+#[must_use]
+pub fn current_check(current: Option<&SecurityCheckState>, fix_passes: usize) -> Option<&SecurityCheckState> {
+    current.filter(|check| match check.state {
+        SecurityState::Blocked | SecurityState::Refused => !check.fix_passes.is_some_and(|count| {
+            // A recorded count beyond this platform's usize range cannot be older than the current count.
+            usize::try_from(count).is_ok_and(|count| count < fix_passes)
+        }),
+        SecurityState::Running
+        | SecurityState::Passed
+        | SecurityState::Skipped
+        | SecurityState::AskingHuman { .. }
+        | SecurityState::Allowed => true,
+    })
+}
