@@ -17,6 +17,8 @@ pub enum QuestionsPrompt {
     Accepted,
     /// What a task is told when its questions were answered.
     Answered,
+    /// What a task whose run still goes is told on the bus when the human answered its questions meanwhile.
+    AnsweredDuringRun,
     /// The notification that a questions file is marked answered but its answers are not complete.
     NoticeIncomplete,
     /// The notification that a questions file is marked answered but the daemon cannot read its history, so the answers
@@ -30,6 +32,7 @@ impl QuestionsPrompt {
         Self::Instructions,
         Self::Accepted,
         Self::Answered,
+        Self::AnsweredDuringRun,
         Self::NoticeIncomplete,
         Self::NoticeNotTaken,
     ];
@@ -41,6 +44,11 @@ impl QuestionsPrompt {
             Self::Instructions => PromptSpec::new("harness/questions/instructions.md", Audience::Human, &["task_id"]),
             Self::Accepted => PromptSpec::new("harness/questions/accepted.md", Audience::Model, &["recommendation"]),
             Self::Answered => PromptSpec::new("harness/questions/answered.md", Audience::Model, &["number", "answers"]),
+            Self::AnsweredDuringRun => PromptSpec::new(
+                "harness/questions/answered-during-run.md",
+                Audience::Model,
+                &["number", "answers"],
+            ),
             Self::NoticeIncomplete => PromptSpec::new(
                 "harness/questions/notice-incomplete.md",
                 Audience::Human,
