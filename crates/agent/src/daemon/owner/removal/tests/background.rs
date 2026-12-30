@@ -186,7 +186,7 @@ async fn shutdown_answers_a_removal_after_its_job_ends() {
 
     owner.shutdown.cancel();
     let (_sender, inbox) = tokio::sync::mpsc::channel(1);
-    owner.run(inbox).await.unwrap();
+    Box::pin(owner.run(inbox)).await.unwrap();
 
     assert!(matches!(answer.await.unwrap(), Ok(Reply::Removed { .. })));
     assert!(!daemon.home.task_dir(&task(1)).exists());
