@@ -848,6 +848,27 @@ async fn an_acceptance_answer_while_the_run_goes_is_not_sent() {
 }
 
 #[tokio::test]
+async fn an_answer_saved_for_another_number_while_the_run_goes_is_not_sent() {
+    let daemon = Daemon::new(&running_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let file = answered_with(QuestionsFile::parse(ASKED_WHILE_RUNNING).unwrap(), "Use the disk");
+
+    // The run holds questions 1: a save the human made for number 2 is not the run's current questions.
+    let path = daemon.questions_file(1, 2);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, file.render()).unwrap();
+    owner
+        .reported(Report::Saved(Saved {
+            task: task(1),
+            number: n(2),
+        }))
+        .await
+        .unwrap();
+
+    assert_eq!(bus_lines_with(&daemon, DURING_RUN), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn an_answer_saved_while_the_task_does_not_run_is_not_sent() {
     let daemon = Daemon::new(&paused_state(), Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
