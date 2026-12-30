@@ -2935,7 +2935,7 @@ An unanswered question does not protect it. Idle teams are removed **without sta
 `[limits] idle_team_restarts = 1` is reserved and has no effect yet: the state already keeps what a replacement will
 need ([recovery state contract](docs/state.md#recovery-foundation)), but the daemon does not start one.
 
-Set `[limits] idle_team_minutes = 0` (in `agents.toml` or `rules/<repo>.toml`) to keep idle teams. Idle time counts from the later of the team's last run or
+Set `[limits] idle_team_minutes = 0` (in `agents.toml` or `rules/<repo>.toml`) to keep idle teams, except that with `[disk] reclaim` on (the default) and free disk space below `disk.low_free_gb`, a finished team without a hold is removed at the next scan at once with the reason `low disk space`; an unfinished or held team is kept. Idle time counts from the later of the team's last run or
 commit and the current daemon startup, so downtime never counts and an old team gets a full interval after a restart.
 Observations and a reported refusal survive restarts.
 
