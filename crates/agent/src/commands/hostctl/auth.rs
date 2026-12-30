@@ -4,18 +4,19 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::str::FromStr;
 
-use agent_core::config::{Config, ConfigError};
+use agent_core::config::AbsolutePath;
 use agent_core::ids::SupervisorName;
 use agent_core::protocol::{ControlToken, host_token};
 use agent_runtime::control_tokens::TokenError;
+use agent_runtime::settings::{Settings, SettingsError};
+use agent_runtime::store::Home;
 
 /// Persistent recovery authority, deliberately outside the mounted supervisor directories.
 pub(super) const HOST_TOKEN: &str = "hostctl.token";
 /// Bound private credential reads, including malformed files.
 const TOKEN_LIMIT: u64 = 4096;
-/// Bound configuration reads before parsing.
-const CONFIG_LIMIT: u64 = 1024 * 1024;
 
 /// Authentication errors never include credential contents or caller-supplied identity.
 #[derive(Debug, thiserror::Error)]
@@ -23,9 +24,10 @@ pub(crate) enum AuthError {
     /// A credential or configuration could not be loaded safely.
     #[error("cannot load hostctl authentication files")]
     Read(#[from] io::Error),
-    /// A configuration cannot establish whether tokenless access is allowed.
+    /// A configuration cannot establish whether tokenless access is allowed: `agents.toml` or one of its rules files
+    /// does not load, read the way the daemon reads them.
     #[error("invalid hostctl authentication configuration")]
-    Config(#[from] ConfigError),
+    Config(#[from] SettingsError),
     /// Host credential creation failed.
     #[error("cannot generate hostctl recovery credential")]
     Generate(#[from] TokenError),
@@ -88,19 +90,13 @@ pub(super) fn prepare(home: &Path) -> Result<(), AuthError> {
 
 /// Authenticate against fresh configuration and credentials; failed loads always fail closed.
 pub(super) fn authenticate(home: &Path, presented: Option<&ControlToken>) -> Result<Identity, AuthError> {
-    let config = match fs::File::open(home.join("agents.toml")) {
-        Ok(file) => {
-            let mut text = String::new();
-            file.take(CONFIG_LIMIT + 1).read_to_string(&mut text)?;
-            let length = u64::try_from(text.len()).map_err(|_overflow| AuthError::Denied)?;
-            if length > CONFIG_LIMIT {
-                return Err(AuthError::Denied);
-            }
-            Some(Config::from_toml_str(&text)?)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    // agents.toml with its rules files, as the daemon reads them: project keys moved into rules/<project>.toml complete
+    // the configuration (a home without agents.toml has none). The loader bounds the size of every file it reads.
+    let root = home
+        .to_str()
+        .and_then(|text| AbsolutePath::from_str(text).ok())
+        .ok_or(AuthError::Denied)?;
+    let config = Settings::load_home_config_sync(&Home::new(&root))?;
     let root = home.join("supervisors");
     let directory_present = match fs::symlink_metadata(&root) {
         Ok(metadata) if metadata.is_dir() => true,
