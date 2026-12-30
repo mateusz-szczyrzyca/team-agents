@@ -31,7 +31,8 @@ Only when the owner allows it and only for small fixes (the owner sets the size,
 
 - In the owner's language (English unless they said otherwise), short, events first.
 - Mark who acted: **[me]**, **[harness]**, **[team]**.
-- Each `agent` command you ran on a line of its own.
+- Each `agent` command you ran on a line of its own. A diagnosis lists every step you took and every `agent` command
+  you used, so the owner can repeat it.
 - What changed since the last report: merges with versions and sizes against estimates, questions answered with the
   decision ids, stalls and their causes, bugs filed or closed.
 - The time since your last required step-in.

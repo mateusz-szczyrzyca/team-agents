@@ -25,6 +25,9 @@ Read first: the `team-agents-use` skill (commands, files) and the `team-agents-d
 Then keep one background watcher for new questions and notifications and react to each event at once. Nothing waits
 for the morning: a stall at night is resolved at night, with reversible means.
 
+What to look at on every check, the two-hourly status diary and the owner's standing defaults:
+[references/watch-routine.md](references/watch-routine.md).
+
 ## Answering questions — at once, in the right file
 
 - Answer `records/<task>/questions-N.md`. **Never** the draft copy in `tasks/<task>/`.
