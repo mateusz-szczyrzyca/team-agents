@@ -195,6 +195,9 @@ pub enum ConfigError {
     /// A supervision configuration number is outside its bounds.
     #[error(transparent)]
     Supervision(#[from] InvalidSupervision),
+    /// The agreement text does not name a supported supervision rule.
+    #[error(transparent)]
+    SupervisionAgreement(#[from] InvalidAgreement),
     /// An explicit review count exceeds the configured investigator roster.
     #[error("min_first_full_reviews requires {required} investigators, but only {configured} are configured")]
     ReviewersUnavailable {
@@ -466,6 +469,7 @@ impl ConfigError {
             Self::Account(_)
             | Self::Findings(_)
             | Self::Supervision(_)
+            | Self::SupervisionAgreement(_)
             | Self::ReviewersUnavailable { .. }
             | Self::ContextPercentAbove { .. }
             | Self::AgentContextZero { .. }
