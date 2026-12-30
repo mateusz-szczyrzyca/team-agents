@@ -188,7 +188,7 @@ Put the token into `secrets.toml` ([`docs/configuration.md`](docs/configuration.
 On Linux, the daemon can restrict each agent CLI and every child process it starts with kernel **Landlock** (no root
 required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mode`, `extra_writable`,
 `extra_readable`) and override it per agent or investigator with `sandbox = "off" | "writes" | "full"`. Directory
-resolution tolerates a directory created during the check, retries at most three times for that prefix, refuses dangling
+resolution tolerates a directory created during the check, makes at most three attempts for that prefix, refuses dangling
 symlinks, and names the unresolved place or program in a launch error.
 
 The machine-wide `[security] level` selects the run policy. See [Security level](#security-level) for the
