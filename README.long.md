@@ -683,25 +683,15 @@ mode (`lead` for the lead supervisor's decision (default), `consensus_or_human` 
 or `majority` for majority vote); `objection_minutes` sets the voting window for other supervisors (default 15 minutes,
 bounds 1–240); `lead_hours` sets the interval before the lead role passes to the next supervisor in table order
 under `agreement = "lead"` (default 24 hours, bounds 1–168).
-With several configured supervisors, a change a supervisor asks for on `supervisor.sock` is intercepted: instead of
-applying it, the daemon stores it as the proposal with the next id, `P-N`, with the proposer, the command, the
-proposer's reason and the votes on it, and answers the requester `proposed P-N, waits for agreement`. The command
-runs only once the proposal is agreed, and making it counts as the proposer's yes vote. Reads (`status`, `show`,
-`subscribe`, `history` and `room`) are never intercepted, and a refused request — a missing permission, a conflict,
-an answer to a question that is not open — is refused as before and makes no proposal. With a single configured
-supervisor nothing changes: its changes are applied at once and make no proposal. Proposals and their votes are
-kept in the state; the representation is in [`docs/state.md`](docs/state.md#supervision-room).
+With two or more configured supervisors, a permitted changing request on `supervisor.sock` is stored instead of
+executed. The reply is `proposed P-N, waits for agreement`, and the proposer supplies the initial yes vote.
+Reads and room messages remain immediate, as do changes from a single supervisor. Missing targets and answers to
+questions that are no longer open are refused immediately, with the usual action entry and no proposal.
+Proposals survive daemon restarts; their format is described in [`docs/state.md`](docs/state.md#supervision-room).
+Voting and agreement execution are not available yet, so stored proposals wait without running their commands.
 
-Opening a proposal wakes the other supervisors with a private wake: a wake that goes only to the other configured
-supervisors, whose `agent supervise` runners start a run for it as they do for a question. The proposer is not
-woken for its own proposal, and the human is not woken for it either. Each woken supervisor votes on the proposal
-— yes or no, with a reason — before the `objection_minutes` window closes; the human's vote, when cast, decides
-at once, whatever the rule. The `agreement` rule decides an open proposal: under `lead`, the lead's own proposal
-runs when the objection time passes without a no, and a proposal of another supervisor runs on the lead's yes;
-under `consensus_or_human`, it runs when every other supervisor has voted yes; under `majority`, it runs when
-more than half of all supervisors, the proposer included, are for it. The command of an agreed proposal runs
-then. When the objection time passes without agreement the proposal does not run: the human must decide it. A
-proposal whose proposer, or the lead under `lead`, is no longer configured is dropped, and its command never runs.
+Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
+no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
 
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
