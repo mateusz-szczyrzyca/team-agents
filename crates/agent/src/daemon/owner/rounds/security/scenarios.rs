@@ -562,6 +562,7 @@ async fn security_comments_after(report: &str) -> Vec<String> {
             task: Some(checker.clone()),
             agent: Some("inv-sec".parse().unwrap()),
             state: SecurityState::Running,
+            fix_passes: None,
         });
     let located = owner.locate(&checker).unwrap();
     owner.security_ended(&checker, &located, Some(report)).await.unwrap();
