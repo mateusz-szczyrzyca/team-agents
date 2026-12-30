@@ -6,7 +6,7 @@ use agent_core::config::SecurityCheck;
 use agent_core::decide::limit::Decision;
 use agent_core::decide::pool::provider_of;
 use agent_core::decide::reviewer::{Awaited, quiet_since, replace_after_refusal, replace_for_account_hold};
-use agent_core::decide::security::{SecurityStep, next};
+use agent_core::decide::security::{SecurityStep, current_check, next};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -215,7 +215,8 @@ impl Owner {
         if !matches!(item.phase(), ItemPhase::Approved { .. }) {
             return Ok(SecurityStep::NotAsked);
         }
-        Ok(next(policy, touches, tip, item.security.as_ref()))
+        let current = current_check(item.security.as_ref(), item.fix_passes().len());
+        Ok(next(policy, touches, tip, current))
     }
 
     /// Records the security check of the approved item `id` as skipped at `tip`, and logs it.
