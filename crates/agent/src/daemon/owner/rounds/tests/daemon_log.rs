@@ -1311,7 +1311,7 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
         .unwrap();
     answer.await.unwrap().unwrap_err();
 
-    record_config_and_storage_failure_events(dir).await;
+    Box::pin(record_config_and_storage_failure_events(dir)).await;
 }
 
 /// Exercises `ConfigurationNameMissing` (for both `agent` and `repo`), `StateSaveFailed`, and `GitCallFailed`.
