@@ -393,6 +393,26 @@ pub enum Subject {
     },
 }
 
+/// How many leading characters of a commit ID name it in a subject's text.
+const SHORT_COMMIT_CHARS: usize = 7;
+
+impl Subject {
+    /// The subject's name as `agent status` shows it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Path(path) => format!("`{path}`"),
+            Self::RemovedTest { name } => format!("the test `{name}`"),
+            Self::NoTests => "no tests for the code the round changes".to_owned(),
+            Self::CodeBeforeRed => "code before the `RED:` commit with its test".to_owned(),
+            Self::Commit { commit, path } => {
+                let short: String = commit.as_str().chars().take(SHORT_COMMIT_CHARS).collect();
+                format!("commit {short} in `{path}`")
+            }
+        }
+    }
+}
+
 impl FileChange {
     /// Whether the change takes lines out of the file: removes or replaces some, deletes it or replaces a binary file.
     #[must_use]

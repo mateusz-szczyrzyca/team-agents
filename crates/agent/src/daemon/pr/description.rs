@@ -1,6 +1,7 @@
 //! Harness-owned description sections and the lead's editable contribution.
 
 use super::PullTextError;
+use agent_core::decide::checks::Subject;
 use agent_core::ids::{AgentName, ItemId};
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::state::{ChecksRecord, GateRecord};
@@ -158,11 +159,33 @@ pub(crate) fn allowed_section(
 /// # Errors
 /// [`PullTextError`] if template rendering or variable construction fails.
 pub(crate) fn allowed_by_human_section(
-    _texts: &AutopilotPrompts,
-    _record: &ChecksRecord,
-    _ids: &[ItemId],
+    texts: &AutopilotPrompts,
+    record: &ChecksRecord,
+    ids: &[ItemId],
 ) -> Result<Option<String>, PullTextError> {
-    Ok(None)
+    let mut subjects: std::collections::BTreeSet<&Subject> = std::collections::BTreeSet::new();
+    for id in ids {
+        let Some(held) = record.items.get(id) else {
+            continue;
+        };
+        for subject in &held.allowed {
+            if !held.allowed_by.iter().any(|entry| entry.subject == *subject) {
+                subjects.insert(subject);
+            }
+        }
+    }
+    if subjects.is_empty() {
+        return Ok(None);
+    }
+    let rows = subjects
+        .into_iter()
+        .map(|subject| format!("- {}", subject.text()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Some(texts.render(
+        AutopilotPrompt::PrAllowedByTheHuman,
+        &Variables::new().with("subjects", rows)?,
+    )?))
 }
 
 /// The section of the steps of the plans that workers did: each request of `requests` (a requester and the requests
