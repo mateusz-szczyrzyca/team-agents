@@ -961,6 +961,59 @@ mod control_daemon_process {
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
 
+    // Rule: the supervisors' socket directory outlives a daemon restart, so a supervisor container that mounts it keeps
+    // reaching the new socket; only the socket file is replaced (#1285).
+    #[test]
+    fn the_supervisor_socket_directory_survives_a_restart() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let directory = home.root().join("supervisor-socket");
+        let socket = supervisor_socket(&home);
+        let daemon = start_daemon(&home);
+        eventually("the supervisor socket", || socket.exists());
+        let before = std::fs::metadata(&directory).unwrap().ino();
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(directory.is_dir(), "the directory stays when the daemon ends");
+        assert!(!socket.exists(), "the socket file goes when the daemon ends");
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().ino(),
+            before,
+            "the same directory, not a new one"
+        );
+
+        let daemon = start_daemon(&home);
+        eventually("the supervisor socket again", || socket.exists());
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().ino(),
+            before,
+            "the restarted daemon binds in the same directory"
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    // Rule: a daemon started without supervisors still removes the directory a supervisor configuration left (#1285).
+    #[test]
+    fn a_start_without_supervisors_removes_the_left_socket_directory() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let directory = home.root().join("supervisor-socket");
+        let daemon = start_daemon(&home);
+        eventually("the supervisor socket", || supervisor_socket(&home).exists());
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let config = std::fs::read_to_string(home.config_file()).unwrap();
+        let without = config.split("[supervisors.").next().unwrap().to_owned();
+        std::fs::write(home.config_file(), without).unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+        eventually("the supervisor directory removed", || !directory.exists());
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
     #[test]
     fn a_looser_supervisor_socket_directory_is_tightened() {
         let (_dir, home) = supervisor_home(&["alpha"]);
