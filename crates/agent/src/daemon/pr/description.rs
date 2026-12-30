@@ -30,6 +30,7 @@ pub(crate) fn lead_sections(text: &str) -> String {
             "Size",
             "Gate",
             "Allowed beforehand",
+            "Allowed by the human",
             "Unpushed base",
             "Split",
             "Steps done by a worker",
@@ -40,7 +41,7 @@ pub(crate) fn lead_sections(text: &str) -> String {
 
 /// Excludes task permissions from marker justifications supplied by the lead or the remote description.
 pub(crate) fn checks_description(text: &str) -> String {
-    without_sections(text, &["Allowed beforehand"])
+    without_sections(text, &["Allowed beforehand", "Allowed by the human"])
 }
 
 /// Removes only the named headings and their children, respecting fenced examples.
