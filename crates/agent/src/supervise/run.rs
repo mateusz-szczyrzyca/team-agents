@@ -509,6 +509,9 @@ pub(crate) struct Sources {
     pub(crate) socket: PathBuf,
     /// The token that the subscription presents.
     pub(crate) token: ControlToken,
+    /// The directory of the supervisor's token file, read again before each new connection because the daemon issues a
+    /// new token at every start (#1291); `None` keeps `token` for good.
+    pub(crate) token_dir: Option<PathBuf>,
     /// The directory of the notification files.
     pub(crate) notifications: PathBuf,
 }

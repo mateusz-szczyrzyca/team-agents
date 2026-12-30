@@ -241,6 +241,7 @@ fn run_loop(
         let sources = Sources {
             socket: home.supervisor_socket_file(),
             token: read_token(supervisor_dir).await.map_err(SuperviseError::Token)?,
+            token_dir: Some(supervisor_dir.to_path_buf()),
             notifications: home.notifications_dir(),
         };
         let host = Arc::new(
