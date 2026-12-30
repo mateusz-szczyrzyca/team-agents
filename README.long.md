@@ -679,12 +679,11 @@ entries from history, even with `room_keep = 20`. Missing retained context or a 
 configured skips that part with a daemon `turn` entry.
 
 Agreement handling is configured globally in `[supervision]`: `agreement` selects the decision-making
-mode (`lead` for the lead agent's decision (default), `consensus_or_human` for consensus or human decision,
+mode (`lead` for the lead supervisor's decision (default), `consensus_or_human` for consensus or human decision,
 or `majority` for majority vote); `objection_minutes` sets the voting window for other supervisors (default 15 minutes,
 bounds 1–240); `lead_hours` sets the interval before the lead role passes to the next supervisor in table order
 under `agreement = "lead"` (default 24 hours, bounds 1–168).
-These keys and the persisted proposal representation prepare agreement handling, which is not yet wired
-by this item; single-supervisor behavior remains unchanged.
+For now, the keys are read but have no effect yet; single-supervisor behavior remains unchanged.
 
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
