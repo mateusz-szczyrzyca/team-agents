@@ -131,7 +131,7 @@ fn low_disk_with_reclaim_off_decides_as_before() {
             last,
             Duration::from_secs(7200),
             Hold::None,
-            true,
+            TeamState::Finished,
             disk_off
         ),
         Decision::Remove,
