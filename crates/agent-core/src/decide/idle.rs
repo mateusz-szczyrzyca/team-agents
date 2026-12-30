@@ -72,8 +72,10 @@ pub fn decide_reclaim(
     finished: bool,
     disk: DiskReclaim,
 ) -> Decision {
-    let _ = (now, last, limit, hold, finished, disk);
-    Decision::Keep
+    if finished && disk.active() && hold == Hold::None {
+        return Decision::Remove;
+    }
+    decide(now, last, limit, hold)
 }
 
 #[cfg(test)]
