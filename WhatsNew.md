@@ -46,7 +46,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-core 0.415.0 — 30.12.2026 — PR #1308
 
 ### Configuration
-- [agent-core] new: `[disk] reclaim` (default `true`) — below `low_free_gb` the daemon removes finished teams at once and the build directories of ended reviewers; `false` keeps the old behaviour.
+- [agent-core] new: `[disk] reclaim` (default `true`) — whether the daemon frees disk space itself below `low_free_gb`. This version adds only the key; it changes nothing yet.
 
 ## agent 0.492.0 · agent-web 0.160.0 — 30.12.2026 — PR #1303
 
