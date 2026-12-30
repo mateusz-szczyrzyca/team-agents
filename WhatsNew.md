@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.418.0 — 30.12.2026 — PR #1316
+
+### Configuration
+- [agent-core] new: `[supervision] agreement` (default `"lead"`), `objection_minutes` (default `15`, 1–240), `lead_hours` (default `24`, 1–168) — how several supervisors agree before a change runs.
+
+## agent-core 0.417.0 — 30.12.2026 — PR #1315
+
+### New features
+- [agent-core] Proposals are decided by the agreement you chose: the lead decides, all agree, or a majority.
+
+## agent 0.494.0 — 30.12.2026 — PR #1310
+
+### Enhancements
+- [agent] A supervisor's runner asks the daemon much less: its status every 5 minutes instead of every 30 seconds, and its check for stalled rounds every 5 minutes instead of every 2. A question still wakes the supervisor at once, a new notification now within 5 seconds (it took up to 30), a message in the room within 30 seconds as before, and a daemon that stops answering is still noticed after 2 minutes.
+
+## agent 0.493.0 · agent-core 0.416.0 — 30.12.2026 — PR #1298
+
+### Bug fixes
+- [agent] [agent-core] An answer saved in the questions file of a task whose run is still going is sent to that run on the bus at once; before, the run that asked and went on working saw it only after it ended.
+
+## agent-core 0.415.0 — 30.12.2026 — PR #1308
+
+### Configuration
+- [agent-core] new: `[disk] reclaim` (default `true`) — below `low_free_gb` the daemon removes finished teams at once and the build directories of ended reviewers; `false` keeps the old behaviour.
+
 ## agent 0.492.0 · agent-web 0.160.0 — 30.12.2026 — PR #1303
 
 ### Enhancements

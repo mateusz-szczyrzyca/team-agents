@@ -26,10 +26,17 @@ use super::{
 };
 use crate::commands::hostctl::{self, EXIT_REFUSED, HostctlError, notify};
 
-/// How often the loop polls new notifications, checks a held-back queue, and probes or retries the daemon link.
+/// How often the loop checks a held-back queue, polls the room for a turn and retries the daemon link. A room poll
+/// that gets no answer also counts toward [`SILENT_AFTER`], so a silent daemon is noticed without a status request.
 const POLL_EVERY: Duration = Duration::from_secs(30);
-/// How often open rounds are polled for stalls; coarser than [`POLL_EVERY`] because each poll opens a socket request.
-const STALL_POLL_EVERY: Duration = Duration::from_mins(2);
+/// How often the daemon is asked for its status to check that it still answers (owner 30.12: every five minutes;
+/// questions come at once on the subscription and the room poll notices silence earlier).
+const PROBE_EVERY: Duration = Duration::from_mins(5);
+/// How often open rounds are polled for stalls: a status and a show per open round, so as rarely as the probe.
+const STALL_POLL_EVERY: Duration = Duration::from_mins(5);
+/// How often the notifications directory is scanned: a new notification wakes the supervisor within this time. A
+/// local directory read, no request to the daemon.
+const NOTICE_SCAN_EVERY: Duration = Duration::from_secs(5);
 /// The period of the hourly tick that wakes the supervisor even when nothing else happened.
 const TICK_EVERY: Duration = Duration::from_mins(60);
 /// How long the daemon may stay unresponsive before the supervisor is woken about it (once per outage).
@@ -438,7 +445,8 @@ async fn current_token(dir: Option<&Path>, last: &ControlToken) -> ControlToken 
         }
     }
 }
-/// Keeps a subscription to the daemon open, probing every [`POLL_EVERY`] and reporting [`SILENT_AFTER`] once per outage.
+/// Keeps a subscription to the daemon open, polling the room every [`POLL_EVERY`], probing its status every
+/// [`PROBE_EVERY`] and reporting [`SILENT_AFTER`] once per outage.
 /// Each new connection presents the token of `token_dir` as it is then (#1291).
 async fn feed(socket: PathBuf, mut token: ControlToken, token_dir: Option<PathBuf>, events: mpsc::Sender<FeedItem>) {
     let (mut since, mut notified) = (None, false);
@@ -447,7 +455,8 @@ async fn feed(socket: PathBuf, mut token: ControlToken, token_dir: Option<PathBu
         match SupervisorLink::open(&socket, token.clone()).await {
             Ok(mut link) => {
                 (since, notified) = (None, false);
-                let mut probe = tokio::time::interval_at(Instant::now() + POLL_EVERY, POLL_EVERY);
+                let mut room_poll = tokio::time::interval_at(Instant::now() + POLL_EVERY, POLL_EVERY);
+                let mut probe = tokio::time::interval_at(Instant::now() + PROBE_EVERY, PROBE_EVERY);
                 loop {
                     tokio::select! {
                         next = link.next_event() => match next {
@@ -458,16 +467,24 @@ async fn feed(socket: PathBuf, mut token: ControlToken, token_dir: Option<PathBu
                             Ok(None) => break,
                             Err(error) => { tracing::warn!(error = %error, "the daemon closed the supervisor's subscription with an error"); break; }
                         },
-                        _ = probe.tick() => match SupervisorLink::probe(&socket, token.clone()).await {
-                            Ok(()) => {
-                                (since, notified) = (None, false);
-                                let room = RoomTurnSession { socket: socket.clone(), token: token.clone() };
-                                match room.assignment(super::socket::RoomPollMode::Summary).await {
-                                    Ok(Some(part)) => if events.send(FeedItem::Room(part.first)).await.is_err() { return; },
-                                    Ok(None) => {},
-                                    Err(error) => tracing::warn!(error = %error, "cannot poll the supervisor room"),
+                        _ = room_poll.tick() => {
+                            let room = RoomTurnSession { socket: socket.clone(), token: token.clone() };
+                            match room.assignment(super::socket::RoomPollMode::Summary).await {
+                                Ok(found) => {
+                                    (since, notified) = (None, false);
+                                    if let Some(part) = found && events.send(FeedItem::Room(part.first)).await.is_err() { return; }
                                 }
-                            },
+                                // No answer at all: the daemon is silent, as for a failed probe.
+                                Err(error @ (LinkError::Timeout | LinkError::Connect(..))) => {
+                                    tracing::warn!(error = %error, "the daemon does not answer the room poll");
+                                    if !record_outage(&mut since, &mut notified, &events).await { return; }
+                                }
+                                // The daemon answered (a refusal, a closed connection): it is alive.
+                                Err(error) => tracing::warn!(error = %error, "cannot poll the supervisor room"),
+                            }
+                        },
+                        _ = probe.tick() => match SupervisorLink::probe(&socket, token.clone()).await {
+                            Ok(()) => (since, notified) = (None, false),
                             Err(error) => {
                                 tracing::warn!(error = %error, "the supervisor's liveness probe failed");
                                 if !record_outage(&mut since, &mut notified, &events).await { return; }
@@ -711,6 +728,7 @@ async fn supervise_loop<R: ModelRun, H: Host>(
     let outcome = async {
         let mut notices = NoticeWatch::start(sources.notifications).await?;
         let mut poll = tokio::time::interval(POLL_EVERY);
+        let mut notice_scan = tokio::time::interval(NOTICE_SCAN_EVERY);
         let mut stall_poll = tokio::time::interval_at(Instant::now() + STALL_POLL_EVERY, STALL_POLL_EVERY);
         let mut tick = tokio::time::interval_at(Instant::now() + TICK_EVERY, TICK_EVERY);
         loop {
@@ -731,10 +749,12 @@ async fn supervise_loop<R: ModelRun, H: Host>(
                     // The stall polls and the room turns present the token the daemon issued last (#1291).
                     stall_token = current_token(token_dir.as_deref(), &stall_token).await;
                     wakeups.room = Some(RoomTurnSession { socket: stall_socket.clone(), token: stall_token.clone() });
-                    for _ in 0..notices.new_files().await? { wakeups.offer(WakeEvent::Notice).await?; }
                     let step = wakeups.supervision.poll(wakeups.clock.elapsed());
                     wakeups.dispatch(step).await?;
                 },
+                _ = notice_scan.tick() => {
+                    for _ in 0..notices.new_files().await? { wakeups.offer(WakeEvent::Notice).await?; }
+                }
                 _ = stall_poll.tick() => {
                     if let Some(after) = stall_after {
                         let count = poll_stalls(&stall_socket, &stall_token, after, &mut reported_stalls, time::UtcDateTime::now()).await;

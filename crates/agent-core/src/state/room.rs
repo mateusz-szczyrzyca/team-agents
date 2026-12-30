@@ -229,7 +229,7 @@ impl State {
     /// Replaces the open room turn without changing retained room entries.
     pub fn set_room_turn(&mut self, turn: Option<crate::decide::turn::Turn>) {
         match turn {
-            Some(turn) => self.supervision.get_or_insert_with(RoomState::default).turn = Some(turn),
+            Some(turn) => self.supervision.get_or_insert_default().turn = Some(turn),
             None => {
                 if let Some(supervision) = &mut self.supervision {
                     supervision.turn = None;
@@ -239,7 +239,7 @@ impl State {
     }
     /// Retains an accepted entry, keeping the newest `keep` entries.
     pub fn record_room(&mut self, entry: RoomEntry, keep: NonZeroUsize) {
-        let room = &mut self.supervision.get_or_insert_with(RoomState::default).room;
+        let room = &mut self.supervision.get_or_insert_default().room;
         room.push(entry);
         room.drain(..room.len().saturating_sub(keep.get()));
     }
@@ -254,6 +254,9 @@ pub(super) struct RoomState {
     /// Open turn progress; absent in state written before sequential turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<crate::decide::turn::Turn>,
+    /// Retained change proposals; absent in state written before agreement handling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) proposals: Vec<super::proposal::Proposal>,
 }
 #[cfg(test)]
 mod tests;
