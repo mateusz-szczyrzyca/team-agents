@@ -13,6 +13,7 @@ fn check(state: SecurityState) -> SecurityCheckState {
         task: Some(task(8)),
         agent: Some(agent("inv-security")),
         state,
+        fix_passes: None,
     }
 }
 
@@ -162,6 +163,7 @@ fn the_documented_security_wire_shape_matches_an_item() {
         state: SecurityState::AskingHuman {
             question: NonZeroU32::MIN,
         },
+        fix_passes: None,
     });
     let wire = serde_json::to_value(progress).unwrap();
     assert_eq!(
@@ -197,4 +199,15 @@ fn a_stage_send_back_starts_a_fix_pass_of_an_approved_item() {
         }
     );
     assert_eq!(progress.fix_passes().len(), 1);
+}
+
+#[test]
+fn an_older_security_check_without_fix_passes_loads() {
+    let old = include_str!("../../../../tests/fixtures/item-before-security-fix-passes.json");
+    let progress: ItemProgress = serde_json::from_str(old).unwrap();
+    let security = progress.security.as_ref().expect("has security");
+    assert_eq!(security.fix_passes, None);
+    let wire = serde_json::to_value(&progress).unwrap();
+    let old_value: serde_json::Value = serde_json::from_str(old).unwrap();
+    assert_eq!(wire.get("security"), old_value.get("security"));
 }

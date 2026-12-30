@@ -45,6 +45,7 @@ fn a_waiting_checker_with_a_pending_security_verdict_stays_occupied() {
                 task: Some(task(20)),
                 agent: Some("inv-1".parse().unwrap()),
                 state: verdict,
+                fix_passes: None,
             });
         assert!(occupied_investigators(&state).contains(&"inv-1".parse().unwrap()));
     }
