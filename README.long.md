@@ -3922,6 +3922,10 @@ all markers still follow the checks above. Human answers continue to be recorded
 `checks.json`. The harness lists changed covered paths with their covering directives under `## Allowed beforehand`
 in each pull request; it omits the heading when none changed. See [the task-list format](docs/task-list.md).
 
+The approvals you give in answer to the round's checks reach the same description: each pull request lists, under
+`## Allowed by the human`, the files and kinds you allowed, so reviewers and the security checker see the approval
+instead of blocking a change you already allowed. The heading appears only when such an approval exists.
+
 A two-parent merge counts changes its resolution made beyond git's automatic merge, on paths the round itself changes
 against the base. A clean merge of the base branch brings no edit of a frozen test of its own, even when the round changed the
 same test file; `git merge -s ours` changes nothing. A resolution that removes a frozen test line still counts. Conflicted

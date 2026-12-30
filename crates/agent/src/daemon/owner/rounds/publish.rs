@@ -2122,6 +2122,20 @@ impl Owner {
             let files = git.range_changes(&merge_base, &record.result.head).await?;
             crate::daemon::pr::description::allowed_section(&pulls.texts, &files, team.allowances())?
         };
+        let human_allowed = match self.parts.store.load_checks_record(&publisher.task).await {
+            Ok(Some(record)) => crate::daemon::pr::description::allowed_by_human_section(&pulls.texts, &record, ids)?,
+            Ok(None) => None,
+            Err(error) => {
+                // The description still publishes: an unreadable record only leaves out the human allowances.
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %publisher.task,
+                    error = %error_chain(&error),
+                    "the checks record cannot be read for the pull request description"
+                );
+                None
+            }
+        };
         let mut crew = Vec::new();
         for (_, member) in team.crew().roster() {
             crew.push((member.task().clone(), member.agent().name().parse::<AgentName>()?));
@@ -2130,7 +2144,10 @@ impl Owner {
         let worker_steps = crate::daemon::pr::description::worker_steps_section(&pulls.texts, &requests)?;
         let returned_steps = crate::daemon::pr::description::returned_steps_section(&pulls.texts, &with_summaries)?;
         text.body = [text.body.trim_end(), contribution.trim(), &measured].join("\n\n");
-        for section in [allowed, worker_steps, returned_steps].into_iter().flatten() {
+        for section in [allowed, human_allowed, worker_steps, returned_steps]
+            .into_iter()
+            .flatten()
+        {
             text.body.push_str("\n\n");
             text.body.push_str(section.trim_end());
         }
