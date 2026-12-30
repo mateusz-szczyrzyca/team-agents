@@ -39,6 +39,12 @@ Only when the owner allows it and only for small fixes (the owner sets the size,
 - In quiet periods one line; a full report about once an hour.
 - Before you ask the owner anything, notify them through the installation's notification channel; urgent matters
   also notify.
+- As a supervisor model, notify with `agent notify "<title>" [text…]` (it needs the `notify` permission). The daemon
+  starts your title with ⭐⭐⭐, so the owner knows a supervisor calls; do not write the stars yourself. Use it **only
+  for what needs the owner's decision or intervention** (a question that is the owner's, a block you cannot lift, a
+  rule that would have to be broken); never for routine news, which goes in your notes and reports. Title: one line
+  of at most 120 characters that says what is needed; text: the facts, the options and your recommendation. At most
+  30 an hour.
 
 ## The decision log
 
