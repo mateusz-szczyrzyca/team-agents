@@ -117,3 +117,33 @@ fn low_disk_with_reclaim_off_decides_as_before() {
         "at the idle limit the team is due as before"
     );
 }
+
+#[test]
+fn low_disk_at_or_above_the_limit_decides_as_before() {
+    let last: Timestamp = "2026-11-23T00:00:00Z".parse().unwrap();
+    let before_limit: Timestamp = "2026-11-23T01:59:59Z".parse().unwrap();
+    let at_limit: Timestamp = "2026-11-23T02:00:00Z".parse().unwrap();
+    let not_low = DiskReclaim {
+        low: false,
+        reclaim: true,
+    };
+    assert!(
+        !not_low.active(),
+        "reclaim on with free space at or above the limit is not active"
+    );
+    assert_eq!(
+        decide_reclaim(before_limit, last, Duration::from_secs(7200), Hold::None, true, not_low),
+        Decision::Keep,
+        "with free space at or above the limit the idle interval still holds"
+    );
+    assert_eq!(
+        decide_reclaim(before_limit, last, Duration::ZERO, Hold::None, true, not_low),
+        Decision::Keep,
+        "with free space at or above the limit a zero idle limit still disables removal"
+    );
+    assert_eq!(
+        decide_reclaim(at_limit, last, Duration::from_secs(7200), Hold::None, true, not_low),
+        Decision::Remove,
+        "at the idle limit the team is due as before"
+    );
+}

@@ -1751,6 +1751,15 @@ async fn a_finished_team_waits_its_idle_minutes_with_reclaim_off() {
     owner.check_idle_teams().await.unwrap();
     finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
+    let notices = daemon.notifications();
+    assert!(
+        notices.iter().any(|text| text.contains("Reason: idle since")),
+        "expected an idle reason, got {notices:?}"
+    );
+    assert!(
+        !notices.iter().any(|text| text.contains("Reason: low disk space")),
+        "unexpected low disk reason, got {notices:?}"
+    );
 }
 
 #[tokio::test]
@@ -1772,6 +1781,41 @@ async fn a_finished_team_waits_its_idle_minutes_above_the_low_limit() {
     owner.check_idle_teams().await.unwrap();
     finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
+    let notices = daemon.notifications();
+    assert!(
+        notices.iter().any(|text| text.contains("Reason: idle since")),
+        "expected an idle reason, got {notices:?}"
+    );
+    assert!(
+        !notices.iter().any(|text| text.contains("Reason: low disk space")),
+        "unexpected low disk reason, got {notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_team_waits_its_idle_minutes_at_the_low_limit() {
+    let daemon = Daemon::new(&finished_state(), None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+        100 * agent_runtime::disk::GIBIBYTE,
+    ));
+
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(
+        owner.parts.state.teams().len(),
+        1,
+        "free space equal to the low limit is not below it"
+    );
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    let notices = daemon.notifications();
+    assert!(
+        notices.iter().any(|text| text.contains("Reason: idle since")),
+        "expected an idle reason at the exact low limit, got {notices:?}"
+    );
 }
 
 #[tokio::test]
