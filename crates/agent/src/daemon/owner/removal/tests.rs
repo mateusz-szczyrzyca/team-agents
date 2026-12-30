@@ -2748,7 +2748,7 @@ esac
         removal
             .left_behind
             .iter()
-            .any(|line| line.contains("worker request 7") && line.contains("could not be failed")),
+            .any(|line| line.contains("worker request H7") && line.contains("could not be failed")),
         "{:?}",
         removal.left_behind
     );
