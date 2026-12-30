@@ -75,8 +75,10 @@ cli = "codex"
 /// True once the service accepts a connection on `socket` and the socket's mode is 0600. The service creates the socket
 /// file in `bind` and sets its mode afterwards, so a connection alone can precede the mode.
 async fn serves_privately(socket: &Path) -> bool {
-    UnixStream::connect(socket).await.is_ok()
-        && std::fs::metadata(socket).is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600)
+    // The mode first: a probe connection opens only once the service is listening privately, so the probes do not
+    // fill the service's connection slots before the test's own request (#1304).
+    std::fs::metadata(socket).is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600)
+        && UnixStream::connect(socket).await.is_ok()
 }
 
 /// Sends one request line to the service's socket and reads its one reply line.
