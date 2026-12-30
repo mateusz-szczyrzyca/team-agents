@@ -136,3 +136,59 @@ async fn a_refused_removal_is_answered_at_once() {
     assert!(owner.disk_jobs.is_empty());
     assert!(daemon.state().team(&team_id(0)).is_some());
 }
+
+#[tokio::test]
+async fn a_removal_job_that_panics_answers_with_a_failure() {
+    let daemon = Daemon::new(&pair_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let job = owner.disk_jobs.spawn(async { panic!("disk job panicked") });
+    owner.pending_removals.start_all(job.id(), &[task(1)]);
+    let (reply, mut answer) = oneshot::channel();
+    owner.removal_waiters.insert(job.id(), reply);
+
+    let joined = owner.disk_jobs.join_next_with_id().await.unwrap();
+    assert!(matches!(&joined, Err(error) if error.is_panic()));
+    owner.disk_job_done(joined).await;
+
+    let failure = answer
+        .try_recv()
+        .expect("panic must answer the waiting client")
+        .unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Internal);
+    assert!(failure.message.contains("team left the state"));
+    assert!(failure.message.contains("files may remain"));
+    assert!(owner.removal_waiters.is_empty());
+    assert!(!owner.pending_removals.contains(&task(1)));
+}
+
+#[tokio::test]
+async fn shutdown_answers_a_removal_after_its_job_ends() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let (reply, mut answer) = oneshot::channel();
+    owner
+        .handle(Message::Request {
+            client: Client::Cli,
+            command: Command::Remove(RemoveRequest {
+                team: team_id(0),
+                force: false,
+            }),
+            authority: Authority::Owner,
+            reply,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+    assert_eq!(owner.disk_jobs.len(), 1);
+
+    owner.shutdown.cancel();
+    let (_sender, inbox) = tokio::sync::mpsc::channel(1);
+    owner.run(inbox).await.unwrap();
+
+    assert!(matches!(answer.await.unwrap(), Ok(Reply::Removed { .. })));
+    assert!(!daemon.home.task_dir(&task(1)).exists());
+    assert!(!daemon.home.task_dir(&task(2)).exists());
+}
