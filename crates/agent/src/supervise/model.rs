@@ -254,7 +254,7 @@ async fn room_assignment(
     };
     let retained = events
         .iter()
-        .copied()
+        .cloned()
         .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
         .collect();
     (assignment, retained)
@@ -550,6 +550,7 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
     events
         .iter()
         .map(|e| match e {
+            WakeEvent::Proposal { .. } => "- proposal\n",
             WakeEvent::Question => "- question\n",
             WakeEvent::Notice => "- notice\n",
             WakeEvent::Merge => "- merge\n",
@@ -652,3 +653,6 @@ fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod proposal_tests;

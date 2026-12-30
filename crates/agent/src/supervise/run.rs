@@ -251,6 +251,7 @@ impl Host for HostClient {
 #[must_use]
 pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
     match kind {
+        EventKind::Proposal { .. } => None,
         EventKind::QuestionAsked { .. } => Some(WakeEvent::Question),
         EventKind::RoundClosed {
             how: RoundEnd::Merged, ..
@@ -802,3 +803,6 @@ pub(super) async fn join_reader(reader: task::JoinHandle<()>) -> Result<(), Loop
 mod host_credentials_tests;
 #[cfg(test)]
 mod turn_tests;
+
+#[cfg(test)]
+mod proposal_tests;

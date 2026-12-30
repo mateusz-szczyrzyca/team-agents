@@ -8,8 +8,15 @@ mod tests;
 /// The length of the window in which `runs_per_hour` counts the starts of runs.
 const HOUR: Duration = Duration::from_mins(60);
 /// What woke the supervisor: one event of the list in the wake-up design.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeEvent {
+    /// Another supervisor proposed a change, without disclosing any votes.
+    Proposal {
+        /// The proposal to inspect.
+        id: crate::state::ProposalId,
+        /// The command name only.
+        command: String,
+    },
     /// A questions file was opened.
     Question,
     /// A notification was filed.

@@ -319,12 +319,21 @@ fn report(joined: Result<(), tokio::task::JoinError>) {
 
 /// What a subscribed connection receives.
 struct Subscription {
+    /// The authenticated supervisor, if this is a supervisor subscription.
+    supervisor: Option<agent_core::ids::SupervisorName>,
     /// The team the events are of; every team when `None`.
     team: Option<TeamId>,
     /// The events.
     events: broadcast::Receiver<Event>,
     /// The format selected by the subscribing request.
     format: ReplyFormat,
+}
+
+impl Subscription {
+    /// Whether this authenticated subscriber receives the event.
+    fn wants(&self, event: &EventKind) -> bool {
+        self.team.as_ref().is_none_or(|team| Some(team) == team_of(event))
+    }
 }
 
 /// What a connection waited for and got.
@@ -336,9 +345,10 @@ enum Step {
 }
 
 /// The team an event is about.
-const fn team_of(kind: &EventKind) -> &TeamId {
+const fn team_of(kind: &EventKind) -> Option<&TeamId> {
     match kind {
-        EventKind::TeamUpdated { summary } => &summary.id,
+        EventKind::TeamUpdated { summary } => Some(&summary.id),
+        EventKind::Proposal { .. } => None,
         EventKind::TeamStarted { team }
         | EventKind::TaskStatus { team, .. }
         | EventKind::RoundOpened { team, .. }
@@ -351,7 +361,7 @@ const fn team_of(kind: &EventKind) -> &TeamId {
         | EventKind::PullRequestOpened { team, .. }
         | EventKind::ReviewSubmitted { team, .. }
         | EventKind::GateFinished { team, .. }
-        | EventKind::Controlled { team, .. } => team,
+        | EventKind::Controlled { team, .. } => Some(team),
     }
 }
 
@@ -506,12 +516,7 @@ async fn forward(
     event: Event,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Result<(), LineError> {
-    let wanted = subscription.as_ref().is_some_and(|subscription| {
-        subscription
-            .team
-            .as_ref()
-            .is_none_or(|team| team == team_of(&event.event))
-    });
+    let wanted = subscription.is_some_and(|subscription| subscription.wants(&event.event));
     if !wanted {
         return Ok(());
     }
@@ -613,9 +618,18 @@ async fn answer_gated(
         // The answer to a status request tells the daemon's versions: the command shows them before the teams.
         let tells_versions = matches!(request.command, Command::Status(_));
         let result = match request.command {
-            Command::Subscribe(subscribe) => subscribe_to(inbox, subscribe.team, subscription, format)
-                .await
-                .map(|reply| (reply, None)),
+            Command::Subscribe(subscribe) => subscribe_to(
+                inbox,
+                subscribe.team,
+                subscription,
+                format,
+                match &authority {
+                    Authority::Supervisor { name } => Some(name.clone()),
+                    _ => None,
+                },
+            )
+            .await
+            .map(|reply| (reply, None)),
             Command::Answer(request) => {
                 let (reply, answer) = oneshot::channel();
                 match inbox
@@ -726,6 +740,7 @@ async fn subscribe_to(
     team: Option<TeamId>,
     subscription: &mut Option<Subscription>,
     format: ReplyFormat,
+    supervisor: Option<agent_core::ids::SupervisorName>,
 ) -> Result<Reply, Failure> {
     let (reply, answer) = oneshot::channel();
     inbox
@@ -736,7 +751,12 @@ async fn subscribe_to(
         .await
         .map_err(|_closed| gone())?;
     let (teams, events): (Vec<TeamSummary>, broadcast::Receiver<Event>) = answer.await.map_err(|_dropped| gone())?;
-    *subscription = Some(Subscription { team, events, format });
+    *subscription = Some(Subscription {
+        supervisor,
+        team,
+        events,
+        format,
+    });
     Ok(Reply::Subscribed { teams })
 }
 
@@ -999,3 +1019,6 @@ mod history_owner_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod proposal_tests;
