@@ -202,6 +202,7 @@ async fn security_merge_waits_for_a_verdict_of_the_reviewed_tip() {
                 task: None,
                 agent: None,
                 state: state.clone(),
+                fix_passes: None,
             });
         assert_eq!(
             owner.security_merge_ready(&team_id(0), &[id], &tip),
@@ -561,6 +562,7 @@ async fn security_comments_after(report: &str) -> Vec<String> {
             task: Some(checker.clone()),
             agent: Some("inv-sec".parse().unwrap()),
             state: SecurityState::Running,
+            fix_passes: None,
         });
     let located = owner.locate(&checker).unwrap();
     owner.security_ended(&checker, &located, Some(report)).await.unwrap();

@@ -24,6 +24,7 @@ async fn a_running_check_is_released_again_after_a_restart() {
             task: Some(task(20)),
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Running,
+            fix_passes: None,
         });
     let daemon = Daemon::new(&state, None);
     daemon.configure("\n[security]\ncheck = \"always\"\n");
@@ -56,6 +57,7 @@ async fn a_waiting_checker_of_a_running_check_is_not_requeued() {
             task: Some(task(20)),
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Running,
+            fix_passes: None,
         });
     let daemon = Daemon::new(&state, None);
     daemon.configure("\n[security]\ncheck = \"always\"\n");

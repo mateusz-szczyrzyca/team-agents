@@ -430,6 +430,7 @@ pub(super) async fn running_check() -> (Owner, crate::daemon::owner::fixture::Si
             task: Some(task(20)),
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Running,
+            fix_passes: None,
         });
     (owner, sinks, tip)
 }
@@ -799,6 +800,7 @@ async fn running_check_with(
             task: Some(task(20)),
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Running,
+            fix_passes: None,
         });
     (owner, sinks, tip)
 }
@@ -945,6 +947,7 @@ async fn a_release_commit_keeps_the_pass() {
             task: None,
             agent: None,
             state: SecurityState::Passed,
+            fix_passes: None,
         });
 
     // The harness's release commit goes on the branch after the reviewed tip: the reviewed ref does not move, so the pass holds.
@@ -976,6 +979,7 @@ async fn a_new_tip_after_a_fix_pass_gets_a_new_check() {
             task: None,
             agent: None,
             state: SecurityState::Passed,
+            fix_passes: None,
         });
     }
 
@@ -1862,4 +1866,70 @@ async fn a_security_only_investigator_is_a_security_checker_but_never_a_reviewer
         crate::daemon::review::security_checker(state, config, &team_id(0), "1.1".parse().unwrap(), at(0), &failed)
             .expect("the security-only investigator checks");
     assert_eq!(checker.name.as_str(), "inv-guard");
+}
+
+// An item fixed in its description alone keeps the reviewed tip it was checked at: the block it got is still a block, so
+// the daemon checks it again with another checker.
+#[tokio::test]
+async fn a_rig_item_fixed_in_its_description_only_starts_a_second_check() {
+    let daemon = approved("always");
+    // A second investigator: the first checker is done with its task, and a done security task serves no other check.
+    daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let first = check_of(&owner);
+    let first_task = first.task.clone().unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&first_task).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+    }
+    start_ledger(&mut owner);
+    let located = owner.locate(&first_task).unwrap();
+    owner
+        .security_ended(&first_task, &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+    {
+        // The checker is done with its task: it is free, and no CLI runs for it.
+        let (_, mut checker) = owner.parts.state.find_task_mut(&first_task).unwrap();
+        checker.transition(TaskStatus::Done).unwrap();
+    }
+
+    let item = item_1_1(&owner);
+    assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
+    assert_eq!(item.fix_passes().len(), 1, "the block starts one fix pass");
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &first.tip));
+
+    // The item is fixed in its description alone: no commit is made and the reviewed ref does not move.
+    reapprove_after_fix(&mut owner);
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let second = check_of(&owner);
+    assert_eq!(second.tip, first.tip, "the same reviewed tip is checked again");
+    assert_eq!(second.state, SecurityState::Running, "a second check starts");
+    let second_task = second.task.clone().unwrap();
+    assert_ne!(second_task, first_task, "the second check has another checker");
+    let item = item_1_1(&owner);
+    assert_eq!(item.fix_passes().len(), 1, "the second check starts no fix pass");
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &second.tip));
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let third = check_of(&owner);
+    assert_eq!(third.task, Some(second_task), "no third check is launched");
+    assert_eq!(third.state, SecurityState::Running, "the second check still runs");
+    assert_eq!(third.tip, first.tip, "the reviewed tip does not move");
 }
