@@ -2,7 +2,7 @@
 //!
 //! The room carries text written by untrusted senders, so a value is either escaped text or one of the
 //! subset's constructs; raw HTML, other schemes and other markup stay plain text. The subset is fenced
-//! code blocks, inline code, `**bold**`, `- ` lists, headings `#`–`###`, and `http`/`https` links. Every
+//! code blocks, inline code, `**bold**`, `- ` and `* ` lists, numbered `1. ` lists, headings `#`–`###`, and `http`/`https` links. Every
 //! span of the text reaches [`Html`] either escaped or wrapped in a construct's tags; the renderer never
 //! turns a character of the text into trusted markup on its own.
 //!
@@ -41,7 +41,7 @@ pub(crate) fn render(text: &str) -> Markup {
     let mut html = Html::new();
     let mut lines = text.lines();
     let mut paragraph = String::new();
-    let mut list_open = false;
+    let mut list_open: Option<List> = None;
     while let Some(line) = lines.next() {
         if line.starts_with("```") {
             close_list(&mut html, &mut list_open);
@@ -60,12 +60,13 @@ pub(crate) fn render(text: &str) -> Markup {
             html.raw(open);
             render_spans(&mut html, rest);
             html.raw(close);
-        } else if let Some(item) = line.strip_prefix("- ") {
+        } else if let Some((kind, item)) = list_item(line) {
             close_paragraph(&mut html, paragraph.as_str());
             paragraph.clear();
-            if !list_open {
-                html.raw("<ul>");
-                list_open = true;
+            if list_open != Some(kind) {
+                close_list(&mut html, &mut list_open);
+                html.raw(kind.tags().0);
+                list_open = Some(kind);
             }
             html.raw("<li>");
             render_spans(&mut html, item);
@@ -88,11 +89,40 @@ pub(crate) fn render(text: &str) -> Markup {
     html.finish()
 }
 
-/// Ends an open `<ul>` before the next block, if one is open.
-fn close_list(html: &mut Html, list_open: &mut bool) {
-    if *list_open {
-        html.raw("</ul>");
-        *list_open = false;
+/// The kind of a list: its items start with a bullet or with a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    /// `- item` or `* item`: an unordered list.
+    Bullets,
+    /// `1. item`: a numbered list, numbered by the browser.
+    Numbers,
+}
+
+impl List {
+    /// The opening and the closing tag of the list.
+    const fn tags(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Bullets => ("<ul>", "</ul>"),
+            Self::Numbers => ("<ol>", "</ol>"),
+        }
+    }
+}
+
+/// The list kind and the item text of a list line: `- `, `* `, or digits, `.` and a space.
+fn list_item(line: &str) -> Option<(List, &str)> {
+    if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        return Some((List::Bullets, item));
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, rest) = line.split_at(digits);
+    let item = rest.strip_prefix(". ")?;
+    (!number.is_empty()).then_some((List::Numbers, item))
+}
+
+/// Ends an open list before the next block, if one is open.
+fn close_list(html: &mut Html, list_open: &mut Option<List>) {
+    if let Some(kind) = list_open.take() {
+        html.raw(kind.tags().1);
     }
 }
 

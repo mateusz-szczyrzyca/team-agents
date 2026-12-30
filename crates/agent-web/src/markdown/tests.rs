@@ -143,3 +143,37 @@ fn plain_text_between_list_items_closes_the_list() {
         "<ul><li>one</li></ul><p>plain</p><ul><li>two</li></ul>"
     );
 }
+
+#[test]
+fn a_numbered_list_is_rendered() {
+    assert_eq!(
+        render("1. one\n2. **two**").into_string(),
+        "<ol><li>one</li><li><strong>two</strong></li></ol>"
+    );
+}
+
+#[test]
+fn a_star_bullet_is_a_list_item() {
+    assert_eq!(
+        render("* one\n* two").into_string(),
+        "<ul><li>one</li><li>two</li></ul>"
+    );
+}
+
+#[test]
+fn a_number_without_a_space_stays_text() {
+    assert_eq!(render("1.5 is a version").into_string(), "<p>1.5 is a version</p>");
+}
+
+#[test]
+fn a_change_of_list_kind_closes_the_first_list() {
+    assert_eq!(
+        render("- a\n1. b\n- c").into_string(),
+        "<ul><li>a</li></ul><ol><li>b</li></ol><ul><li>c</li></ul>"
+    );
+}
+
+#[test]
+fn a_paragraph_after_a_numbered_list_closes_it() {
+    assert_eq!(render("1. a\n\nafter").into_string(), "<ol><li>a</li></ol><p>after</p>");
+}
