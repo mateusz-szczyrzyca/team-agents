@@ -3249,6 +3249,13 @@ control is written to the activity log of each task it reached, with who did it,
 Before the harness writes its own question, any different copy that already has its number is renamed to
 `questions-<n>.set-aside-<k>.md` in the records of the task; nothing in it is read again. A questions file the daemon cannot read is sent back to the agent with the reason, as often as `[plan] bounces` allows (counted together with the plan's send-backs); only then does the task fail and you are told.
 
+Your answers to a member's questions also reach the team's coordinator: when the member's task belongs to a team and the
+coordinator is not done, the daemon sends it a message on the bus with the questions and your verdicts, as
+`agent say` would, so it knows what you settled and does not ask you the same again. This happens on all three
+channels — `agent answer`, saving the copy in `records/<task>/`, and the dashboard; an answer to a checks question of a
+member, and your answers to the coordinator's own questions or to a solo task's, send no such message. A text of the
+catalog that cannot be rendered only warns, and the answer is taken as it would be without it.
+
 Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
 it after the harness asked, the answers are not taken: the task stays on the same questions, the copy is put back as the
