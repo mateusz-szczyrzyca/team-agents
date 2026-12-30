@@ -1190,6 +1190,12 @@ async fn a_solo_waiting_for_its_investigation_is_not_woken_as_asleep() {
     .await;
     patient(&rig);
     rig.wake_sleeping_teams();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[investigations]\nanswer_minutes = 1440\n"),
+    )
+    .unwrap();
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-solo"], ONE, MergeMode::Autopilot, None).await;
     rig.state_where("the solo sleeps while its investigator works", |state| {
