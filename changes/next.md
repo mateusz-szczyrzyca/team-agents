@@ -1,0 +1,2 @@
+### Configuration
+- [agent-core] new: `[supervision] agreement` (default `"lead"`), `objection_minutes` (default `15`, 1–240), `lead_hours` (default `24`, 1–168) — how several supervisors agree before a change runs.
