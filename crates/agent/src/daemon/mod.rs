@@ -826,7 +826,7 @@ async fn run_with_rng_and_log_layer(
     log_layer.detach_history();
     history::close(opened.writer).await;
     server::remove(&setup.home).await.map_err(DaemonError::RemoveSocket)?;
-    server::remove_supervisor(&setup.home)
+    server::remove_supervisor_socket(&setup.home)
         .await
         .map_err(DaemonError::RemoveSocket)?;
     let owner_removed = remove_owner_token(setup.home.root().to_path_buf()).await;
