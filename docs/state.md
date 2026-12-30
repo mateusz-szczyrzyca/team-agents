@@ -338,10 +338,10 @@ State
 The optional `supervision.turn` field stores the open turn: `first` and `latest` are human room entry IDs, `current` is the current supervisor, `remaining` lists the later supervisors in declaration order, and `phase` is `{"status":"queued"}` or `{"status":"running","started":"<timestamp>"}`, with `started` the launch of the run that carries the current part and the start of its turn deadline. The optional `credential` stores the running carrier's credential and is omitted for legacy turns; it survives restart with the original launch timestamp. An absent turn is omitted on save, so state written before this field remains unchanged. A queued or running turn survives a daemon restart; a part whose spawn failed stays queued for a retry.
 
 The optional `supervision.proposals` array is omitted when empty and contains `Proposal` records with:
-`id` (canonical positive P-N identifier), `by` (supervisor name), `command` (serialized protocol `Command`), 
-`reason` (text), `at` (`Timestamp`), and `votes` (list of `Vote` records). Each `Vote` has `by` (`RoomAuthor`, 
-either human or supervisor), `yes` (boolean), `reason` (text), and `at` (`Timestamp`). Existing states load/save 
-unchanged and schema 15 stays unchanged; fixture `crates/agent-core/tests/fixtures/state-before-proposals.json` 
+`id` (canonical positive P-N identifier), `by` (supervisor name), `command` (serialized protocol `Command`),
+`reason` (text), `at` (`Timestamp`), and `votes` (list of `Vote` records). Each `Vote` has `by` (`RoomAuthor`,
+either human or supervisor), `yes` (boolean), `reason` (text), and `at` (`Timestamp`). Existing states load/save
+unchanged and schema 15 stays unchanged; fixture `crates/agent-core/tests/fixtures/state-before-proposals.json`
 guards pre-field representation.
 
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional

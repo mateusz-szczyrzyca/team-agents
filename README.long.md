@@ -678,10 +678,11 @@ Its `wake.md` includes the initiating message, all entries through the snapshot 
 entries from history, even with `room_keep = 20`. Missing retained context or a supervisor no longer
 configured skips that part with a daemon `turn` entry.
 
-Agreement handling is configured per supervisor in `[supervisors.NAME]`: `agreement` selects the decision-making
+Agreement handling is configured globally in `[supervision]`: `agreement` selects the decision-making
 mode (`lead` for the lead agent's decision (default), `consensus_or_human` for consensus or human decision,
-or `majority` for majority vote); `objection_minutes` sets the time limit for objections (default 15 minutes,
-bounds 1–240); `lead_hours` sets the time limit for lead decisions (default 24 hours, bounds 1–168).
+or `majority` for majority vote); `objection_minutes` sets the voting window for other supervisors (default 15 minutes,
+bounds 1–240); `lead_hours` sets the interval before the lead role passes to the next supervisor in table order
+under `agreement = "lead"` (default 24 hours, bounds 1–168).
 These keys and the persisted proposal representation prepare agreement handling, which is not yet wired
 by this item; single-supervisor behavior remains unchanged.
 
