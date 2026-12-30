@@ -357,6 +357,74 @@ fn other_security_states_unchanged_across_a_later_fix_pass() {
 }
 
 #[test]
+fn a_future_security_pass_is_not_older_than_the_current_pass() {
+    use crate::decide::security::current_check;
+
+    for state in [SecurityState::Blocked, SecurityState::Refused] {
+        let state_name = format!("{state:?}");
+        let tip = commit_id();
+        let current = SecurityCheckState {
+            tip: tip.clone(),
+            task: None,
+            agent: None,
+            state,
+            fix_passes: Some(2),
+        };
+
+        let filtered = current_check(Some(&current), 1);
+
+        assert_eq!(
+            filtered,
+            Some(&current),
+            "{state_name}: a check saved at a later fix pass is not stale at an earlier one"
+        );
+        assert_eq!(
+            next(SecurityCheck::Always, true, &tip, filtered),
+            SecurityStep::FixPass,
+            "{state_name}: the same-tip decision must survive the fix-pass filter"
+        );
+    }
+}
+
+#[test]
+fn security_decisions_use_the_fix_pass_age() {
+    use crate::decide::security::current_check;
+
+    let tip = commit_id();
+    for (state, fix_passes, expected) in [
+        (SecurityState::Blocked, Some(0), SecurityStep::Start),
+        (SecurityState::Refused, Some(0), SecurityStep::Start),
+        (SecurityState::Blocked, Some(1), SecurityStep::FixPass),
+        (SecurityState::Refused, Some(1), SecurityStep::FixPass),
+        (SecurityState::Blocked, None, SecurityStep::FixPass),
+        (SecurityState::Refused, None, SecurityStep::FixPass),
+        (
+            SecurityState::AskingHuman {
+                question: NonZeroU32::MIN,
+            },
+            Some(0),
+            SecurityStep::Wait,
+        ),
+    ] {
+        let state_name = format!("{state:?}");
+        let current = SecurityCheckState {
+            tip: tip.clone(),
+            task: None,
+            agent: None,
+            state,
+            fix_passes,
+        };
+        let filtered = current_check(Some(&current), 1);
+
+        assert_eq!(
+            next(SecurityCheck::Always, true, &tip, filtered),
+            expected,
+            "{state_name} with fix_passes {fix_passes:?} at current count 1"
+        );
+    }
+}
+
+#[test]
 fn input_none_returns_none() {
     use crate::decide::security::current_check;
 
