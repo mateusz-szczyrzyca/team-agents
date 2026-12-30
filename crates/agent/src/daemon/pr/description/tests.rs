@@ -89,6 +89,94 @@ async fn allowance_section_names_changed_paths_and_the_covering_line_only() {
     );
 }
 
+#[tokio::test]
+async fn the_human_allowances_section_lists_what_the_human_allowed() {
+    use agent_core::decide::checks::Subject;
+    use agent_core::state::{ChecksRecord, ItemChecks};
+    use std::collections::BTreeSet;
+
+    let texts = repository_texts().await;
+    let mut record = ChecksRecord::default();
+    record.items.insert(
+        "1.1".parse().unwrap(),
+        ItemChecks {
+            allowed: BTreeSet::from([Subject::Path("tests/human.txt".parse().unwrap())]),
+            ..ItemChecks::default()
+        },
+    );
+    record.items.insert(
+        "1.2".parse().unwrap(),
+        ItemChecks {
+            allowed: BTreeSet::from([Subject::NoTests]),
+            ..ItemChecks::default()
+        },
+    );
+    let ids = ["1.1".parse().unwrap(), "1.2".parse().unwrap()];
+
+    let section = allowed_by_human_section(&texts, &record, &ids).unwrap();
+
+    assert_eq!(
+        section.as_deref(),
+        Some("## Allowed by the human\n\n- `tests/human.txt`\n- no tests for the code the round changes")
+    );
+}
+
+#[tokio::test]
+async fn an_allowance_given_by_someone_else_is_not_listed_as_the_humans() {
+    use agent_core::decide::checks::Subject;
+    use agent_core::decide::control::DecidedBy;
+    use agent_core::state::{ChecksRecord, ItemChecks, SubjectDecidedBy};
+    use std::collections::BTreeSet;
+
+    let texts = repository_texts().await;
+    let human = Subject::Path("tests/human.txt".parse().unwrap());
+    let supervisor = Subject::Path("tests/supervisor.txt".parse().unwrap());
+    let mut record = ChecksRecord::default();
+    record.items.insert(
+        "1.1".parse().unwrap(),
+        ItemChecks {
+            allowed: BTreeSet::from([human, supervisor.clone()]),
+            allowed_by: vec![SubjectDecidedBy {
+                subject: supervisor,
+                by: DecidedBy::Supervisor {
+                    name: "alpha".parse().unwrap(),
+                },
+            }],
+            ..ItemChecks::default()
+        },
+    );
+
+    let section = allowed_by_human_section(&texts, &record, &["1.1".parse().unwrap()]).unwrap();
+
+    assert_eq!(
+        section.as_deref(),
+        Some("## Allowed by the human\n\n- `tests/human.txt`")
+    );
+}
+
+#[tokio::test]
+async fn no_human_allowance_gives_no_section() {
+    use agent_core::decide::checks::Subject;
+    use agent_core::state::{ChecksRecord, ItemChecks};
+    use std::collections::BTreeSet;
+
+    let texts = repository_texts().await;
+    let ids = ["1.1".parse().unwrap()];
+    let record = ChecksRecord::default();
+
+    assert_eq!(allowed_by_human_section(&texts, &record, &ids).unwrap(), None);
+
+    let mut elsewhere = ChecksRecord::default();
+    elsewhere.items.insert(
+        "2.1".parse().unwrap(),
+        ItemChecks {
+            allowed: BTreeSet::from([Subject::NoTests]),
+            ..ItemChecks::default()
+        },
+    );
+    assert_eq!(allowed_by_human_section(&texts, &elsewhere, &ids).unwrap(), None);
+}
+
 #[test]
 fn the_lead_cannot_replace_the_unpushed_base_evidence() {
     assert_eq!(

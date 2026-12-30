@@ -3,7 +3,7 @@
 use super::PullTextError;
 use agent_core::ids::{AgentName, ItemId};
 use agent_core::prompt::{AutopilotPrompt, Variables};
-use agent_core::state::GateRecord;
+use agent_core::state::{ChecksRecord, GateRecord};
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
 
@@ -151,6 +151,18 @@ pub(crate) fn allowed_section(
         AutopilotPrompt::PrAllowedBeforehand,
         &Variables::new().with("paths", rows)?,
     )?))
+}
+
+/// Lists the files and kinds the human allowed in the checks for the items of the pull request, one row each.
+///
+/// # Errors
+/// [`PullTextError`] if template rendering or variable construction fails.
+pub(crate) fn allowed_by_human_section(
+    _texts: &AutopilotPrompts,
+    _record: &ChecksRecord,
+    _ids: &[ItemId],
+) -> Result<Option<String>, PullTextError> {
+    Ok(None)
 }
 
 /// The section of the steps of the plans that workers did: each request of `requests` (a requester and the requests
