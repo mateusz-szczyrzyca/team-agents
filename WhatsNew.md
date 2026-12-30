@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.493.0 · agent-core 0.416.0 — 30.12.2026 — PR #1298
+
+### Bug fixes
+- [agent] [agent-core] An answer saved in the questions file of a task whose run is still going is sent to that run on the bus at once; before, the run that asked and went on working saw it only after it ended.
+
 ## agent-core 0.415.0 — 30.12.2026 — PR #1308
 
 ### Configuration
