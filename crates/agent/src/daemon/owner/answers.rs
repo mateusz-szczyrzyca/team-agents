@@ -20,22 +20,24 @@ use agent_core::history::HistoryEvent;
 use agent_core::ids::{AgentName, TaskId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::prompt::{TeamPrompt, Variables};
+use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
 use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::{MAX_TITLE_BYTES, Notification};
 use agent_runtime::process::error_chain;
+use agent_runtime::team_prompts::RenderTeamTextError;
 use agent_runtime::text_file::replace_text_file;
 
 use self::self_answer::{Judged, SaveJudged, Window};
 use super::plan::PlanApplied;
-use super::{Located, Owner, OwnerError};
+use super::{Located, Outbound, Owner, OwnerError};
 use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
 use crate::daemon::questions::{self, Judgement};
 use crate::daemon::settle::{Settled, after_done};
+use crate::daemon::team::BusJob;
 
 /// The questions a task waits for answers to.
 struct WaitingQuestions {
@@ -89,9 +91,28 @@ fn member_answered_coordinator(
     checks: bool,
     coordinator: Option<(AgentName, TaskStatus)>,
 ) -> Option<AgentName> {
-    // Stub until the delivery is built: it names the coordinator whatever the case, so the absence tests fail.
-    let _ = (role, checks);
-    coordinator.map(|(name, _)| name)
+    if role != Role::Member || checks {
+        // The member is the only asker whose answer the coordinator has not seen yet; a checks file the holder and the
+        // reviewers of the round read themselves.
+        return None;
+    }
+    let (name, status) = coordinator?;
+    // A coordinator that has ended the task is gone: its chat would wake nothing.
+    (status != TaskStatus::Done).then_some(name)
+}
+
+/// Why the chat of a member's answer for the coordinator could not be made.
+#[derive(Debug, thiserror::Error)]
+enum MemberAnsweredError {
+    /// The answers cannot be handed to a run, or the text of the questions cannot be made.
+    #[error("the answers of a member cannot be given to the coordinator: {0}")]
+    Answers(#[from] crate::daemon::questions::TextError),
+    /// A text of a team's life cannot be rendered.
+    #[error("the chat of the answers of a member cannot be rendered")]
+    Render(#[from] RenderTeamTextError),
+    /// A variable name of the program is not valid.
+    #[error("a variable of the chat of the answers of a member is not valid")]
+    Variable(#[from] VariablesError),
 }
 
 impl Owner {
@@ -1077,6 +1098,73 @@ impl Owner {
         self.move_after_answer(task, &open.located, next, cause, events)
     }
 
+    /// Puts the chat of the answers of a member on the outbox for the team's coordinator (see
+    /// [`Self::member_answered_with_text`]); a rendering failure keeps the answer, and is only warned about.
+    fn tell_the_coordinator_of_member_answers(
+        &mut self,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        file: &agent_core::questions::QuestionsFile,
+    ) {
+        let Some(chat) = self.member_answered_with_text(task, open, file) else {
+            return;
+        };
+        match chat {
+            Ok((to, text)) => self.outbox.push_back(Outbound {
+                team: open.located.team.clone(),
+                job: BusJob::Chat { to, text },
+            }),
+            Err(error) => tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the chat of the answers of a member cannot be made for the coordinator"
+            ),
+        }
+    }
+
+    /// The chat for the team's coordinator when the human answered a member's questions: the member's name, the task,
+    /// the number and the answers, as the run of the member is told them. `None` when no coordinator is told: the
+    /// asker is not a member, the file is a checks file, or the coordinator is not there or is done.
+    fn member_answered_with_text(
+        &self,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        file: &agent_core::questions::QuestionsFile,
+    ) -> Option<Result<(AgentName, String), MemberAnsweredError>> {
+        let (to, status) = self.parts.state.team(&open.located.team).and_then(|found| {
+            found
+                .crew()
+                .coordinator()
+                .map(|lead| (lead.agent().agent_name(), lead.status()))
+        })?;
+        let to = member_answered_coordinator(open.located.role, file.is_checks(), Some((to, status)))?;
+        Some(self.member_answered_text(to, task, open, file))
+    }
+
+    /// Renders [`TeamPrompt::MemberAnswered`] for the answers `record_answer` has just taken.
+    ///
+    /// # Errors
+    /// [`MemberAnsweredError`] when the answers cannot be handed to a run or a text cannot be rendered.
+    fn member_answered_text(
+        &self,
+        to: AgentName,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        file: &agent_core::questions::QuestionsFile,
+    ) -> Result<(AgentName, String), MemberAnsweredError> {
+        let answers = questions::answers_prompt(file, open.number, &self.parts.question_texts)?;
+        let text = self.parts.team_texts.render(
+            TeamPrompt::MemberAnswered,
+            &Variables::new()
+                .with("member", open.located.agent.as_str())?
+                .with("task", task.as_str())?
+                .with("number", open.number.to_string())?
+                .with("answers", answers)?,
+        )?;
+        Ok((to, text))
+    }
+
     /// Records that the human answered `open` through `via` and queues the task, which goes on with the answers.
     async fn record_answer(
         &mut self,
@@ -1181,6 +1269,9 @@ impl Owner {
             channel,
             "the questions are answered"
         );
+        // The coordinator of the team is told with the answers, or it asks the human what its member was told again
+        // (#1223). A rendering that cannot be made keeps the answer itself, and is warned about for the human.
+        self.tell_the_coordinator_of_member_answers(task, open, file);
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
     }
