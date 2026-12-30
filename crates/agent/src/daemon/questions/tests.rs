@@ -204,6 +204,38 @@ async fn a_file_that_is_not_answered_is_not_handed_to_the_task() {
     assert!(matches!(error, TextError::Expand(_)), "{error:?}");
 }
 
+#[tokio::test]
+async fn the_answers_of_the_run_and_the_answers_when_it_ends_say_the_same_answers() {
+    let answered = apply(&file(), &answers(&[(1, "ok"), (2, "Bile, please")])).unwrap();
+    let texts = texts().await;
+
+    let when_it_ends = answers_prompt(&answered, n(3), &texts).unwrap();
+    let while_it_runs = answered_during_run_prompt(&answered, n(3), &texts).unwrap();
+
+    // Both texts are made from the same expansion of the answers: the verdicts and the accepted recommendation.
+    for answer in [
+        "Bile, please",
+        "the human accepts the recommendation: a) — simpler (fake)",
+    ] {
+        assert!(when_it_ends.contains(answer), "{when_it_ends}");
+        assert!(while_it_runs.contains(answer), "{while_it_runs}");
+    }
+    assert!(while_it_runs.contains("questions number 3"), "{while_it_runs}");
+    assert!(!while_it_runs.contains("**ANSWERED**"), "{while_it_runs}");
+    // The task's usual answers text is still the template for an answered task: its heading and its instruction to go
+    // on, never the closing of the run that still goes.
+    assert!(
+        when_it_ends.starts_with("# THE HUMAN ANSWERED YOUR QUESTIONS (questions number 3)\n"),
+        "{when_it_ends}"
+    );
+    assert!(
+        when_it_ends.contains("Continue the task from where you stopped"),
+        "{when_it_ends}"
+    );
+    assert!(!when_it_ends.contains("need not end your run"), "{when_it_ends}");
+    assert_ne!(when_it_ends, while_it_runs);
+}
+
 fn marked(text: &str) -> QuestionsFile {
     let mut file = QuestionsFile::parse(text).unwrap();
     file.mark_answered();
