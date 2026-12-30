@@ -9,7 +9,7 @@
 mod self_answer;
 mod splits;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::str::FromStr;
@@ -23,6 +23,7 @@ use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
 use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
+use agent_runtime::agentbus::Outgoing;
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::{MAX_TITLE_BYTES, Notification};
 use agent_runtime::process::error_chain;
@@ -51,7 +52,7 @@ struct WaitingQuestions {
 /// How long after its first refusal a saved answer that still cannot be taken makes the human be told.
 const TELL_NOT_TAKEN_AFTER_SECONDS: i64 = 60;
 
-/// A saved questions file whose answers were refused because the history could not be read: the owner judges it again
+/// The saved questions files whose answers were refused because the history could not be read: the owner judges it again
 /// on its ticks, and only in memory — after a restart the questions are adopted from the state again.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RefusedSave {
@@ -61,6 +62,32 @@ pub(super) struct RefusedSave {
     since: Timestamp,
     /// Whether the human was told that the answers are still not taken; the human is told at most once.
     told: bool,
+}
+
+/// The answers the human saved while a run still goes that were already sent to that run on the bus, by task and number:
+/// the same save is sent at most once while the run goes. Kept in memory only; a restart of the daemon forgets it, and
+/// the answers are told again in the run that still goes.
+#[derive(Debug, Default)]
+pub(super) struct SentWhileRunning {
+    /// The (task, number) answers already sent.
+    sent: HashSet<(TaskId, NonZeroU32)>,
+}
+
+impl SentWhileRunning {
+    /// Whether the answers for `task` number `number` were already sent to its run.
+    fn contains(&self, task: &TaskId, number: NonZeroU32) -> bool {
+        self.sent.contains(&(task.clone(), number))
+    }
+
+    /// Notes that the answers for `task` number `number` were sent to its run.
+    fn remember(&mut self, task: &TaskId, number: NonZeroU32) {
+        self.sent.insert((task.clone(), number));
+    }
+
+    /// Forgets everything noted for `task`, whose watch is released or whose next run is prepared.
+    fn forget(&mut self, task: &TaskId) {
+        self.sent.retain(|(sent, _)| sent != task);
+    }
 }
 
 /// Why `task`, which is `status`, does not wait for answers; for a task that is running it says how to answer.
@@ -126,8 +153,85 @@ impl Owner {
         }
     }
 
+    /// Sends the answers the human saved for the running task `saved.task` to its run, on the bus, when the file is
+    /// answered, complete and for the questions the run still holds. The same (task, number) is sent at most once
+    /// while the run goes; a file that cannot be read, or a message the bus refuses, is logged and never fails the
+    /// save: the answers are still taken when the run ends.
+    async fn send_answered_during_run(&mut self, saved: &Saved) {
+        let (task, number) = (&saved.task, saved.number);
+        if self.sent_while_running.contains(task, number) {
+            return;
+        }
+        // Only the questions of the run that still goes are sent: a save for another number waits for the run to end.
+        let current = self
+            .parts
+            .state
+            .find_task(task)
+            .and_then(|found| super::start::next_number(found.member));
+        if current != Some(number) {
+            return;
+        }
+        let home = self.parts.store.home();
+        let Ok(loaded) = questions::read(&home.questions_file(task, number)).await else {
+            return;
+        };
+        // A checks or an acceptance file is judged by the steps of the run, not answered to it on the bus.
+        if loaded.file.is_checks() || loaded.file.is_acceptance() {
+            return;
+        }
+        if questions::judge(&loaded.file) != Judgement::Answered {
+            return;
+        }
+        let text = match questions::answered_during_run_prompt(&loaded.file, number, &self.parts.question_texts) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::QuestionsAnswered.as_str(),
+                    task = %task,
+                    number = %number,
+                    error = %error_chain(&error),
+                    "the answers of the run cannot be rendered for the bus"
+                );
+                return;
+            }
+        };
+        let recipient = match self.recipient_of(task) {
+            Ok(recipient) => recipient,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    task = %task,
+                    number = %number,
+                    error = %error_chain(&error),
+                    "the answers of the run have nowhere to go on the bus"
+                );
+                return;
+            }
+        };
+        if let Err(source) = self.send_from_harness(&recipient, &Outgoing::Chat { text }).await {
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                task = %task,
+                number = %number,
+                error = %error_chain(&source),
+                "the answers of the run cannot be put on the bus: they are taken when the run ends"
+            );
+            return;
+        }
+        self.sent_while_running.remember(task, number);
+        self.note_message_to(task);
+        tracing::info!(
+            event = LogEvent::QuestionsAnswered.as_str(),
+            task = %task,
+            number = %number,
+            channel = "the bus, while the run goes",
+            "the questions are answered"
+        );
+    }
+
     /// Clears unasked publications and watches both directories before a run starts, allowing publication during it.
     pub(super) async fn prepare_run_questions(&mut self, task: &TaskId) {
+        self.sent_while_running.forget(task);
         let Ok((_, member)) = self.member_mut(task) else {
             return;
         };
@@ -231,6 +335,7 @@ impl Owner {
     /// Lets go of the watches on the records and the task's directory, if the task holds them. A run that ends without
     /// questions calls it: nothing is waiting for a save then, and the watches would otherwise stay for the daemon's life.
     pub(super) fn release_watch(&mut self, task: &TaskId) {
+        self.sent_while_running.forget(task);
         if !self.watched.remove(task) {
             return;
         }
@@ -688,6 +793,8 @@ impl Owner {
         if self.waiting_questions(&saved.task).is_err() {
             // A task that runs: its run wrote a file, or the file was saved in the records of a copy already there.
             self.publish_running_question(&saved.task, saved.number).await;
+            // An answer the human saved while the run goes reaches the run at once, not only when it ends.
+            self.send_answered_during_run(&saved).await;
             return Ok(());
         }
         self.note_run_self_answer(&saved).await?;
