@@ -1101,3 +1101,55 @@ async fn the_review_of_a_part_lists_an_open_sibling_separately() {
     assert_eq!(open, "- 1.1a: Foundation");
     assert_eq!(later.split("\n\n").next().unwrap(), "- 1.1c: Publishing");
 }
+
+/// The merged, open and later sibling groups of a split review scope.
+fn sibling_groups(scope: &str) -> (&str, &str, &str) {
+    (
+        sibling_group(scope, "Merged parts (pull requests):"),
+        sibling_group(scope, "Open parts:"),
+        sibling_group(scope, "Later parts:"),
+    )
+}
+
+/// The content of one sibling group of a split review scope, without its heading.
+fn sibling_group<'scope>(scope: &'scope str, heading: &str) -> &'scope str {
+    let block = scope
+        .split("\n\n")
+        .map(|block| block.trim_start_matches('\n'))
+        .find(|block| block.starts_with(heading))
+        .unwrap_or_else(|| panic!("the scope names the {heading} group"));
+    block.strip_prefix(heading).unwrap().trim_start_matches('\n')
+}
+
+#[tokio::test]
+async fn the_review_of_a_part_marks_empty_sibling_groups_as_none() {
+    let texts = repository_texts().await;
+
+    // The merged and the open group are empty: the first sibling was abandoned and the last one never started.
+    let (state, _) = split_review_state(false);
+    let mut value = serde_json::to_value(state.team(&crate::fixtures::team_id(0)).unwrap()).unwrap();
+    value["rounds"][0]["part"] = serde_json::json!({"status": "working", "key": "a"});
+    value["rounds"][0]["state"] =
+        serde_json::json!({"status": "closed", "at": crate::fixtures::at(14), "how": "abandoned"});
+    value["rounds"][0].as_object_mut().unwrap().remove("merge_receipt");
+    value["splits"][0]["parts"][1]["depends_on"] = serde_json::json!([]);
+    let team: agent_core::state::Team = serde_json::from_value(value).unwrap();
+    let scope = review_part_section(&texts, &team, "1.1".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sibling_groups(&scope),
+        ("none", "none", "- 1.1a: Foundation\n- 1.1c: Publishing")
+    );
+
+    // The open and the later group are empty: the plan names no other part than the merged one.
+    let (state, _) = split_review_state(false);
+    let mut value = serde_json::to_value(state.team(&crate::fixtures::team_id(0)).unwrap()).unwrap();
+    let parts = value["splits"][0]["parts"].as_array().unwrap().clone();
+    value["splits"][0]["parts"] = serde_json::json!([parts[0].clone(), parts[1].clone()]);
+    let team: agent_core::state::Team = serde_json::from_value(value).unwrap();
+    let scope = review_part_section(&texts, &team, "1.1".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(sibling_groups(&scope), ("- 1.1a: Foundation (#7)", "none", "none"));
+}
