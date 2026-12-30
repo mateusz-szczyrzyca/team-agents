@@ -1422,3 +1422,81 @@ async fn a_request_whose_branch_cannot_be_resolved_fails_and_the_daemon_goes_on(
     // A daemon whose owner failed ends with that error; one that went on stops cleanly.
     rig.stop().await.unwrap();
 }
+
+// Rule: a held investigation keeps its requester asleep until its configured answer deadline expires.
+#[tokio::test]
+async fn a_waiting_member_is_woken_when_its_investigation_runs_out_of_time() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "hold"),
+            normal("claude-1", "inv-add:How to solve this problem?,hold"),
+            investigator("inv-r1", "hold-done:Here is the late answer"),
+            investigator("inv-r2", "hold-done:Here is the late answer"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    patient(&rig);
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[investigations]\nanswer_minutes = 1440\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+    let state = rig
+        .state_where("the member sleeps while its investigator works", |state| {
+            investigator_works(state, &team)
+                && state.find_task(&tasks[1]).unwrap().member.status() == TaskStatus::Waiting
+        })
+        .await;
+    let started = state.team(&team).unwrap().investigations()[0].started;
+    let asked = rig.clock_of().now();
+    rig.wait_for("ten minutes before the answer deadline", || {
+        rig.clock_of().now() > asked + time::Duration::minutes(10)
+    })
+    .await;
+    assert!(rig.clock_of().now() < started.as_utc() + time::Duration::minutes(1440));
+    assert_eq!(bus_state(&rig)["investigations"]["1"]["status"], "running");
+    assert_eq!(rig.runs(&tasks[1]), 1);
+
+    rig.advance_history_days(1);
+    let prompt = rig.prompt(&tasks[1], 2).await;
+    rig.wait_for("the expired investigation is failed", || {
+        bus_state(&rig)["investigations"]["1"]["status"] == "failed"
+    })
+    .await;
+    rig.wait_for("the member starts its second run", || rig.runs(&tasks[1]) == 2)
+        .await;
+    rig.stop().await.unwrap();
+
+    let messages = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")).unwrap();
+    let notices: Vec<serde_json::Value> = messages
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| {
+            message["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Investigation #1 failed:")
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["to"], "claude-1");
+    assert_eq!(notices[0]["task"], tasks[1].as_str());
+    assert_eq!(
+        notices[0]["text"],
+        "Investigation #1 failed: no answer in 1440 minutes.\n\nYou must decide yourself, or ask the human in your questions file."
+    );
+    assert!(prompt.contains("# YOU HAVE BEEN WOKEN UP"), "{prompt}");
+    assert_eq!(rig.runs(&tasks[1]), 2);
+}
