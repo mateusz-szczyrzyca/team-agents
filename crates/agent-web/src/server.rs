@@ -661,7 +661,8 @@ async fn supervisor_route(State(home): State<Home>) -> Response {
                 supervisors_configured(&home).await,
                 crate::supervisor::configured_names(&home).await,
             )
-            .with_labels(crate::supervisor::labels(&home).await);
+            .with_labels(crate::supervisor::labels(&home).await)
+            .with_questions(crate::questions::load(&state, page_clock()).await);
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&crate::supervisor::page_markup(&view));
             })
@@ -811,7 +812,8 @@ async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let view = crate::supervisor::View::new(&state, machine_zone(), page_clock(), configured, names)
-                .with_labels(crate::supervisor::labels(&home).await);
+                .with_labels(crate::supervisor::labels(&home).await)
+                .with_questions(crate::questions::load(&state, page_clock()).await);
             ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
         }
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),

@@ -14,6 +14,8 @@ use agent_core::local_time::Zone;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
 use agent_runtime::store::Home;
 
+mod room_questions;
+
 /// The wording when no supervisor is configured, so there is no room to show.
 pub(crate) const NO_SUPERVISORS: &str = "No supervisor is configured.";
 
@@ -35,6 +37,8 @@ pub(crate) struct View<'a> {
     /// What each supervisor of the configuration runs, as `claude opus`, shown after its name; a supervisor missing
     /// from it is shown by its name alone.
     labels: BTreeMap<SupervisorName, String>,
+    /// The teams' questions files, oldest first, shown among the entries at the time they were asked.
+    questions: Vec<crate::questions::Row>,
 }
 
 impl<'a> View<'a> {
@@ -55,7 +59,16 @@ impl<'a> View<'a> {
             configured,
             supervisors,
             labels: BTreeMap::new(),
+            questions: Vec::new(),
         }
+    }
+
+    /// The view with the teams' questions files `rows`, placed among the entries by when they were asked.
+    #[must_use]
+    pub(crate) fn with_questions(mut self, mut rows: Vec<crate::questions::Row>) -> Self {
+        rows.sort_by_key(crate::questions::Row::asked_at);
+        self.questions = rows;
+        self
     }
 
     /// The view with `labels`, what each supervisor runs, shown after its name.
@@ -141,8 +154,18 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
     }
     open_turn(html, view);
     html.raw("<div class=\"room\">");
+    let mut questions = view.questions.iter().peekable();
     for entry in view.entries() {
-        render_entry(html, view, entry);
+        while let Some(row) = questions.next_if(|row| row.asked_at() <= entry.at) {
+            room_questions::render_question(html, view, row);
+        }
+        match room_questions::answer_action(entry) {
+            Some(action) => room_questions::render_answer(html, view, entry, &action),
+            None => render_entry(html, view, entry),
+        }
+    }
+    for row in questions {
+        room_questions::render_question(html, view, row);
     }
     html.raw("</div>");
     if view.configured {
