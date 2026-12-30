@@ -2522,6 +2522,30 @@ impl Owner {
                 );
                 return Taken::Served;
             }
+            if matches!(error, PoolDispatchError::RequesterNotFound(_)) {
+                let update = DelegationUpdate {
+                    status: Some(DelegationStatus::Failed),
+                    task: None,
+                    summary: Some("the requester's task no longer exists".to_owned()),
+                };
+                if let Err(bus_err) = self.parts.bus.helper_set(request.id, &update).await {
+                    tracing::warn!(
+                        event = LogEvent::BusDown.as_str(),
+                        request = %request.id,
+                        error = %error_chain(&bus_err),
+                        "cannot fail the request of a requester task that no longer exists"
+                    );
+                } else {
+                    self.forget_wait_of(request.id, &request.from_task).await;
+                    tracing::info!(
+                        event = LogEvent::WorkerRequestReturned.as_str(),
+                        request = %request.id,
+                        task = %request.from_task,
+                        "a worker request whose requester task no longer exists was failed"
+                    );
+                }
+                return Taken::Held;
+            }
             tracing::warn!(
                 event = LogEvent::WorkerRequestDamaged.as_str(),
                 request = %request.id,
