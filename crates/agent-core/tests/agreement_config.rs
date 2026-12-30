@@ -87,7 +87,7 @@ fn a_lead_hours_time_outside_its_bounds_is_refused() {
 fn an_unknown_agreement_is_refused() {
     for text in INVALID_AGREEMENTS {
         let err = config(&format!("[supervision]\nagreement = {text:?}")).expect_err("not a valid agreement");
-        assert!(matches!(err, ConfigError::Supervision(_)));
+        assert!(matches!(err, ConfigError::SupervisionAgreement(InvalidAgreement { text: actual }) if actual == text));
     }
 }
 
