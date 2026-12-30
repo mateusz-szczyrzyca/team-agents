@@ -32,7 +32,7 @@ pub(crate) struct View<'a> {
     now: Option<Timestamp>,
     /// Whether supervisors are configured; a view of a home without them names it so.
     configured: bool,
-    /// The configured supervisors, for the write form's recipient select; empty when none are.
+    /// The configured supervisors, named by the write form as its recipients; empty when none are.
     supervisors: Vec<SupervisorName>,
     /// What each supervisor of the configuration runs, as `claude opus`, shown after its name; a supervisor missing
     /// from it is shown by its name alone.
@@ -325,23 +325,24 @@ pub(crate) fn say_form_slot(html: &mut Html, supervisors: &[SupervisorName]) {
 }
 
 /// The guarded write form, after the room inside the live section: every POST goes through the
-/// answer form's middleware, its submit is an htmx post that swaps the form with the answer, and
-/// the recipient names one supervisor or stays empty for all of them.
+/// answer form's middleware and its submit is an htmx post that swaps the form with the answer. It
+/// names no recipient, so a post reaches every configured supervisor (the owner, 30.12: one
+/// supervisor receives it when one is configured, all of them when there are more); the line above
+/// the text names who that is now.
 pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
     html.raw("<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\">");
-    html.raw("<label>To: <select name=\"to\"><option value=\"\">all supervisors</option>");
-    for name in supervisors {
-        html.raw("<option value=\"").attr(name.as_str()).raw("\">");
-        html.text(name.as_str());
-        html.raw("</option>");
+    html.raw("<p class=\"to\">To: all supervisors");
+    let names: Vec<&str> = supervisors.iter().map(SupervisorName::as_str).collect();
+    if !names.is_empty() {
+        html.raw(" (").text(&names.join(", ")).raw(")");
     }
-    html.raw("</select></label>");
+    html.raw("</p>");
     html.raw("<textarea name=\"text\" rows=\"4\" maxlength=\"16384\"></textarea>");
     html.raw("<button type=\"submit\">Post to the room</button></form>");
 }
 
-/// The configured supervisors, sorted, for the write form's recipients. An unreadable home offers
-/// only the all-supervisors entry: the daemon verifies every name the form sends anyway.
+/// The configured supervisors, sorted, for the write form's recipients line. An unreadable home
+/// names none: the post still goes to all supervisors the daemon knows.
 pub(crate) async fn configured_names(home: &Home) -> Vec<SupervisorName> {
     let mut names = Vec::new();
     let mut read = match tokio::fs::read_dir(home.root().join(agent_runtime::control_tokens::SUPERVISORS_DIR)).await {
