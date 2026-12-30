@@ -4199,3 +4199,51 @@ fn document_hash_state_errors_carry_the_path_and_cause() {
 
 mod room_context_failure;
 mod room_turns;
+
+// Rule: a supervisor's model run can read the hostctl.toml that `agent supervise` was started with, so `agent hostctl
+// --config FILE` works inside the run; the file alone is granted, not the state volume around it (#1282).
+#[test]
+fn a_supervisor_run_can_read_its_hostctl_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home_root = dir.path().join("agents-home");
+    std::fs::create_dir_all(home_root.join("rules")).expect("home");
+    std::fs::write(
+        home_root.join("agents.toml"),
+        "[agents.normal]\ncli = \"codex\"\n[investigators.inv]\ncli = \"claude\"\n[tiers]\nnormal = [\"normal\"]\n\
+         [control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+         [supervisors.alpha]\ncli = \"claude\"\n",
+    )
+    .expect("agents.toml");
+    let abs_home =
+        agent_core::config::AbsolutePath::try_from(home_root.to_string_lossy().into_owned()).expect("absolute home");
+    let home = agent_runtime::store::Home::new(&abs_home);
+    let config = agent_runtime::settings::Settings::load_home_config_sync(&home)
+        .expect("read config")
+        .expect("config exists");
+    let state = dir.path().join("state");
+    let hostctl = state.join("hostctl.toml");
+    let prompts = dir.path().join("prompts");
+    let projects = dir.path().join("projects");
+
+    let mounts = super::readable_mounts(&home, &prompts, Some(&projects), &config, &hostctl);
+
+    assert!(
+        mounts.contains(&hostctl),
+        "the hostctl file must be readable: {mounts:?}"
+    );
+    assert!(
+        !mounts.contains(&state),
+        "the state volume around it is not granted: {mounts:?}"
+    );
+    for entry in ["agents.toml", "tasks", "records", "notifications", "rules", "worktrees"] {
+        assert!(
+            mounts.contains(&home_root.join(entry)),
+            "{entry} stays readable: {mounts:?}"
+        );
+    }
+    assert!(mounts.contains(&prompts), "the prompts stay readable: {mounts:?}");
+    assert!(
+        mounts.contains(&projects.join("example")),
+        "the clone stays readable: {mounts:?}"
+    );
+}
