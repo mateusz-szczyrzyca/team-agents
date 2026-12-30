@@ -479,7 +479,9 @@ it as `history_record_incomplete` and the run still ends.
 ### Supervisor tokens
 
 The daemon writes a new token for each configured supervisor to `AGENTS_HOME/supervisors/<name>/token` at each
-start, like the owner's token: a token stops working when the daemon restarts, and writing the current configuration
+start, like the owner's token: a token stops working when the daemon restarts. A running `agent supervise` reads the
+file again before each new connection and every 30 seconds, so it goes on after a restart of the daemon without being
+restarted itself. Writing the current configuration
 removes the directory of a supervisor that is no longer configured, so a removed supervisor's token does not stay on
 disk. The `supervisors` directory and each supervisor's directory in it have mode `0700`, and the token file has mode
 `0600`: only the user of the daemon can read a supervisor's token.
