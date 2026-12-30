@@ -3,6 +3,7 @@
 //! not configured. The human writes through the guarded form of `POST /supervisor/say`.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use crate::html::{Html, Markup};
@@ -31,6 +32,9 @@ pub(crate) struct View<'a> {
     configured: bool,
     /// The configured supervisors, for the write form's recipient select; empty when none are.
     supervisors: Vec<SupervisorName>,
+    /// What each supervisor of the configuration runs, as `claude opus`, shown after its name; a supervisor missing
+    /// from it is shown by its name alone.
+    labels: BTreeMap<SupervisorName, String>,
 }
 
 impl<'a> View<'a> {
@@ -50,7 +54,15 @@ impl<'a> View<'a> {
             now,
             configured,
             supervisors,
+            labels: BTreeMap::new(),
         }
+    }
+
+    /// The view with `labels`, what each supervisor runs, shown after its name.
+    #[must_use]
+    pub(crate) fn with_labels(mut self, labels: BTreeMap<SupervisorName, String>) -> Self {
+        self.labels = labels;
+        self
     }
 
     /// The entries of the room, oldest first.
@@ -150,8 +162,8 @@ fn open_turn(html: &mut Html, view: &View<'_>) {
         .attr(&open.latest().to_string())
         .raw("\"><h2>")
         .text("Turn")
-        .raw("</h2><p class=\"room-meta\"><span class=\"from\">supervisor ");
-    html.text(open.current().as_str());
+        .raw("</h2><p class=\"room-meta\"><span class=\"from\">");
+    supervisor_wording(html, view, open.current());
     html.raw("</span><span class=\"when\">");
     match open.phase() {
         Phase::Queued => {
@@ -176,7 +188,7 @@ fn render_entry(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     html.raw("\"><p class=\"room-meta\"><span class=\"kind\">");
     text_kind(html, entry.kind);
     html.raw("</span> · <span class=\"from\">");
-    author_wording(html, &entry.from);
+    author_wording(html, view, &entry.from);
     html.raw("</span> · <span class=\"when\">");
     html.text(&when::shown(view.zone, entry.at, view.now));
     html.raw("</span>");
@@ -230,7 +242,7 @@ fn attr_author(html: &mut Html, author: &RoomAuthor) {
 
 /// The author of `entry` as shown: the word, and the login or the supervisor's name where the state
 /// carries one. Quoting the human inside a supervisor's text stays that supervisor's words.
-fn author_wording(html: &mut Html, author: &RoomAuthor) {
+fn author_wording(html: &mut Html, view: &View<'_>, author: &RoomAuthor) {
     match author {
         RoomAuthor::Human { login: Some(login) } => {
             html.text("human (");
@@ -240,14 +252,45 @@ fn author_wording(html: &mut Html, author: &RoomAuthor) {
         RoomAuthor::Human { login: None } => {
             html.text("human");
         }
-        RoomAuthor::Supervisor(name) => {
-            html.text("supervisor ");
-            html.text(name.as_ref());
-        }
+        RoomAuthor::Supervisor(name) => supervisor_wording(html, view, name),
         RoomAuthor::Daemon => {
             html.text("daemon");
         }
     }
+}
+
+/// A supervisor as shown: `supervisor <name>`, then what it runs in brackets when the configuration names it.
+fn supervisor_wording(html: &mut Html, view: &View<'_>, name: &SupervisorName) {
+    html.text("supervisor ");
+    html.text(name.as_ref());
+    if let Some(label) = view.labels.get(name) {
+        html.text(&format!(" ({label})"));
+    }
+}
+
+/// What each supervisor of `home`'s configuration runs, as `claude opus` (the CLI alone without a model). A
+/// configuration that does not read names none: the room then shows the supervisors by name.
+pub(crate) async fn labels(home: &Home) -> BTreeMap<SupervisorName, String> {
+    let config = match agent_runtime::settings::Settings::load_config(home).await {
+        Ok(config) => config,
+        Err(error) => {
+            // The labels only add to the names: without a configuration the room shows the names alone.
+            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read the supervisors' configuration for their labels");
+            return BTreeMap::new();
+        }
+    };
+    config
+        .supervisors()
+        .iter()
+        .map(|(name, supervisor)| {
+            let cli = supervisor.investigator.cli.as_str();
+            let label = match &supervisor.investigator.model {
+                Some(model) => format!("{cli} {}", model.as_str()),
+                None => cli.to_owned(),
+            };
+            (name.clone(), label)
+        })
+        .collect()
 }
 
 /// The guarded write form, wrapped so that htmx keeps it with its draft across the live reloads of
