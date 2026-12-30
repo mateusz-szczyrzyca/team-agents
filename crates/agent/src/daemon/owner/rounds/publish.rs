@@ -1159,7 +1159,9 @@ impl Owner {
             Ok(Attempt::Nothing | Attempt::Published(_) | Attempt::WaitsForMember { .. } | Attempt::InBase { .. }) => {
                 None
             }
-            Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
+            Ok(Attempt::Held(
+                super::checks::Held::Waiting | super::checks::Held::Census | super::checks::Held::Notify,
+            )) => Some(Obligation::Human),
             Ok(Attempt::Held(super::checks::Held::Checklist)) | Err(_) => Some(Obligation::Review),
             Ok(
                 Attempt::Held(super::checks::Held::WakeLead)
