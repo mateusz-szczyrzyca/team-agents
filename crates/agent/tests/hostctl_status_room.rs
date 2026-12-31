@@ -945,6 +945,37 @@ async fn a_late_status_ack_does_not_regress_the_last_written_status() -> Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn a_status_changed_back_while_an_older_audit_is_in_flight_is_written_again() -> Result<(), TestError> {
+    let room = start_status_room_holding_audit_with_mode().await?;
+    room.mode.store(WRONG_TEAMS_REPLY, Ordering::SeqCst);
+    let socket = room.socket.clone();
+    let first = tokio::spawn(async move { ask_until_closed(&socket, &status_request("pilot", PILOT_TOKEN)).await });
+    timeout(IO_TIMEOUT, room.received.notified()).await?;
+
+    room.mode.store(WRONG_APPLIED_REPLY, Ordering::SeqCst);
+    let changed = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(changed.outcome, HostOutcome::Failed, "{}", changed.text);
+    assert_eq!(captured(&room.capture)?.len(), 2);
+
+    room.mode.store(WRONG_TEAMS_REPLY, Ordering::SeqCst);
+    let changed_back = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(changed_back.outcome, HostOutcome::Failed, "{}", changed_back.text);
+    let entries = captured(&room.capture)?;
+    assert_eq!(entries.len(), 3, "{entries:?}");
+
+    room.release.notify_one();
+    let first_reply = first.await??;
+    assert_eq!(first_reply, changed_back);
+    assert_eq!(captured(&room.capture)?.len(), 3);
+
+    let repeated = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(repeated, changed_back);
+    assert_eq!(captured(&room.capture)?.len(), 3);
+    room.fixture.shutdown().await?;
+    Ok(())
+}
+
 /// Answers one owner connection holding the first `HostAction` audit until `release`, with mode-aware daemon answers.
 async fn serve_owner_connection_holding_audit_with_mode(
     stream: UnixStream,
