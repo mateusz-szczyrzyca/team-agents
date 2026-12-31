@@ -50,6 +50,16 @@ fn removal_reason(due_reason: DueReason, idle_since: Timestamp, limit: std::time
 }
 
 impl Owner {
+    /// The idle removal limit of `team` in the configuration of its repository.
+    fn idle_limit(&self, team: &Team) -> std::time::Duration {
+        self.parts
+            .settings
+            .config_for(team.repo())
+            .limits()
+            .idle_team_minutes
+            .as_duration()
+    }
+
     /// The low-disk reclamation state of this scan: with `reclaim` off nothing is measured here, as before.
     fn disk_reclaim(&mut self) -> DiskReclaim {
         let reclaim = self.parts.settings.config.disk().reclaim;
@@ -62,16 +72,23 @@ impl Owner {
     }
 
     /// Observes activity and attempts removal of teams beyond their idle limit. The crossing the scan may discover
-    /// keeps its report open until the scan has started the low-disk removals it decides on.
+    /// keeps its report open until the scan has started the low-disk removals it decides on, and while the removal
+    /// cap defers eligible low-disk teams to a later scan.
     pub(super) async fn check_idle_teams(&mut self) -> Result<(), OwnerError> {
         self.reclaim_idle_scan_begin();
         let result = self.check_idle_teams_scan().await;
-        self.reclaim_idle_scan_end();
-        result
+        let deferred_low_disk = matches!(result, Ok(true));
+        if deferred_low_disk {
+            self.reclaim_idle_scan_end_deferred();
+        } else {
+            self.reclaim_idle_scan_end();
+        }
+        result.map(|_| ())
     }
 
-    /// The body of [`Owner::check_idle_teams`] while the reclaim crossing of the scan is held open.
-    async fn check_idle_teams_scan(&mut self) -> Result<(), OwnerError> {
+    /// The body of [`Owner::check_idle_teams`] while the reclaim crossing of the scan is held open. Returns whether
+    /// the removal cap deferred at least one eligible low-disk team to a later scan.
+    async fn check_idle_teams_scan(&mut self) -> Result<bool, OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let started_at = Timestamp::from_utc(self.started_at)?;
         self.idle_attempts.retain(|id, _| self.parts.state.team(id).is_some());
@@ -86,13 +103,7 @@ impl Owner {
             let Some(team) = self.parts.state.team(&id) else {
                 continue;
             };
-            let limit = self
-                .parts
-                .settings
-                .config_for(team.repo())
-                .limits()
-                .idle_team_minutes
-                .as_duration();
+            let limit = self.idle_limit(team);
             let state = team_state(team);
             if limit.is_zero() && !(disk.active() && state == TeamState::Finished) {
                 continue;
@@ -140,20 +151,18 @@ impl Owner {
             (last_attempt.is_some() || refused, last_attempt, *idle_since)
         });
         let mut attempted = 0usize;
+        let mut deferred_low_disk = false;
         for (idle_since, id, due_reason) in due {
             if attempted >= IDLE_REMOVALS_PER_SCAN {
-                break;
+                if due_reason == DueReason::LowDisk {
+                    deferred_low_disk = true;
+                }
+                continue;
             }
             let Some(team) = self.parts.state.team(&id) else {
                 continue;
             };
-            let limit = self
-                .parts
-                .settings
-                .config_for(team.repo())
-                .limits()
-                .idle_team_minutes
-                .as_duration();
+            let limit = self.idle_limit(team);
             if self
                 .idle_attempts
                 .get(&id)
@@ -178,7 +187,7 @@ impl Owner {
                 self.idle_refusal(&id, failure).await?;
             }
         }
-        Ok(())
+        Ok(deferred_low_disk)
     }
 
     /// Removes an idle team without holding the owner on its files: the safeguards, the plan without the directory

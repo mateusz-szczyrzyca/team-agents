@@ -145,8 +145,8 @@ struct Crossing {
     teams: u64,
     /// Jobs this crossing owns that have not ended yet.
     pending: HashSet<Id>,
-    /// Whether this crossing waits for the next idle scan to end before it may be reported, because a finished team
-    /// may still be removed at low disk space as work of this crossing.
+    /// Whether this crossing waits for idle scans to end before it may be reported, because a finished team may still
+    /// be removed at low disk space as work of this crossing, including teams a capped scan defers.
     awaiting_scan: bool,
 }
 
@@ -295,10 +295,12 @@ impl Reclaim {
         self.take_ready()
     }
 
-    /// Marks every crossing as having had its idle scan, and releases the scan's hold on reports.
-    fn scan_ended(&mut self) -> Vec<ReclaimFinalized> {
-        for crossing in self.crossings.values_mut() {
-            crossing.awaiting_scan = false;
+    /// Ends the idle scan: the current crossing keeps awaiting a later scan while that scan deferred eligible
+    /// low-disk teams to it, and every other crossing stops awaiting. Releases the scan's hold on reports.
+    fn scan_ended(&mut self, deferred_low_disk: bool) -> Vec<ReclaimFinalized> {
+        let current = self.current;
+        for (id, crossing) in &mut self.crossings {
+            crossing.awaiting_scan = deferred_low_disk && Some(*id) == current;
         }
         self.release_hold()
     }
@@ -617,7 +619,14 @@ impl Owner {
 
     /// Releases the idle scan's hold and reports every crossing whose work has ended.
     pub(super) fn reclaim_idle_scan_end(&mut self) {
-        let ready = self.reclaim.scan_ended();
+        let ready = self.reclaim.scan_ended(false);
+        self.finish_reclaim_ready(ready);
+    }
+
+    /// Releases the idle scan's hold while keeping the current crossing open for the low-disk teams the scan
+    /// deferred to a later scan.
+    pub(super) fn reclaim_idle_scan_end_deferred(&mut self) {
+        let ready = self.reclaim.scan_ended(true);
         self.finish_reclaim_ready(ready);
     }
 
