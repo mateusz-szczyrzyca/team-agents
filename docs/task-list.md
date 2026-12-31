@@ -149,7 +149,7 @@ Both parse with `TaskList::parse`.
   Put these fields deeper than the step heading. Optional `After: W1, W2` names earlier steps of the same item;
   it cannot name a later step or a step of another item. Steps without dependencies may run independently.
   There is at most one block per item. The block ends at the first nonblank line indented less than its
-  `- W` lines; the item's `Expected result:`, `Checks:`, `Share:` and `Produces:` labels also end it.
+  `- W` lines; the item's `Expected result:`, `Checks:` and `Share:` labels also end it.
 
   `agent run` refuses an unreadable block with its line number in the whole task list and the reason, before
   starting work. A daemon reading a list it already holds instead leaves an unreadable block as text and logs
@@ -180,11 +180,12 @@ Both parse with `TaskList::parse`.
   `Share:` line it also stays in the item's description and parts, where the holder reads it, and the parser
   never fails on one: a stored list keeps loading even when its `Produces:` line is invalid.
   `TaskList::produced` reads and validates an item's line on demand and reports a `ProducedError` naming the
-  physical line of the fault. Only the kind `task-list` is known; the text after the label is not empty and an
-  item has at most one `Produces:` line; the path follows the `Allow:` checks (not absolute, no `..` component,
-  at most 256 bytes) and must end in `.md`. `agent run --check -f FILE` runs the checks of `agent run` over a
-  file — the parse and every item's `Produces:` line — without the daemon and without starting anything: it
-  prints `task list ok: N features, M items` on success or the error, and exits with status 0 or 1. Example:
+  physical line of the fault. Only the kind `task-list` is known; an item has at most one `Produces:` line;
+  the path is relative, without `.` or `..` segments, at most 256 bytes, ends in `.md`, and does not reach
+  `AGENTS.md`, `CLAUDE.md` or `.github/` (reusing the `Allow:` rules). `agent run --check -f FILE` runs
+  `check_like_run` over a file — parsing, suspect item lines, every item's `Worker steps:` block, and every
+  item's `Produces:` line — without the daemon and without starting anything: it prints
+  `task list ok: N features, M items` on success or the error, and exits with status 0 or 1. Example:
 
   ```text
   [ ] 2.1 Write the task list for the export feature
@@ -264,11 +265,13 @@ names the physical line of the fault:
 
 | Variant | When |
 |---|---|
-| `NoText` | the `Produces:` line has no text after the label |
-| `UnknownKind` | the first word after `Produces:` is not `task-list` |
-| `NoPath` | the kind `task-list` is not followed by exactly one path |
-| `InvalidPath` | the path is absolute, contains a `..` component, does not end in `.md`, or is over 256 bytes |
-| `Twice` | an item has a second `Produces:` line (the first line is in the error) |
+| `Duplicate` | an item has a second `Produces:` line (the first line is in the error) |
+| `Syntax` | the `Produces:` line is not `Produces: <kind> <path>` (empty, missing path, or extra words) |
+| `UnknownKind` | the kind after `Produces:` is not `task-list` |
+| `PathTooLong` | the path is longer than 256 bytes |
+| `InvalidPath` | the path is not a valid relative repository path (absolute, empty segment, `.` or `..` segment, or control character) |
+| `NotMarkdown` | the path does not end in `.md` |
+| `ProtectedPath` | the path reaches `AGENTS.md`, `CLAUDE.md` or `.github/` |
 
 ## What the parser gives
 
