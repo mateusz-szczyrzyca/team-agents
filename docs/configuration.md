@@ -263,7 +263,7 @@ foundation are available; turn handling and room posting are wired in later item
 | `room_keep` | integer, 20–2000 | `200` | newest room entries kept in state; history has its own retention |
 | `agreement` | `"lead"`, `"consensus_or_human"`, `"majority"` | `"lead"` | how several supervisors agree before a change runs |
 | `objection_minutes` | integer, 1–240 | `15` | minutes the other supervisors have to vote on a proposal |
-| `lead_hours` | integer, 1–168 | `24` | hours before the lead role passes to the next supervisor in table order; used only with `agreement = "lead"` |
+| `lead_hours` | integer, 1–168 | `24` | hours before the lead role passes to the next supervisor in table order, counted from the daemon's start so a restart makes the first supervisor the lead again; used only with `agreement = "lead"`, under which the current lead also answers first in a room turn |
 
 ### `[accounts.NAME]`
 

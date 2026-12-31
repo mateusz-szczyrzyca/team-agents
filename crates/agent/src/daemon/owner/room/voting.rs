@@ -7,6 +7,35 @@ use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::protocol::{Command, ProposalView};
 use agent_core::state::{Proposal, ProposalId, ProposalSettlement, RoomText, Settlement, Vote};
 
+/// Largest unredacted byte length of one resolution room entry, leaving headroom below the 16 KiB room text limit.
+const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
+
+/// Formats one vote as its author, side and debug-quoted reason so quotes and separators stay unambiguous.
+fn vote_line(vote: &Vote) -> String {
+    let side = if vote.yes { "yes" } else { "no" };
+    format!("{} {side} {:?}", String::from(vote.by.clone()), vote.reason.as_str())
+}
+
+/// Splits resolution text into room-sized pieces on character boundaries without losing any character.
+fn room_chunks(text: &str) -> Result<Vec<RoomText>, agent_core::state::InvalidRoomText> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut bytes = 0usize;
+    for character in text.chars() {
+        let size = character.len_utf8();
+        if bytes.saturating_add(size) > MAX_RESOLUTION_ENTRY_BYTES && !current.is_empty() {
+            chunks.push(RoomText::try_from(std::mem::take(&mut current))?);
+            bytes = 0;
+        }
+        current.push(character);
+        bytes = bytes.saturating_add(size);
+    }
+    if !current.is_empty() {
+        chunks.push(RoomText::try_from(current)?);
+    }
+    Ok(chunks)
+}
+
 /// A recorded vote either completes here or hands one approved request back to normal dispatch.
 pub(in crate::daemon::owner) enum Voted {
     /// A supervisor vote or human rejection has no command to execute.
@@ -195,6 +224,94 @@ impl Owner {
         Ok(Reply::Proposals { proposals })
     }
 
+    /// Records the outcome and every vote with its reason, putting the outcome and the human's vote first.
+    ///
+    /// The human's vote is already saved when this runs: a failed room entry is a logged side effect so the
+    /// committed decision still completes.
+    async fn record_proposal_resolution(&mut self, id: &ProposalId, outcome: &str, votes: &[Vote]) {
+        let human = votes.iter().find(|vote| matches!(vote.by, RoomAuthor::Human { .. }));
+        let mut lines = Vec::with_capacity(votes.len().saturating_add(1));
+        match human {
+            Some(vote) => lines.push(format!("{outcome}; {}", vote_line(vote))),
+            None => lines.push(outcome.to_owned()),
+        }
+        for vote in votes.iter().filter(|vote| !matches!(vote.by, RoomAuthor::Human { .. })) {
+            lines.push(format!("proposal {id} vote {}", vote_line(vote)));
+        }
+        for line in lines {
+            let chunks = match room_chunks(&line) {
+                Ok(chunks) => chunks,
+                Err(error) => {
+                    tracing::warn!(
+                        proposal = %id,
+                        error = %error,
+                        "the proposal resolution cannot be written to the room; the decision still completes"
+                    );
+                    continue;
+                }
+            };
+            for chunk in chunks {
+                match self.record_room_action_text(chunk).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(failure)) => tracing::warn!(
+                        proposal = %id,
+                        message = %failure.message,
+                        "the proposal resolution cannot be written to the room; the decision still completes"
+                    ),
+                    Err(error) => tracing::warn!(
+                        proposal = %id,
+                        error = %agent_runtime::process::error_chain(&error),
+                        "the proposal resolution cannot be written to the room; the decision still completes"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Judges a saved vote: the settlement it causes and what the request does next.
+    ///
+    /// A human's decision is not judged by the rule, and a run is refused when the proposer's permission or the target
+    /// is gone: the proposal is then dropped, not left open.
+    fn outcome_of_vote(&self, saved: &Proposal, vote: &Vote) -> (Option<Settlement>, Next) {
+        let human = matches!(vote.by, RoomAuthor::Human { .. });
+        // A supervisor's vote is judged by the rule at once; a human's vote is not judged by it.
+        let verdict = (!human).then(|| self.verdict(saved, Some(vote)));
+        let rule_drops = verdict == Some(agreement::Outcome::Drop);
+        let runs = (human && vote.yes) || verdict == Some(agreement::Outcome::Run);
+        let may_run = runs && self.proposal_may_run(saved);
+        let settlement = if human {
+            None
+        } else if may_run {
+            Some(Settlement::Agreed)
+        } else if runs || rule_drops {
+            Some(Settlement::Dropped)
+        } else {
+            None
+        };
+        let next = if may_run {
+            Next::Run {
+                command: Box::new(saved.command.clone()),
+                proposer: saved.by.clone(),
+                how: if human {
+                    "approved by the human"
+                } else {
+                    "agreed by the supervisors"
+                },
+            }
+        } else if rule_drops {
+            Next::Drop {
+                reason: "its proposer or the lead is no longer a configured supervisor",
+            }
+        } else if runs {
+            Next::Drop {
+                reason: "permission or target is no longer available",
+            }
+        } else {
+            Next::Record
+        };
+        (settlement, next)
+    }
+
     /// Saves one bounded vote atomically, with the settlement it causes, before a command runs or is dropped.
     ///
     /// A human's yes runs the proposal, and a supervisor's vote runs it when the rule agrees. A run is checked against
@@ -244,43 +361,9 @@ impl Owner {
         if let Err(error) = serde_json::to_writer_pretty(&mut counter, &(self.parts.state.proposals(), &vote)) {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
-        // A supervisor's vote is judged by the rule at once; a human's vote is not judged by it.
-        let verdict = (!human).then(|| self.verdict(saved, Some(&vote)));
-        let rule_drops = verdict == Some(agreement::Outcome::Drop);
-        let runs = (human && yes) || verdict == Some(agreement::Outcome::Run);
-        let may_run = runs && self.proposal_may_run(saved);
-        let settlement = if human {
-            None
-        } else if may_run {
-            Some(Settlement::Agreed)
-        } else if runs || rule_drops {
-            Some(Settlement::Dropped)
-        } else {
-            None
-        };
-        let next = if may_run {
-            Next::Run {
-                command: Box::new(saved.command.clone()),
-                proposer: saved.by.clone(),
-                how: if human {
-                    "approved by the human"
-                } else {
-                    "agreed by the supervisors"
-                },
-            }
-        } else if rule_drops {
-            Next::Drop {
-                reason: "its proposer or the lead is no longer a configured supervisor",
-            }
-        } else if runs {
-            Next::Drop {
-                reason: "permission or target is no longer available",
-            }
-        } else {
-            Next::Record
-        };
-        // A run or a drop records its outcome in the room; a room that cannot take it refuses before the vote resolves.
-        if (runs || rule_drops)
+        let (settlement, next) = self.outcome_of_vote(saved, &vote);
+        // A human's decision, a run or a drop records its outcome in the room; a room that cannot take it refuses before the vote resolves.
+        if (human || !matches!(next, Next::Record))
             && let Err(failure) = self.check_room_action()
         {
             return Ok(Err(failure));
@@ -292,6 +375,7 @@ impl Owner {
             return Ok(Err(refused("unknown proposal")));
         };
         proposal.votes.push(vote);
+        let votes = proposal.votes.clone();
         self.parts.state.set_proposals(proposals);
         if let Some(settlement) = settlement {
             let mut settlements = previous_settlements.clone();
@@ -306,8 +390,35 @@ impl Owner {
             self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
+        if human {
+            return Ok(self.finish_human_vote(&id, next, &votes).await);
+        }
         self.finish_vote(&id, next, Previous::new(id.clone(), previous, previous_settlements))
             .await
+    }
+
+    /// Records a human's decision in the room, best effort, and returns what the request answers or runs.
+    ///
+    /// The human's vote is already saved: a room entry that cannot be written is logged and the decision still
+    /// completes, so nothing is rolled back here.
+    async fn finish_human_vote(&mut self, id: &ProposalId, next: Next, votes: &[Vote]) -> Result<Voted, Failure> {
+        match next {
+            Next::Record => {
+                self.record_proposal_resolution(id, &format!("proposal {id} rejected by the human"), votes)
+                    .await;
+                Ok(Voted::Recorded)
+            }
+            Next::Run { command, proposer, how } => {
+                let outcome = format!("proposal {id} {how}; executing {} as {proposer}", command.name());
+                self.record_proposal_resolution(id, &outcome, votes).await;
+                Ok(Voted::Execute(command, Authority::Supervisor { name: proposer }))
+            }
+            Next::Drop { reason } => {
+                let outcome = format!("proposal {id} dropped: {reason}");
+                self.record_proposal_resolution(id, &outcome, votes).await;
+                Err(refused(format!("proposal dropped: {reason}")))
+            }
+        }
     }
 
     /// Records the room entry of a saved vote's outcome and returns what the request answers or runs.
