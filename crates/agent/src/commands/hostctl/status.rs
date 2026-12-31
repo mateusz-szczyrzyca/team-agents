@@ -128,8 +128,8 @@ pub(crate) async fn send_authenticated(
     super::notify::send_authenticated(socket, &request, Some(token), out, STATUS_ANSWER_TIMEOUT).await
 }
 
-/// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
-/// whatever it says about a restart, and failure when it does not; the reason it does not is written too.
+/// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers or is
+/// alive but busy, whatever it says about a restart, and failure when it is silent; the reason is written too.
 ///
 /// # Errors
 /// [`HostctlError::Output`] when the report cannot be written.
