@@ -79,12 +79,7 @@ fn zone_of(view: ViewZone) -> Res<Zone> {
         ViewZone::Utc => Ok(Zone::Utc),
         ViewZone::Offset { seconds } => UtcOffset::from_whole_seconds(seconds)
             .map(Zone::Fixed)
-            .map_err(|error| {
-                failure(
-                    FailureKind::Invalid,
-                    format!("the offset {seconds} is outside the range of a zone: {error}"),
-                )
-            }),
+            .map_err(|_error| failure(FailureKind::Invalid, format!("zone offset {seconds} s is out of range"))),
         ViewZone::Unknown => Ok(Zone::Lookup(unknown_offset_at)),
     }
 }
