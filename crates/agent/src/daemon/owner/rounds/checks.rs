@@ -131,6 +131,14 @@ pub(super) enum Held {
         /// The error text appended verbatim to the lead's next run prompt.
         text: String,
     },
+    /// An item's produced task list failed again at a `tip` that was already sent back once: notify the human directly
+    /// and hold the round.
+    ProducedListRepeat {
+        /// The unchanged branch tip.
+        tip: CommitId,
+        /// The explanation sent to the human.
+        reason: String,
+    },
     /// The lead was woken to put the question and did not: the human is told so directly.
     Notify,
 }
@@ -875,28 +883,16 @@ impl Owner {
         pulls: &Pulls,
         team_id: &TeamId,
         lead: &Lead,
-        held: Held,
+        held: &Held,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         match held {
-            Held::Waiting | Held::Census | Held::Checklist => Ok(()),
+            Held::Waiting
+            | Held::Census
+            | Held::Checklist
+            | Held::ProducedList { .. }
+            | Held::ProducedListRepeat { .. } => Ok(()),
             Held::WakeLead => self.release(&lead.task, Why::Checks, look),
-            Held::ProducedList { tip, text } => {
-                self.release(&lead.task, Why::Gate(text.clone()), look)?;
-                if matches!(self.reasons.get(&lead.task), Some(Why::Gate(queued)) if *queued == text) {
-                    self.watch.produced_sent_back.insert((lead.task.clone(), tip.clone()));
-                    tracing::info!(
-                        event = agent_core::log::LogEvent::ChecksDecided.as_str(),
-                        outcome = "sent_back",
-                        reason = "produced_list",
-                        team = %team_id,
-                        task = %lead.task,
-                        tip = %tip,
-                        "a produced task list is missing or invalid: the round is sent back to its lead"
-                    );
-                }
-                Ok(())
-            }
             Held::Notify => {
                 let announcement = Announcement::NotAsked {
                     team: team_id.clone(),

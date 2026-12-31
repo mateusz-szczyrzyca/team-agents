@@ -74,7 +74,8 @@ pub(in crate::daemon::owner) fn outlook_of(error: &super::super::PublishError) -
         | PublishError::Refused { .. }
         | PublishError::RewrittenBranchRefused { .. }
         | PublishError::Lost
-        | PublishError::Owner(_) => Outlook::WillNotPass,
+        | PublishError::Owner(_)
+        | PublishError::ProducedSentBack(_) => Outlook::WillNotPass,
     }
 }
 

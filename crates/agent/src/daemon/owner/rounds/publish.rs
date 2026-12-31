@@ -381,7 +381,7 @@ fn item_ids_of(publication: &Publication) -> Vec<ItemId> {
 }
 
 /// The numbers of the items `publication` is for.
-fn items_of(publication: &Publication) -> Vec<String> {
+pub(super) fn items_of(publication: &Publication) -> Vec<String> {
     match &publication.publish {
         Publish::Open { items } => items.iter().map(|joining| joining.item.to_string()).collect(),
         Publish::Update { fixing, joining, .. } => fixing
@@ -919,6 +919,7 @@ impl Owner {
                     if self.record_publication(team_id, &publication, &published, look)? {
                         self.note_reviewed(&lead, &published.pr.branch, &published.gated).await;
                     }
+                    self.clear_produced_sent_back(&lead.task).await;
                     self.start_stage(
                         team_id,
                         &lead,
@@ -928,9 +929,17 @@ impl Owner {
                     )
                     .await;
                 }
+                Ok(Attempt::Held(super::checks::Held::ProducedList { tip, text })) => {
+                    self.watch.retry_at.remove(&key);
+                    self.send_back_produced_list(site, tip, text, look).await?;
+                }
+                Ok(Attempt::Held(super::checks::Held::ProducedListRepeat { tip, reason })) => {
+                    self.watch.retry_at.remove(&key);
+                    self.notify_produced_list_held(site, &publication, &tip, &reason, now);
+                }
                 Ok(Attempt::Held(held)) => {
                     self.watch.retry_at.remove(&key);
-                    self.hold_round(pulls, team_id, &lead, held, look)?;
+                    self.hold_round(pulls, team_id, &lead, &held, look)?;
                 }
                 Ok(Attempt::SentBack { tip, hold }) => {
                     self.send_back_for_gate(site, &publication, (&tip, &hold), now, look)
@@ -1138,7 +1147,7 @@ impl Owner {
 
     /// Finds the rounds whose items this publication carries and that are still open: a round of an item that closed
     /// before (the merged part of a split item) has no step left to take a checkpoint of.
-    fn open_publication_rounds(&self, team: &TeamId, items: &[String]) -> Vec<agent_core::ids::RoundId> {
+    pub(super) fn open_publication_rounds(&self, team: &TeamId, items: &[String]) -> Vec<agent_core::ids::RoundId> {
         self.parts
             .state
             .team(team)
@@ -1159,7 +1168,11 @@ impl Owner {
             Ok(Attempt::Nothing | Attempt::Published(_) | Attempt::WaitsForMember { .. } | Attempt::InBase { .. }) => {
                 None
             }
-            Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
+            Ok(Attempt::Held(
+                super::checks::Held::Waiting
+                | super::checks::Held::Notify
+                | super::checks::Held::ProducedListRepeat { .. },
+            )) => Some(Obligation::Human),
             // The census lists the tests in the gate service's slot: the harness owes it (#1069).
             Ok(Attempt::Held(super::checks::Held::Census)) => Some(Obligation::Gate),
             Ok(Attempt::Held(super::checks::Held::Checklist)) | Err(_) => Some(Obligation::Review),
@@ -2916,7 +2929,8 @@ impl Owner {
                     | PublishError::Replacing(_)
                     | PublishError::Refused { .. }
                     | PublishError::Lost
-                    | PublishError::Owner(_) => AutopilotPrompt::PublishFailed,
+                    | PublishError::Owner(_)
+                    | PublishError::ProducedSentBack(_) => AutopilotPrompt::PublishFailed,
                 };
                 self.tell_lead_publish_failed(site, publication, &reason, (max_tries, limit), look, prompt)?;
                 self.save().await?;

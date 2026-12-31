@@ -27,6 +27,7 @@ mod human;
 mod merges;
 mod opinions;
 mod produced_check;
+pub(super) use produced_check::ProducedSentBackError;
 pub(in crate::daemon::owner) mod prompts;
 mod publish;
 pub(crate) use publish::PublishQuestionError;
@@ -227,9 +228,6 @@ pub(super) struct PullWatch {
     /// start of the same one waits, and the answer of the start finds its pull request here.
     pub(super) after_merge_follow_ups_pending:
         HashMap<(TeamId, agent_core::config::CheckName, CommitId), follow_up::MergedStart>,
-    /// The lead task and commit tips already sent back for a missing or invalid produced task list, so the same tip
-    /// is sent back at most once.
-    pub(super) produced_sent_back: HashSet<(TaskId, CommitId)>,
 }
 
 impl PullWatch {
@@ -351,6 +349,15 @@ pub(super) enum Announcement {
         /// The item.
         item: String,
     },
+    /// A produced task list failed again at a tip that was already sent back once: the human is told directly.
+    ProducedListHeld {
+        /// The team.
+        team: TeamId,
+        /// The lead's task.
+        task: TaskId,
+        /// The unchanged commit tip.
+        tip: CommitId,
+    },
     /// The gate still does not pass at this tip after the lead was sent back as often as it is.
     GateNotPassed {
         /// The team.
@@ -415,6 +422,9 @@ pub(in crate::daemon::owner) enum PublishError {
         /// The read failure.
         source: agent_runtime::text_file::TextFileError,
     },
+    /// The durable produced-list send-back record could not be read or written.
+    #[error(transparent)]
+    ProducedSentBack(#[from] produced_check::ProducedSentBackError),
     /// The configured threat document could not be read.
     #[error("cannot read security document {path:?}")]
     SecurityDocument {
