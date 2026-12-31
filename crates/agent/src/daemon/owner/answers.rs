@@ -32,6 +32,7 @@ use agent_runtime::team_prompts::RenderTeamTextError;
 use agent_runtime::text_file::replace_text_file;
 
 use self::self_answer::{Judged, SaveJudged, Window};
+use super::history::recorded_decider;
 use super::plan::PlanApplied;
 use super::{Located, Outbound, Owner, OwnerError};
 use crate::daemon::notice::Notice;
@@ -1270,41 +1271,6 @@ impl Owner {
         )?)
     }
 
-    /// Records the answered questions text in the history of the team when it can be read.
-    async fn record_answer_event(
-        &mut self,
-        task: &TaskId,
-        open: &WaitingQuestions,
-        via: AnsweredVia,
-        now: Timestamp,
-        decided_by: &DecidedBy,
-    ) {
-        let Some(text) = self
-            .questions_text(
-                now,
-                &open.located.team,
-                task,
-                &open.path,
-                agent_core::history::EventKind::QuestionAnswered,
-            )
-            .await
-        else {
-            return;
-        };
-        self.record_event_at(
-            now,
-            &open.located.team,
-            self.rounds_of_tasks(std::slice::from_ref(task)),
-            HistoryEvent::QuestionAnswered {
-                task: task.clone(),
-                number: open.number,
-                text,
-                via,
-                by: super::history::recorded_decider(decided_by),
-            },
-        );
-    }
-
     /// Records the answer to `open` through `via` and queues the task, which goes on with the answers.
     async fn record_answer(
         &mut self,
@@ -1315,7 +1281,6 @@ impl Owner {
         source: impl Into<AnswerSource>,
     ) -> Result<Option<String>, OwnerError> {
         let source = source.into();
-        let decided_by = source.decided_by();
         let decision = {
             let team = self
                 .parts
@@ -1343,7 +1308,7 @@ impl Owner {
         {
             let (_, mut member) = self.member_mut(task)?;
             member
-                .answer_question(open.number, now, via, super::history::recorded_decider(&decided_by))
+                .answer_question(open.number, now, via, recorded_decider(&source.decided_by()))
                 .map_err(|source| OwnerError::Question {
                     task: task.clone(),
                     source,
@@ -1375,7 +1340,30 @@ impl Owner {
         if settled_done {
             self.notify_plan_answer_settled_done(task, &open.located).await?;
         }
-        self.record_answer_event(task, open, via, now, &decided_by).await;
+        // The file keeps the answers: what the human answered, whole, is what it says now.
+        if let Some(text) = self
+            .questions_text(
+                now,
+                &open.located.team,
+                task,
+                &open.path,
+                agent_core::history::EventKind::QuestionAnswered,
+            )
+            .await
+        {
+            self.record_event_at(
+                now,
+                &open.located.team,
+                self.rounds_of_tasks(std::slice::from_ref(task)),
+                HistoryEvent::QuestionAnswered {
+                    task: task.clone(),
+                    number: open.number,
+                    text,
+                    via,
+                    by: recorded_decider(&source.decided_by()),
+                },
+            );
+        }
         let channel = match via {
             AnsweredVia::Command => "agent answer",
             AnsweredVia::SavedFile => "a saved file",
