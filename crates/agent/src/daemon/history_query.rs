@@ -93,7 +93,7 @@ impl Cancel {
             self.cancel();
         }
     }
-    fn check(&self) -> Res {
+    pub(super) fn check(&self) -> Res {
         (!self.is_cancelled())
             .then_some(())
             .ok_or_else(|| failure(Refused, "history read cancelled"))
