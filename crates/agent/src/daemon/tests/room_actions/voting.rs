@@ -511,3 +511,121 @@ async fn a_human_no_fits_in_the_reserve_kept_from_proposals() -> io::Result<()> 
 
 /// Two supervisors, alpha allowed to run changes, for proposals that carry a run request.
 const RUN_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"run\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// The room names an open proposal and its proposer and command, without any vote or reason.
+#[tokio::test]
+async fn an_open_proposal_shows_no_vote_in_the_room() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let secret = "beta-room-secret-5f2";
+    cast_vote(&mut participant, Some(&beta), "P-1", false, secret).await?;
+    let entries = room(&f).await?;
+    let open = entries
+        .iter()
+        .find(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .ok_or_else(|| io::Error::other("the open proposal is not in the room"))?;
+    for expected in ["P-1", "alpha", "answer"] {
+        assert!(
+            open.text.as_str().contains(expected),
+            "missing {expected} in {:?}",
+            open.text
+        );
+    }
+    assert!(
+        !open.text.as_str().contains(secret),
+        "the open entry must not show a vote reason: {:?}",
+        open.text
+    );
+    assert!(
+        !open.text.as_str().contains("beta"),
+        "the open entry must not name a voter: {:?}",
+        open.text
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A human's yes resolves the proposal in the room with the outcome and every vote and reason.
+#[tokio::test]
+async fn a_resolved_proposal_shows_every_vote_and_reason() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let beta_reason = "beta-yes-reason-7c1";
+    cast_vote(&mut participant, Some(&beta), "P-1", true, beta_reason).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let human_reason = "human-yes-reason-9d4";
+    let decided = cast_vote(&mut human, Some(&owner), "P-1", true, human_reason).await?;
+    assert_eq!(
+        decided["status"], "ok",
+        "the human's yes resolves the proposal: {decided}"
+    );
+    let entries = room(&f).await?;
+    let resolved = entries
+        .iter()
+        .filter(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .last()
+        .ok_or_else(|| io::Error::other("the resolved proposal is not in the room"))?;
+    let text = resolved.text.as_str();
+    for expected in [
+        "P-1",
+        "approved",
+        "supervisor:alpha",
+        "supervisor:beta",
+        beta_reason,
+        "human",
+        human_reason,
+    ] {
+        assert!(text.contains(expected), "missing {expected} in {text:?}");
+    }
+    assert!(text.contains("yes"), "the outcome entry names each vote: {text:?}");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A human's no resolves the proposal in the room with the rejection and every vote and reason.
+#[tokio::test]
+async fn a_human_rejection_shows_every_vote_and_reason() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let beta_reason = "beta-no-reason-3a8";
+    cast_vote(&mut participant, Some(&beta), "P-1", false, beta_reason).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let human_reason = "human-no-reason-8e2";
+    let decided = cast_vote(&mut human, Some(&owner), "P-1", false, human_reason).await?;
+    assert_eq!(
+        decided["status"], "ok",
+        "the human's no resolves the proposal: {decided}"
+    );
+    let entries = room(&f).await?;
+    let resolved = entries
+        .iter()
+        .filter(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .last()
+        .ok_or_else(|| io::Error::other("the rejected proposal is not in the room"))?;
+    let text = resolved.text.as_str();
+    for expected in [
+        "P-1",
+        "rejected",
+        "supervisor:alpha",
+        "supervisor:beta",
+        beta_reason,
+        "human",
+        human_reason,
+    ] {
+        assert!(text.contains(expected), "missing {expected} in {text:?}");
+    }
+    assert!(text.contains("no"), "the outcome entry names each vote: {text:?}");
+    f.stop().await.map_err(io::Error::other)
+}

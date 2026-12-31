@@ -459,3 +459,46 @@ async fn a_turn_keeps_room_history_of_the_last_day() {
     assert_eq!(turn, vec!["new question"]);
     started.writer.close().unwrap();
 }
+
+/// Setup with an explicit `[supervision]` section and two supervisors in table order.
+async fn setup_turn_test_with(supervision: &str) -> (Daemon, Owner, Sinks, Started) {
+    let state = State::new();
+    let daemon = Daemon::new(&state, None);
+    daemon.append_config(&format!(
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\n{supervision}\n\
+         [supervisors.zeta]\ncli = \"claude\"\n[supervisors.alpha]\ncli = \"claude\"\n"
+    ));
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner.history = started.history.clone();
+    (daemon, owner, sinks, started)
+}
+
+#[tokio::test]
+async fn the_lead_answers_first_under_lead() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test_with("agreement = \"lead\"\nlead_hours = 1").await;
+    daemon.clock.advance(time::Duration::hours(1));
+    ask(&mut owner, human("opening"), Authority::Owner).await.unwrap();
+    let turn = owner.parts.state.room_turn().cloned().unwrap();
+    assert_eq!(turn.current(), &"alpha".parse().unwrap());
+    assert_eq!(turn.advance().unwrap().current(), &"zeta".parse().unwrap());
+    started.writer.close().unwrap();
+}
+
+#[tokio::test]
+async fn table_order_under_majority() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test_with("agreement = \"majority\"\nlead_hours = 1").await;
+    daemon.clock.advance(time::Duration::hours(1));
+    ask(&mut owner, human("opening"), Authority::Owner).await.unwrap();
+    let turn = owner.parts.state.room_turn().cloned().unwrap();
+    assert_eq!(turn.current(), &"zeta".parse().unwrap());
+    assert_eq!(turn.advance().unwrap().current(), &"alpha".parse().unwrap());
+    started.writer.close().unwrap();
+}

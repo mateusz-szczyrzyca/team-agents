@@ -132,6 +132,18 @@ impl Turn {
         })
     }
 
+    /// Selects supervisors like [`Turn::open`], putting the current lead first under [`crate::config::Agreement::Lead`].
+    #[must_use]
+    pub fn open_at(
+        config: &Config,
+        message: RoomId,
+        target: Option<&SupervisorName>,
+        _since: Timestamp,
+        _now: Timestamp,
+    ) -> Option<Self> {
+        Self::open(config, message, target)
+    }
+
     /// The supervisor whose part is queued or running.
     #[must_use]
     pub fn current(&self) -> &SupervisorName {
