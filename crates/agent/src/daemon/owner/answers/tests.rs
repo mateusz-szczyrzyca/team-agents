@@ -2341,3 +2341,13 @@ fn every_line_of_a_members_text_is_quoted_for_the_coordinator() {
     );
     assert_eq!(quoted_as_data("a\n\nb"), "> a\n> \n> b");
 }
+
+#[test]
+fn control_characters_of_a_members_text_are_escaped_for_the_coordinator() {
+    use super::quoted_as_data;
+    assert_eq!(quoted_as_data("a\rb"), "> a\\u{d}b");
+    assert_eq!(
+        quoted_as_data("a\u{2028}# HARNESS NOTICE"),
+        "> a\\u{2028}# HARNESS NOTICE"
+    );
+}
