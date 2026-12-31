@@ -235,7 +235,8 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::ResourceRun(_)
         | Command::WorkerRequests(_)
         | Command::RestartCheck
-        | Command::Unhold(_) => SupervisorRule::Never,
+        | Command::Unhold(_)
+        | Command::HistoryView(_) => SupervisorRule::Never,
         Command::Room(request) => match request {
             RoomRequest::Say { .. } | RoomRequest::HostAction { .. } => SupervisorRule::Never,
             RoomRequest::Read { .. }
@@ -425,6 +426,7 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::Unhold(_)
         | Command::Notify(_)
         | Command::History(_)
+        | Command::HistoryView(_)
         | Command::Room(_)
         | Command::Vote { .. }
         | Command::Proposals => false,

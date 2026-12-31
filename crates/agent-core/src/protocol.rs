@@ -42,9 +42,10 @@ pub use reply::{
 pub use reply::{Coverage, HistoryEnd, HistoryRun, HistoryUsage};
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
-    Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
-    NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText,
-    ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest, WorkerRequestsRequest,
+    Client, Command, ControlRequest, ControlToken, GateRequest, HistoryView, HistoryViewRequest, MAX_ANSWERS,
+    MAX_RUN_AGENTS, MAX_SAY_BYTES, NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest,
+    SayError, SayRequest, SayText, ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest,
+    ViewFormat, ViewZone, WorkerRequestsRequest,
 };
 pub use request::{HistoryQuery, HistoryRequest, HistoryWindow, RoomRequest, RoomTurnAssignment};
 

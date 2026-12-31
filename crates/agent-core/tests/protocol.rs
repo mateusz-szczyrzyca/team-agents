@@ -73,6 +73,7 @@ mod protocol_lines {
                 Command::Unhold(_) => "unhold",
                 Command::Notify(_) => "notify",
                 Command::History(_) => "history",
+                Command::HistoryView(_) => "history_view",
                 Command::Room(_) => "room",
                 Command::Vote { .. } => "vote",
                 Command::Proposals => "proposals",

@@ -12,6 +12,8 @@ mod text;
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::cli::RunUsage;
 use crate::history::{Record, SequencedRecord};
 use crate::ids::{RoundId, RunId, TeamId};
@@ -30,7 +32,7 @@ pub enum Selection {
 }
 
 /// How much of a prompt a story prints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PromptView {
     /// The first [`PREVIEW_LINES`] lines and the size.
     Preview,
@@ -39,7 +41,7 @@ pub enum PromptView {
 }
 
 /// Whether a story lists the steps of the runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepView {
     /// Every step, numbered, with its kind and time; a message is its first line, a command is cut only above a large
     /// limit.
