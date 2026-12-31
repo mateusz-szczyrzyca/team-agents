@@ -21,14 +21,14 @@ fn voting_commands_validate_arguments() {
         vec!["vote", "P-2", "no", "--reason", "unsafe"],
         vec!["proposals"],
     ] {
-        assert!(parse_invocation(std::iter::once("agent").chain(args)).is_ok());
+        parse_invocation(std::iter::once("agent").chain(args)).expect("valid voting arguments are accepted");
     }
     for args in [
         vec!["vote", "P-1", "maybe", "--reason", "x"],
         vec!["vote", "P-0", "yes", "--reason", "x"],
         vec!["vote", "P-1", "yes"],
     ] {
-        assert!(parse_invocation(std::iter::once("agent").chain(args)).is_err());
+        parse_invocation(std::iter::once("agent").chain(args)).expect_err("invalid voting arguments are rejected");
     }
 }
 

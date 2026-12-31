@@ -108,10 +108,10 @@ async fn a_supervisor_votes_once() -> io::Result<()> {
     let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
     propose(&mut proposer, &alpha).await?;
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut voter = connect(&f.home.supervisor_socket_file()).await?;
-    let first = cast_vote(&mut voter, Some(&beta), "P-1", true, "yes from beta").await?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let first = cast_vote(&mut participant, Some(&beta), "P-1", true, "yes from beta").await?;
     assert_eq!(first["status"], "ok", "a supervisor's first vote is accepted: {first}");
-    let second = cast_vote(&mut voter, Some(&beta), "P-1", false, "changed my mind").await?;
+    let second = cast_vote(&mut participant, Some(&beta), "P-1", false, "changed my mind").await?;
     assert_eq!(second["status"], "error", "a second vote is refused: {second}");
     assert_eq!(second["error"]["kind"], "refused");
     assert!(
@@ -129,8 +129,8 @@ async fn a_vote_on_an_unknown_proposal_is_refused() -> io::Result<()> {
     let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
     propose(&mut proposer, &alpha).await?;
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut voter = connect(&f.home.supervisor_socket_file()).await?;
-    let outcome = cast_vote(&mut voter, Some(&beta), "P-999", true, "voting on nothing").await?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let outcome = cast_vote(&mut participant, Some(&beta), "P-999", true, "voting on nothing").await?;
     assert_eq!(
         outcome["status"], "error",
         "an unknown proposal cannot be voted on: {outcome}"
@@ -178,8 +178,8 @@ async fn a_supervisor_sees_no_other_vote_before_the_outcome() -> io::Result<()> 
     );
 
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut voter = connect(&f.home.supervisor_socket_file()).await?;
-    let cast = cast_vote(&mut voter, Some(&beta), "P-1", false, secret).await?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let cast = cast_vote(&mut participant, Some(&beta), "P-1", false, secret).await?;
     assert_eq!(cast["status"], "ok", "beta's vote is recorded: {cast}");
 
     let seen_by_alpha = list_proposals(&mut proposer, Some(&alpha)).await?;
@@ -196,7 +196,7 @@ async fn a_supervisor_sees_no_other_vote_before_the_outcome() -> io::Result<()> 
         "alpha must not see beta's reason: {alpha_json}"
     );
 
-    let seen_by_beta = list_proposals(&mut voter, Some(&beta)).await?;
+    let seen_by_beta = list_proposals(&mut participant, Some(&beta)).await?;
     let entry_beta = proposal_entry(&seen_by_beta, "P-1")?;
     let votes_beta = entry_beta["proposal"]["votes"]
         .as_array()
@@ -220,9 +220,9 @@ async fn the_human_sees_every_vote() -> io::Result<()> {
     let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
     propose(&mut proposer, &alpha).await?;
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut voter = connect(&f.home.supervisor_socket_file()).await?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
     let secret = "beta-reason-visible-to-human-2b7";
-    cast_vote(&mut voter, Some(&beta), "P-1", false, secret).await?;
+    cast_vote(&mut participant, Some(&beta), "P-1", false, secret).await?;
 
     let owner = token(&f, "control.token")?;
     let mut human = connect(&f.home.socket_file()).await?;
@@ -258,9 +258,9 @@ async fn every_vote_is_shown_after_the_outcome() -> io::Result<()> {
     let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
     propose(&mut proposer, &alpha).await?;
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut voter = connect(&f.home.supervisor_socket_file()).await?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
     let beta_secret = "beta-no-7d3";
-    cast_vote(&mut voter, Some(&beta), "P-1", false, beta_secret).await?;
+    cast_vote(&mut participant, Some(&beta), "P-1", false, beta_secret).await?;
 
     let owner = token(&f, "control.token")?;
     let mut human = connect(&f.home.socket_file()).await?;
@@ -293,7 +293,7 @@ async fn every_vote_is_shown_after_the_outcome() -> io::Result<()> {
         "the human's reason is visible: {after_json}"
     );
 
-    let further = cast_vote(&mut voter, Some(&beta), "P-1", true, "too late").await?;
+    let further = cast_vote(&mut participant, Some(&beta), "P-1", true, "too late").await?;
     assert_eq!(
         further["status"], "error",
         "no vote is accepted after the outcome: {further}"
@@ -316,8 +316,8 @@ async fn the_humans_yes_runs_the_proposal_at_once() -> io::Result<()> {
     propose(&mut proposer, &alpha).await?;
 
     let beta = token(&f, "supervisors/beta/token")?;
-    let mut voter = connect(&f.home.supervisor_socket_file()).await?;
-    let yes_beta = cast_vote(&mut voter, Some(&beta), "P-1", true, "beta agrees").await?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
     assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
     assert!(
         member_one(&f.state()).open_question().is_some(),
