@@ -139,6 +139,19 @@ impl State {
             self.supervision.get_or_insert_default().settlements = settlements;
         }
     }
+    /// Proposals whose unresolved outcome the human has been told about, in the order they were told.
+    ///
+    /// Stub of the red commit: nothing is recorded yet.
+    #[must_use]
+    pub fn proposal_escalations(&self) -> &[ProposalId] {
+        &[]
+    }
+
+    /// Replaces the proposals the human has been told about; an empty list is omitted from the saved state.
+    ///
+    /// Stub of the red commit: the list is not kept yet.
+    pub fn set_proposal_escalations(&mut self, _ids: Vec<ProposalId>) {}
+
     /// Proposals retained in state, oldest first; empty in state written before proposals.
     #[must_use]
     pub fn proposals(&self) -> &[Proposal] {

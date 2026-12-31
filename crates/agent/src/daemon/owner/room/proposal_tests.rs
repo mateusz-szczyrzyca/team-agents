@@ -819,3 +819,58 @@ async fn a_failed_room_record_of_an_agreed_run_leaves_the_proposal_open() {
         "the rolled-back proposal is saved, not only held in memory"
     );
 }
+
+/// How many notification files of the home name proposal `id`.
+fn notices_about(daemon: &Daemon, id: &ProposalId) -> usize {
+    let marker = id.to_string();
+    std::fs::read_dir(daemon.home.notifications_dir()).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| text.contains(&marker)))
+            .count()
+    })
+}
+
+/// A proposal that no supervisor settles is told to the human once, at its deadline, however often the owner judges it.
+#[tokio::test]
+async fn an_unresolved_proposal_notifies_the_human_once() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let id = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let before_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(before_deadline).await.unwrap();
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        0,
+        "a proposal before its deadline is not announced"
+    );
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the unresolved proposal is announced once, however often it is judged"
+    );
+    let stored = checked.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_escalations(),
+        std::slice::from_ref(&id),
+        "the announcement is saved, so a restart does not announce it again"
+    );
+}
