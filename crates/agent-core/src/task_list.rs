@@ -30,9 +30,11 @@ use crate::ids::{AgentName, InvalidItemId, InvalidName, ItemId};
 use crate::kinds::{Tier, UnknownKeyword};
 use crate::task_title::{MAX_SHORT_DESC_CHARS, derived_short_desc};
 
+mod produced;
 pub mod requirements;
 mod worker_steps;
 
+pub use produced::{ListCheckError, MAX_PRODUCED_PATH_BYTES, ProducedError, ProducedList, check_like_run};
 pub use worker_steps::{WorkerStepSpec, WorkerStepsError, WorkerStepsProblem};
 
 /// Largest task list accepted, in bytes: a bound on untrusted input, far above any real list.
