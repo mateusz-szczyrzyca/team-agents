@@ -94,7 +94,51 @@ pub struct Proposal {
     /// The votes on the proposal, oldest first.
     pub votes: Vec<Vote>,
 }
+/// How the supervisors settled a proposal, without the human's vote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Settlement {
+    /// The votes agreed and the proposal ran as its proposer asked.
+    Agreed,
+    /// The proposal was discarded: its proposer or the lead left the configuration, or its permission or target is gone.
+    Dropped,
+}
+/// The settlement of one proposal, kept beside the proposals so that a proposal's own record stays unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalSettlement {
+    /// The settled proposal.
+    pub id: ProposalId,
+    /// How it was settled.
+    pub settlement: Settlement,
+}
 impl State {
+    /// The settlement recorded for proposal `id` by the supervisors, if there is one.
+    #[must_use]
+    pub fn proposal_settlement(&self, id: &ProposalId) -> Option<Settlement> {
+        self.supervision
+            .as_ref()
+            .and_then(|room| room.settlements.iter().find(|settled| &settled.id == id))
+            .map(|settled| settled.settlement)
+    }
+    /// Settlements recorded by the supervisors, in the order they were made; empty before the first one.
+    #[must_use]
+    pub fn proposal_settlements(&self) -> &[ProposalSettlement] {
+        match &self.supervision {
+            Some(room) => &room.settlements,
+            None => &[],
+        }
+    }
+    /// Replaces the recorded settlements; an empty list is omitted from the saved state.
+    pub fn set_proposal_settlements(&mut self, settlements: Vec<ProposalSettlement>) {
+        if settlements.is_empty() {
+            if let Some(room) = &mut self.supervision {
+                room.settlements.clear();
+            }
+        } else {
+            self.supervision.get_or_insert_default().settlements = settlements;
+        }
+    }
     /// Proposals retained in state, oldest first; empty in state written before proposals.
     #[must_use]
     pub fn proposals(&self) -> &[Proposal] {
