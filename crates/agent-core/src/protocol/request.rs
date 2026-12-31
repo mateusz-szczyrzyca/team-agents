@@ -534,7 +534,7 @@ pub struct HistoryViewRequest {
 }
 /// The views of `agent log` that `history_view` renders.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryView {
     /// The story of a round or a team.
     Story {
@@ -548,7 +548,7 @@ pub enum HistoryView {
 }
 /// Text with its options, or JSON lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewFormat {
     /// The story as text, with the options of `agent log`.
     Text {
@@ -562,7 +562,7 @@ pub enum ViewFormat {
 }
 /// Where the text shows a moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewZone {
     /// UTC in the RFC 3339 form of the files: `agent log --utc`.
     Utc,

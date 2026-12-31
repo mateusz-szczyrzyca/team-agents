@@ -228,6 +228,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::Show(_)
         | Command::Subscribe(_)
         | Command::History(_)
+        | Command::HistoryView(_)
         | Command::Vote { .. }
         | Command::Proposals => SupervisorRule::Always,
         // Lifting a provider hold spends the account again: only the human decides that the provider accepts it.
@@ -235,8 +236,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::ResourceRun(_)
         | Command::WorkerRequests(_)
         | Command::RestartCheck
-        | Command::Unhold(_)
-        | Command::HistoryView(_) => SupervisorRule::Never,
+        | Command::Unhold(_) => SupervisorRule::Never,
         Command::Room(request) => match request {
             RoomRequest::Say { .. } | RoomRequest::HostAction { .. } => SupervisorRule::Never,
             RoomRequest::Read { .. }

@@ -33,6 +33,7 @@ pub enum Selection {
 
 /// How much of a prompt a story prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PromptView {
     /// The first [`PREVIEW_LINES`] lines and the size.
     Preview,
@@ -42,6 +43,7 @@ pub enum PromptView {
 
 /// Whether a story lists the steps of the runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StepView {
     /// Every step, numbered, with its kind and time; a message is its first line, a command is cut only above a large
     /// limit.
