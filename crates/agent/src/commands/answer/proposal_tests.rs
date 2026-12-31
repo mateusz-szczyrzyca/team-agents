@@ -1,6 +1,12 @@
 //! Proposal acknowledgement tests for `answer::send`.
 
-use std::num::NonZeroU32;
+use std::{
+    num::NonZeroU32,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Command, Reply};
 use agent_core::questions::Verdict;
@@ -15,8 +21,11 @@ async fn send_proposes_and_waits_for_agreement() {
     use super::Origin;
 
     let directory = tempfile::tempdir().unwrap();
-    let daemon = negotiated_daemon(&directory, |request| {
+    let received_answer = Arc::new(AtomicBool::new(false));
+    let observed_answer = Arc::clone(&received_answer);
+    let daemon = negotiated_daemon(&directory, move |request| {
         if matches!(request.command, Command::Answer(_)) {
+            observed_answer.store(true, Ordering::SeqCst);
             assert_eq!(
                 request.command,
                 Command::Answer(AnswerRequest {
@@ -57,5 +66,6 @@ async fn send_proposes_and_waits_for_agreement() {
 
     send(&mut connection, &delivery, list, &mut out).await.unwrap();
 
+    assert!(received_answer.load(Ordering::SeqCst), "the daemon received Answer");
     assert_eq!(String::from_utf8(out).unwrap(), "proposed P-1, waits for agreement\n");
 }
