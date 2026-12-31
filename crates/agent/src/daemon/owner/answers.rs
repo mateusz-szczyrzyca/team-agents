@@ -141,7 +141,7 @@ fn quoted_as_data(text: &str) -> String {
         match c {
             '\n' => quoted.push_str("\n> "),
             c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
-                quoted.push_str(&c.escape_unicode().to_string())
+                quoted.push_str(&c.escape_unicode().to_string());
             }
             c => quoted.push(c),
         }
@@ -1376,8 +1376,7 @@ impl Owner {
             channel,
             "the questions are answered"
         );
-        // The coordinator of the team is told with the answers, or it asks the human what its member was told again
-        // (#1223); a chat that cannot be made keeps the answer and is warned about for the human.
+        // Tell the coordinator of the answers (#1223); a chat that cannot be made keeps the answer and is warned.
         self.tell_the_coordinator_of_member_answers(task, open, file, &source);
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
