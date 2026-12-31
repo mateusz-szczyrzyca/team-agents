@@ -724,3 +724,98 @@ async fn the_last_proposal_id_refuses_the_next_change_without_keeping_it() {
     );
     checked.started.writer.close().unwrap();
 }
+
+/// Starts an owner like [`checked_owner`], with the supervisors of `supervisors` in its configuration.
+async fn checked_owner_with(state: &State, supervisors: &str) -> Checked {
+    let daemon = Daemon::new(state, None);
+    daemon.append_config(supervisors);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner.history = started.history.clone();
+    let events = owner.parts.events.subscribe();
+    Checked {
+        owner,
+        started,
+        events,
+        daemon,
+    }
+}
+
+/// An agreed proposal whose room record cannot be written is not settled: the vote and the settlement are rolled back,
+/// so the supervisors' later votes or the human's decision can still settle it.
+#[tokio::test]
+async fn a_failed_room_record_of_an_agreed_run_leaves_the_proposal_open() {
+    use super::voting::Routed;
+    use crate::daemon::owner::Client;
+    use agent_core::decide::control::Authority;
+
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let id = offer(
+        &mut checked.owner,
+        "beta",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    // The history can no longer record the room entry that the agreed run needs.
+    let saved = checked.owner.parts.state.proposals().to_vec();
+    checked.started.writer.close().unwrap();
+
+    let vote = Command::Vote {
+        proposal: id.clone(),
+        yes: true,
+        reason: RoomText::try_from(String::new()).unwrap(),
+    };
+    let routed = checked
+        .owner
+        .route_proposal(
+            &Client::Cli,
+            vote,
+            Authority::Supervisor {
+                name: "alpha".parse().unwrap(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(&routed, Routed::Answered(Err(failure)) if failure.kind == FailureKind::Internal),
+        "the unrecorded run is answered as an internal failure"
+    );
+
+    let state = &checked.owner.parts.state;
+    assert_eq!(
+        state.proposal_settlement(&id),
+        None,
+        "a run that was not recorded leaves the proposal unsettled"
+    );
+    assert_eq!(
+        state.proposals(),
+        saved.as_slice(),
+        "the failed vote is rolled back to the proposal as it was saved"
+    );
+    let stored = checked.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_settlement(&id),
+        None,
+        "the rolled-back settlement is saved, not only held in memory"
+    );
+    assert_eq!(
+        stored.proposals(),
+        saved.as_slice(),
+        "the rolled-back proposal is saved, not only held in memory"
+    );
+}

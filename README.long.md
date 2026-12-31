@@ -664,6 +664,44 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. A human say opens a turn and its supervisors answer one after another in that order; under `agreement = "lead"` the current lead answers first and the others follow in table order. A say addressed with `--to-supervisor NAME` opens the turn for that supervisor alone.
 
+### Several supervisors
+
+With two or more configured supervisors, a changing request of one of them does not run at once: a
+permitted one on `supervisor.sock` is stored as a proposal, `P-N`, and the answer is
+`proposed P-N, waits for agreement`, with the proposer supplying the initial yes vote. Reads and room
+messages remain immediate, as do the changing requests of a single supervisor; notifications to the
+human remain immediate, because agreement must not delay a supervisor calling the human. Every other
+configured supervisor is woken with the proposal's ID and the command it holds, without its arguments,
+votes or reasons; the proposer is not woken for its own proposal. Proposals survive daemon restarts,
+and `agent proposals` shows the saved ones with the votes still missing.
+
+The agreement is configured in the shared `[supervision]` table, beside the room's keys: `agreement`
+selects the rule (`"lead"`, the default, `"consensus_or_human"` or `"majority"`), `objection_minutes`
+(1–240, default `15`) is the window the other supervisors have to vote, and `lead_hours` (1–168,
+default `24`) how often the lead role passes to the next supervisor in the declaration order of the
+`[supervisors.NAME]` tables, under `agreement = "lead"` only; the first table leads first. That
+declaration order is the table order: it names who leads, who answers a turn next, and what a majority
+counts over.
+
+The votes are blind. `agent vote P-N yes|no --reason "..."` records a vote, and until the outcome a
+supervisor sees only its own vote and reason; the owner sees all votes, and a resolved proposal shows
+every vote to everyone. Each supervisor can vote once on a proposal, and never on its own; a vote on an
+unknown or a resolved proposal is refused, and a reason is limited to 16 KiB.
+
+Under `agreement = "lead"`, the lead's own proposal runs when the window closes without a no vote;
+with one, the close sends it to the human instead. Another supervisor's proposal runs as soon as the
+lead votes yes. Under `consensus_or_human` a proposal runs when every other supervisor has voted yes;
+under `majority`, when more than half of all supervisors, the proposer included, have voted yes. A
+proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
+not run: it is sent to the human, who decides with a vote. A proposal is dropped when its proposer or
+the lead is no longer a configured supervisor, or when its target is gone.
+
+The human votes with the same `agent vote` command through the owner socket, and a human vote decides
+at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
+permission and the target checked again — a yes that fails that check drops the proposal instead — and
+`no` drops it without running it. The human's decision is recorded in the room and remains visible
+after a daemon restart.
+
 ### The supervisors' room
 
 The supervision room is a shared space where the human and supervisors exchange messages.
@@ -707,8 +745,9 @@ and reason until the outcome; the owner sees all votes. Resolved proposals show 
 Use `agent vote P-N yes|no --reason "..."` to vote. Reasons are bounded to 16 KiB. Each supervisor can vote once,
 and cannot vote on its own proposal. Votes on unknown or resolved proposals are refused.
 A human vote through the owner socket resolves immediately: `yes` executes as the proposer, with permission and
-target checked again; `no` drops the proposal without running it. Supervisor votes are saved without automatically
-executing the proposal. Human decisions remain visible after a daemon restart.
+target checked again; `no` drops the proposal without running it. A supervisor's vote runs the proposal only when it
+completes the agreement under the rule; any other supervisor vote is saved and the proposal stays open. A proposal
+that can no longer run is dropped and the room says so. Human decisions remain visible after a daemon restart.
 
 Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
 no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
