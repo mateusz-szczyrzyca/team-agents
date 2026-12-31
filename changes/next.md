@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] A supervisor no longer restarts a daemon that is only busy: `agent hostctl status` reports a daemon that does not answer within 10 s as alive but busy (exit 0), and only a daemon that is not running counts as silent.
