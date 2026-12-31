@@ -631,6 +631,7 @@ async fn a_failed_room_record_of_an_agreed_run_leaves_the_proposal_open() {
     .unwrap();
 
     // The history can no longer record the room entry that the agreed run needs.
+    let saved = checked.owner.parts.state.proposals().to_vec();
     checked.started.writer.close().unwrap();
 
     let vote = Command::Vote {
@@ -659,8 +660,9 @@ async fn a_failed_room_record_of_an_agreed_run_leaves_the_proposal_open() {
         None,
         "a run that was not recorded leaves the proposal unsettled"
     );
-    assert!(
-        state.proposals()[0].votes.is_empty(),
-        "the failed vote is rolled back"
+    assert_eq!(
+        state.proposals(),
+        saved.as_slice(),
+        "the failed vote is rolled back to the proposal as it was saved"
     );
 }
