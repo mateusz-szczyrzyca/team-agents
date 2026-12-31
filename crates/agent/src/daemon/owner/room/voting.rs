@@ -44,6 +44,21 @@ enum Next {
     },
 }
 
+/// The proposals and settlements as they were before a vote was saved: restored when the vote's room entry is not written.
+struct Previous {
+    /// The proposals before the vote, with their votes.
+    proposals: Vec<Proposal>,
+    /// The settlements before the vote; a run or drop that is not recorded must not stay settled.
+    settlements: Vec<ProposalSettlement>,
+}
+
+impl Previous {
+    /// Keeps the proposals and settlements of a state as they were before a vote was saved.
+    fn new(proposals: Vec<Proposal>, settlements: Vec<ProposalSettlement>) -> Self {
+        Self { proposals, settlements }
+    }
+}
+
 /// What a request becomes after the proposal commands: a reply to deliver, or a request to dispatch.
 #[derive(Debug)]
 pub(in crate::daemon::owner) enum Routed {
@@ -284,35 +299,73 @@ impl Owner {
             self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
-        self.finish_vote(&id, next).await
+        self.finish_vote(&id, next, Previous::new(previous, previous_settlements))
+            .await
     }
 
     /// Records the room entry of a saved vote's outcome and returns what the request answers or runs.
-    async fn finish_vote(&mut self, id: &ProposalId, next: Next) -> Result<Result<Voted, Failure>, OwnerError> {
+    ///
+    /// A run or a drop whose room entry is not written is undone before the failure is answered: nothing ran, so the
+    /// proposal must stay open for a later vote or the human's decision.
+    async fn finish_vote(
+        &mut self,
+        id: &ProposalId,
+        next: Next,
+        previous: Previous,
+    ) -> Result<Result<Voted, Failure>, OwnerError> {
         match next {
             Next::Record => Ok(Ok(Voted::Recorded)),
             Next::Run { command, proposer, how } => {
-                if let Err(failure) = self
+                let recorded = self
                     .record_room_action(&format!(
                         "proposal {id} {how}; executing {} as {proposer}",
                         command.name()
                     ))
-                    .await?
-                {
-                    return Ok(Err(failure));
+                    .await;
+                match self.undone_unless_recorded(previous, recorded).await? {
+                    Ok(_) => Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer }))),
+                    Err(failure) => Ok(Err(failure)),
                 }
-                Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer })))
             }
             Next::Drop { reason } => {
-                if let Err(failure) = self
+                let recorded = self
                     .record_room_action(&format!("proposal {id} dropped: {reason}"))
-                    .await?
-                {
-                    return Ok(Err(failure));
+                    .await;
+                match self.undone_unless_recorded(previous, recorded).await? {
+                    Ok(_) => Ok(Err(refused(format!("proposal dropped: {reason}")))),
+                    Err(failure) => Ok(Err(failure)),
                 }
-                Ok(Err(refused(format!("proposal dropped: {reason}"))))
             }
         }
+    }
+
+    /// Passes the outcome of a room entry through, and restores `previous` when the entry was not written.
+    ///
+    /// A failure of the restoring save is returned in place of the entry's failure: the state on disk is then unknown,
+    /// and the daemon logs that error.
+    async fn undone_unless_recorded<T>(
+        &mut self,
+        previous: Previous,
+        recorded: Result<Result<T, Failure>, OwnerError>,
+    ) -> Result<Result<T, Failure>, OwnerError> {
+        match recorded {
+            Ok(Ok(value)) => Ok(Ok(value)),
+            Ok(Err(failure)) => {
+                self.undo_vote(previous).await?;
+                Ok(Err(failure))
+            }
+            Err(error) => {
+                self.undo_vote(previous).await?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Puts back the proposals and settlements saved before a vote, and saves them.
+    async fn undo_vote(&mut self, previous: Previous) -> Result<(), OwnerError> {
+        self.parts.state.set_proposals(previous.proposals);
+        self.parts.state.set_proposal_settlements(previous.settlements);
+        self.save().await
     }
 
     /// Answers the proposal commands; every other request is handed back for dispatch unchanged.
