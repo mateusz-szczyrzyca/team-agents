@@ -68,4 +68,7 @@ pub(super) const fn unexpected(reply: &Reply) -> ControlError {
 pub(super) const CLIENT: Client = Client::Cli;
 
 #[cfg(test)]
+mod proposal_io_tests;
+
+#[cfg(test)]
 mod tests;
