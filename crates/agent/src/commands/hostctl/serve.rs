@@ -458,6 +458,10 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
                 outcome: HostOutcome::Done,
                 text,
             },
+            status::Answer::Busy(text) => HostReply {
+                outcome: HostOutcome::Failed,
+                text,
+            },
             status::Answer::Silent(text) => HostReply {
                 outcome: HostOutcome::Failed,
                 text,

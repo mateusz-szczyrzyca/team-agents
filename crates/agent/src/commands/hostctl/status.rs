@@ -57,7 +57,9 @@ pub(crate) enum Check {
 pub(crate) enum Answer {
     /// The daemon answered; the text is its report, with each line ended by a newline.
     Answering(String),
-    /// The daemon did not answer in time or at all; the text names its socket and the reason.
+    /// The daemon is alive but did not answer in time; the text names its socket and the reason.
+    Busy(String),
+    /// The daemon did not answer at all; the text names its socket and the reason.
     Silent(String),
 }
 
@@ -115,6 +117,7 @@ pub(crate) async fn send_authenticated(
 pub(crate) async fn report(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
     let (exit, text) = match answer(socket).await {
         Answer::Answering(text) => (ExitCode::SUCCESS, text),
+        Answer::Busy(text) => (ExitCode::FAILURE, text),
         Answer::Silent(text) => (ExitCode::FAILURE, text),
     };
     out.write_all(text.as_bytes()).map_err(HostctlError::Output)?;

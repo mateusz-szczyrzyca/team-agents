@@ -1,12 +1,12 @@
 //! Unit tests of the single-flight slot of `agent hostctl serve`.
 
-use agent_core::hostctl::HostVerb;
+use agent_core::hostctl::{HOUR, HostConfig, HostOutcome, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit};
 
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
-use agent_core::hostctl::HostConfig;
-
-use super::{Slot, clone_notice};
+use super::{Service, Slot, carry_out, clone_notice};
 
 #[test]
 fn a_second_request_is_refused_with_the_verb_that_runs() {
@@ -48,4 +48,64 @@ fn there_is_no_start_notice_when_the_file_has_no_clone_key() {
     let config = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000"))).expect("the file is read");
 
     assert_eq!(clone_notice(&config), None);
+}
+
+/// A service whose daemon socket and files live under `dir`, for one verb without a running service loop.
+fn service(dir: &Path) -> Service {
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).expect("create home");
+    let text = format!(
+        "socket = {socket:?}\n\
+         agents_home = {home:?}\n\
+         units = [\"team-agents-daemon.service\"]\n\
+         image = \"localhost/team-agents\"\n\
+         build = [\"true\"]\n\
+         notify = [\"true\"]\n\
+         wait_minutes = 240\n\
+         restarts_per_hour = 4\n\
+         allow_force = false\n",
+        socket = dir.join("service").join("hostctl.sock").to_string_lossy().into_owned(),
+        home = home.to_string_lossy().into_owned(),
+    );
+    let config = HostConfig::from_toml_str(&text, None).expect("valid hostctl configuration");
+    let restart = super::restart::Settings::from_config(&config).expect("valid restart settings");
+    let rebuild = super::rebuild::Settings::from_config(&config);
+    Service {
+        agents_home: home.clone(),
+        daemon_socket: home.join("agent.sock"),
+        log: dir.join("hostctl.log"),
+        slot: Slot::new(),
+        notify: config.notify().to_vec(),
+        restart,
+        rebuild,
+        stuck: super::rebuild::StuckUnit::default(),
+        directory: dir.to_path_buf(),
+        limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
+        refusal_notices: Mutex::new(RateLimit::new(super::RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),
+        outcome_notices: Mutex::new(RateLimit::new(super::RESTART_OUTCOME_NOTICES_PER_HOUR, HOUR)),
+        files: AtomicU64::new(0),
+    }
+}
+
+/// The status verb answers a daemon that never answers as done, with the busy text.
+#[tokio::test(start_paused = true)]
+async fn the_status_verb_answers_a_busy_daemon_as_done() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let service = service(dir.path());
+    let listener = tokio::net::UnixListener::bind(&service.daemon_socket).expect("bind daemon socket");
+    let holder = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.expect("accept");
+        std::future::pending::<()>().await;
+    });
+    let request = HostRequest::Status {
+        from: "tester".to_owned(),
+    };
+    let carried = carry_out(&request, &service).await;
+    holder.abort();
+    assert_eq!(carried.reply.outcome, HostOutcome::Done);
+    assert!(
+        carried.reply.text.starts_with("daemon is alive but busy at"),
+        "{:?}",
+        carried.reply.text
+    );
 }

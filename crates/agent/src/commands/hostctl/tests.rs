@@ -10,7 +10,7 @@ use agent_core::protocol::Versions;
 
 use super::notify::send;
 use super::serve::run_notify;
-use super::status::daemon_line;
+use super::status::{Answer, answer, daemon_line};
 use super::{HostctlError, HostctlVerb, StatusArgs, execute};
 
 /// The versions of the fixture: each crate has its own number.
@@ -34,6 +34,59 @@ fn daemon_line_names_the_versions_of_the_four_crates() {
 #[test]
 fn daemon_line_says_when_the_daemon_did_not_tell_its_versions() {
     assert_eq!(daemon_line(None), "daemon answers, its versions are not told");
+}
+
+/// A daemon that accepts the connection but never answers is alive and busy, not silent.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_does_not_answer_in_time_is_busy_not_silent() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let holder = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await?;
+        std::future::pending::<()>().await;
+        Ok::<(), io::Error>(())
+    });
+    let result = answer(&socket).await;
+    holder.abort();
+    assert!(
+        matches!(&result, Answer::Busy(text) if text.starts_with("daemon is alive but busy at")),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+/// A socket nobody listens on means the daemon is not running: silent.
+#[tokio::test]
+async fn a_socket_nobody_listens_on_is_silent() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("agent.sock");
+    let result = answer(&socket).await;
+    assert!(
+        matches!(&result, Answer::Silent(text) if text.starts_with("daemon does not answer at")),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+/// A daemon that accepts and closes without an answer is silent, not busy.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_closes_without_an_answer_is_silent() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let holder = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        drop(stream);
+        Ok::<(), io::Error>(())
+    });
+    let result = answer(&socket).await;
+    holder.abort();
+    assert!(
+        matches!(&result, Answer::Silent(text) if text.starts_with("daemon does not answer at")),
+        "{result:?}"
+    );
+    Ok(())
 }
 
 /// A configuration that names a socket and an `AGENTS_HOME` under `dir`, with every key that `hostctl.toml` takes.
