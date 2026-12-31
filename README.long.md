@@ -662,7 +662,7 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `checks`, `stall_minutes`, `runs_per_hour`, `run_minutes` and `documents`; see
 [the configuration reference](docs/configuration.md#supervisorsname). A supervisor requires
 `[control] require_token = true` and `[sandbox] mode = "full"`.
-The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. A human say opens a turn and its supervisors answer one after another in that order; a say addressed with `--to-supervisor NAME` opens the turn for that supervisor alone.
+The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. A human say opens a turn and its supervisors answer one after another in that order; under `agreement = "lead"` the current lead answers first and the others follow in table order. A say addressed with `--to-supervisor NAME` opens the turn for that supervisor alone.
 
 ### The supervisors' room
 
@@ -683,9 +683,15 @@ Agreement handling is configured globally in `[supervision]`: `agreement` select
 mode (`lead` for the lead supervisor's decision (default), `consensus_or_human` for consensus or human decision,
 or `majority` for majority vote); `objection_minutes` sets the voting window for other supervisors (default 15 minutes,
 bounds 1–240); `lead_hours` sets the interval before the lead role passes to the next supervisor in table order
-under `agreement = "lead"` (default 24 hours, bounds 1–168).
+under `agreement = "lead"` (default 24 hours, bounds 1–168). The rotation counts from the daemon's start, so a
+restart of the daemon makes the first supervisor in table order the lead again.
 With two or more configured supervisors, a permitted changing request on `supervisor.sock` is stored instead of
 executed. The reply is `proposed P-N, waits for agreement`, and the proposer supplies the initial yes vote.
+Opening a proposal writes a room `action` entry, `proposal P-1 opened by alpha: stop`, that names the proposal, its
+proposer and the command; it shows no vote. A human decision — the `yes` that runs the command, the `no` that rejects
+it, or a `yes` whose permission or target has gone in the meantime — adds the outcome to the room with every vote and
+its reason in the order they were cast, the proposer's first and the human's last; a room that cannot take the entry
+refuses the decision before it resolves. Supervisor votes on an open proposal write no entry of their own.
 Reads and room messages remain immediate, as do changes from a single supervisor.
 Notifications to the human remain immediate with several supervisors: agreement must not delay a supervisor calling
 the human. They retain room action entries and per-supervisor hourly limits. Missing targets and answers to questions
