@@ -224,7 +224,12 @@ enum SupervisorRule {
 /// The rule of each command for a supervisor; one arm per variant, so a new command needs a decision here.
 const fn supervisor_rule(command: &Command) -> SupervisorRule {
     match command {
-        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) | Command::History(_) => SupervisorRule::Always,
+        Command::Status(_)
+        | Command::Show(_)
+        | Command::Subscribe(_)
+        | Command::History(_)
+        | Command::Vote { .. }
+        | Command::Proposals => SupervisorRule::Always,
         // Lifting a provider hold spends the account again: only the human decides that the provider accepts it.
         Command::Gate(_)
         | Command::ResourceRun(_)
@@ -420,6 +425,8 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::Unhold(_)
         | Command::Notify(_)
         | Command::History(_)
-        | Command::Room(_) => false,
+        | Command::Room(_)
+        | Command::Vote { .. }
+        | Command::Proposals => false,
     }
 }

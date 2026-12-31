@@ -5,8 +5,14 @@ use agent_core::state::Proposal;
 
 /// Maximum retained proposal count, bounding repeated request work.
 const MAX_RETAINED_PROPOSALS: usize = 128;
-/// Encoded proposal budget, leaving headroom below the state's 64 MiB limit.
-const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
+/// Encoded budget of the retained proposals, leaving headroom below the state's 64 MiB limit.
+pub(super) const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
+/// Bytes kept free of proposals and supervisor votes for human decisions. All human decisions share it: once earlier
+/// decisions have used it, a later decision fits only while the whole budget has room, and is refused otherwise
+/// (the proposal then stays open).
+pub(super) const TERMINAL_VOTE_RESERVE: usize = 64 * 1024;
+/// Encoded bytes that filed proposals and supervisor votes may occupy together.
+pub(super) const RETAINED_BUDGET_BYTES: usize = MAX_PROPOSAL_BYTES - TERMINAL_VOTE_RESERVE;
 
 /// A new proposal would exceed the retained backlog's resource budget.
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +28,37 @@ enum ProposalCapacityError {
     Encoding(#[source] serde_json::Error),
 }
 
+/// Writes nothing, and fails once more than `limit` bytes are encoded: a size check that needs no output buffer.
+#[derive(Debug)]
+pub(super) struct BoundedCount {
+    /// Bytes encoded so far.
+    written: usize,
+    /// Largest number of bytes the encoding may take.
+    limit: usize,
+}
+
+impl BoundedCount {
+    /// A counter that accepts at most `limit` bytes.
+    pub(super) fn new(limit: usize) -> Self {
+        Self { written: 0, limit }
+    }
+}
+
+impl std::io::Write for BoundedCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.written.saturating_add(buf.len());
+        if next > self.limit {
+            return Err(std::io::Error::other("retained proposal byte limit reached"));
+        }
+        self.written = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Checks encoded capacity without cloning the retained vector or growing an output buffer.
 fn check_proposal_capacity(retained: &[Proposal], next: &Proposal) -> Result<(), ProposalCapacityError> {
     if retained.iter().chain(std::iter::once(next)).any(|proposal| {
@@ -30,9 +67,9 @@ fn check_proposal_capacity(retained: &[Proposal], next: &Proposal) -> Result<(),
     }) {
         return Err(ProposalCapacityError::TaskList);
     }
-    let mut buffer = vec![0; MAX_PROPOSAL_BYTES];
-    // The tuple adds delimiters and indentation, conservatively bounding the saved flat array.
-    serde_json::to_writer_pretty(buffer.as_mut_slice(), &(retained, next)).map_err(ProposalCapacityError::Encoding)
+    // The pretty encoding of the pair is what the state file nests one level deeper; the reserve covers that difference.
+    let mut counter = BoundedCount::new(RETAINED_BUDGET_BYTES);
+    serde_json::to_writer_pretty(&mut counter, &(retained, next)).map_err(ProposalCapacityError::Encoding)
 }
 
 impl Owner {
@@ -134,7 +171,7 @@ impl Owner {
     }
 
     /// Checks existence only; normal dispatch still owns operation-specific refusals.
-    fn proposal_target_exists(&self, command: &agent_core::protocol::Command) -> bool {
+    pub(super) fn proposal_target_exists(&self, command: &agent_core::protocol::Command) -> bool {
         use agent_core::protocol::{Command, Target};
         let state = &self.parts.state;
         let task_exists = |id: &agent_core::ids::TaskId| {
@@ -169,6 +206,8 @@ impl Owner {
             Command::Run(request) => self.parts.settings.config.repo(&request.repo).is_some(),
             // Calling the human stays immediate, after the room audit checks above.
             Command::Notify(_)
+            | Command::Vote { .. }
+            | Command::Proposals
             | Command::Status(_)
             | Command::Show(_)
             | Command::Subscribe(_)

@@ -31,7 +31,9 @@ impl Action {
             | Command::Subscribe(_)
             | Command::History(_)
             | Command::RestartCheck
-            | Command::Room(_) => return None,
+            | Command::Room(_)
+            | Command::Vote { .. }
+            | Command::Proposals => return None,
             Command::Run(request) => request.repo.to_string(),
             Command::Answer(request) => format!("{} questions-{}", request.task, request.number),
             Command::Stop(request)

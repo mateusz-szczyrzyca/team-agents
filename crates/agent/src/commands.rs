@@ -15,6 +15,7 @@ pub(crate) mod hostctl;
 pub(crate) mod log;
 pub(crate) mod notify;
 pub(crate) mod pause;
+pub(crate) mod proposals;
 pub(crate) mod remove;
 pub(crate) mod renew;
 pub(crate) mod resource;

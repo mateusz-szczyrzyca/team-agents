@@ -235,6 +235,17 @@ pub enum RoomRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    /// Record the authenticated caller's decision on a retained proposal.
+    Vote {
+        /// The retained proposal identifier.
+        proposal: crate::state::ProposalId,
+        /// Whether the caller agrees to execute the proposed command.
+        yes: bool,
+        /// The caller's bounded explanation.
+        reason: RoomText,
+    },
+    /// List proposals with votes filtered for the authenticated caller.
+    Proposals,
     /// Start a task or a team.
     Run(RunRequest),
     /// List the teams, or one team, in short.
@@ -739,6 +750,8 @@ impl Command {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Command::Vote { .. } => "vote",
+            Command::Proposals => "proposals",
             Command::Run(_) => "run",
             Command::Status(_) => "status",
             Command::Show(_) => "show",

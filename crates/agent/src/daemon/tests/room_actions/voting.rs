@@ -1,0 +1,513 @@
+//! Blind proposal voting over the authenticated sockets: a supervisor records a hidden vote, the human sees every
+//! vote, and the human's decision runs or rejects the proposal at once.
+//!
+//! These are RED tests for item 1.3: the `vote` and `proposals` commands are sent as raw JSON, so they compile before
+//! their `Command` variants exist. They fail today because the daemon cannot decode the new commands into `Command`.
+
+use super::*;
+
+/// The same valid answer for direct execution and for a stored proposal.
+fn answer() -> io::Result<Command> {
+    Ok(Command::Answer(AnswerRequest {
+        task: task(1),
+        number: NonZeroU32::MIN,
+        answers: vec![AnswerInput {
+            question: NonZeroU32::MIN,
+            verdict: Verdict::from_text("ok")
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing verdict"))?,
+        }]
+        .try_into()
+        .map_err(io::Error::other)?,
+    }))
+}
+
+/// Sends a command given as raw JSON on `socket` under `credential` and returns the `result` of the response.
+async fn send_command(
+    socket: &mut RawConnection,
+    credential: Option<&str>,
+    command: serde_json::Value,
+) -> io::Result<serde_json::Value> {
+    let mut request = Request::new(
+        RequestId(1),
+        Client::Cli,
+        Command::Status(StatusRequest { target: None }),
+    );
+    request.token = credential.map(|value| ControlToken::new(value.to_owned()));
+    let mut envelope = serde_json::to_value(&request).map_err(io::Error::other)?;
+    envelope["request"] = command;
+    let mut line = serde_json::to_string(&envelope).map_err(io::Error::other)?;
+    line.push('\n');
+    crate::lines::write_line(&mut socket.writer, &line)
+        .await
+        .map_err(io::Error::other)?;
+    let reply = tokio::time::timeout(PATIENCE, crate::lines::read_line(&mut socket.reader, 1 << 24))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "response missing"))?;
+    let frame: serde_json::Value = serde_json::from_str(&reply).map_err(io::Error::other)?;
+    frame
+        .get("result")
+        .cloned()
+        .ok_or_else(|| io::Error::other("response carries no result"))
+}
+
+/// Votes on `proposal` with `yes` and `reason` under `credential`.
+async fn cast_vote(
+    socket: &mut RawConnection,
+    credential: Option<&str>,
+    proposal: &str,
+    yes: bool,
+    reason: &str,
+) -> io::Result<serde_json::Value> {
+    send_command(
+        socket,
+        credential,
+        serde_json::json!({"command": "vote", "proposal": proposal, "yes": yes, "reason": reason}),
+    )
+    .await
+}
+
+/// Lists the proposals visible to `credential`.
+async fn list_proposals(socket: &mut RawConnection, credential: Option<&str>) -> io::Result<serde_json::Value> {
+    send_command(socket, credential, serde_json::json!({"command": "proposals"})).await
+}
+
+/// The proposals-reply entry for the proposal `id`, so a test can inspect its `votes`, `missing` and `resolved`.
+fn proposal_entry(result: &serde_json::Value, id: &str) -> io::Result<serde_json::Value> {
+    result["reply"]["proposals"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("reply carries no proposals array"))?
+        .iter()
+        .find(|entry| entry["proposal"]["id"] == id)
+        .cloned()
+        .ok_or_else(|| io::Error::other(format!("proposal {id} is absent")))
+}
+
+/// Files alpha's answer; with two supervisors it is retained as proposal `P-1`.
+async fn propose(socket: &mut RawConnection, alpha: &str) -> io::Result<()> {
+    let outcome = request(socket, Some(alpha), answer()?).await?;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Ok {
+                reply: Reply::Proposed { .. }
+            }
+        ),
+        "alpha's answer must become a proposal: {outcome:?}"
+    );
+    Ok(())
+}
+
+/// A supervisor may cast one vote; a second vote on the same proposal is refused with a message.
+#[tokio::test]
+async fn a_supervisor_votes_once() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let first = cast_vote(&mut participant, Some(&beta), "P-1", true, "yes from beta").await?;
+    assert_eq!(first["status"], "ok", "a supervisor's first vote is accepted: {first}");
+    let second = cast_vote(&mut participant, Some(&beta), "P-1", false, "changed my mind").await?;
+    assert_eq!(second["status"], "error", "a second vote is refused: {second}");
+    assert_eq!(second["error"]["kind"], "refused");
+    assert!(
+        !second["error"]["message"].as_str().unwrap_or_default().is_empty(),
+        "the refusal says why: {second}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A vote that names a proposal no one filed is refused.
+#[tokio::test]
+async fn a_vote_on_an_unknown_proposal_is_refused() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let outcome = cast_vote(&mut participant, Some(&beta), "P-999", true, "voting on nothing").await?;
+    assert_eq!(
+        outcome["status"], "error",
+        "an unknown proposal cannot be voted on: {outcome}"
+    );
+    assert_eq!(outcome["error"]["kind"], "refused");
+    assert!(
+        !outcome["error"]["message"].as_str().unwrap_or_default().is_empty(),
+        "the refusal says why: {outcome}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// The supervisor who made the proposal has voted by making it and may not vote again.
+#[tokio::test]
+async fn the_proposer_cannot_vote() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let outcome = cast_vote(&mut proposer, Some(&alpha), "P-1", true, "I made it").await?;
+    assert_eq!(
+        outcome["status"], "error",
+        "the proposer already voted by proposing: {outcome}"
+    );
+    assert_eq!(outcome["error"]["kind"], "refused");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Before the outcome a supervisor sees only its own vote; the others and their reasons stay hidden, and `missing`
+/// counts the supervisors who have not voted.
+#[tokio::test]
+async fn a_supervisor_sees_no_other_vote_before_the_outcome() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let secret = "beta-only-reason-6a1c";
+
+    let before = list_proposals(&mut proposer, Some(&alpha)).await?;
+    assert_eq!(before["status"], "ok", "alpha lists proposals: {before}");
+    assert_eq!(
+        proposal_entry(&before, "P-1")?["missing"].as_u64(),
+        Some(1),
+        "beta has not voted yet: {before}"
+    );
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let cast = cast_vote(&mut participant, Some(&beta), "P-1", false, secret).await?;
+    assert_eq!(cast["status"], "ok", "beta's vote is recorded: {cast}");
+
+    let seen_by_alpha = list_proposals(&mut proposer, Some(&alpha)).await?;
+    let entry_alpha = proposal_entry(&seen_by_alpha, "P-1")?;
+    let votes_alpha = entry_alpha["proposal"]["votes"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("alpha sees no votes array"))?;
+    assert_eq!(votes_alpha.len(), 1, "alpha sees only its own vote before the outcome");
+    assert_eq!(votes_alpha[0]["by"].as_str(), Some("supervisor:alpha"));
+    assert_eq!(entry_alpha["missing"].as_u64(), Some(0), "both supervisors have voted");
+    let alpha_json = serde_json::to_string(&entry_alpha).map_err(io::Error::other)?;
+    assert!(
+        !alpha_json.contains(secret),
+        "alpha must not see beta's reason: {alpha_json}"
+    );
+
+    let seen_by_beta = list_proposals(&mut participant, Some(&beta)).await?;
+    let entry_beta = proposal_entry(&seen_by_beta, "P-1")?;
+    let votes_beta = entry_beta["proposal"]["votes"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("beta sees no votes array"))?;
+    assert_eq!(votes_beta.len(), 1, "beta sees only its own vote before the outcome");
+    assert_eq!(votes_beta[0]["by"].as_str(), Some("supervisor:beta"));
+    assert_eq!(votes_beta[0]["reason"].as_str(), Some(secret));
+    assert_eq!(
+        entry_beta["resolved"].as_bool(),
+        Some(false),
+        "the outcome is not reached yet"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// The human is never blind: every vote, with its reason, is shown on the owner socket.
+#[tokio::test]
+async fn the_human_sees_every_vote() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let secret = "beta-reason-visible-to-human-2b7";
+    cast_vote(&mut participant, Some(&beta), "P-1", false, secret).await?;
+
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let seen = list_proposals(&mut human, Some(&owner)).await?;
+    assert_eq!(seen["status"], "ok", "the owner lists proposals: {seen}");
+    let entry_human = proposal_entry(&seen, "P-1")?;
+    let votes = entry_human["proposal"]["votes"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("the human sees no votes array"))?;
+    assert_eq!(votes.len(), 2, "the human sees alpha and beta: {votes:?}");
+    let authors: Vec<&str> = votes.iter().filter_map(|v| v["by"].as_str()).collect();
+    assert!(
+        authors.contains(&"supervisor:alpha"),
+        "alpha's vote is shown: {authors:?}"
+    );
+    assert!(
+        authors.contains(&"supervisor:beta"),
+        "beta's vote is shown: {authors:?}"
+    );
+    let human_json = serde_json::to_string(&entry_human).map_err(io::Error::other)?;
+    assert!(
+        human_json.contains(secret),
+        "the human sees beta's reason: {human_json}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Once the outcome is reached the blindness lifts: a supervisor sees every vote, and a further vote is refused.
+#[tokio::test]
+async fn every_vote_is_shown_after_the_outcome() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let beta_secret = "beta-no-7d3";
+    cast_vote(&mut participant, Some(&beta), "P-1", false, beta_secret).await?;
+
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let human_secret = "human-rejects-4k9";
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, human_secret).await?;
+    assert_eq!(rejected["status"], "ok", "the human's no is recorded: {rejected}");
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "a rejection does not answer the task, so its question stays open"
+    );
+
+    let seen = list_proposals(&mut proposer, Some(&alpha)).await?;
+    let entry_after = proposal_entry(&seen, "P-1")?;
+    assert_eq!(
+        entry_after["resolved"].as_bool(),
+        Some(true),
+        "the human's no resolved it"
+    );
+    let votes = entry_after["proposal"]["votes"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("alpha sees no votes array after the outcome"))?;
+    assert_eq!(votes.len(), 3, "alpha now sees every vote: {votes:?}");
+    let after_json = serde_json::to_string(&entry_after).map_err(io::Error::other)?;
+    assert!(
+        after_json.contains(beta_secret),
+        "beta's reason is now visible: {after_json}"
+    );
+    assert!(
+        after_json.contains(human_secret),
+        "the human's reason is visible: {after_json}"
+    );
+
+    let further = cast_vote(&mut participant, Some(&beta), "P-1", true, "too late").await?;
+    assert_eq!(
+        further["status"], "error",
+        "no vote is accepted after the outcome: {further}"
+    );
+    assert_eq!(further["error"]["kind"], "refused");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// The human's yes runs the proposal at once: the task's open question is answered; a single supervisor's yes is not
+/// enough, and the human's yes vote is persisted on a proposal that is no longer open.
+#[tokio::test]
+async fn the_humans_yes_runs_the_proposal_at_once() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "task 1 has an open question before any vote"
+    );
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "beta's yes alone does not run the proposal"
+    );
+
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let yes_owner = cast_vote(&mut human, Some(&owner), "P-1", true, "human approves").await?;
+    assert_eq!(yes_owner["status"], "ok", "the human's yes is accepted: {yes_owner}");
+    assert_eq!(
+        member_one(&f.state()).open_question(),
+        None,
+        "the human's yes runs the answer at once"
+    );
+
+    let seen = list_proposals(&mut human, Some(&owner)).await?;
+    let entry_final = proposal_entry(&seen, "P-1")?;
+    assert_eq!(
+        entry_final["resolved"].as_bool(),
+        Some(true),
+        "the proposal is no longer open"
+    );
+    let votes = entry_final["proposal"]["votes"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("no votes array on the resolved proposal"))?;
+    let human_yes = votes
+        .iter()
+        .any(|v| v["by"].as_str() == Some("human") && v["yes"].as_bool() == Some(true));
+    assert!(human_yes, "the human's yes vote is persisted: {votes:?}");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A supervisor who has not voted cannot vote once the human has decided the proposal.
+#[tokio::test]
+async fn a_resolved_proposal_refuses_a_supervisor_who_has_not_voted() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, "no").await?;
+    assert_eq!(rejected["status"], "ok", "the human's no resolves it: {rejected}");
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let late = cast_vote(&mut participant, Some(&beta), "P-1", true, "too late").await?;
+    assert_eq!(
+        late["status"], "error",
+        "beta never voted, yet the outcome is final: {late}"
+    );
+    assert_eq!(late["error"]["kind"], "refused");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A human's yes for a proposal whose question was answered meanwhile is refused and the refusal is recorded.
+#[tokio::test]
+async fn a_human_yes_on_a_gone_target_is_refused_and_recorded() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let answered = request(&mut human, Some(&owner), answer()?).await?;
+    assert!(
+        matches!(answered, Outcome::Ok { .. }),
+        "the human answers the question directly: {answered:?}"
+    );
+
+    let outcome = cast_vote(&mut human, Some(&owner), "P-1", true, "approve").await?;
+    assert_eq!(outcome["status"], "error", "a gone target is not run: {outcome}");
+    assert_eq!(outcome["error"]["kind"], "refused");
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the dropped proposal is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal whose encoding leaves no room for a human's decision is refused when it is filed.
+#[tokio::test]
+async fn a_proposal_near_the_budget_is_refused_so_the_human_can_decide() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = setup_with(&solo_state(), RUN_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    let oversized = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(f.home.root()),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new("a".repeat(1_048_000)).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let outcome = request(&mut proposer, Some(&alpha), oversized).await?;
+    assert!(
+        matches!(&outcome, Outcome::Error { error } if error.kind == FailureKind::Refused),
+        "a proposal that fills the budget must be refused: {outcome:?}"
+    );
+    assert!(f.state().proposals().is_empty(), "nothing is retained");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A large but admitted proposal still takes the human's rejection with a long reason.
+#[tokio::test]
+async fn a_large_proposal_still_takes_the_humans_no() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = setup_with(&solo_state(), RUN_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    let large = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(f.home.root()),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new("a".repeat(900_000)).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let filed = request(&mut proposer, Some(&alpha), large).await?;
+    assert!(
+        matches!(
+            filed,
+            Outcome::Ok {
+                reply: Reply::Proposed { .. }
+            }
+        ),
+        "a large proposal within the budget is filed: {filed:?}"
+    );
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, &"r".repeat(4000)).await?;
+    assert_eq!(rejected["status"], "ok", "the human's no is recorded: {rejected}");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal filed just under the supervisors' budget leaves room only in the reserve: the human's no with a long
+/// reason is accepted, although the same vote would not fit in the budget that proposals and supervisor votes share.
+#[tokio::test]
+async fn a_human_no_fits_in_the_reserve_kept_from_proposals() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = setup_with(&solo_state(), RUN_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    let near_budget = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(f.home.root()),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new("a".repeat(980_000)).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let filed = request(&mut proposer, Some(&alpha), near_budget).await?;
+    assert!(
+        matches!(
+            filed,
+            Outcome::Ok {
+                reply: Reply::Proposed { .. }
+            }
+        ),
+        "a proposal just under the supervisors' budget is filed: {filed:?}"
+    );
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, &"r".repeat(4000)).await?;
+    assert_eq!(
+        rejected["status"], "ok",
+        "the human's no uses the reserve and is recorded: {rejected}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Two supervisors, alpha allowed to run changes, for proposals that carry a run request.
+const RUN_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"run\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";

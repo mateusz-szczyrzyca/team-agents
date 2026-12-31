@@ -5,6 +5,7 @@ use agent_core::protocol::{ControlToken, RoomRequest};
 
 mod actions;
 mod turns;
+pub(super) mod voting;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp};
 use agent_runtime::history::{PersistLogError, RoomAppendError};
 use std::num::NonZeroUsize;

@@ -277,6 +277,7 @@ mod protocol_findings_maps {
                 | Reply::Room { .. }
                 | Reply::RoomTurn { .. }
                 | Reply::RoomTurnStarted { .. }
+                | Reply::Proposals { .. }
                 | Reply::Proposed { .. } => {}
             }
 

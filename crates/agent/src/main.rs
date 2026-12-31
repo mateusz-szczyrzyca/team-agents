@@ -57,6 +57,10 @@ mod log_task_prompts_tests;
 #[path = "tests/requests_source.rs"]
 mod requests_source_tests;
 #[cfg(test)]
+#[path = "tests/voting_commands.rs"]
+mod voting_command_tests;
+
+#[cfg(test)]
 #[path = "tests/room_commands.rs"]
 mod room_command_tests;
 #[cfg(test)]
@@ -605,6 +609,10 @@ struct GateArgs {
 /// The commands that steer a task or a team, and answer the questions of a task.
 #[derive(Debug, Subcommand)]
 enum Steer {
+    /// Records a blind vote; a human vote decides immediately.
+    Vote(commands::proposals::VoteArgs),
+    /// Lists proposals with only the votes the authenticated reader may see.
+    Proposals,
     /// Answers the questions of a task, in your editor or from a file; the task goes on with the answers.
     Answer(AnswerArgs),
     /// Stops a task or a team: its run ends and nothing of it starts until it is resumed.
@@ -912,6 +920,9 @@ enum OutputError {
 /// Why a command failed.
 #[derive(Debug, thiserror::Error)]
 enum CommandError {
+    /// Voting or reading proposals failed.
+    #[error(transparent)]
+    Proposals(#[from] commands::proposals::ProposalsError),
     /// Room input is invalid before the daemon is asked.
     #[error(transparent)]
     RoomInput(#[from] commands::room::RoomInputError),
@@ -1132,7 +1143,8 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
-                CommandError::RoomInput(_)
+                CommandError::Proposals(_)
+                | CommandError::RoomInput(_)
                 | CommandError::Environment(_)
                 | CommandError::Client(_)
                 | CommandError::Status(_)
@@ -1370,6 +1382,11 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
     let home = environment.home()?;
     let socket = home.socket_file();
     match steer {
+        Steer::Vote(args) => {
+            let vote = args.validated()?;
+            commands::proposals::vote(&mut Connection::connect(&socket).await?, vote, out).await?;
+        }
+        Steer::Proposals => commands::proposals::list(&mut Connection::connect(&socket).await?, out).await?,
         Steer::Answer(AnswerArgs { task, file }) => {
             // The editor is found before the daemon is asked: with none there is nothing to answer with.
             let source = match file {

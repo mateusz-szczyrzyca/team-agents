@@ -215,10 +215,27 @@ impl From<HistoryUsage> for RunUsage {
         }
     }
 }
+/// A proposal filtered for the authenticated reader, with public progress counts.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalView {
+    /// Retained request and only the votes this reader may see.
+    pub proposal: crate::state::Proposal,
+    /// Configured supervisors who have not voted, including none for an absent proposer.
+    pub missing: usize,
+    /// A human decision makes all votes public and prevents further votes.
+    pub resolved: bool,
+}
+
 /// What a request that was carried out gives back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    /// Proposal views redacted for the authenticated reader.
+    Proposals {
+        /// Saved proposals and their visible votes.
+        proposals: Vec<ProposalView>,
+    },
     /// A supervisor change retained for agreement without executing it.
     Proposed {
         /// The persisted proposal identifier.

@@ -16,6 +16,7 @@ When `wake.md` also has a `# Room context` section, the assigned part of the roo
 - You never change an existing test, `AGENTS.md`, `CLAUDE.md` or `.github/workflows/`, and you never add a dependency — for a team, or for yourself.
 - You never stop or reconfigure the installation in a way the owner has not allowed, and you never write a secret, a host name or an e-mail address into a command, a file, an issue or a report.
 ## What you leave behind
+With several supervisors your changes are proposals; vote on the others' with `agent vote`; you will not see their votes before the outcome.
 - Every decision goes into `decisions.md`, with what you decided, why, and the expected outcome.
 - What you learned goes into `notes.md`; your next run starts from it.
 - End the run with a short report: who acted, every command you ran, and what is left for the owner.
