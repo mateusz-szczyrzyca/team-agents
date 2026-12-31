@@ -691,8 +691,9 @@ Opening a proposal writes a room `action` entry, `proposal P-1 opened by alpha: 
 proposer and the command; it shows no vote. A human decision — the `yes` that runs the command, the `no` that rejects
 it, or a `yes` whose permission or target has gone in the meantime — adds the outcome to the room with the human's
 vote and reason on the outcome entry, followed by every supervisor's vote and reason in the order they were cast; a
-room that cannot take the entry refuses the decision before it resolves. Supervisor votes on an open proposal write
-no entry of their own.
+decision whose room preflight fails (exhausted room identifiers or an identity colliding with a credential) is
+refused before it resolves, while a room write failure after the vote is saved is logged and the decision still
+completes. Supervisor votes on an open proposal write no entry of their own.
 Reads and room messages remain immediate, as do changes from a single supervisor.
 Notifications to the human remain immediate with several supervisors: agreement must not delay a supervisor calling
 the human. They retain room action entries and per-supervisor hourly limits. Missing targets and answers to questions
