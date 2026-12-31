@@ -740,9 +740,10 @@ For a supervisor-authenticated hostctl call, the host helper requests a daemon `
 any of `status`, `notify`, `restart` and `rebuild`, with the validated supervisor name, verb, mode,
 actual outcome and bounded detail. The host service establishes identity by verifying the supervisor's
 credential, never from supplied `from` text. It submits the result through an owner-only daemon audit
-request and rereads the owner's token after a restart. Supervisor, run and anonymous credentials cannot
-submit this audit request. If room recording fails, the host helper logs the audit failure and preserves
-the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
+request and rereads the owner's token after a restart.
+A supervisor's status requests are written to the room only when their outcome changes. Supervisor, run and anonymous
+credentials cannot submit this audit request. If room recording fails, the host helper logs the audit failure and
+preserves the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
 for the wire format and compatibility rules.
 
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
@@ -3311,6 +3312,13 @@ is then sent back to the agent with the reason like any file the daemon cannot r
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 Before the harness writes its own question, any different copy that already has its number is renamed to
 `questions-<n>.set-aside-<k>.md` in the records of the task; nothing in it is read again. A questions file the daemon cannot read is sent back to the agent with the reason, as often as `[plan] bounces` allows (counted together with the plan's send-backs); only then does the task fail and you are told.
+
+Your answers to a member's questions also reach the team's coordinator: when the member's task belongs to a team and the
+coordinator is not done, the daemon sends it a chat on the bus with the questions and your verdicts, so it knows what
+you settled and does not ask you the same again. This happens on all three
+channels — `agent answer`, saving the copy in `records/<task>/`, and the dashboard; an answer to a checks question of a
+member, an answer that a supervisor gives in your place (a supervisor with the answer permission), an answer from a legacy tokenless client and your answers to the coordinator's own questions or to a solo task's, send no such message. A text of the
+catalog that cannot be rendered only warns, and the answer is taken as it would be without it.
 
 Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote

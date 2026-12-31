@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.502.0 — 31.12.2026 — PR #1323
+
+### Bug fixes
+- [agent] A supervisor's repeated status requests to the host helper no longer flood the room: one entry is written when the outcome changes.
+
+## agent 0.501.0 · agent-core 0.422.0 — 31.12.2026 — PR #1309
+
+### Bug fixes
+- [agent] [agent-core] A human answer to a member's questions is also sent to the team's coordinator, with the questions and the verdicts; before, the coordinator never saw it and asked the human again.
+
 ## agent 0.500.0 — 31.12.2026 — PR #1321
 
 ### Bug fixes

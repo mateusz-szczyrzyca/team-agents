@@ -31,6 +31,23 @@ async fn rig_cut_once() -> Rig {
     rig
 }
 
+/// Like [`rig_cut_once`], but the second run of the lead is held until the daemon stops it, so a stop always meets a
+/// live task: with `work`, the second run could finish before the stop arrives and the stop would refuse.
+async fn rig_cut_once_then_held() -> Rig {
+    let rig = Rig::new(
+        &[
+            normal("claude-1", "gated,hold-done:held"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig
+}
+
 /// Stops the daemon while the first run of `task` waits, and starts it again: its restart snapshots the worktree.
 async fn cut_first_run(rig: &mut Rig, task: &TaskId) {
     let deadline = Instant::now() + PATIENCE;
@@ -117,7 +134,7 @@ async fn a_merged_round_has_no_snapshot_left_and_the_history_says_why() {
 
 #[tokio::test]
 async fn a_round_closed_by_a_stop_keeps_all_of_its_snapshots() {
-    let mut rig = rig_cut_once().await;
+    let mut rig = rig_cut_once_then_held().await;
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let task = tasks[0].clone();

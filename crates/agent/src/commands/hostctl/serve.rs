@@ -2,6 +2,7 @@
 //! and its answer is one JSON line. One request is carried out at a time: a request that comes while another one runs
 //! is refused, naming the verb that runs.
 
+use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_core::hostctl::{
     HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit, check_notification,
 };
+use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
@@ -23,7 +25,7 @@ use tokio::time::timeout;
 pub(super) mod rebuild;
 pub(super) mod restart;
 
-use super::{auth, status};
+use super::{audit, auth, status};
 use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
 
@@ -125,6 +127,155 @@ enum RequestError {
     },
 }
 
+/// The outcome and first text line of a supervisor's last status answer written to the room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StatusSignature {
+    /// The answer's outcome.
+    outcome: HostOutcome,
+    /// The first line of the answer's text, up to the first newline.
+    first_line: String,
+}
+
+impl StatusSignature {
+    /// The signature of `reply`, compared to decide whether a status request's room record changed.
+    fn of(reply: &HostReply) -> Self {
+        let text = reply.text.as_str();
+        let first_line = text.split_once('\n').map_or(text, |(line, _)| line);
+        Self {
+            outcome: reply.outcome,
+            first_line: first_line.to_owned(),
+        }
+    }
+}
+
+/// The last status answer written to the room for a supervisor, ordered by its audit's claim sequence.
+#[derive(Debug)]
+struct WrittenStatus {
+    /// The outcome and first text line written to the room.
+    signature: StatusSignature,
+    /// The sequence of the status audit that wrote this answer.
+    sequence: u64,
+}
+
+/// A status audit in flight for a supervisor, ordered by its claim sequence.
+#[derive(Debug)]
+struct PendingStatus {
+    /// The outcome and first text line being audited.
+    signature: StatusSignature,
+    /// The sequence in which this audit claimed its supervisor's status.
+    sequence: u64,
+}
+
+/// The status signatures the service remembers per supervisor; only ever changed under one short-lived mutex.
+#[derive(Debug, Default)]
+struct StatusState {
+    /// The outcome and first text line of each supervisor's last status answer written to the room, with its order.
+    last_written: HashMap<SupervisorName, WrittenStatus>,
+    /// The audits in flight for each supervisor, cleared as each finishes or stops early.
+    in_flight: HashMap<SupervisorName, Vec<PendingStatus>>,
+    /// The next claim sequence, which orders overlapping audits of one supervisor by when they were claimed.
+    next_sequence: u64,
+}
+
+impl StatusState {
+    /// Whether `signature` for `supervisor` equals its latest status claim, whether written or still in flight.
+    fn is_recorded(&self, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
+        self.latest_signature(supervisor)
+            .is_some_and(|latest| latest == signature)
+    }
+
+    /// The signature of `supervisor`'s highest-sequence status claim, whether written or still in flight.
+    fn latest_signature(&self, supervisor: &SupervisorName) -> Option<&StatusSignature> {
+        let written = self.last_written.get(supervisor);
+        let pending = self
+            .in_flight
+            .get(supervisor)
+            .and_then(|pending| pending.iter().max_by_key(|claim| claim.sequence));
+        match (written, pending) {
+            (Some(written), Some(pending)) if pending.sequence > written.sequence => Some(&pending.signature),
+            (Some(written), _) => Some(&written.signature),
+            (None, Some(pending)) => Some(&pending.signature),
+            (None, None) => None,
+        }
+    }
+
+    /// Marks `signature` as in flight for `supervisor` and returns its claim sequence; the caller has checked that it
+    /// is not recorded.
+    fn claim(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) -> u64 {
+        let sequence = self.next_sequence;
+        self.next_sequence = self.next_sequence.saturating_add(1);
+        self.in_flight
+            .entry(supervisor.clone())
+            .or_default()
+            .push(PendingStatus {
+                signature: signature.clone(),
+                sequence,
+            });
+        sequence
+    }
+
+    /// Records `signature` as written for `supervisor` and clears the matching in-flight claim. A late audit of an
+    /// earlier claim does not overwrite the answer of a newer claim.
+    fn written(&mut self, supervisor: &SupervisorName, signature: StatusSignature, sequence: u64) {
+        self.remove_in_flight(supervisor, sequence);
+        let is_latest = self
+            .last_written
+            .get(supervisor)
+            .is_none_or(|written| sequence >= written.sequence);
+        if is_latest {
+            self.last_written
+                .insert(supervisor.clone(), WrittenStatus { signature, sequence });
+        }
+    }
+
+    /// Clears the in-flight claim with `sequence` for `supervisor` when its audit did not finish.
+    fn abandon(&mut self, supervisor: &SupervisorName, sequence: u64) {
+        self.remove_in_flight(supervisor, sequence);
+    }
+
+    /// Removes the outstanding claim with `sequence` from `supervisor` and drops an empty claim list.
+    fn remove_in_flight(&mut self, supervisor: &SupervisorName, sequence: u64) {
+        if let Some(pending) = self.in_flight.get_mut(supervisor) {
+            pending.retain(|item| item.sequence != sequence);
+            if pending.is_empty() {
+                self.in_flight.remove(supervisor);
+            }
+        }
+    }
+}
+
+/// A status audit's claim on its supervisor's in-flight signature; dropping it before `written` clears the claim.
+struct StatusAuditClaim<'a> {
+    /// The service whose status state holds the claim.
+    service: &'a Service,
+    /// The supervisor whose status signature is in flight.
+    supervisor: SupervisorName,
+    /// The signature being audited.
+    signature: StatusSignature,
+    /// The claim sequence that orders this audit against other overlapping status audits.
+    sequence: u64,
+    /// Whether the audit succeeded and recorded the signature as written.
+    committed: bool,
+}
+
+impl StatusAuditClaim<'_> {
+    /// Records the signature as the last written one and clears its in-flight claim.
+    fn written(mut self) {
+        let mut state = self.service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+        state.written(&self.supervisor, self.signature.clone(), self.sequence);
+        self.committed = true;
+    }
+}
+
+impl Drop for StatusAuditClaim<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut state = self.service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+            state.abandon(&self.supervisor, self.sequence);
+        }
+    }
+}
+
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
 struct Service {
     /// The `AGENTS_HOME` whose configuration and credentials authenticate requests.
@@ -135,6 +286,9 @@ struct Service {
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
+    /// The last room-written and in-flight status signatures per supervisor; a mutex that is never held across an
+    /// await.
+    statuses: Mutex<StatusState>,
     /// The notify command, its program first; the path of the notification file is its last argument.
     notify: Vec<String>,
     /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
@@ -182,6 +336,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
+        statuses: Mutex::new(StatusState::default()),
         notify: config.notify().to_vec(),
         restart,
         rebuild: RebuildSettings::from_config(config),
@@ -367,15 +522,62 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
         tracing::debug!(event = LogEvent::PeerGone.as_str(), error = %source, "the client left before its answer");
     }
     // The answer is written first so a hung daemon cannot delay the supervisor's hostctl reply.
-    if let Some((name, request)) = audit_request
-        && let Err(error) =
-            super::audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
-    {
-        // Host recovery remains available while the daemon and its room are unavailable.
-        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
-            "hostctl room audit failed");
+    if let Some((name, request)) = audit_request {
+        let result = match &request {
+            HostRequest::Status { .. } => audit_status(&service, name, &request, &reply).await,
+            HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. } => {
+                audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
+            }
+        };
+        if let Err(error) = result {
+            // Host recovery remains available while the daemon and its room are unavailable.
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
+                "hostctl room audit failed");
+        }
     }
     Ok(())
+}
+
+/// Writes a supervisor's status answer to the room unless it repeats the last outcome and first text line recorded
+/// for that supervisor. A repeated answer is still replied to and logged by the connection, and its room audit is
+/// skipped.
+///
+/// # Errors
+/// [`audit::AuditError`] when the room cannot be reached, refuses the host action or cannot authenticate it.
+async fn audit_status(
+    service: &Service,
+    supervisor: SupervisorName,
+    request: &HostRequest,
+    reply: &HostReply,
+) -> Result<(), audit::AuditError> {
+    let signature = StatusSignature::of(reply);
+    let Some(claim) = claim_status_audit(service, supervisor.clone(), signature) else {
+        return Ok(());
+    };
+    audit::record(&service.agents_home, &service.daemon_socket, supervisor, request, reply).await?;
+    claim.written();
+    Ok(())
+}
+
+/// Claims the room audit of `signature` for `supervisor` unless it repeats the last written status or an identical
+/// audit is already in flight. The status lock is held only to inspect and update the state, never across an await.
+fn claim_status_audit(
+    service: &Service,
+    supervisor: SupervisorName,
+    signature: StatusSignature,
+) -> Option<StatusAuditClaim<'_>> {
+    let mut state = service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.is_recorded(&supervisor, &signature) {
+        return None;
+    }
+    let sequence = state.claim(&supervisor, &signature);
+    Some(StatusAuditClaim {
+        service,
+        supervisor,
+        signature,
+        sequence,
+        committed: false,
+    })
 }
 
 /// The answer that reports `error` as a failure, with its cause chain.

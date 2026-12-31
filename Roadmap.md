@@ -61,8 +61,8 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| pilot | one supervisor on its own subscription answers questions and posts in the room (no `hostctl`), its decisions compared with the human's helper's | in progress: set-up since 30.12 |
-| 5 | agreement of several supervisors with blind votes, shown in the room | after the pilot |
+| pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon | in progress: live since 30.12; next: it writes a task file and starts a team, after the human's helper has read the file |
+| 5 | agreement of several supervisors with blind votes, shown in the room | in progress: team since 30.12; proposals merged, the votes in work |
 
 # Planned
 
