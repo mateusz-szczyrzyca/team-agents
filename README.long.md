@@ -694,6 +694,9 @@ Voting and agreement execution are not available yet, so stored proposals wait w
 
 Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
 no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
+While a supervisor is busy or rate limited, it keeps at most sixteen individual proposal wakes. Additional IDs
+coalesce into one inclusive range so a later run can recover the backlog from saved proposals. The wake names
+the range and warns that it may include the supervisor's own or already settled proposals; it carries no votes.
 
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
