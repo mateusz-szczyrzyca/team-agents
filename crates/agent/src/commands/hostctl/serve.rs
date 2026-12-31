@@ -454,12 +454,8 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
     };
     match request {
         HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
-            status::Answer::Answering(text) => HostReply {
+            status::Answer::Answering(text) | status::Answer::Busy(text) => HostReply {
                 outcome: HostOutcome::Done,
-                text,
-            },
-            status::Answer::Busy(text) => HostReply {
-                outcome: HostOutcome::Failed,
                 text,
             },
             status::Answer::Silent(text) => HostReply {
