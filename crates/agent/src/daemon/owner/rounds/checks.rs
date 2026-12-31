@@ -111,7 +111,7 @@ pub(super) struct Reviewing<'a> {
 }
 
 /// What the checks ask the owner to do about a round they hold back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Held {
     /// The round waits on a question that is open, and nothing is to be done.
     Waiting,
@@ -123,6 +123,14 @@ pub(super) enum Held {
     Checklist,
     /// The lead is woken: to be sent back with the reasons, or to put the question to the human.
     WakeLead,
+    /// An item's produced task list is missing or refused by `check_like_run`: send the lead back with `text` once per
+    /// `tip`.
+    ProducedList {
+        /// The branch tip whose produced task list failed.
+        tip: CommitId,
+        /// The error text appended verbatim to the lead's next run prompt.
+        text: String,
+    },
     /// The lead was woken to put the question and did not: the human is told so directly.
     Notify,
 }
@@ -873,6 +881,21 @@ impl Owner {
         match held {
             Held::Waiting | Held::Census | Held::Checklist => Ok(()),
             Held::WakeLead => self.release(&lead.task, Why::Checks, look),
+            Held::ProducedList { tip, text } => {
+                self.release(&lead.task, Why::Gate(text.clone()), look)?;
+                if matches!(self.reasons.get(&lead.task), Some(Why::Gate(queued)) if *queued == text) {
+                    tracing::info!(
+                        event = agent_core::log::LogEvent::ChecksDecided.as_str(),
+                        outcome = "sent_back",
+                        reason = "produced_list",
+                        team = %team_id,
+                        task = %lead.task,
+                        tip = %tip,
+                        "a produced task list is missing or invalid: the round is sent back to its lead"
+                    );
+                }
+                Ok(())
+            }
             Held::Notify => {
                 let announcement = Announcement::NotAsked {
                     team: team_id.clone(),

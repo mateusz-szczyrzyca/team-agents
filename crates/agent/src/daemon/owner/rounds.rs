@@ -26,6 +26,7 @@ mod follow_up;
 mod human;
 mod merges;
 mod opinions;
+mod produced_check;
 pub(in crate::daemon::owner) mod prompts;
 mod publish;
 pub(crate) use publish::PublishQuestionError;
@@ -1613,6 +1614,9 @@ mod per_item_open_tip_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_checks_notice.rs"]
 mod per_item_checks_notice_tests;
+#[cfg(test)]
+#[path = "rounds/tests/produced_check.rs"]
+mod produced_check_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_checklist.rs"]
 mod worker_checklist_tests;

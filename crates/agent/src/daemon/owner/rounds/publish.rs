@@ -1164,7 +1164,7 @@ impl Owner {
             Ok(Attempt::Held(super::checks::Held::Census)) => Some(Obligation::Gate),
             Ok(Attempt::Held(super::checks::Held::Checklist)) | Err(_) => Some(Obligation::Review),
             Ok(
-                Attempt::Held(super::checks::Held::WakeLead)
+                Attempt::Held(super::checks::Held::WakeLead | super::checks::Held::ProducedList { .. })
                 | Attempt::SentBack { .. }
                 | Attempt::OffBranch { .. }
                 | Attempt::Uncommitted { .. }
@@ -1561,7 +1561,8 @@ impl Owner {
         }))
     }
 
-    /// Runs the worker's checklist and then the checks before the review; returns the first hold.
+    /// Runs the produced-list check, the worker's checklist, and then the checks before the review; returns the first
+    /// hold.
     async fn check_before_publish(
         &mut self,
         site: Site<'_>,
@@ -1569,6 +1570,9 @@ impl Owner {
         stage: &Stage,
         now: Timestamp,
     ) -> Result<Option<super::checks::Held>, PublishError> {
+        if let Some(held) = self.check_produced_lists(site, reviewing).await? {
+            return Ok(Some(held));
+        }
         if let Some(held) = Box::pin(self.checklist_before_review(site, reviewing, stage, now)).await? {
             return Ok(Some(held));
         }
