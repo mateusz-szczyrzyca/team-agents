@@ -74,6 +74,8 @@ mod protocol_lines {
                 Command::Notify(_) => "notify",
                 Command::History(_) => "history",
                 Command::Room(_) => "room",
+                Command::Vote { .. } => "vote",
+                Command::Proposals => "proposals",
             })
             .collect();
 
