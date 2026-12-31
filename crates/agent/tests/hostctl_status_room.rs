@@ -917,3 +917,184 @@ async fn overlapping_changed_status_failures_keep_the_held_status_in_flight() ->
     room.fixture.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_late_status_ack_does_not_regress_the_last_written_status() -> Result<(), TestError> {
+    let room = start_status_room_holding_audit_with_mode().await?;
+    room.mode.store(WRONG_TEAMS_REPLY, Ordering::SeqCst);
+    let socket = room.socket.clone();
+    let first = tokio::spawn(async move { ask_until_closed(&socket, &status_request("pilot", PILOT_TOKEN)).await });
+    timeout(IO_TIMEOUT, room.received.notified()).await?;
+
+    room.mode.store(WRONG_APPLIED_REPLY, Ordering::SeqCst);
+    let second = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(second.outcome, HostOutcome::Failed, "{}", second.text);
+    assert_eq!(captured(&room.capture)?.len(), 2);
+
+    room.release.notify_one();
+    let first_reply = first.await??;
+    assert_eq!(first_reply.outcome, HostOutcome::Failed, "{}", first_reply.text);
+    assert_ne!(first_reply.text, second.text);
+    assert_eq!(captured(&room.capture)?.len(), 2);
+
+    let repeated = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(repeated, second);
+    let entries = captured(&room.capture)?;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    room.fixture.shutdown().await?;
+    Ok(())
+}
+
+/// Answers one owner connection holding the first `HostAction` audit until `release`, with mode-aware daemon answers.
+async fn serve_owner_connection_holding_audit_with_mode(
+    stream: UnixStream,
+    capture: Arc<Mutex<Vec<CapturedRequest>>>,
+    hold: (Arc<Notify>, Arc<Notify>),
+    first_held: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
+) -> Result<(), TestError> {
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    while let Some(line) = timeout(IO_TIMEOUT, lines.next_line()).await?? {
+        let (request, format) = Request::from_line_negotiated(&line)?;
+        let reply = match request.command {
+            DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
+            DaemonCommand::RestartCheck => match mode.load(Ordering::SeqCst) {
+                WRONG_TEAMS_REPLY => Reply::Teams { teams: vec![] },
+                WRONG_APPLIED_REPLY => Reply::Applied { tasks: vec![] },
+                _ => Reply::RestartCheck { blockers: vec![] },
+            },
+            DaemonCommand::Room(RoomRequest::HostAction {
+                supervisor,
+                verb,
+                mode,
+                outcome,
+                detail,
+            }) => {
+                let token = request.token.ok_or("owner audit lacks a credential")?;
+                if detail.as_ref().is_some_and(|text| text.as_str().is_empty()) {
+                    return Err("present audit detail must describe the outcome".into());
+                }
+                capture
+                    .lock()
+                    .map_err(|error| error.to_string())?
+                    .push(CapturedRequest {
+                        token: token.expose().to_owned(),
+                        supervisor: supervisor.to_string(),
+                        verb: verb.name().to_owned(),
+                        mode: mode.map(|value| match value {
+                            RestartMode::Wait => "wait".to_owned(),
+                            RestartMode::Force => "force".to_owned(),
+                        }),
+                        outcome,
+                        detail: detail.map(|text| text.as_str().to_owned()),
+                    });
+                if !first_held.swap(true, Ordering::SeqCst) {
+                    hold.0.notify_one();
+                    hold.1.notified().await;
+                }
+                Reply::Room {
+                    entries: vec![],
+                    more: false,
+                }
+            }
+            other => return Err(format!("unexpected fake-owner command: {other:?}").into()),
+        };
+        let response = Response::ok(request.id, reply);
+        let line = Frame::Response(response).to_line_for(format)?;
+        writer.write_all(line.as_bytes()).await?;
+    }
+    Ok(())
+}
+
+/// Answers real daemon protocol lines for the mode-aware fake owner, holding the first `HostAction` audit.
+async fn serve_owner_holding_audit_with_mode(
+    listener: UnixListener,
+    capture: Arc<Mutex<Vec<CapturedRequest>>>,
+    received: Arc<Notify>,
+    release: Arc<Notify>,
+    mode: Arc<AtomicU8>,
+) -> Result<(), TestError> {
+    let hold = (received, release);
+    let first_held = Arc::new(AtomicBool::new(false));
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                while let Some(finished) = connections.try_join_next() {
+                    finished??;
+                }
+                connections.spawn(serve_owner_connection_holding_audit_with_mode(
+                    stream,
+                    Arc::clone(&capture),
+                    hold.clone(),
+                    Arc::clone(&first_held),
+                    Arc::clone(&mode),
+                ));
+            }
+            Some(finished) = connections.join_next(), if !connections.is_empty() => {
+                finished??;
+            }
+        }
+    }
+}
+
+/// Starts the fixture whose fake owner holds the first `HostAction` audit and answers daemon status by mode.
+async fn start_status_room_holding_audit_with_mode() -> Result<StatusRoom, TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
+    let mut tokens = BTreeMap::new();
+    tokens.insert("pilot".parse()?, PILOT_TOKEN.to_owned());
+    tokens.insert("second".parse()?, SECOND_TOKEN.to_owned());
+    write_supervisor_tokens(&home, &tokens)?;
+    write_token(&home.join("control.token"), OWNER_TOKEN)?;
+
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let mode = Arc::new(AtomicU8::new(NORMAL_REPLY));
+    let listener = UnixListener::bind(home.join("agent.sock"))?;
+    let server = tokio::spawn(serve_owner_holding_audit_with_mode(
+        listener,
+        Arc::clone(&capture),
+        Arc::clone(&received),
+        Arc::clone(&release),
+        Arc::clone(&mode),
+    ));
+
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, &home))?;
+    let child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(&root)
+        .kill_on_drop(true)
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let fixture = StatusRoomFixture { child, server };
+    timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(StatusRoom {
+        _dir: dir,
+        home,
+        fixture,
+        socket,
+        log: service.join("hostctl.log"),
+        capture,
+        received,
+        release,
+        mode,
+    })
+}
