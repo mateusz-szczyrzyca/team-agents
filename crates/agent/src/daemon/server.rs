@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::decide::control::{Authority, Listener};
+use agent_core::decide::control::{Authority, DecidedBy, Listener};
 use agent_core::ids::TeamId;
 use agent_core::protocol::{
     Client, Command, Event, EventKind, Failure, FailureKind, Frame, MAX_REQUEST_BYTES, ProtocolError, Reply,
@@ -748,9 +748,9 @@ async fn subscribe_to(
         .map_err(|_closed| gone())?;
     let (teams, events): (Vec<TeamSummary>, broadcast::Receiver<Event>) = answer.await.map_err(|_dropped| gone())?;
     *subscription = Some(Subscription {
-        supervisor: match authority {
-            Authority::Supervisor { name } => Some(name.clone()),
-            Authority::Owner | Authority::Legacy | Authority::Run { .. } => None,
+        supervisor: match DecidedBy::from(authority) {
+            DecidedBy::Supervisor { name } => Some(name),
+            DecidedBy::Human | DecidedBy::Run { .. } => None,
         },
         team,
         events,
