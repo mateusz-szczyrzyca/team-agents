@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.505.0 — 31.12.2026 — PR #1329
+
+### Bug fixes
+- [agent] A supervisor's repeated status requests to the host helper now really write one room entry until the outcome changes; before, the helper took the daemon's acknowledgement for a failure, wrote every request and logged "room audit failed" each time.
+
 ## agent 0.504.0 · agent-core 0.424.0 — 31.12.2026 — PR #1326
 
 ### New features

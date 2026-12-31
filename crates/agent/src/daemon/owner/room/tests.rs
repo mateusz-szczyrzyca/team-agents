@@ -394,3 +394,31 @@ async fn room_validation_refuses_secret_identities_and_keeps_serving_requests() 
         started.writer.close().unwrap();
     }
 }
+
+/// An owner host action is retained and acknowledged with `Applied`, the reply of every room write: the host
+/// helper's room audit reads that reply as retained (the status dedup of #1313 counts on it).
+#[tokio::test]
+async fn an_owner_host_action_is_retained_and_acknowledged_as_applied() {
+    let (_daemon, mut owner, _sinks, started) = setup(true).await;
+    let action = RoomRequest::HostAction {
+        supervisor: "alpha".parse().unwrap(),
+        verb: agent_core::hostctl::HostVerb::Status,
+        mode: None,
+        outcome: agent_core::hostctl::HostOutcome::Refused,
+        detail: Some("refused: a rebuild request is running".to_owned().try_into().unwrap()),
+    };
+    assert_eq!(
+        ask(&mut owner, action, Authority::Owner).await,
+        Ok(Reply::Applied { tasks: vec![] })
+    );
+    let entry = owner.parts.state.room().last().unwrap();
+    assert_eq!(
+        (entry.from.clone(), entry.kind, entry.text.as_str()),
+        (
+            RoomAuthor::Daemon,
+            RoomKind::Action,
+            "supervisor:alpha hostctl status daemon: refused: refused: a rebuild request is running"
+        )
+    );
+    started.writer.close().unwrap();
+}
