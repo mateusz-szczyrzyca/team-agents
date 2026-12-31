@@ -649,3 +649,122 @@ async fn a_human_rejection_shows_every_vote_and_reason() -> io::Result<()> {
     }
     f.stop().await.map_err(io::Error::other)
 }
+
+/// The resolution room entries of proposal `id`: action entries posted after its open entry.
+fn resolution_entries<'a>(entries: &'a [RoomEntry], id: &str) -> Vec<&'a str> {
+    let Some(open) = entries.iter().position(|entry| {
+        entry.kind == RoomKind::Action && entry.text.as_str().contains(id) && entry.text.as_str().contains("opened by")
+    }) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .skip(open.saturating_add(1))
+        .filter(|entry| entry.kind == RoomKind::Action)
+        .map(|entry| entry.text.as_str())
+        .collect()
+}
+
+/// The chunks of the vote line starting with `prefix`, in room order, joined back into one string.
+fn joined_vote(resolution: &[&str], prefix: &str) -> Option<(String, usize)> {
+    let start = resolution.iter().position(|text| text.starts_with(prefix))?;
+    let chunks = &resolution[start..];
+    Some((chunks.concat(), chunks.len()))
+}
+
+/// A near-16-KiB reason plus a later vote is split across room entries and every character is recoverable.
+#[tokio::test]
+async fn a_resolved_proposal_splits_a_long_reason_across_room_entries() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let beta_reason = "😀".repeat(4000);
+    assert_eq!(beta_reason.len(), 16_000, "the reason is about 16 KiB of UTF-8");
+    cast_vote(&mut participant, Some(&beta), "P-1", true, &beta_reason).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let human_reason = "human-after-long-reason-7c3";
+    let decided = cast_vote(&mut human, Some(&owner), "P-1", true, human_reason).await?;
+    assert_eq!(
+        decided["status"], "ok",
+        "the human's yes resolves the proposal: {decided}"
+    );
+    let entries = room(&f).await?;
+    let resolution = resolution_entries(&entries, "P-1");
+    let human_vote = format!("human yes {human_reason:?}");
+    let first = resolution
+        .first()
+        .ok_or_else(|| io::Error::other("the resolved proposal is not in the room"))?;
+    assert!(
+        first.contains(&human_vote),
+        "the human's vote survives the long reason: {first:?}"
+    );
+    let expected = format!("proposal P-1 vote supervisor:beta yes {beta_reason:?}");
+    let (recovered, chunks) = joined_vote(&resolution, "proposal P-1 vote supervisor:beta yes")
+        .ok_or_else(|| io::Error::other("beta's vote is not in the room"))?;
+    assert!(
+        chunks >= 2,
+        "the 16 KiB reason must be split across room entries, got {chunks}"
+    );
+    assert_eq!(recovered, expected, "every chunk combines into the complete vote");
+    assert!(
+        resolution.iter().all(|text| !text.contains("[truncated]")),
+        "no vote is truncated: {resolution:?}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A reason whose debug escaping crosses the entry limit is split across entries with every vote intact.
+#[tokio::test]
+async fn a_resolved_proposal_splits_an_escaped_reason_across_room_entries() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let beta_reason = "\u{1}".repeat(4000);
+    assert!(
+        format!("{beta_reason:?}").len() > 16_000,
+        "the escaped reason crosses the entry limit"
+    );
+    cast_vote(&mut participant, Some(&beta), "P-1", true, &beta_reason).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let human_reason = "human-after-escaped-reason-4d8";
+    let decided = cast_vote(&mut human, Some(&owner), "P-1", true, human_reason).await?;
+    assert_eq!(
+        decided["status"], "ok",
+        "the human's yes resolves the proposal: {decided}"
+    );
+    let entries = room(&f).await?;
+    let resolution = resolution_entries(&entries, "P-1");
+    let human_vote = format!("human yes {human_reason:?}");
+    let first = resolution
+        .first()
+        .ok_or_else(|| io::Error::other("the resolved proposal is not in the room"))?;
+    assert!(
+        first.contains(&human_vote),
+        "the human's vote survives the escaped reason: {first:?}"
+    );
+    let expected = format!("proposal P-1 vote supervisor:beta yes {beta_reason:?}");
+    let (recovered, chunks) = joined_vote(&resolution, "proposal P-1 vote supervisor:beta yes")
+        .ok_or_else(|| io::Error::other("beta's vote is not in the room"))?;
+    assert!(
+        chunks >= 2,
+        "the escaped reason must be split across room entries, got {chunks}"
+    );
+    assert_eq!(
+        recovered, expected,
+        "every chunk combines into the complete escaped vote"
+    );
+    let alpha_vote = "proposal P-1 vote supervisor:alpha yes \"\"";
+    assert!(
+        resolution.iter().any(|text| *text == alpha_vote),
+        "the other vote stays intact: {resolution:?}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
