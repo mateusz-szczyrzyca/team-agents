@@ -15,11 +15,12 @@ use std::path::Path;
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, ChecksPermission};
-use agent_core::decide::control::{DecidedBy, Refusal};
+use agent_core::decide::control::{Authority, DecidedBy, Refusal};
 use agent_core::history::HistoryEvent;
-use agent_core::ids::TaskId;
+use agent_core::ids::{AgentName, TaskId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::prompt::{TeamPrompt, Variables};
+use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
 use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
@@ -27,15 +28,18 @@ use agent_runtime::agentbus::Outgoing;
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::{MAX_TITLE_BYTES, Notification};
 use agent_runtime::process::error_chain;
+use agent_runtime::team_prompts::RenderTeamTextError;
 use agent_runtime::text_file::replace_text_file;
 
 use self::self_answer::{Judged, SaveJudged, Window};
+use super::history::recorded_decider;
 use super::plan::PlanApplied;
-use super::{Located, Owner, OwnerError};
+use super::{Located, Outbound, Owner, OwnerError};
 use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
 use crate::daemon::questions::{self, Judgement};
 use crate::daemon::settle::{Settled, after_done};
+use crate::daemon::team::BusJob;
 
 /// The questions a task waits for answers to.
 struct WaitingQuestions {
@@ -87,6 +91,77 @@ fn not_waiting_message(task: &TaskId, status: TaskStatus) -> String {
         | TaskStatus::Failed
         | TaskStatus::Done => refusal,
     }
+}
+
+/// The source of an answer, apart from the persisted [`DecidedBy`]: a tokenless legacy client and the owner both
+/// persist `Human`, so only an owner-authenticated answer or the validated saved file may tell the coordinator that
+/// the human answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AnswerSource {
+    /// An owner-authenticated socket answer or the validated questions file the human saved.
+    Human,
+    /// A tokenless legacy client, a supervisor or a run; the persisted decider is kept inside.
+    Other(DecidedBy),
+}
+
+impl AnswerSource {
+    /// The source of a socket answer with the authority its connection granted.
+    pub(super) fn from_authority(authority: &Authority) -> Self {
+        if matches!(authority, Authority::Owner) {
+            Self::Human
+        } else {
+            Self::Other(DecidedBy::from(authority))
+        }
+    }
+
+    /// The decider recorded in the question state and the history.
+    fn decided_by(&self) -> DecidedBy {
+        match self {
+            Self::Human => DecidedBy::Human,
+            Self::Other(decided_by) => decided_by.clone(),
+        }
+    }
+}
+
+/// The agent the chat of a member's answered questions goes to: the team's coordinator, for a member whose file is no
+/// checks file, while the coordinator is not done.
+fn member_answered_coordinator(
+    role: Role,
+    checks: bool,
+    coordinator: Option<(AgentName, TaskStatus)>,
+) -> Option<AgentName> {
+    let (name, status) = coordinator?;
+    (role == Role::Member && !checks && status != TaskStatus::Done).then_some(name)
+}
+
+/// Quotes a member's text as data for the coordinator's chat: every line starts with `> `, and other control
+/// characters and U+2028/U+2029 are escaped so no part of it can start a line or read as a heading of the harness.
+fn quoted_as_data(text: &str) -> String {
+    let mut quoted = String::from("> ");
+    for c in text.chars() {
+        match c {
+            '\n' => quoted.push_str("\n> "),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                quoted.push_str(&c.escape_unicode().to_string());
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted
+}
+
+/// Why the chat of a member's answer for the coordinator could not be made.
+#[derive(Debug, thiserror::Error)]
+enum MemberAnsweredError {
+    /// The answers cannot be handed to a run, or the text of the questions cannot be made.
+    #[error("the answers of a member cannot be given to the coordinator")]
+    Answers(#[from] crate::daemon::questions::TextError),
+    /// A text of a team's life cannot be rendered.
+    #[error("the chat of the answers of a member cannot be rendered")]
+    Render(#[from] RenderTeamTextError),
+    /// A variable name of the program is not valid.
+    #[error("a variable of the chat of the answers of a member is not valid")]
+    Variable(#[from] VariablesError),
 }
 
 /// Warns that the answers saved for the run of `task` number `number` cannot reach it while it goes, with `what` naming
@@ -465,8 +540,10 @@ impl Owner {
         &mut self,
         client: &Client,
         request: AnswerRequest,
-        decided_by: DecidedBy,
+        source: impl Into<AnswerSource>,
     ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
+        let source = source.into();
+        let decided_by = source.decided_by();
         let AnswerRequest { task, number, answers } = request;
         let open = match self.waiting_questions(&task) {
             Ok(open) => open,
@@ -553,7 +630,7 @@ impl Owner {
             }
             self.parts.store.save_checks_record(&task, record).await?;
         }
-        let split = self.record_answer(&task, &open, via, &answered, &decided_by).await?;
+        let split = self.record_answer(&task, &open, via, &answered, source).await?;
         if let Some(notification) = notice {
             self.notify(Timestamp::now(&self.parts.clock)?, &open.located, &task, notification);
         }
@@ -859,7 +936,7 @@ impl Owner {
                     &open,
                     AnsweredVia::SavedFile,
                     &loaded.file,
-                    &DecidedBy::Human,
+                    AnswerSource::Human,
                 )
                 .await
                 .map(|_| Judged::Settled)
@@ -1139,15 +1216,71 @@ impl Owner {
         self.move_after_answer(task, &open.located, next, cause, events)
     }
 
-    /// Records that the human answered `open` through `via` and queues the task, which goes on with the answers.
+    /// Puts the chat of a member's answers on the outbox for the team's coordinator (#1223). A rendering failure keeps
+    /// the answer and is only warned about. Only the human's answers are told: the chat says that the human answered,
+    /// and a supervisor's, run's or tokenless legacy answer must not be attributed to the human (F-567, finding 11).
+    fn tell_the_coordinator_of_member_answers(
+        &mut self,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        file: &agent_core::questions::QuestionsFile,
+        source: &AnswerSource,
+    ) {
+        if !matches!(source, AnswerSource::Human) {
+            return;
+        }
+        let coordinator = self.parts.state.team(&open.located.team).and_then(|found| {
+            found
+                .crew()
+                .coordinator()
+                .map(|lead| (lead.agent().agent_name(), lead.status()))
+        });
+        let Some(to) = member_answered_coordinator(open.located.role, file.is_checks(), coordinator) else {
+            return;
+        };
+        match self.member_answered_text(task, open, file) {
+            Ok(text) => self.outbox.push_back(Outbound {
+                team: open.located.team.clone(),
+                job: BusJob::Chat { to, text },
+            }),
+            Err(error) => tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the chat of the answers of a member cannot be made for the coordinator"
+            ),
+        }
+    }
+
+    /// Renders [`TeamPrompt::MemberAnswered`] with the member, the task, the number and the verdicts of `file`, or
+    /// [`MemberAnsweredError`] when the answers cannot be expanded or the text cannot be rendered.
+    fn member_answered_text(
+        &self,
+        task: &TaskId,
+        open: &WaitingQuestions,
+        file: &agent_core::questions::QuestionsFile,
+    ) -> Result<String, MemberAnsweredError> {
+        let answers = questions::expanded_answers(file, &self.parts.question_texts)?;
+        Ok(self.parts.team_texts.render(
+            TeamPrompt::MemberAnswered,
+            &Variables::new()
+                .with("member", open.located.agent.as_str())?
+                .with("task", task.as_str())?
+                .with("number", open.number.to_string())?
+                .with("answers", quoted_as_data(&answers))?,
+        )?)
+    }
+
+    /// Records the answer to `open` through `via` and queues the task, which goes on with the answers.
     async fn record_answer(
         &mut self,
         task: &TaskId,
         open: &WaitingQuestions,
         via: AnsweredVia,
         file: &agent_core::questions::QuestionsFile,
-        decided_by: &DecidedBy,
+        source: impl Into<AnswerSource>,
     ) -> Result<Option<String>, OwnerError> {
+        let source = source.into();
         let decision = {
             let team = self
                 .parts
@@ -1175,7 +1308,7 @@ impl Owner {
         {
             let (_, mut member) = self.member_mut(task)?;
             member
-                .answer_question(open.number, now, via, super::history::recorded_decider(decided_by))
+                .answer_question(open.number, now, via, recorded_decider(&source.decided_by()))
                 .map_err(|source| OwnerError::Question {
                     task: task.clone(),
                     source,
@@ -1227,7 +1360,7 @@ impl Owner {
                     number: open.number,
                     text,
                     via,
-                    by: super::history::recorded_decider(decided_by),
+                    by: recorded_decider(&source.decided_by()),
                 },
             );
         }
@@ -1243,6 +1376,8 @@ impl Owner {
             channel,
             "the questions are answered"
         );
+        // Tell the coordinator of the answers (#1223); a chat that cannot be made keeps the answer and is warned.
+        self.tell_the_coordinator_of_member_answers(task, open, file, &source);
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
     }
