@@ -555,9 +555,10 @@ async fn an_agreed_proposal_runs_as_the_proposer() -> io::Result<()> {
     );
     let entries = room(&f).await?;
     assert!(
-        entries
-            .iter()
-            .any(|entry| entry.text.as_str().contains("P-1 agreed by the supervisors; executing answer as alpha")),
+        entries.iter().any(|entry| entry
+            .text
+            .as_str()
+            .contains("P-1 agreed by the supervisors; executing answer as alpha")),
         "the run is recorded under the proposer's name"
     );
     f.stop().await.map_err(io::Error::other)
