@@ -2147,6 +2147,14 @@ async fn the_coordinators_chat_carries_the_verdicts_and_not_the_members_resume_t
     daemon.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_members_question_reaches_the_coordinator_only_as_quoted_lines() {
+    let (mut daemon, chat) = answer_a_members_question_and_wait_for_the_coordinators_chat().await;
+    let question_lines: Vec<&str> = chat.lines().filter(|line| line.contains("Which store?")).collect();
+    assert_eq!(question_lines, vec!["> ## 1. Which store?"], "{chat}");
+    daemon.stop().await.unwrap();
+}
+
 /// Records the level and the string fields of every event, for the warnings a test expects.
 #[derive(Clone, Default)]
 struct WarningsRecorded(std::sync::Arc<std::sync::Mutex<Recorded>>);
