@@ -176,7 +176,7 @@ fn check_like_run_checks_parse_suspect_worker_steps_and_produces() {
     let parse_err = check_like_run("   \n").expect_err("empty list refused");
     assert!(matches!(parse_err, ListCheckError::Parse(TaskListError::Empty)));
 
-    let suspect_err = check_like_run("1. F\n[ ] 1.1 T\n    [ ] 1.2 Indented item\n").expect_err("suspect line refused");
+    let suspect_err = check_like_run("Brief.\n\n## [ ] 1.1 Heading item\n").expect_err("suspect line refused");
     assert!(matches!(suspect_err, ListCheckError::SuspectItems(lines) if !lines.is_empty()));
 
     let worker_err =
