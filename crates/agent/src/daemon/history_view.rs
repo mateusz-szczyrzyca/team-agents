@@ -21,7 +21,9 @@ type Res<T = ()> = Result<T, Failure>;
 
 /// Answers one `agent log` view read-only from `path`, rendered by the daemon.
 pub(super) async fn answer(work: &HistoryWork, path: Option<&Path>, request: HistoryViewRequest) -> Res<Reply> {
-    let path = path.ok_or_else(|| failure(FailureKind::Internal, "no history"))?.to_path_buf();
+    let path = path
+        .ok_or_else(|| failure(FailureKind::Internal, "no history"))?
+        .to_path_buf();
     let zone = zone_of(request.zone)?;
     let log_request = log_request_of(request.view)?;
     let text = work
@@ -75,12 +77,14 @@ fn fit(text: Vec<u8>, max: usize) -> Res<String> {
 fn zone_of(view: ViewZone) -> Res<Zone> {
     match view {
         ViewZone::Utc => Ok(Zone::Utc),
-        ViewZone::Offset { seconds } => UtcOffset::from_whole_seconds(seconds).map(Zone::Fixed).map_err(|error| {
-            failure(
-                FailureKind::Invalid,
-                format!("the offset {seconds} is outside the range of a zone: {error}"),
-            )
-        }),
+        ViewZone::Offset { seconds } => UtcOffset::from_whole_seconds(seconds)
+            .map(Zone::Fixed)
+            .map_err(|error| {
+                failure(
+                    FailureKind::Invalid,
+                    format!("the offset {seconds} is outside the range of a zone: {error}"),
+                )
+            }),
         ViewZone::Unknown => Ok(Zone::Lookup(unknown_offset_at)),
     }
 }
