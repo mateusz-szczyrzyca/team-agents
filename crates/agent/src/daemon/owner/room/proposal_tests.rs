@@ -320,6 +320,31 @@ async fn a_save_failure_answers_internal_and_keeps_the_saved_proposals() {
     checked.started.writer.close().unwrap();
 }
 
+/// A history failure while writing the open room entry must not strand the saved proposal or skip its wake.
+#[tokio::test]
+async fn a_failed_open_room_entry_keeps_the_saved_proposal_and_publishes_its_wake() {
+    let mut checked = checked_owner(&pair_state()).await;
+    checked.started.writer.close().unwrap();
+    let outcome = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await;
+    assert_eq!(outcome, Ok(Some("P-1".parse().unwrap())));
+    assert_eq!(checked.owner.parts.state.proposals().len(), 1);
+    assert_eq!(
+        drained(&mut checked.events),
+        vec![EventKind::Proposal {
+            id: "P-1".parse().unwrap(),
+            by: "alpha".parse().unwrap(),
+            command: "stop".to_owned(),
+        }]
+    );
+}
+
 /// Operation-level retained supervisor proposal capacity: count.
 ///
 /// Seeds 127 saved Stop proposals with distinct sequential IDs, saves and drains prior
