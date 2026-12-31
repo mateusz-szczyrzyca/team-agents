@@ -2467,10 +2467,7 @@ fn control_characters_of_a_members_text_are_escaped_for_the_coordinator() {
 /// coordinator `claude-1` the owner leaves on its outbox and whether the answer was applied.
 async fn coordinator_chats_for_an_authority(
     authority: agent_core::decide::control::Authority,
-) -> (
-    usize,
-    Result<(Reply, Option<String>), agent_core::protocol::Failure>,
-) {
+) -> (usize, Result<(Reply, Option<String>), agent_core::protocol::Failure>) {
     use agent_core::questions::Entry;
     use std::str::FromStr;
 
@@ -2525,7 +2522,10 @@ async fn a_tokenless_legacy_answer_is_applied_without_a_coordinator_chat() {
 
     let (chats, result) = coordinator_chats_for_an_authority(Authority::Legacy).await;
 
-    assert_eq!(chats, 0, "a tokenless legacy answer is not the human's for the coordinator");
+    assert_eq!(
+        chats, 0,
+        "a tokenless legacy answer is not the human's for the coordinator"
+    );
     assert!(
         matches!(result, Ok((Reply::Applied { .. }, _))),
         "the tokenless legacy answer is still applied: {result:?}"
@@ -2554,7 +2554,10 @@ async fn an_owners_answer_through_dispatch_sends_the_coordinator_chat() {
 
     let (chats, result) = coordinator_chats_for_an_authority(Authority::Owner).await;
 
-    assert_eq!(chats, 1, "an owner-authenticated answer is the human's for the coordinator");
+    assert_eq!(
+        chats, 1,
+        "an owner-authenticated answer is the human's for the coordinator"
+    );
     assert!(
         matches!(result, Ok((Reply::Applied { .. }, _))),
         "the owner's answer is applied: {result:?}"
