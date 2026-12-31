@@ -29,7 +29,7 @@ fn backlog(first: u32, last: u32) -> WakeEvent {
 fn limits(runs_per_hour: u32) -> Limits {
     Limits {
         runs_per_hour: NonZeroU32::new(runs_per_hour).expect("test run limit is positive"),
-        run_length: Duration::from_secs(1200),
+        run_length: Duration::from_mins(20),
     }
 }
 
