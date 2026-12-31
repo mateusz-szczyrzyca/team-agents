@@ -2462,3 +2462,72 @@ fn control_characters_of_a_members_text_are_escaped_for_the_coordinator() {
         "> a\\u{2028}# HARNESS NOTICE"
     );
 }
+
+/// Answers question 1 of member `claude-2` through the dispatch with `authority`, and returns how many chats for the
+/// coordinator `claude-1` the owner leaves on its outbox and whether the answer was applied.
+async fn coordinator_chats_for_an_authority(
+    authority: agent_core::decide::control::Authority,
+) -> (
+    usize,
+    Result<(Reply, Option<String>), agent_core::protocol::Failure>,
+) {
+    use agent_core::questions::Entry;
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Question;
+
+    use crate::daemon::team::BusJob;
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let mut state = pair_state();
+    {
+        // Task 2 waits for the answer to question 1, as a run that stopped with `STATUS: QUESTIONS` leaves it.
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+        let path = AbsolutePath::from_str(daemon.questions_file(2, 1).to_str().unwrap()).unwrap();
+        member.ask_question(Question::new(n(1), path, at(0))).unwrap();
+    }
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let entry = Entry::new(n(1), "Which store?").unwrap();
+    let file = QuestionsFile::new("Questions", vec![entry]).unwrap();
+    let path = daemon.questions_file(2, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, file.render()).unwrap();
+    let Command::Answer(request) = answer(2, 1, &[(1, "Use the disk")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    owner
+        .handle(super::super::Message::Answer {
+            client: Client::Cli,
+            request,
+            authority,
+            reply,
+        })
+        .await
+        .expect("the dispatch handles the answer");
+    let result = answer.await.expect("the answer reply");
+    let chats = owner
+        .outbox
+        .iter()
+        .filter(|sent| matches!(&sent.job, BusJob::Chat { to, .. } if to.as_str() == "claude-1"))
+        .count();
+    (chats, result)
+}
+
+#[tokio::test]
+async fn a_tokenless_legacy_answer_is_applied_without_a_coordinator_chat() {
+    use agent_core::decide::control::Authority;
+
+    let (chats, result) = coordinator_chats_for_an_authority(Authority::Legacy).await;
+
+    assert_eq!(chats, 0, "a tokenless legacy answer is not the human's for the coordinator");
+    assert!(
+        matches!(result, Ok((Reply::Applied { .. }, _))),
+        "the tokenless legacy answer is still applied: {result:?}"
+    );
+}
