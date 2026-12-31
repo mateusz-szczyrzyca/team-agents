@@ -3042,6 +3042,28 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn a_supervisor_story_of_an_unknown_team_exits_3() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &["--team", "team-20261121-132909-zzzz"]);
+        assert_eq!(
+            through.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&through.stderr).contains("the history has no team"),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
     fn a_story_with_a_local_history_does_not_ask_the_daemon() {
         let (_dir, home) = supervisor_home(&["alpha"]);
         let (_task, _run) = seed_recorded_run(&home);

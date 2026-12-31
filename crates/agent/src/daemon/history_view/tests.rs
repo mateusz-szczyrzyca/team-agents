@@ -81,3 +81,27 @@ async fn an_unknown_round_is_not_found() {
 
     assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
 }
+
+#[tokio::test]
+async fn an_unknown_team_is_not_found() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some("team-20261121-132909-zzzz".parse().expect("a literal id is valid")),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the history has no such team");
+
+    assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
+}
