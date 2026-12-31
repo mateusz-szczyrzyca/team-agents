@@ -773,4 +773,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 103,
         sql: include_str!("103-room-posted-event.sql"),
     },
+    Migration {
+        version: 104,
+        sql: include_str!("104-disk-reclaimed-event.sql"),
+    },
 ];
