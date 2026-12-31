@@ -1,7 +1,6 @@
 //! Proposal acknowledgement tests for `answer::send`.
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 
 use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Command, Frame, Reply, Response};
 use agent_core::questions::Verdict;
@@ -15,7 +14,8 @@ async fn send_proposes_and_waits_for_agreement() {
     use super::Delivery;
     use super::Origin;
 
-    let daemon = FakeDaemon::serve(&PathBuf::from("/tmp/fake-daemon.sock"), |request| {
+    let directory = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&directory.path().join("agent.sock"), |request| {
         assert_eq!(
             request.command,
             Command::Answer(AnswerRequest {
@@ -44,10 +44,9 @@ async fn send_proposes_and_waits_for_agreement() {
     let mut connection = Connection::connect(daemon.socket()).await.unwrap();
     let mut out = Vec::new();
 
-    // Construct WaitingQuestions, Delivery Origin::File and one valid AnswerInput/Verdict
     let waiting_questions = WaitingQuestions {
         number: NonZeroU32::MIN,
-        file: PathBuf::from("/tmp/questions.md"),
+        file: directory.path().join("questions.md"),
     };
 
     let delivery = Delivery {
@@ -63,7 +62,6 @@ async fn send_proposes_and_waits_for_agreement() {
     .map_err(|_| agent_core::protocol::AnswerListError::Empty)
     .unwrap();
 
-    // Call private answer::send
     send(&mut connection, &delivery, list, &mut out).await.unwrap();
 
     assert_eq!(String::from_utf8(out).unwrap(), "proposed P-1, waits for agreement\n");
