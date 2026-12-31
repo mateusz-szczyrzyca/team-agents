@@ -3020,6 +3020,56 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn a_supervisor_story_with_an_unknown_zone_matches_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args = ["--round", "round-20261121-132909-q1w2"];
+        let mut direct_command = agent();
+        direct_command
+            .env("AGENTS_HOME", home.root())
+            .env("TZ", "No/SuchZone")
+            .env_remove("AGENT_SUPERVISOR_DIR")
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .arg("log")
+            .args(args);
+        let direct = direct_command.output().unwrap();
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        let mut through_command = supervisor_agent(&home, "alpha");
+        through_command
+            .env("AGENTS_HOME", &empty_home)
+            .env("TZ", "No/SuchZone")
+            .arg("log")
+            .args(args);
+        let through = through_command.output().unwrap();
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&direct.stdout).contains(" UTC"),
+            "{}",
+            String::from_utf8_lossy(&direct.stdout)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
     fn a_supervisor_story_of_an_unknown_round_exits_3() {
         let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
         let (_task, _run) = seed_recorded_run(&home);
