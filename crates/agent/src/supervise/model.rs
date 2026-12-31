@@ -551,6 +551,7 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
         .iter()
         .map(|e| match e {
             WakeEvent::Proposal { id, command } => format!("- proposal {id}: {command}\n"),
+            WakeEvent::ProposalBacklog { .. } => String::new(),
             WakeEvent::Question => "- question\n".into(),
             WakeEvent::Notice => "- notice\n".into(),
             WakeEvent::Merge => "- merge\n".into(),
@@ -654,5 +655,7 @@ fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod backlog_tests;
 #[cfg(test)]
 mod proposal_tests;

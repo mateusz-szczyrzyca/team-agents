@@ -3,6 +3,8 @@
 use std::{collections::VecDeque, num::NonZeroU32, time::Duration};
 
 #[cfg(test)]
+mod proposal_tests;
+#[cfg(test)]
 mod tests;
 
 /// The length of the window in which `runs_per_hour` counts the starts of runs.
@@ -16,6 +18,13 @@ pub enum WakeEvent {
         id: crate::state::ProposalId,
         /// The command name only.
         command: String,
+    },
+    /// A bounded range of additional saved proposals, possibly including own or settled proposals.
+    ProposalBacklog {
+        /// The lowest proposal identifier included in the range.
+        first: crate::state::ProposalId,
+        /// The highest proposal identifier included in the range.
+        last: crate::state::ProposalId,
     },
     /// A questions file was opened.
     Question,
