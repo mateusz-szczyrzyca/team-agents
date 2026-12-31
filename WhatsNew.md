@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.499.0 — 31.12.2026 — PR #1322
+
+### Bug fixes
+- [agent] A supervisor no longer restarts a daemon that is only busy: `agent hostctl status` reports a daemon that does not answer within 10 s as alive but busy (exit 0), and only a daemon that is not running counts as silent.
+
 ## agent 0.498.0 · agent-core 0.421.0 — 31.12.2026 — PR #1320
 
 ### New features
