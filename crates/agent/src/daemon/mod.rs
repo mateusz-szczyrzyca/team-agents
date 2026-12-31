@@ -65,6 +65,7 @@ mod control;
 mod gate;
 mod history;
 mod history_query;
+mod history_view;
 mod merge;
 mod notice;
 mod notifier;

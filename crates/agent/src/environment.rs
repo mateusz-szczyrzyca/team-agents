@@ -51,7 +51,7 @@ fn system_offset_at(at: OffsetDateTime) -> Option<UtcOffset> {
 }
 
 /// A lookup for a process whose `TZ` or `/etc/localtime` does not name a known zone: every moment falls back to UTC, marked.
-const fn unknown_offset_at(_at: OffsetDateTime) -> Option<UtcOffset> {
+pub(crate) const fn unknown_offset_at(_at: OffsetDateTime) -> Option<UtcOffset> {
     None
 }
 
