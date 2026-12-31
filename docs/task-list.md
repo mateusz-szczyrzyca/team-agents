@@ -149,7 +149,7 @@ Both parse with `TaskList::parse`.
   Put these fields deeper than the step heading. Optional `After: W1, W2` names earlier steps of the same item;
   it cannot name a later step or a step of another item. Steps without dependencies may run independently.
   There is at most one block per item. The block ends at the first nonblank line indented less than its
-  `- W` lines; the item's `Expected result:`, `Checks:` and `Share:` labels also end it.
+  `- W` lines; the item's `Expected result:`, `Checks:`, `Share:` and `Produces:` labels also end it.
 
   `agent run` refuses an unreadable block with its line number in the whole task list and the reason, before
   starting work. A daemon reading a list it already holds instead leaves an unreadable block as text and logs
@@ -175,6 +175,22 @@ Both parse with `TaskList::parse`.
   ```
 
   No `Share:` line makes a list invalid: the parser never fails on one.
+- **`Produces: task-list PATH`** — an indented line inside an item (spaces or tabs), after the item line. It names
+  a task list the item produces: the kind `task-list` and one path, relative to the repository root. Like a
+  `Share:` line it also stays in the item's description and parts, where the holder reads it, and the parser
+  never fails on one: a stored list keeps loading even when its `Produces:` line is invalid.
+  `TaskList::produced` reads and validates an item's line on demand and reports a `ProducedError` naming the
+  physical line of the fault. Only the kind `task-list` is known; the text after the label is not empty and an
+  item has at most one `Produces:` line; the path follows the `Allow:` checks (not absolute, no `..` component,
+  at most 256 bytes) and must end in `.md`. `agent run --check -f FILE` runs the checks of `agent run` over a
+  file — the parse and every item's `Produces:` line — without the daemon and without starting anything: it
+  prints `task list ok: N features, M items` on success or the error, and exits with status 0 or 1. Example:
+
+  ```text
+  [ ] 2.1 Write the task list for the export feature
+      Research the formats and write the items into docs/export-task-list.md.
+      Produces: task-list docs/export-task-list.md
+  ```
 - **The parts** — `Expected result:` and `Checks:`, each **alone on its line, at the same indentation as the item's
   first line of text**, start a part that runs to the next label or the end of the item. A label elsewhere —
   with text after it on the line, deeper or shallower, in a bullet, in another case — is ordinary text. A part with no
@@ -242,6 +258,17 @@ mark, blank lines and the coordinator line count). The first fault in the text i
 | `AcceptanceLine` | a line of the `## Acceptance` section that is not blank and not `- <name>: <command>` |
 | `InvalidAcceptanceCheck` | a `- ...` line of the section is not `- <name>: <command>`, or its name or command is invalid |
 | `DuplicateAcceptanceCheck` | two checks of the section have the same name; the error gives the line of the second |
+
+`TaskList::produced` validates an item's `Produces:` line on demand and reports `ProducedError`; every variant
+names the physical line of the fault:
+
+| Variant | When |
+|---|---|
+| `NoText` | the `Produces:` line has no text after the label |
+| `UnknownKind` | the first word after `Produces:` is not `task-list` |
+| `NoPath` | the kind `task-list` is not followed by exactly one path |
+| `InvalidPath` | the path is absolute, contains a `..` component, does not end in `.md`, or is over 256 bytes |
+| `Twice` | an item has a second `Produces:` line (the first line is in the error) |
 
 ## What the parser gives
 
