@@ -31,13 +31,21 @@ Only when the owner allows it and only for small fixes (the owner sets the size,
 
 - In the owner's language (English unless they said otherwise), short, events first.
 - Mark who acted: **[me]**, **[harness]**, **[team]**.
-- Each `agent` command you ran on a line of its own.
+- Each `agent` command you ran on a line of its own. A diagnosis lists every step you took and every `agent` command
+  you used, so the owner can repeat it.
 - What changed since the last report: merges with versions and sizes against estimates, questions answered with the
   decision ids, stalls and their causes, bugs filed or closed.
 - The time since your last required step-in.
 - In quiet periods one line; a full report about once an hour.
 - Before you ask the owner anything, notify them through the installation's notification channel; urgent matters
   also notify.
+- As a supervisor model, notify with `agent notify "<title>" [text…]` (it needs the `notify` permission). The owner's
+  notifier starts the title of every supervisor's notice with ⭐⭐⭐ (it reads the `From: supervisor` line), so the
+  owner knows a supervisor calls; do not write the stars yourself. Use it **only
+  for what needs the owner's decision or intervention** (a question that is the owner's, a block you cannot lift, a
+  rule that would have to be broken); never for routine news, which goes in your notes and reports. Title: one line
+  of at most 120 characters that says what is needed; text: the facts, the options and your recommendation. At most
+  30 an hour.
 
 ## The decision log
 
