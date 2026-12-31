@@ -148,6 +148,72 @@ impl StatusSignature {
     }
 }
 
+/// The status signatures the service remembers per supervisor; only ever changed under one short-lived mutex.
+#[derive(Debug, Default)]
+struct StatusState {
+    /// The outcome and first text line of each supervisor's last status answer written to the room.
+    last_written: HashMap<SupervisorName, StatusSignature>,
+    /// The signature of each supervisor's status audit in flight, cleared when it finishes or stops early.
+    in_flight: HashMap<SupervisorName, StatusSignature>,
+}
+
+impl StatusState {
+    /// Whether `signature` for `supervisor` is already written or already in flight.
+    fn is_recorded(&self, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
+        self.last_written.get(supervisor) == Some(signature) || self.in_flight.get(supervisor) == Some(signature)
+    }
+
+    /// Marks `signature` as in flight for `supervisor`; the caller has checked that it is not recorded.
+    fn claim(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
+        self.in_flight.insert(supervisor.clone(), signature.clone());
+    }
+
+    /// Records `signature` as written for `supervisor` and clears the matching in-flight claim.
+    fn written(&mut self, supervisor: &SupervisorName, signature: StatusSignature) {
+        if self.in_flight.get(supervisor) == Some(&signature) {
+            self.in_flight.remove(supervisor);
+        }
+        self.last_written.insert(supervisor.clone(), signature);
+    }
+
+    /// Clears the in-flight claim of `signature` for `supervisor` when its audit did not finish.
+    fn abandon(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
+        if self.in_flight.get(supervisor) == Some(signature) {
+            self.in_flight.remove(supervisor);
+        }
+    }
+}
+
+/// A status audit's claim on its supervisor's in-flight signature; dropping it before `written` clears the claim.
+struct StatusAuditClaim<'a> {
+    /// The service whose status state holds the claim.
+    service: &'a Service,
+    /// The supervisor whose status signature is in flight.
+    supervisor: SupervisorName,
+    /// The signature being audited.
+    signature: StatusSignature,
+    /// Whether the audit succeeded and recorded the signature as written.
+    committed: bool,
+}
+
+impl StatusAuditClaim<'_> {
+    /// Records the signature as the last written one and clears its in-flight claim.
+    fn written(mut self) {
+        let mut state = self.service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+        state.written(&self.supervisor, self.signature.clone());
+        self.committed = true;
+    }
+}
+
+impl Drop for StatusAuditClaim<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut state = self.service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+            state.abandon(&self.supervisor, &self.signature);
+        }
+    }
+}
+
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
 struct Service {
     /// The `AGENTS_HOME` whose configuration and credentials authenticate requests.
@@ -158,11 +224,9 @@ struct Service {
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
-    /// Serializes room audits of new or changed status answers, so concurrent status requests cannot both pass the
-    /// unchanged check and write two entries.
-    status_audit_lock: tokio::sync::Mutex<()>,
-    /// The outcome and first text line of each supervisor's last status answer written to the room; in memory only.
-    last_statuses: Mutex<HashMap<SupervisorName, StatusSignature>>,
+    /// The last room-written and in-flight status signatures per supervisor; a mutex that is never held across an
+    /// await.
+    statuses: Mutex<StatusState>,
     /// The notify command, its program first; the path of the notification file is its last argument.
     notify: Vec<String>,
     /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
@@ -210,8 +274,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
-        status_audit_lock: tokio::sync::Mutex::new(()),
-        last_statuses: Mutex::new(HashMap::new()),
+        statuses: Mutex::new(StatusState::default()),
         notify: config.notify().to_vec(),
         restart,
         rebuild: RebuildSettings::from_config(config),
@@ -426,34 +489,32 @@ async fn audit_status(
     reply: &HostReply,
 ) -> Result<(), audit::AuditError> {
     let signature = StatusSignature::of(reply);
-    if status_is_recorded(service, &supervisor, &signature) {
+    let Some(claim) = claim_status_audit(service, supervisor.clone(), signature) else {
         return Ok(());
-    }
-    // A changed status is recorded one at a time: two requests of a busy daemon must not both pass the check above
-    // and write the same room entry. Only the room audit is awaited under this lock.
-    let _guard = service.status_audit_lock.lock().await;
-    if status_is_recorded(service, &supervisor, &signature) {
-        return Ok(());
-    }
-    audit::record(
-        &service.agents_home,
-        &service.daemon_socket,
-        supervisor.clone(),
-        request,
-        reply,
-    )
-    .await?;
-    // The same poison rule as the other service locks: every update of the map is one insert under the lock.
-    let mut last = service.last_statuses.lock().unwrap_or_else(PoisonError::into_inner);
-    last.insert(supervisor, signature);
+    };
+    audit::record(&service.agents_home, &service.daemon_socket, supervisor, request, reply).await?;
+    claim.written();
     Ok(())
 }
 
-/// Whether `service` already recorded `signature` as the last status answer of `supervisor`.
-fn status_is_recorded(service: &Service, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
-    // A poisoned lock still holds the map, and every update is one insert under the lock.
-    let last = service.last_statuses.lock().unwrap_or_else(PoisonError::into_inner);
-    last.get(supervisor) == Some(signature)
+/// Claims the room audit of `signature` for `supervisor` unless it repeats the last written status or an identical
+/// audit is already in flight. The status lock is held only to inspect and update the state, never across an await.
+fn claim_status_audit(
+    service: &Service,
+    supervisor: SupervisorName,
+    signature: StatusSignature,
+) -> Option<StatusAuditClaim<'_>> {
+    let mut state = service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.is_recorded(&supervisor, &signature) {
+        return None;
+    }
+    state.claim(&supervisor, &signature);
+    Some(StatusAuditClaim {
+        service,
+        supervisor,
+        signature,
+        committed: false,
+    })
 }
 
 /// The answer that reports `error` as a failure, with its cause chain.
