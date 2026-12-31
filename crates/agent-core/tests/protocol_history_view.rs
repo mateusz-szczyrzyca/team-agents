@@ -2,7 +2,7 @@
 
 use agent_core::config::Permission;
 use agent_core::decide::control::{Authority, permit_supervisor};
-use agent_core::ids::SupervisorName;
+use agent_core::ids::{InvalidId, SupervisorName};
 use agent_core::protocol::{
     Client, Command, Frame, HistoryView, HistoryViewRequest, Reply, ReplyFormat, Request, RequestId, Response,
     ViewFormat, ViewZone,
@@ -27,13 +27,13 @@ const ALL_PERMISSIONS: [Permission; 13] = [
 ];
 
 /// The request of the design's wire example: the story of one round, in an offset of one hour.
-fn request() -> Request {
-    Request::new(
+fn request() -> Result<Request, InvalidId> {
+    Ok(Request::new(
         RequestId(7),
         Client::Cli,
         Command::HistoryView(HistoryViewRequest {
             view: HistoryView::Story {
-                round: Some("round-20261121-132909-q1w2".parse().expect("a literal id is valid")),
+                round: Some("round-20261121-132909-q1w2".parse()?),
                 team: None,
                 format: ViewFormat::Text {
                     prompts: PromptView::Preview,
@@ -42,18 +42,20 @@ fn request() -> Request {
             },
             zone: ViewZone::Offset { seconds: 3600 },
         }),
-    )
+    ))
 }
 
 #[test]
-fn a_history_view_request_has_the_wire_form() {
-    let line = request().to_line().expect("the request encodes");
+fn a_history_view_request_has_the_wire_form() -> Result<(), InvalidId> {
+    let request = request()?;
+    let line = request.to_line().expect("the request encodes");
 
     assert_eq!(
         line,
         "{\"protocol\":3,\"id\":7,\"client\":{\"kind\":\"cli\"},\"request\":{\"command\":\"history_view\",\"view\":{\"kind\":\"story\",\"round\":\"round-20261121-132909-q1w2\",\"team\":null,\"format\":{\"kind\":\"text\",\"prompts\":\"preview\",\"steps\":\"listed\"}},\"zone\":{\"kind\":\"offset\",\"seconds\":3600}}}\n"
     );
-    assert_eq!(Request::from_line(&line).expect("the request reads"), request());
+    assert_eq!(Request::from_line(&line).expect("the request reads"), request);
+    Ok(())
 }
 
 #[test]
@@ -83,10 +85,10 @@ fn a_history_text_reply_round_trips_and_is_never_stripped() {
 }
 
 #[test]
-fn a_supervisor_may_always_ask_history_view() {
+fn a_supervisor_may_always_ask_history_view() -> Result<(), InvalidId> {
     let alpha: SupervisorName = "alpha".parse().expect("a literal name is valid");
     let authority = Authority::Supervisor { name: alpha };
-    let request = request();
+    let request = request()?;
 
     assert_eq!(
         permit_supervisor(authority.clone(), &request, &[]),
@@ -98,4 +100,5 @@ fn a_supervisor_may_always_ask_history_view() {
         Ok(authority),
         "a read is permitted with every permission too"
     );
+    Ok(())
 }
