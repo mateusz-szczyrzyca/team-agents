@@ -949,6 +949,74 @@ async fn the_revive_restart_names_the_supervisor() {
     );
 }
 
+/// `hostctl status` exits 0 with the busy text for a daemon that is alive but busy; the watch must not restart it.
+#[tokio::test(start_paused = true)]
+async fn the_watch_never_restarts_a_busy_daemon() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        host.statuses
+            .lock()
+            .expect("the statuses lock")
+            .push_back(Ok(std::process::ExitCode::SUCCESS));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is busy");
+    };
+    assert_eq!(host.calls_of("status"), 1);
+    assert_eq!(host.calls_of("restart"), 0);
+    assert!(host.notices.lock().expect("the notices lock").is_empty());
+}
+
+/// A daemon that is really gone still makes the watch revive it when `revive` is allowed.
+#[tokio::test(start_paused = true)]
+async fn the_watch_still_revives_a_gone_daemon() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let host = ScriptedDaemonHost {
+        name: Some("alpha"),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        host.statuses
+            .lock()
+            .expect("the statuses lock")
+            .push_back(Ok(std::process::ExitCode::FAILURE));
+    }
+    let host = Arc::new(host);
+    let looping = super::run::supervise_with_host(
+        sources_without_daemon(dir.path()),
+        limits(),
+        None,
+        Arc::new(RecordingRunner::default()),
+        Arc::clone(&host),
+        super::run::Revive::Allowed,
+    );
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_mins(5), looping).await;
+
+    let Err(_still_looping) = outcome else {
+        panic!("the loop goes on while the daemon is gone");
+    };
+    assert_eq!(host.calls_of("status"), 2);
+    assert_eq!(host.calls_of("restart"), 1);
+    assert_eq!(host.notices.lock().expect("the notices lock").len(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_busy_host_helper_is_not_taken_for_a_dead_daemon() {
     let dir = tempfile::tempdir().expect("temp dir");

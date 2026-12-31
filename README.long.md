@@ -1703,7 +1703,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       gates and merges the harness owes; exit 75 when something, 0 when nothing,
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
-                                      what a restart would cut now; 0 when it answers, 1 when it does not
+                                      what a restart would cut now; 0 when it answers or is busy, 1 when it is silent
 agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 agent hostctl notify --config FILE --title T --text X
                                       sends a notification to the service: 0 when it is done, 75 when the hourly limit
@@ -2539,12 +2539,14 @@ daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · 
 nothing would be cut
 ```
 
-or, one line for each thing a restart would cut (the lines of `agent restart-check`). A daemon that does not answer (not
-running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
-Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
-configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. A supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart` and `rebuild`;
-human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
+or, one line for each thing a restart would cut (the lines of `agent restart-check`). A daemon that does not answer
+within 10 seconds is reported as alive but busy (`daemon is alive but busy at <socket>: <reason>`), with exit `0`;
+only a daemon that is not running or closes the connection is silent, reported as
+`daemon does not answer at <socket>: <reason>`, with exit `1`. Exit codes: `0` when the daemon answers or is busy,
+whatever it says about a restart; `1` when it is silent, or when the configuration cannot be read or is not valid.
+Unlike `agent restart-check`, a blocker does not give `75`: this command reports, it does not wait. A
+supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart`
+and `rebuild`; human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
 
 ### `agent hostctl serve`
 
