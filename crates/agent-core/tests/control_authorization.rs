@@ -63,6 +63,8 @@ fn command_index(command: &Command) -> usize {
         Command::Notify(_) => 20,
         Command::History(_) => 21,
         Command::Room(_) => 22,
+        Command::Vote { .. } => 23,
+        Command::Proposals => 24,
     }
 }
 
@@ -565,6 +567,7 @@ fn rule_of(command: &Command) -> Rule {
             | agent_core::protocol::RoomRequest::PollTurn { .. }
             | agent_core::protocol::RoomRequest::StartTurn { .. } => Rule::Always,
         },
+        Command::Vote { .. } | Command::Proposals => Rule::Always,
         Command::Run(_) => Rule::Needs(Permission::Run),
         Command::Answer(_) => Rule::Needs(Permission::Answer),
         Command::Stop(_) => Rule::Needs(Permission::Stop),
