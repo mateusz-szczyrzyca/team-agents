@@ -18,5 +18,5 @@ fn voting_commands_are_always_allowed_to_supervisors() {
 #[test]
 fn vote_reasons_keep_the_room_text_bound() {
     let value = serde_json::json!({"command":"vote","proposal":"P-1","yes":true,"reason":"x".repeat(16_385)});
-    assert!(serde_json::from_value::<Command>(value).is_err());
+    serde_json::from_value::<Command>(value).expect_err("oversized vote reason is rejected");
 }
