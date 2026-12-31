@@ -219,6 +219,11 @@ impl From<HistoryUsage> for RunUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    /// A supervisor change retained for agreement without executing it.
+    Proposed {
+        /// The persisted proposal identifier.
+        id: crate::state::ProposalId,
+    },
     /// Only the first acknowledgement of a queued room part receives its credential.
     RoomTurnStarted {
         /// Authority delivered exclusively to the carrying run.

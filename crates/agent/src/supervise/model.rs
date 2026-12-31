@@ -254,8 +254,8 @@ async fn room_assignment(
     };
     let retained = events
         .iter()
-        .copied()
-        .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
+        .filter(|&event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
+        .cloned()
         .collect();
     (assignment, retained)
 }
@@ -550,13 +550,17 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
     events
         .iter()
         .map(|e| match e {
-            WakeEvent::Question => "- question\n",
-            WakeEvent::Notice => "- notice\n",
-            WakeEvent::Merge => "- merge\n",
-            WakeEvent::Stall => "- stall\n",
-            WakeEvent::DaemonSilent => "- daemon_silent\n",
-            WakeEvent::Room => "- room\n",
-            WakeEvent::Tick => "- tick\n",
+            WakeEvent::Proposal { id, command } => format!("- proposal {id}: {command}\n"),
+            WakeEvent::ProposalBacklog { first, last } => format!(
+                "- proposals {first} through {last}: additional saved proposals; this range may include your own or settled proposals\n"
+            ),
+            WakeEvent::Question => "- question\n".into(),
+            WakeEvent::Notice => "- notice\n".into(),
+            WakeEvent::Merge => "- merge\n".into(),
+            WakeEvent::Stall => "- stall\n".into(),
+            WakeEvent::DaemonSilent => "- daemon_silent\n".into(),
+            WakeEvent::Room => "- room\n".into(),
+            WakeEvent::Tick => "- tick\n".into(),
         })
         .collect()
 }
@@ -652,3 +656,8 @@ fn to_abs(path: &Path) -> Result<AbsolutePath, ModelError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod backlog_tests;
+#[cfg(test)]
+mod proposal_tests;

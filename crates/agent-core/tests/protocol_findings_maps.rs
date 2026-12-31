@@ -276,7 +276,8 @@ mod protocol_findings_maps {
                 | Reply::History { .. }
                 | Reply::Room { .. }
                 | Reply::RoomTurn { .. }
-                | Reply::RoomTurnStarted { .. } => {}
+                | Reply::RoomTurnStarted { .. }
+                | Reply::Proposed { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);
@@ -304,6 +305,7 @@ mod protocol_findings_maps {
                 | EventKind::QuestionAnswered { .. }
                 | EventKind::PullRequestOpened { .. }
                 | EventKind::ReviewSubmitted { .. }
+                | EventKind::Proposal { .. }
                 | EventKind::GateFinished { .. }
                 | EventKind::Controlled { .. } => {}
             }

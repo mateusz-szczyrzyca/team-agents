@@ -45,6 +45,9 @@ pub(super) async fn applied(
 /// # Errors
 /// [`ControlError`].
 pub(super) fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> Result<(), ControlError> {
+    if print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let (tasks, outside) = match reply {
         Reply::Applied { tasks } => (tasks, Vec::new()),
         Reply::ResumedOutsideRound { tasks, outside } => (tasks, outside),
@@ -59,6 +62,19 @@ pub(super) fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> R
     out.flush().map_err(ControlError::Output)
 }
 
+/// Prints an acknowledgement when the daemon retained a proposal.
+///
+/// # Errors
+/// Returns the output error if writing or flushing the acknowledgement fails.
+pub(super) fn print_proposed(reply: &Reply, out: &mut impl Write) -> io::Result<bool> {
+    let Reply::Proposed { id } = reply else {
+        return Ok(false);
+    };
+    writeln!(out, "proposed {id}, waits for agreement")?;
+    out.flush()?;
+    Ok(true)
+}
+
 /// The kind of the reply, for [`ControlError::UnexpectedReply`].
 pub(super) const fn unexpected(reply: &Reply) -> ControlError {
     ControlError::UnexpectedReply { kind: kind_of(reply) }
@@ -66,6 +82,9 @@ pub(super) const fn unexpected(reply: &Reply) -> ControlError {
 
 /// The client the command line is.
 pub(super) const CLIENT: Client = Client::Cli;
+
+#[cfg(test)]
+mod proposal_io_tests;
 
 #[cfg(test)]
 mod tests;

@@ -74,6 +74,9 @@ pub(crate) async fn swap(
             }),
         )
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Applied { .. } = reply else {
         return Err(unexpected(&reply).into());
     };
