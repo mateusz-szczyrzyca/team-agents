@@ -17,7 +17,7 @@ pub(in crate::daemon::owner) enum Voted {
     /// A supervisor vote or human rejection has no command to execute.
     Recorded,
     /// Execute under the original proposer's authority after rechecking permissions and targets.
-    Execute(Command, Authority),
+    Execute(Box<Command>, Authority),
 }
 
 impl Owner {
@@ -170,6 +170,6 @@ impl Owner {
         {
             return Ok(Err(failure));
         }
-        Ok(Ok(Voted::Execute(command, Authority::Supervisor { name })))
+        Ok(Ok(Voted::Execute(Box::new(command), Authority::Supervisor { name })))
     }
 }

@@ -4911,6 +4911,57 @@ impl Owner {
 
     // ---- requests -------------------------------------------------------------------------------------------
 
+    /// Executes an authorized request after proposal voting has been handled.
+    async fn dispatch_request(
+        &mut self,
+        client: Client,
+        command: Command,
+        authority: Authority,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+    ) -> Result<(), OwnerError> {
+        // A run starts when its team and its task exist, and its fetch of the base may take a while:
+        // it is handled before the rest, outside the state.
+        let command = match command {
+            Command::Run(request) => return self.run_request(request, reply).await,
+            other => other,
+        };
+        let Some((command, reply)) = self.job_command(command, reply) else {
+            return Ok(());
+        };
+        let decided_by = DecidedBy::from(&authority);
+        let answer = match command {
+            Command::Answer(request) => self
+                .answer_request(&client, request, decided_by)
+                .await?
+                .map(|(reply, _split)| reply),
+            Command::Stop(request) => {
+                self.control_request(&client, Steer::Stop, &request.target, decided_by)
+                    .await?
+            }
+            Command::Pause(request) => {
+                self.control_request(&client, Steer::Pause, &request.target, decided_by)
+                    .await?
+            }
+            Command::Unpause(request) => {
+                self.control_request(&client, Steer::Unpause, &request.target, decided_by)
+                    .await?
+            }
+            Command::Resume(request) => self.resume_request(&client, &request.target, decided_by).await?,
+            Command::Renew(request) => self.renew_request(&client, request, decided_by).await?,
+            Command::Say(request) => self.say_request(&client, request, decided_by).await?,
+            Command::Room(request) => self.authorized_room_request(&client, request, &authority).await?,
+            Command::Remove(req) => return self.remove_deferred(&client, req, decided_by, reply).await,
+            Command::Swap(request) => self.swap_request(&client, request, decided_by).await?,
+            Command::Add(request) => self.add_request(request, decided_by).await?,
+            Command::Accept(request) => self.accept_reply(request, decided_by).await?,
+            Command::Unhold(request) => self.unhold_request(request).await?,
+            Command::Notify(request) => self.notify_command(request, decided_by)?,
+            other => self.answer(&other).await,
+        };
+        deliver_answer(reply, answer);
+        Ok(())
+    }
+
     /// Answers one message of a connection.
     ///
     /// # Errors
@@ -4939,7 +4990,7 @@ impl Owner {
                                 }),
                             };
                             match result {
-                                Ok(room::voting::Voted::Execute(command, authority)) => (command, authority),
+                                Ok(room::voting::Voted::Execute(command, authority)) => (*command, authority),
                                 Ok(room::voting::Voted::Recorded) => {
                                     deliver_answer(reply, Ok(Reply::Applied { tasks: Vec::new() }));
                                     return Ok(());
@@ -4952,46 +5003,7 @@ impl Owner {
                         }
                         command => (command, authority),
                     };
-                    // A run starts when its team and its task exist, and its fetch of the base may take a while:
-                    // it is handled before the rest, outside the state.
-                    let command = match command {
-                        Command::Run(request) => return self.run_request(request, reply).await,
-                        other => other,
-                    };
-                    let Some((command, reply)) = self.job_command(command, reply) else {
-                        return Ok(());
-                    };
-                    let decided_by = DecidedBy::from(&authority);
-                    let answer = match command {
-                        Command::Answer(request) => self
-                            .answer_request(&client, request, decided_by)
-                            .await?
-                            .map(|(reply, _split)| reply),
-                        Command::Stop(request) => {
-                            self.control_request(&client, Steer::Stop, &request.target, decided_by)
-                                .await?
-                        }
-                        Command::Pause(request) => {
-                            self.control_request(&client, Steer::Pause, &request.target, decided_by)
-                                .await?
-                        }
-                        Command::Unpause(request) => {
-                            self.control_request(&client, Steer::Unpause, &request.target, decided_by)
-                                .await?
-                        }
-                        Command::Resume(request) => self.resume_request(&client, &request.target, decided_by).await?,
-                        Command::Renew(request) => self.renew_request(&client, request, decided_by).await?,
-                        Command::Say(request) => self.say_request(&client, request, decided_by).await?,
-                        Command::Room(request) => self.authorized_room_request(&client, request, &authority).await?,
-                        Command::Remove(req) => return self.remove_deferred(&client, req, decided_by, reply).await,
-                        Command::Swap(request) => self.swap_request(&client, request, decided_by).await?,
-                        Command::Add(request) => self.add_request(request, decided_by).await?,
-                        Command::Accept(request) => self.accept_reply(request, decided_by).await?,
-                        Command::Unhold(request) => self.unhold_request(request).await?,
-                        Command::Notify(request) => self.notify_command(request, decided_by)?,
-                        other => self.answer(&other).await,
-                    };
-                    deliver_answer(reply, answer);
+                    self.dispatch_request(client, command, authority, reply).await?;
                 }
                 Message::Answer {
                     client,
