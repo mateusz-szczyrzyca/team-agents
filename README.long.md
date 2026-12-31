@@ -1681,7 +1681,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       gates and merges the harness owes; exit 75 when something, 0 when nothing,
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
-                                      what a restart would cut now; 0 when it answers, 1 when it does not
+                                      what a restart would cut now; 0 when it answers or is busy, 1 when it is silent
 agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 agent hostctl notify --config FILE --title T --text X
                                       sends a notification to the service: 0 when it is done, 75 when the hourly limit
