@@ -122,20 +122,6 @@ impl AnswerSource {
     }
 }
 
-impl From<DecidedBy> for AnswerSource {
-    fn from(decided_by: DecidedBy) -> Self {
-        match decided_by {
-            DecidedBy::Human => Self::Human,
-            DecidedBy::Supervisor { .. } | DecidedBy::Run { .. } => Self::Other(decided_by),
-        }
-    }
-}
-
-impl From<&DecidedBy> for AnswerSource {
-    fn from(decided_by: &DecidedBy) -> Self {
-        Self::from(decided_by.clone())
-    }
-}
 
 /// The agent the chat of a member's answered questions goes to: the team's coordinator, for a member whose file is no
 /// checks file, while the coordinator is not done.

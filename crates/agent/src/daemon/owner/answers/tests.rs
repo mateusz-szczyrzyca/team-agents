@@ -2531,3 +2531,19 @@ async fn a_tokenless_legacy_answer_is_applied_without_a_coordinator_chat() {
         "the tokenless legacy answer is still applied: {result:?}"
     );
 }
+
+impl From<agent_core::decide::control::DecidedBy> for super::AnswerSource {
+    fn from(decided_by: agent_core::decide::control::DecidedBy) -> Self {
+        use agent_core::decide::control::DecidedBy;
+        match decided_by {
+            DecidedBy::Human => Self::Human,
+            DecidedBy::Supervisor { .. } | DecidedBy::Run { .. } => Self::Other(decided_by),
+        }
+    }
+}
+
+impl From<&agent_core::decide::control::DecidedBy> for super::AnswerSource {
+    fn from(decided_by: &agent_core::decide::control::DecidedBy) -> Self {
+        Self::from(decided_by.clone())
+    }
+}
