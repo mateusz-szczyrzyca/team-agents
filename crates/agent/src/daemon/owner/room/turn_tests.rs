@@ -388,3 +388,74 @@ fn carried_post(text: &str, turn: agent_core::protocol::ControlToken) -> RoomReq
         turn,
     }
 }
+
+/// Opens a turn with the human's `text` and lets both supervisors pass, so the turn ends and its entries become the
+/// history that precedes the next turn.
+async fn a_passed_turn(daemon: &Daemon, owner: &mut Owner, text: &str) {
+    ask(owner, human(text), Authority::Owner).await.unwrap();
+    for name in ["zeta", "alpha"] {
+        let first = assigned(ask(owner, poll_turn(false), supervisor(name)).await.unwrap()).first;
+        let credential = carrying(
+            ask(
+                owner,
+                start_turn(first, Timestamp::now(&daemon.clock).unwrap()),
+                supervisor(name),
+            )
+            .await
+            .unwrap(),
+        );
+        ask(
+            owner,
+            RoomRequest::CarriedPass {
+                turn: credential,
+                reason: "nothing to add".to_owned().try_into().unwrap(),
+            },
+            supervisor(name),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// The texts of the history that precedes the turn the human opens with `text`, as the first supervisor gets it.
+async fn preceding_of_a_new_turn(owner: &mut Owner, text: &str) -> (Vec<String>, Vec<String>) {
+    ask(owner, human(text), Authority::Owner).await.unwrap();
+    let part = assigned(ask(owner, poll_turn(true), supervisor("zeta")).await.unwrap());
+    (
+        part.preceding.iter().map(|e| e.text.as_str().to_owned()).collect(),
+        part.turn.iter().map(|e| e.text.as_str().to_owned()).collect(),
+    )
+}
+
+/// Owner 30.12: a supervisor's room history covers the last 24 hours only.
+#[tokio::test]
+async fn a_turn_leaves_out_room_history_older_than_a_day() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    a_passed_turn(&daemon, &mut owner, "old news").await;
+    daemon.clock.advance(time::Duration::hours(25));
+    let (preceding, turn) = preceding_of_a_new_turn(&mut owner, "new question").await;
+    assert!(
+        !preceding.iter().any(|text| text == "old news"),
+        "a day-old message is not given: {preceding:?}"
+    );
+    assert!(
+        preceding.is_empty(),
+        "nothing of the day-old turn is given: {preceding:?}"
+    );
+    assert_eq!(turn, vec!["new question"]);
+    started.writer.close().unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_keeps_room_history_of_the_last_day() {
+    let (daemon, mut owner, _sinks, started) = setup_turn_test().await;
+    a_passed_turn(&daemon, &mut owner, "recent news").await;
+    daemon.clock.advance(time::Duration::hours(23));
+    let (preceding, turn) = preceding_of_a_new_turn(&mut owner, "new question").await;
+    assert!(
+        preceding.iter().any(|text| text == "recent news"),
+        "a message of the last 24 hours is given: {preceding:?}"
+    );
+    assert_eq!(turn, vec!["new question"]);
+    started.writer.close().unwrap();
+}
