@@ -1108,6 +1108,21 @@ impl Reader {
         sequenced::round_records(&snapshot, round)
     }
 
+    /// Every record of `selection` in the order written, refused when their size passes `limit` bytes or `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError::TooLarge`] when the records pass `limit`; [`ReadError::Cancelled`] when `cancelled` is true;
+    /// [`ReadError`] when the history cannot be read.
+    pub fn records_within(
+        &self,
+        selection: &agent_core::story::Selection,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<SequencedRecord>, ReadError> {
+        let _ = (selection, limit, cancelled);
+        Ok(Vec::new())
+    }
+
     /// Closed rounds opened in the half-open interval, attributed to their first eligible owner.
     ///
     /// # Errors

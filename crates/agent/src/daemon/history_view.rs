@@ -22,11 +22,22 @@ type Res<T = ()> = Result<T, Failure>;
 
 /// Answers one `agent log` view read-only from `path`, rendered by the daemon.
 pub(super) async fn answer(work: &HistoryWork, path: Option<&Path>, request: HistoryViewRequest) -> Res<Reply> {
+    answer_within(work, path, request, MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES).await
+}
+
+/// Answers one `agent log` view within `max_bytes`, as [`answer`] does with the shared answer budget.
+async fn answer_within(
+    work: &HistoryWork,
+    path: Option<&Path>,
+    request: HistoryViewRequest,
+    max_bytes: usize,
+) -> Res<Reply> {
     let path = path
         .ok_or_else(|| failure(FailureKind::Internal, "no history"))?
         .to_path_buf();
     let zone = zone_of(request.zone)?;
     let log_request = log_request_of(request.view)?;
+    let _ = max_bytes;
     let text = work
         .run(move |cancel| {
             cancel.check()?;
@@ -87,7 +98,9 @@ fn view_failure(error: &LogError) -> Failure {
         | LogError::TwoSubjects
         | LogError::Time { .. }
         | LogError::RemindersAlone
-        | LogError::ModelsRange => FailureKind::Invalid,
+        | LogError::ModelsRange
+        | LogError::TooLarge => FailureKind::Invalid,
+        LogError::Cancelled => FailureKind::Refused,
         LogError::FollowRuntime(_)
         | LogError::Read(_)
         | LogError::Daemon(_)

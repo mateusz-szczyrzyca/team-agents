@@ -282,6 +282,15 @@ pub enum ReadError {
         /// What is wrong with the value.
         source: ValueProblem,
     },
+    /// The records asked for exceed the byte budget of a bounded read.
+    #[error("the records of the history exceed the {limit} byte budget")]
+    TooLarge {
+        /// The byte budget the read was given.
+        limit: usize,
+    },
+    /// The caller cancelled a bounded read.
+    #[error("the history read was cancelled")]
+    Cancelled,
 }
 
 /// Why the writer could not be closed cleanly.

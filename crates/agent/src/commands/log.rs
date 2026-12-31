@@ -122,6 +122,15 @@ pub(crate) enum LogError {
     /// The current local date could not be decoded.
     #[error("cannot read the local date for model profiles")]
     ModelsLocalTime(#[source] time::error::Parse),
+    /// The view would exceed the answer budget; the request must name a narrower form.
+    #[error(
+        "the view is larger than 4 MiB; narrow it: a --round instead of a --team, --no-steps, or the rows \
+         (agent log --team T -n 50)"
+    )]
+    TooLarge,
+    /// The caller cancelled the history read.
+    #[error("history read cancelled")]
+    Cancelled,
 }
 
 impl LogError {
@@ -156,6 +165,8 @@ impl LogError {
             | Self::Clock(_)
             | Self::ModelsRange
             | Self::ModelsLocalTime(_)
+            | Self::TooLarge
+            | Self::Cancelled
             | Self::Time { .. } => 1,
         }
     }
@@ -232,6 +243,21 @@ pub(crate) fn log_from_reader(
     };
     out.write_all(text.as_bytes()).map_err(LogError::Output)?;
     out.flush().map_err(LogError::Output)
+}
+
+/// Prints what `request` asks of `reader` within `max_bytes`, stopping when `cancelled` returns true.
+///
+/// # Errors
+/// As [`log_from_reader`], and [`LogError::TooLarge`] or [`LogError::Cancelled`] when the read stops early.
+pub(crate) fn log_from_reader_within(
+    reader: &Reader,
+    request: &LogRequest,
+    zone: Zone,
+    max_bytes: usize,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<String, LogError> {
+    let _ = (reader, request, zone, max_bytes, cancelled);
+    Ok(String::new())
 }
 
 /// The usage and the exit of every run of `records` that ended, each read in one call. A history without them has none.

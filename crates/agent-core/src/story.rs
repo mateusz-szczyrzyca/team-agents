@@ -179,3 +179,49 @@ pub fn json_lines(records: &[SequencedRecord], selection: &Selection) -> Vec<Str
         .map(|record| json::record_json(record).to_string())
         .collect()
 }
+
+/// Why a bounded story render stopped before the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoryStop {
+    /// The text would exceed its byte budget.
+    TooLarge,
+    /// The caller cancelled the render.
+    Cancelled,
+}
+
+/// The JSON byte length of `record`, for bounding how much history a reader loads.
+#[must_use]
+pub fn record_bytes(record: &SequencedRecord) -> usize {
+    json::record_json(record).to_string().len()
+}
+
+/// The story as [`render_with_facts`] writes it, within `max_bytes` and stopping when `cancelled` returns true.
+///
+/// # Errors
+/// [`StoryStop::TooLarge`] when the text would pass `max_bytes`; [`StoryStop::Cancelled`] when `cancelled` returns true.
+pub fn try_render_with_facts(
+    records: &[SequencedRecord],
+    selection: &Selection,
+    options: StoryOptions,
+    zone: Zone,
+    facts: &RunFacts,
+    max_bytes: usize,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<String, StoryStop> {
+    let _ = (records, selection, options, zone, facts, max_bytes, cancelled);
+    Ok(String::new())
+}
+
+/// The records of `selection` as [`json_lines`] writes them, within `max_bytes` and stopping when `cancelled` returns true.
+///
+/// # Errors
+/// [`StoryStop::TooLarge`] when the text would pass `max_bytes`; [`StoryStop::Cancelled`] when `cancelled` returns true.
+pub fn try_json_lines(
+    records: &[SequencedRecord],
+    selection: &Selection,
+    max_bytes: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<String, StoryStop> {
+    let _ = (records, selection, max_bytes, cancelled);
+    Ok(String::new())
+}

@@ -105,3 +105,162 @@ async fn an_unknown_team_is_not_found() {
 
     assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
 }
+
+fn seeded_team(path: &std::path::Path) -> agent_core::ids::TeamId {
+    use std::num::NonZeroU32;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy, Step, TeamStart};
+    use agent_core::ids::{RoundId, RunId, TaskId};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::state::MergeMode;
+    use agent_runtime::history::Store;
+
+    let team: agent_core::ids::TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let at = at();
+    let mut records = vec![Record::Team(Box::new(TeamStart {
+        team: team.clone(),
+        at,
+        repo: "example".to_owned(),
+        base_branch: "main".parse().expect("a literal branch is valid"),
+        merge: MergeMode::NoMerge,
+        task_list: "1.1 Do the thing\n".to_owned(),
+        plan: Vec::new(),
+    }))];
+    records.push(Record::Run(Box::new(RunStart {
+        run: run.clone(),
+        team: team.clone(),
+        task,
+        at,
+        agent: AgentIdentity {
+            name: "claude-1".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Claude,
+            model: None,
+        },
+        role: Role::Solo,
+        rounds: vec![round],
+        why: RunWhy::FirstRun,
+        prompt: "p".repeat(512),
+        worktree: "/home/example/worktrees/example/task"
+            .parse()
+            .expect("a literal path is valid"),
+        branch: "agents/example/task".parse().expect("a literal branch is valid"),
+        session: None,
+    })));
+    for number in 1..=8 {
+        records.push(Record::Step(Box::new(Step {
+            run: run.clone(),
+            number: NonZeroU32::new(number).expect("a step number starts at one"),
+            at,
+            event: ActivityEvent::Command(format!("step {number} {}", "x".repeat(64))),
+        })));
+    }
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    team
+}
+
+fn team_request(team: &agent_core::ids::TeamId) -> HistoryViewRequest {
+    HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some(team.clone()),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    }
+}
+
+#[tokio::test]
+async fn an_over_budget_team_story_is_refused_before_rendering() {
+    use agent_core::story::Selection;
+    use agent_runtime::history::ReadError;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = team_request(&team);
+
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let error = reader
+        .records_within(&Selection::Team(team.clone()), 32, &|| false)
+        .expect_err("the records pass the small budget");
+    assert!(matches!(error, ReadError::TooLarge { limit: 32 }), "{error:?}");
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 64)
+        .await
+        .expect_err("the story passes the small budget");
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("--round") && error.message.contains("--no-steps"),
+        "{error:?}"
+    );
+
+    let accepted = super::answer_within(&HistoryWork::shared(), Some(&path), team_request(&team), 1_000_000)
+        .await
+        .expect("the small story fits");
+    let agent_core::protocol::Reply::HistoryText { text } = accepted else {
+        panic!("expected history text");
+    };
+    let mut direct = Vec::new();
+    crate::commands::log::log_in(
+        &path,
+        &crate::commands::log::LogRequest::new(
+            None,
+            Some(team),
+            crate::commands::log::Format::Text(agent_core::story::StoryOptions {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            }),
+        )
+        .expect("a team alone is a subject"),
+        agent_core::local_time::Zone::Utc,
+        &mut direct,
+    )
+    .expect("the file prints the story");
+    assert_eq!(text, String::from_utf8(direct).expect("the story is UTF-8"));
+}
+
+#[tokio::test]
+async fn a_cancelled_view_stops_and_a_later_read_works() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = team_request(&team);
+    let HistoryView::Story { round, team, format } = request.view;
+    let format = match format {
+        ViewFormat::Text { prompts, steps } => {
+            crate::commands::log::Format::Text(agent_core::story::StoryOptions { prompts, steps })
+        }
+        ViewFormat::Json => crate::commands::log::Format::Json,
+    };
+    let log_request = crate::commands::log::LogRequest::new(round, team, format).expect("a subject");
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+
+    let error = crate::commands::log::log_from_reader_within(
+        &reader,
+        &log_request,
+        agent_core::local_time::Zone::Utc,
+        1_000_000,
+        || true,
+    )
+    .expect_err("the read is cancelled");
+    assert!(matches!(error, crate::commands::log::LogError::Cancelled), "{error:?}");
+
+    let text = crate::commands::log::log_from_reader_within(
+        &reader,
+        &log_request,
+        agent_core::local_time::Zone::Utc,
+        1_000_000,
+        || false,
+    )
+    .expect("a later read works");
+    assert!(text.contains("Team "), "{text}");
+}
