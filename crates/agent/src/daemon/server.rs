@@ -623,18 +623,9 @@ async fn answer_gated(
         // The answer to a status request tells the daemon's versions: the command shows them before the teams.
         let tells_versions = matches!(request.command, Command::Status(_));
         let result = match request.command {
-            Command::Subscribe(subscribe) => subscribe_to(
-                inbox,
-                subscribe.team,
-                subscription,
-                format,
-                match &authority {
-                    Authority::Supervisor { name } => Some(name.clone()),
-                    _ => None,
-                },
-            )
-            .await
-            .map(|reply| (reply, None)),
+            Command::Subscribe(subscribe) => subscribe_to(inbox, subscribe.team, subscription, format, &authority)
+                .await
+                .map(|reply| (reply, None)),
             Command::Answer(request) => {
                 let (reply, answer) = oneshot::channel();
                 match inbox
@@ -745,7 +736,7 @@ async fn subscribe_to(
     team: Option<TeamId>,
     subscription: &mut Option<Subscription>,
     format: ReplyFormat,
-    supervisor: Option<agent_core::ids::SupervisorName>,
+    authority: &Authority,
 ) -> Result<Reply, Failure> {
     let (reply, answer) = oneshot::channel();
     inbox
@@ -757,7 +748,10 @@ async fn subscribe_to(
         .map_err(|_closed| gone())?;
     let (teams, events): (Vec<TeamSummary>, broadcast::Receiver<Event>) = answer.await.map_err(|_dropped| gone())?;
     *subscription = Some(Subscription {
-        supervisor,
+        supervisor: match authority {
+            Authority::Supervisor { name } => Some(name.clone()),
+            _ => None,
+        },
         team,
         events,
         format,

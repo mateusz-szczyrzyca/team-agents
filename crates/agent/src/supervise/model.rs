@@ -254,8 +254,8 @@ async fn room_assignment(
     };
     let retained = events
         .iter()
+        .filter(|&event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
         .cloned()
-        .filter(|event| *event != WakeEvent::Room || assignment.is_some() || room.is_none())
         .collect();
     (assignment, retained)
 }
