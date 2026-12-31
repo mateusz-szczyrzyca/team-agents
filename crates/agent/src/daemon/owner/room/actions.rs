@@ -100,6 +100,7 @@ impl Owner {
             state
                 .find_task(id)
                 .is_some_and(|task| task.member.status() != agent_core::status::TaskStatus::Done)
+                || self.serving.contains_key(id)
         };
         let target_exists = |target: &Target| match target {
             Target::Task(id) => task_exists(id),
@@ -125,7 +126,8 @@ impl Owner {
                 .find_round(&request.round)
                 .is_some_and(|(_, round)| round.ended().is_none()),
             Command::Run(request) => self.parts.settings.config.repo(&request.repo).is_some(),
-            Command::Notify(_) => true,
+            // Calling the human stays immediate, after the room audit checks above.
+            Command::Notify(_) => false,
             Command::Status(_)
             | Command::Show(_)
             | Command::Subscribe(_)

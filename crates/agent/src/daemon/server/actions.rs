@@ -167,8 +167,6 @@ pub(super) async fn authorize(
     };
     let action = Action::new(&request.command, supervisor);
     match decision {
-        // A supervisor's call to the human must not wait for the other supervisors' agreement.
-        Ok(authority) if matches!(request.command, Command::Notify(_)) => Ok(Authorized::Dispatch(authority, action)),
         Ok(authority) => match preflight(inbox, action.as_ref(), &request.command).await? {
             Some(id) => Ok(Authorized::Proposed(id)),
             None => Ok(Authorized::Dispatch(authority, action)),
