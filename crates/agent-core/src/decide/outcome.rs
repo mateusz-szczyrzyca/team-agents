@@ -1120,6 +1120,39 @@ mod tests {
         );
     }
 
+    /// Live 01.01.2027: two investigators quoted the coordinator's `SPLIT: 1.1` / `STATUS: SLEEPING` steps in a
+    /// fence and ended `STATUS: DONE`; both were failed as sleeping.
+    #[test]
+    fn a_status_quoted_in_a_code_block_is_not_the_runs_status() {
+        for message in [
+            "Then end that turn with:\n```text\nSPLIT: 1.1\nSTATUS: SLEEPING\n```\n\nSTATUS: DONE",
+            "   ```\n   STATUS: SLEEPING\n   ```\nSTATUS: DONE",
+            "~~~\nSTATUS: QUESTIONS\n~~~\nDone.\nSTATUS: DONE",
+            "```json\n{}\n```\n```text\nSTATUS: FAILED\n```\n**STATUS:** DONE",
+        ] {
+            assert_eq!(
+                parse_status_line(message),
+                StatusLine::Reported(RunOutcome::Done),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_only_inside_a_code_block_still_counts() {
+        for message in ["```\nSTATUS: DONE\n```", "Report.\n~~~text\nSTATUS: DONE\n~~~"] {
+            assert_eq!(
+                parse_status_line(message),
+                StatusLine::Reported(RunOutcome::Done),
+                "{message:?}"
+            );
+        }
+        assert_eq!(
+            parse_status_line("```\nSTATUS: QUESTIONS\n```\n```\nSTATUS: DONE\n```"),
+            StatusLine::Reported(RunOutcome::Questions)
+        );
+    }
+
     #[test]
     fn a_status_in_the_middle_of_a_line_or_in_another_case_is_no_status_line() {
         for message in [
