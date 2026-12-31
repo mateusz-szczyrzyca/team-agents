@@ -685,8 +685,9 @@ bounds 1–240); `lead_hours` sets the interval before the lead role passes to t
 under `agreement = "lead"` (default 24 hours, bounds 1–168).
 With two or more configured supervisors, a permitted changing request on `supervisor.sock` is stored instead of
 executed. The reply is `proposed P-N, waits for agreement`, and the proposer supplies the initial yes vote.
-Reads and room messages remain immediate, as do changes from a single supervisor. Missing targets and answers to
-questions that are no longer open are refused immediately, with the usual action entry and no proposal.
+Reads and room messages remain immediate, as do changes from a single supervisor.
+Notifications to the human remain immediate with several supervisors: agreement must not delay a supervisor calling the human. Mention they retain room action entries and per-supervisor hourly limits.
+Missing targets and answers to questions that are no longer open are refused immediately, with the usual action entry and no proposal.
 Proposals survive daemon restarts; their format is described in [`docs/state.md`](docs/state.md#supervision-room).
 Voting and agreement execution are not available yet, so stored proposals wait without running their commands.
 
