@@ -170,6 +170,15 @@ enum JobKind {
     Team,
 }
 
+/// How an idle scan ended, which decides whether the current crossing still expects work from a later scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanOutcome {
+    /// The scan left no eligible low-disk team for a later scan.
+    Completed,
+    /// The scan's removal cap deferred at least one eligible low-disk team to a later scan.
+    DeferredLowDiskTeams,
+}
+
 /// The crossing that owns one pending removal job and what its completion contributes to the crossing.
 #[derive(Debug)]
 struct OwnedJob {
@@ -295,12 +304,12 @@ impl Reclaim {
         self.take_ready()
     }
 
-    /// Ends the idle scan: the current crossing keeps awaiting a later scan while that scan deferred eligible
-    /// low-disk teams to it, and every other crossing stops awaiting. Releases the scan's hold on reports.
-    fn scan_ended(&mut self, deferred_low_disk: bool) -> Vec<ReclaimFinalized> {
+    /// Ends the idle scan: the current crossing keeps awaiting a later scan when the scan deferred eligible low-disk
+    /// teams to it, and every other crossing stops awaiting. Releases the scan's hold on reports.
+    fn scan_ended(&mut self, outcome: ScanOutcome) -> Vec<ReclaimFinalized> {
         let current = self.current;
         for (id, crossing) in &mut self.crossings {
-            crossing.awaiting_scan = deferred_low_disk && Some(*id) == current;
+            crossing.awaiting_scan = outcome == ScanOutcome::DeferredLowDiskTeams && Some(*id) == current;
         }
         self.release_hold()
     }
@@ -619,14 +628,14 @@ impl Owner {
 
     /// Releases the idle scan's hold and reports every crossing whose work has ended.
     pub(super) fn reclaim_idle_scan_end(&mut self) {
-        let ready = self.reclaim.scan_ended(false);
+        let ready = self.reclaim.scan_ended(ScanOutcome::Completed);
         self.finish_reclaim_ready(ready);
     }
 
     /// Releases the idle scan's hold while keeping the current crossing open for the low-disk teams the scan
     /// deferred to a later scan.
     pub(super) fn reclaim_idle_scan_end_deferred(&mut self) {
-        let ready = self.reclaim.scan_ended(true);
+        let ready = self.reclaim.scan_ended(ScanOutcome::DeferredLowDiskTeams);
         self.finish_reclaim_ready(ready);
     }
 
