@@ -729,3 +729,191 @@ async fn concurrent_identical_status_requests_write_one_room_entry() -> Result<(
     room.fixture.shutdown().await?;
     Ok(())
 }
+
+/// Answers one owner connection for the overlapping changed-status test: holds the first audit, fails the second,
+/// and accepts later audits so a duplicate room entry is captured.
+async fn serve_owner_connection_overlapping_failure(
+    stream: UnixStream,
+    capture: Arc<Mutex<Vec<CapturedRequest>>>,
+    received: Arc<Notify>,
+    release: Arc<Notify>,
+    audit_index: Arc<AtomicU8>,
+    mode: Arc<AtomicU8>,
+) -> Result<(), TestError> {
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    while let Some(line) = timeout(IO_TIMEOUT, lines.next_line()).await?? {
+        let (request, format) = Request::from_line_negotiated(&line)?;
+        let reply = match request.command {
+            DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
+            DaemonCommand::RestartCheck => match mode.load(Ordering::SeqCst) {
+                WRONG_TEAMS_REPLY => Reply::Teams { teams: vec![] },
+                WRONG_APPLIED_REPLY => Reply::Applied { tasks: vec![] },
+                _ => Reply::RestartCheck { blockers: vec![] },
+            },
+            DaemonCommand::Room(RoomRequest::HostAction {
+                supervisor,
+                verb,
+                mode,
+                outcome,
+                detail,
+            }) => {
+                let token = request.token.ok_or("owner audit lacks a credential")?;
+                if detail.as_ref().is_some_and(|text| text.as_str().is_empty()) {
+                    return Err("present audit detail must describe the outcome".into());
+                }
+                let index = audit_index.fetch_add(1, Ordering::SeqCst);
+                if index == 1 {
+                    // The changed status's audit fails without an answer, as when the room is lost.
+                    return Ok(());
+                }
+                capture
+                    .lock()
+                    .map_err(|error| error.to_string())?
+                    .push(CapturedRequest {
+                        token: token.expose().to_owned(),
+                        supervisor: supervisor.to_string(),
+                        verb: verb.name().to_owned(),
+                        mode: mode.map(|value| match value {
+                            RestartMode::Wait => "wait".to_owned(),
+                            RestartMode::Force => "force".to_owned(),
+                        }),
+                        outcome,
+                        detail: detail.map(|text| text.as_str().to_owned()),
+                    });
+                if index == 0 {
+                    received.notify_one();
+                    release.notified().await;
+                }
+                Reply::Room {
+                    entries: vec![],
+                    more: false,
+                }
+            }
+            other => return Err(format!("unexpected fake-owner command: {other:?}").into()),
+        };
+        let response = Response::ok(request.id, reply);
+        let line = Frame::Response(response).to_line_for(format)?;
+        writer.write_all(line.as_bytes()).await?;
+    }
+    Ok(())
+}
+
+/// Answers real daemon protocol lines for the overlapping changed-status fake owner.
+async fn serve_owner_overlapping_failure(
+    listener: UnixListener,
+    capture: Arc<Mutex<Vec<CapturedRequest>>>,
+    received: Arc<Notify>,
+    release: Arc<Notify>,
+    mode: Arc<AtomicU8>,
+) -> Result<(), TestError> {
+    let audit_index = Arc::new(AtomicU8::new(0));
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                while let Some(finished) = connections.try_join_next() {
+                    finished??;
+                }
+                connections.spawn(serve_owner_connection_overlapping_failure(
+                    stream,
+                    Arc::clone(&capture),
+                    Arc::clone(&received),
+                    Arc::clone(&release),
+                    Arc::clone(&audit_index),
+                    Arc::clone(&mode),
+                ));
+            }
+            Some(finished) = connections.join_next(), if !connections.is_empty() => {
+                finished??;
+            }
+        }
+    }
+}
+
+/// Starts the fixture whose fake owner holds the first audit, fails the second, and accepts later audits.
+async fn start_status_room_overlapping_failure() -> Result<StatusRoom, TestError> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
+    let mut tokens = BTreeMap::new();
+    tokens.insert("pilot".parse()?, PILOT_TOKEN.to_owned());
+    tokens.insert("second".parse()?, SECOND_TOKEN.to_owned());
+    write_supervisor_tokens(&home, &tokens)?;
+    write_token(&home.join("control.token"), OWNER_TOKEN)?;
+
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let mode = Arc::new(AtomicU8::new(NORMAL_REPLY));
+    let listener = UnixListener::bind(home.join("agent.sock"))?;
+    let server = tokio::spawn(serve_owner_overlapping_failure(
+        listener,
+        Arc::clone(&capture),
+        Arc::clone(&received),
+        Arc::clone(&release),
+        Arc::clone(&mode),
+    ));
+
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    std::fs::write(&config, configuration(&service, &home))?;
+    let child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(&root)
+        .kill_on_drop(true)
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let fixture = StatusRoomFixture { child, server };
+    timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(StatusRoom {
+        _dir: dir,
+        home,
+        fixture,
+        socket,
+        log: service.join("hostctl.log"),
+        capture,
+        received,
+        release,
+        mode,
+    })
+}
+
+#[tokio::test]
+async fn overlapping_changed_status_failures_keep_the_held_status_in_flight() -> Result<(), TestError> {
+    let room = start_status_room_overlapping_failure().await?;
+    room.mode.store(WRONG_TEAMS_REPLY, Ordering::SeqCst);
+    let socket = room.socket.clone();
+    let first = tokio::spawn(async move { ask_until_closed(&socket, &status_request("pilot", PILOT_TOKEN)).await });
+    timeout(IO_TIMEOUT, room.received.notified()).await?;
+
+    room.mode.store(WRONG_APPLIED_REPLY, Ordering::SeqCst);
+    let changed = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(changed.outcome, HostOutcome::Failed, "{}", changed.text);
+    assert_eq!(captured(&room.capture)?.len(), 1);
+
+    room.mode.store(WRONG_TEAMS_REPLY, Ordering::SeqCst);
+    let repeated = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
+    assert_eq!(repeated.outcome, HostOutcome::Failed, "{}", repeated.text);
+    let entries = captured(&room.capture)?;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+
+    room.release.notify_one();
+    let first_reply = first.await??;
+    assert_eq!(first_reply, repeated);
+    assert_eq!(captured(&room.capture)?.len(), 1);
+    room.fixture.shutdown().await?;
+    Ok(())
+}
