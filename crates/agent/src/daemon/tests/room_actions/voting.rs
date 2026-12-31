@@ -350,3 +350,115 @@ async fn the_humans_yes_runs_the_proposal_at_once() -> io::Result<()> {
     assert!(human_yes, "the human's yes vote is persisted: {votes:?}");
     f.stop().await.map_err(io::Error::other)
 }
+
+/// A supervisor who has not voted cannot vote once the human has decided the proposal.
+#[tokio::test]
+async fn a_resolved_proposal_refuses_a_supervisor_who_has_not_voted() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, "no").await?;
+    assert_eq!(rejected["status"], "ok", "the human's no resolves it: {rejected}");
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let late = cast_vote(&mut participant, Some(&beta), "P-1", true, "too late").await?;
+    assert_eq!(late["status"], "error", "beta never voted, yet the outcome is final: {late}");
+    assert_eq!(late["error"]["kind"], "refused");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A human's yes for a proposal whose question was answered meanwhile is refused and the refusal is recorded.
+#[tokio::test]
+async fn a_human_yes_on_a_gone_target_is_refused_and_recorded() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let answered = request(&mut human, Some(&owner), answer()?).await?;
+    assert!(
+        matches!(answered, Outcome::Ok { .. }),
+        "the human answers the question directly: {answered:?}"
+    );
+
+    let outcome = cast_vote(&mut human, Some(&owner), "P-1", true, "approve").await?;
+    assert_eq!(outcome["status"], "error", "a gone target is not run: {outcome}");
+    assert_eq!(outcome["error"]["kind"], "refused");
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the dropped proposal is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal whose encoding leaves no room for a human's decision is refused when it is filed.
+#[tokio::test]
+async fn a_proposal_near_the_budget_is_refused_so_the_human_can_decide() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = setup_with(&solo_state(), RUN_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    let oversized = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(f.home.root()),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new("a".repeat(1_048_000)).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let outcome = request(&mut proposer, Some(&alpha), oversized).await?;
+    assert!(
+        matches!(&outcome, Outcome::Error { error } if error.kind == FailureKind::Refused),
+        "a proposal that fills the budget must be refused: {outcome:?}"
+    );
+    assert!(f.state().proposals().is_empty(), "nothing is retained");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A large but admitted proposal still takes the human's rejection with a long reason.
+#[tokio::test]
+async fn a_large_proposal_still_takes_the_humans_no() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = setup_with(&solo_state(), RUN_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    let large = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(f.home.root()),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new("a".repeat(900_000)).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let filed = request(&mut proposer, Some(&alpha), large).await?;
+    assert!(
+        matches!(filed, Outcome::Ok { reply: Reply::Proposed { .. } }),
+        "a large proposal within the budget is filed: {filed:?}"
+    );
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, &"r".repeat(4000)).await?;
+    assert_eq!(rejected["status"], "ok", "the human's no is recorded: {rejected}");
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Two supervisors, alpha allowed to run changes, for proposals that carry a run request.
+const RUN_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"run\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
