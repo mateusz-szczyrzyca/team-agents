@@ -251,7 +251,7 @@ async fn the_same_tip_is_not_sent_back_twice() {
                     .roster()
                     .into_iter()
                     .find(|(_, m)| m.task() == &tasks[1])
-                    .map(|(_, m)| m.runs().len() >= 2 && m.status() == TaskStatus::Done)
+                    .map(|(_, m)| m.runs().len() >= 2 && m.status() == TaskStatus::Waiting)
             })
             .unwrap_or(false)
     })
