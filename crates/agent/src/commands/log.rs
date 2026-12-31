@@ -219,7 +219,7 @@ pub(crate) fn log_from_reader(
     }
     let text = match request.format {
         Format::Text(options) => {
-            let facts = facts_of_ended(&reader, &records)?;
+            let facts = facts_of_ended(reader, &records)?;
             render_with_facts(&records, &request.selection, options, zone, &facts)
         }
         Format::Json => json_lines(&records, &request.selection)
