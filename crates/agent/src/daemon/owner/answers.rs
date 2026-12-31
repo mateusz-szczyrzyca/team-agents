@@ -122,7 +122,6 @@ impl AnswerSource {
     }
 }
 
-
 /// The agent the chat of a member's answered questions goes to: the team's coordinator, for a member whose file is no
 /// checks file, while the coordinator is not done.
 fn member_answered_coordinator(
@@ -141,7 +140,9 @@ fn quoted_as_data(text: &str) -> String {
     for c in text.chars() {
         match c {
             '\n' => quoted.push_str("\n> "),
-            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => quoted.push_str(&c.escape_unicode().to_string()),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                quoted.push_str(&c.escape_unicode().to_string())
+            }
             c => quoted.push(c),
         }
     }
@@ -1227,11 +1228,12 @@ impl Owner {
         if !matches!(source, AnswerSource::Human) {
             return;
         }
-        let coordinator = self
-            .parts
-            .state
-            .team(&open.located.team)
-            .and_then(|found| found.crew().coordinator().map(|lead| (lead.agent().agent_name(), lead.status())));
+        let coordinator = self.parts.state.team(&open.located.team).and_then(|found| {
+            found
+                .crew()
+                .coordinator()
+                .map(|lead| (lead.agent().agent_name(), lead.status()))
+        });
         let Some(to) = member_answered_coordinator(open.located.role, file.is_checks(), coordinator) else {
             return;
         };
