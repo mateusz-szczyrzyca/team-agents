@@ -734,9 +734,10 @@ For a supervisor-authenticated hostctl call, the host helper requests a daemon `
 any of `status`, `notify`, `restart` and `rebuild`, with the validated supervisor name, verb, mode,
 actual outcome and bounded detail. The host service establishes identity by verifying the supervisor's
 credential, never from supplied `from` text. It submits the result through an owner-only daemon audit
-request and rereads the owner's token after a restart. Supervisor, run and anonymous credentials cannot
-submit this audit request. If room recording fails, the host helper logs the audit failure and preserves
-the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
+request and rereads the owner's token after a restart.
+A supervisor's status requests are written to the room only when their outcome changes. Supervisor, run and anonymous
+credentials cannot submit this audit request. If room recording fails, the host helper logs the audit failure and
+preserves the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
 for the wire format and compatibility rules.
 
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
