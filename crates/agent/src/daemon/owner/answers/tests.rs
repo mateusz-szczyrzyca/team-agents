@@ -2547,3 +2547,110 @@ impl From<&agent_core::decide::control::DecidedBy> for super::AnswerSource {
         Self::from(decided_by.clone())
     }
 }
+
+#[tokio::test]
+async fn an_owners_answer_through_dispatch_sends_the_coordinator_chat() {
+    use agent_core::decide::control::Authority;
+
+    let (chats, result) = coordinator_chats_for_an_authority(Authority::Owner).await;
+
+    assert_eq!(chats, 1, "an owner-authenticated answer is the human's for the coordinator");
+    assert!(
+        matches!(result, Ok((Reply::Applied { .. }, _))),
+        "the owner's answer is applied: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_runs_answer_through_dispatch_sends_no_coordinator_chat() {
+    use agent_core::decide::control::Authority;
+    use agent_core::ids::RunId;
+
+    let authority = Authority::Run {
+        task: task(2),
+        run: "run-20261224-070000-abcd".parse::<RunId>().unwrap(),
+    };
+    let (chats, result) = coordinator_chats_for_an_authority(authority).await;
+
+    assert_eq!(chats, 0);
+    assert!(
+        matches!(result, Ok((Reply::Applied { .. }, _))),
+        "the run's answer is applied: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_supervisors_answer_through_dispatch_sends_no_coordinator_chat() {
+    use agent_core::decide::control::Authority;
+
+    let authority = Authority::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    let (chats, result) = coordinator_chats_for_an_authority(authority).await;
+
+    assert_eq!(chats, 0);
+    assert!(
+        matches!(result, Ok((Reply::Applied { .. }, _))),
+        "the supervisor's answer is applied: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_human_saved_file_answer_sends_the_coordinator_chat() {
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::questions::Entry;
+    use agent_core::state::Question;
+
+    use crate::daemon::questions::watch::{Report, Saved};
+    use crate::daemon::team::BusJob;
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let mut state = pair_state();
+    {
+        // Task 2 waits for the answer to question 1, as a run that stopped with `STATUS: QUESTIONS` leaves it.
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+        let path = AbsolutePath::from_str(daemon.questions_file(2, 1).to_str().unwrap()).unwrap();
+        member.ask_question(Question::new(n(1), path, at(0))).unwrap();
+    }
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = agent_runtime::history::History::start(
+        agent_runtime::history::HistoryDb::open(
+            &daemon.home.history_file(),
+            agent_core::history::MaxTextBytes::default(),
+        )
+        .unwrap(),
+        agent_runtime::history::Setup {
+            reporter: std::sync::Arc::new(agent_runtime::history::TracingReporter),
+            capacity: agent_runtime::history::DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner = owner.with_history(started.history.clone());
+    let entry = Entry::new(n(1), "Which store?").unwrap();
+    let file = answered_with(QuestionsFile::new("Questions", vec![entry]).unwrap(), "Use the disk");
+    let path = daemon.questions_file(2, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, file.render()).unwrap();
+
+    owner
+        .reported(Report::Saved(Saved {
+            task: task(2),
+            number: n(1),
+        }))
+        .await
+        .expect("the saved answer is taken");
+    started.writer.close().unwrap();
+
+    let chats = owner
+        .outbox
+        .iter()
+        .filter(|sent| matches!(&sent.job, BusJob::Chat { to, .. } if to.as_str() == "claude-1"))
+        .count();
+    assert_eq!(chats, 1, "the human's saved file answer is told to the coordinator");
+}
