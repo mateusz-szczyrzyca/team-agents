@@ -75,6 +75,8 @@ fn service(dir: &Path) -> Service {
         daemon_socket: home.join("agent.sock"),
         log: dir.join("hostctl.log"),
         slot: Slot::new(),
+        status_audit_lock: tokio::sync::Mutex::new(()),
+        last_statuses: Mutex::new(std::collections::HashMap::new()),
         notify: config.notify().to_vec(),
         restart,
         rebuild,

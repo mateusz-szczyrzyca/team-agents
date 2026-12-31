@@ -2,6 +2,7 @@
 //! and its answer is one JSON line. One request is carried out at a time: a request that comes while another one runs
 //! is refused, naming the verb that runs.
 
+use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_core::hostctl::{
     HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit, check_notification,
 };
+use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
@@ -23,7 +25,7 @@ use tokio::time::timeout;
 pub(super) mod rebuild;
 pub(super) mod restart;
 
-use super::{auth, status};
+use super::{audit, auth, status};
 use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
 
@@ -125,6 +127,27 @@ enum RequestError {
     },
 }
 
+/// The outcome and first text line of a supervisor's last status answer written to the room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StatusSignature {
+    /// The answer's outcome.
+    outcome: HostOutcome,
+    /// The first line of the answer's text, up to the first newline.
+    first_line: String,
+}
+
+impl StatusSignature {
+    /// The signature of `reply`, compared to decide whether a status request's room record changed.
+    fn of(reply: &HostReply) -> Self {
+        let text = reply.text.as_str();
+        let first_line = text.split_once('\n').map_or(text, |(line, _)| line);
+        Self {
+            outcome: reply.outcome,
+            first_line: first_line.to_owned(),
+        }
+    }
+}
+
 /// What the connections share: the daemon's socket, the log, and the slot that one request holds.
 struct Service {
     /// The `AGENTS_HOME` whose configuration and credentials authenticate requests.
@@ -135,6 +158,11 @@ struct Service {
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
+    /// Serializes room audits of new or changed status answers, so concurrent status requests cannot both pass the
+    /// unchanged check and write two entries.
+    status_audit_lock: tokio::sync::Mutex<()>,
+    /// The outcome and first text line of each supervisor's last status answer written to the room; in memory only.
+    last_statuses: Mutex<HashMap<SupervisorName, StatusSignature>>,
     /// The notify command, its program first; the path of the notification file is its last argument.
     notify: Vec<String>,
     /// What `restart` keeps: the units, the wait for the blockers and the hourly limit of the restarts.
@@ -182,6 +210,8 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
+        status_audit_lock: tokio::sync::Mutex::new(()),
+        last_statuses: Mutex::new(HashMap::new()),
         notify: config.notify().to_vec(),
         restart,
         rebuild: RebuildSettings::from_config(config),
@@ -367,15 +397,63 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
         tracing::debug!(event = LogEvent::PeerGone.as_str(), error = %source, "the client left before its answer");
     }
     // The answer is written first so a hung daemon cannot delay the supervisor's hostctl reply.
-    if let Some((name, request)) = audit_request
-        && let Err(error) =
-            super::audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
-    {
-        // Host recovery remains available while the daemon and its room are unavailable.
-        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
-            "hostctl room audit failed");
+    if let Some((name, request)) = audit_request {
+        let result = match &request {
+            HostRequest::Status { .. } => audit_status(&service, name, &request, &reply).await,
+            HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. } => {
+                audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
+            }
+        };
+        if let Err(error) = result {
+            // Host recovery remains available while the daemon and its room are unavailable.
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error,
+                "hostctl room audit failed");
+        }
     }
     Ok(())
+}
+
+/// Writes a supervisor's status answer to the room unless it repeats the last outcome and first text line recorded
+/// for that supervisor. A repeated answer is still replied to and logged by the connection, and its room audit is
+/// skipped.
+///
+/// # Errors
+/// [`audit::AuditError`] when the room cannot be reached, refuses the host action or cannot authenticate it.
+async fn audit_status(
+    service: &Service,
+    supervisor: SupervisorName,
+    request: &HostRequest,
+    reply: &HostReply,
+) -> Result<(), audit::AuditError> {
+    let signature = StatusSignature::of(reply);
+    if status_is_recorded(service, &supervisor, &signature) {
+        return Ok(());
+    }
+    // A changed status is recorded one at a time: two requests of a busy daemon must not both pass the check above
+    // and write the same room entry. Only the room audit is awaited under this lock.
+    let _guard = service.status_audit_lock.lock().await;
+    if status_is_recorded(service, &supervisor, &signature) {
+        return Ok(());
+    }
+    audit::record(
+        &service.agents_home,
+        &service.daemon_socket,
+        supervisor.clone(),
+        request,
+        reply,
+    )
+    .await?;
+    // The same poison rule as the other service locks: every update of the map is one insert under the lock.
+    let mut last = service.last_statuses.lock().unwrap_or_else(PoisonError::into_inner);
+    last.insert(supervisor, signature);
+    Ok(())
+}
+
+/// Whether `service` already recorded `signature` as the last status answer of `supervisor`.
+fn status_is_recorded(service: &Service, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
+    // A poisoned lock still holds the map, and every update is one insert under the lock.
+    let last = service.last_statuses.lock().unwrap_or_else(PoisonError::into_inner);
+    last.get(supervisor) == Some(signature)
 }
 
 /// The answer that reports `error` as a failure, with its cause chain.
