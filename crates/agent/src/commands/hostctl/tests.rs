@@ -10,6 +10,7 @@ use agent_core::protocol::Versions;
 
 use super::notify::send;
 use super::serve::run_notify;
+use super::status::report;
 use super::status::{Answer, answer, daemon_line};
 use super::{HostctlError, HostctlVerb, StatusArgs, execute};
 
@@ -85,6 +86,58 @@ async fn a_daemon_that_closes_without_an_answer_is_silent() -> Result<(), Box<dy
     assert!(
         matches!(&result, Answer::Silent(text) if text.starts_with("daemon does not answer at")),
         "{result:?}"
+    );
+    Ok(())
+}
+
+/// The local report writes the busy text and exits 0 for a daemon that never answers in time.
+#[tokio::test(start_paused = true)]
+async fn the_local_report_exits_zero_for_a_busy_daemon() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let holder = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await?;
+        std::future::pending::<()>().await;
+        Ok::<(), io::Error>(())
+    });
+    let mut out = Vec::new();
+    let exit = report(&socket, &mut out).await?;
+    holder.abort();
+    assert_eq!(exit, std::process::ExitCode::SUCCESS);
+    let text = String::from_utf8(out)?;
+    assert!(text.starts_with("daemon is alive but busy at"), "{text:?}");
+    Ok(())
+}
+
+/// A listener whose backlog is full refuses the connection; the slow error is alive-but-busy for status.
+#[tokio::test]
+async fn a_full_backlog_is_reported_as_alive_but_busy() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let mut held = Vec::new();
+    loop {
+        match tokio::net::UnixStream::connect(&socket).await {
+            Ok(stream) => held.push(stream),
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+                break;
+            }
+        }
+        assert!(held.len() < 10_000, "the listener's backlog never filled");
+    }
+    let result = answer(&socket).await;
+    drop(held);
+    drop(listener);
+    let text = match result {
+        Answer::Busy(text) => text,
+        other => panic!("expected busy, got {other:?}"),
+    };
+    assert!(text.starts_with("daemon is alive but busy at"), "{text:?}");
+    assert!(
+        text.contains("cannot connect to the daemon at"),
+        "the busy answer must come from the full-backlog connect error, not the timeout: {text:?}"
     );
     Ok(())
 }
