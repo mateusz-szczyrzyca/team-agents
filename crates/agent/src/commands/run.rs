@@ -637,3 +637,6 @@ mod short_desc_tests;
 
 #[cfg(test)]
 mod rules_limits_tests;
+
+#[cfg(test)]
+mod proposal_tests;

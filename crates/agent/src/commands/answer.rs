@@ -140,6 +140,7 @@ pub(crate) enum AnswerError {
 }
 
 /// The questions a task waits for answers to.
+#[cfg_attr(test, allow(dead_code))]
 struct WaitingQuestions {
     /// The number of the questions.
     number: NonZeroU32,
@@ -149,6 +150,7 @@ struct WaitingQuestions {
 
 /// Where the answers that are sent come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, allow(dead_code))]
 enum Origin {
     /// A file the human named: nothing else can have taken the answers.
     File,
@@ -157,6 +159,7 @@ enum Origin {
 }
 
 /// The answers to one questions file on their way to the daemon.
+#[cfg_attr(test, allow(dead_code))]
 struct Delivery<'a> {
     /// The task.
     task: TaskId,
@@ -385,3 +388,6 @@ mod tests;
 
 #[cfg(test)]
 mod split_tests;
+
+#[cfg(test)]
+mod proposal_tests;
