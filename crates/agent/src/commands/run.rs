@@ -17,6 +17,7 @@ use agent_core::protocol::{
 use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
 use agent_core::task_list::{
     ListCheckError, MAX_TASK_LIST_BYTES, ProducedError, SuspectLine, TaskListError, WorkerStepsError, check_like_run,
+    suspect_rows,
 };
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::settings::{Settings, SettingsError};
@@ -181,15 +182,6 @@ impl From<ListCheckError> for RunError {
             ListCheckError::Produced(source) => Self::Produced(source),
         }
     }
-}
-
-/// The rows of the message of [`RunError::SuspectItems`]: `  line N: TEXT` for each suspect line, one per line.
-fn suspect_rows(lines: &[SuspectLine]) -> String {
-    lines
-        .iter()
-        .map(|suspect| format!("  line {}: {}", suspect.line, suspect.text))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// The agents and the task the words of a command line say: all words are agents when a file holds the task, else the

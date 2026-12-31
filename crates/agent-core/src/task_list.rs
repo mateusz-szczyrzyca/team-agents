@@ -34,7 +34,9 @@ mod produced;
 pub mod requirements;
 mod worker_steps;
 
-pub use produced::{ListCheckError, MAX_PRODUCED_PATH_BYTES, ProducedError, ProducedList, check_like_run};
+pub use produced::{
+    ListCheckError, MAX_PRODUCED_PATH_BYTES, ProducedError, ProducedList, check_like_run, suspect_rows,
+};
 pub use worker_steps::{WorkerStepSpec, WorkerStepsError, WorkerStepsProblem};
 
 /// Largest task list accepted, in bytes: a bound on untrusted input, far above any real list.

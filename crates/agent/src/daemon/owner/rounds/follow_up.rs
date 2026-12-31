@@ -12,7 +12,9 @@ use agent_core::state::{
     Acceptance, AcceptanceBy, AcceptanceQuestionState, CommitId, FollowUpKey, PrNumber, StageCheckOutcome,
     StageCheckRecord, TaskListText, Team, Timestamp,
 };
-use agent_core::task_list::{ListCheckError, ProducedError, TaskListError, WorkerStepsError, check_like_run};
+use agent_core::task_list::{
+    ListCheckError, ProducedError, TaskListError, WorkerStepsError, check_like_run, suspect_rows,
+};
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
@@ -94,13 +96,7 @@ impl FollowUpRefusal {
     fn from_check(name: String, error: ListCheckError) -> Self {
         match error {
             ListCheckError::Parse(source) => Self::InvalidTaskList(name, source),
-            ListCheckError::SuspectItems(suspect) => {
-                let rows: Vec<String> = suspect
-                    .iter()
-                    .map(|l| format!("  line {}: {}", l.line, l.text))
-                    .collect();
-                Self::SuspectItems(name, rows.join("\n"))
-            }
+            ListCheckError::SuspectItems(suspect) => Self::SuspectItems(name, suspect_rows(&suspect)),
             ListCheckError::WorkerSteps(source) => Self::InvalidWorkerSteps(name, source),
             ListCheckError::Produced(source) => Self::InvalidProduced(name, source),
         }

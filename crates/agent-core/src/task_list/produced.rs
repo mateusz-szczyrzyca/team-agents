@@ -138,8 +138,9 @@ pub enum ListCheckError {
     Produced(#[from] ProducedError),
 }
 
-/// Formats suspect lines as `  line N: TEXT` rows for [`ListCheckError::SuspectItems`].
-fn suspect_rows(lines: &[SuspectLine]) -> String {
+/// Formats suspect lines as `  line N: TEXT` rows for [`ListCheckError::SuspectItems`] and callers.
+#[must_use]
+pub fn suspect_rows(lines: &[SuspectLine]) -> String {
     lines
         .iter()
         .map(|suspect| format!("  line {}: {}", suspect.line, suspect.text))
