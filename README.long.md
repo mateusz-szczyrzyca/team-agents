@@ -694,7 +694,13 @@ Proposals survive daemon restarts; their format is described in [`docs/state.md`
 The daemon allows at most 128 retained proposals and 1 MiB of encoded proposal data.
 A request that would exceed either limit is refused without changing saved proposals or waking other supervisors.
 Older saved backlogs remain readable; further growth is refused while they exceed these limits.
-The `agent proposals` command shows saved proposals and missing-vote counts. A supervisor sees only its own vote and reason until the outcome; the owner sees all votes, and resolved proposals show all votes to everyone. Agent votes are `P-N yes|no --reason "..."`, reasons bounded to 16 KiB, one per supervisor, no proposer self-vote; votes on unknown or resolved proposals are refused. A human vote through the owner socket resolves immediately: `yes` executes as the proposer with permission and target rechecked, `no` drops without running. Supervisor agreement execution remains a later item and does not execute anything automatically.
+The `agent proposals` command shows saved proposals and missing-vote counts. A supervisor sees only its own vote
+and reason until the outcome; the owner sees all votes. Resolved proposals show every vote to everyone.
+Use `agent vote P-N yes|no --reason "..."` to vote. Reasons are bounded to 16 KiB. Each supervisor can vote once,
+and cannot vote on its own proposal. Votes on unknown or resolved proposals are refused.
+A human vote through the owner socket resolves immediately: `yes` executes as the proposer, with permission and
+target checked again; `no` drops the proposal without running it. Supervisor votes are saved without automatically
+executing the proposal. Human decisions remain visible after a daemon restart.
 
 Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
 no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
