@@ -89,6 +89,11 @@ async fn a_vote_reason_is_checked_before_connecting() {
     let dir = tempfile::tempdir().unwrap();
     let reason = "x".repeat(16_385);
     let (result, _) = execute(&dir, &["vote", "P-1", "yes", "--reason", &reason]).await;
-    assert!(result.is_err());
-    assert!(!format!("{}", result.unwrap_err()).contains("connect"));
+    assert!(
+        matches!(
+            result,
+            Err(CommandError::Proposals(crate::commands::proposals::ProposalsError::Text(_)))
+        ),
+        "{result:?}"
+    );
 }
