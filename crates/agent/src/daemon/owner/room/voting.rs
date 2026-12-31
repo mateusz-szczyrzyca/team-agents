@@ -1,4 +1,5 @@
 //! Authenticated votes are saved before decisions execute; hidden votes never leave the owner.
+use super::actions::{BoundedCount, MAX_PROPOSAL_BYTES, RETAINED_BUDGET_BYTES};
 use super::{Client, Failure, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
 use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::protocol::{Command, ProposalView};
@@ -33,6 +34,8 @@ impl Owner {
             Authority::Supervisor { name } if self.parts.settings.config.supervisors().contains_key(name) => {
                 Ok(RoomAuthor::Supervisor(name.clone()))
             }
+            // `Authority` is `#[non_exhaustive]` in agent-core, so a wildcard is the only form rustc accepts here;
+            // every other authority, including a supervisor that is no longer configured, is refused.
             _ => Err(refused("voting requires the owner or a configured supervisor")),
         }
     }
@@ -112,20 +115,30 @@ impl Owner {
                 .map_err(agent_runtime::history::RoomAppendError::from)?,
             at: Timestamp::now(&self.parts.clock)?,
         };
-        let mut buffer = vec![0; super::actions::MAX_PROPOSAL_BYTES];
-        // The extra tuple's delimiters conservatively include the added vote's persisted bytes.
-        if let Err(error) = serde_json::to_writer_pretty(buffer.as_mut_slice(), &(self.parts.state.proposals(), &vote))
-        {
+        let human = matches!(vote.by, RoomAuthor::Human { .. });
+        // A human's decision may use the reserve kept from proposals and supervisor votes; those stay inside the
+        // retained budget, so that a decision always fits.
+        let limit = if human {
+            MAX_PROPOSAL_BYTES
+        } else {
+            RETAINED_BUDGET_BYTES
+        };
+        let mut counter = BoundedCount::new(limit);
+        if let Err(error) = serde_json::to_writer_pretty(&mut counter, &(self.parts.state.proposals(), &vote)) {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
-        let human = matches!(vote.by, RoomAuthor::Human { .. });
+        let approving = human && yes;
+        // An approval records its outcome in the room; a room that cannot take it refuses before the vote resolves.
+        if approving && let Err(failure) = self.check_room_action() {
+            return Ok(Err(failure));
+        }
         let previous = self.parts.state.proposals().to_vec();
         let mut proposals = previous.clone();
         let Some(proposal) = proposals.iter_mut().find(|p| p.id == id) else {
             return Ok(Err(refused("unknown proposal")));
         };
         proposal.votes.push(vote);
-        let approved = if human && yes {
+        let approved = if approving {
             Some((proposal.command.clone(), proposal.by.clone()))
         } else {
             None
@@ -157,9 +170,6 @@ impl Owner {
             return Ok(Err(refused(
                 "proposal dropped: permission or target is no longer available",
             )));
-        }
-        if let Err(failure) = self.check_room_action() {
-            return Ok(Err(failure));
         }
         if let Err(failure) = self
             .record_room_action(&format!(
