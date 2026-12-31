@@ -71,7 +71,7 @@ async fn a_saved_proposal_publishes_a_vote_free_event() {
 /// A failed room entry for a human approval is a side effect: the committed yes still runs the command.
 #[tokio::test]
 async fn a_failed_resolution_room_entry_still_runs_the_approved_command() {
-    let mut checked = checked_owner(&pair_state()).await;
+    let mut checked = checked_owner_with_stop_permission(&pair_state()).await;
     let id = offer(
         &mut checked.owner,
         "alpha",
@@ -117,7 +117,7 @@ async fn a_failed_resolution_room_entry_still_runs_the_approved_command() {
 /// A failed room entry for a human rejection is a side effect: the committed no still resolves the proposal.
 #[tokio::test]
 async fn a_failed_resolution_room_entry_still_accepts_the_human_rejection() {
-    let mut checked = checked_owner(&pair_state()).await;
+    let mut checked = checked_owner_with_stop_permission(&pair_state()).await;
     let id = offer(
         &mut checked.owner,
         "alpha",
@@ -180,6 +180,31 @@ async fn checked_owner(state: &State) -> Checked {
     let daemon = Daemon::new(state, None);
     daemon.append_config(
         "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\n[supervisors.beta]\ncli = \"claude\"\n",
+    );
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner.history = started.history.clone();
+    let events = owner.parts.events.subscribe();
+    Checked {
+        owner,
+        started,
+        events,
+        daemon,
+    }
+}
+
+/// An owner of `state` whose `alpha` supervisor may stop tasks, for approved resolution tests.
+async fn checked_owner_with_stop_permission(state: &State) -> Checked {
+    let daemon = Daemon::new(state, None);
+    daemon.append_config(
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\n",
     );
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let started = History::start(
