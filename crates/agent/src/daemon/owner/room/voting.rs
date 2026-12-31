@@ -13,7 +13,7 @@ fn resolved(proposal: &Proposal) -> bool {
         .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
 }
 
-/// Largest redacted byte length of one resolution room entry, below the 16 KiB room text limit.
+/// Largest unredacted byte length of one resolution room entry, leaving headroom below the 16 KiB room text limit.
 const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
 
 /// Formats one vote as its author, side and debug-quoted reason so quotes and separators stay unambiguous.
