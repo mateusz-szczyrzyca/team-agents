@@ -551,7 +551,9 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
         .iter()
         .map(|e| match e {
             WakeEvent::Proposal { id, command } => format!("- proposal {id}: {command}\n"),
-            WakeEvent::ProposalBacklog { .. } => String::new(),
+            WakeEvent::ProposalBacklog { first, last } => format!(
+                "- proposals {first} through {last}: additional saved proposals; this range may include your own or settled proposals\n"
+            ),
             WakeEvent::Question => "- question\n".into(),
             WakeEvent::Notice => "- notice\n".into(),
             WakeEvent::Merge => "- merge\n".into(),

@@ -9,6 +9,8 @@ mod tests;
 
 /// The length of the window in which `runs_per_hour` counts the starts of runs.
 const HOUR: Duration = Duration::from_mins(60);
+/// Individual proposals retained before additional identifiers coalesce into one recovery range.
+const MAX_PROPOSAL_WAKES: usize = 16;
 /// What woke the supervisor: one event of the list in the wake-up design.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeEvent {
@@ -75,7 +77,7 @@ pub enum Step {
 pub struct Supervision {
     /// The limits this supervisor was configured with.
     limits: Limits,
-    /// Events that wait for a run to start, in arrival order, with equal events coalesced.
+    /// At most sixteen proposals, one recovery range and one of each unit event, in arrival order.
     queue: Vec<WakeEvent>,
     /// When the run in progress started; `None` when idle.
     run_started: Option<Duration>,
@@ -98,10 +100,58 @@ impl Supervision {
     }
     /// Records an event at `now` and returns what the loop does with it.
     pub fn offer(&mut self, now: Duration, event: WakeEvent) -> Step {
+        self.enqueue(event);
+        self.dispatch(now)
+    }
+    /// Coalesces identifiers and overflow ranges so delayed wakes cannot grow without bound.
+    fn enqueue(&mut self, mut event: WakeEvent) {
+        if let WakeEvent::Proposal { id, .. } = &event {
+            if self.queue.iter().any(|queued| match queued {
+                WakeEvent::Proposal { id: queued_id, .. } => queued_id == id,
+                WakeEvent::ProposalBacklog { first, last } => first <= id && id <= last,
+                WakeEvent::Question
+                | WakeEvent::Notice
+                | WakeEvent::Merge
+                | WakeEvent::Stall
+                | WakeEvent::DaemonSilent
+                | WakeEvent::Room
+                | WakeEvent::Tick => false,
+            }) {
+                return;
+            }
+            if self
+                .queue
+                .iter()
+                .filter(|queued| matches!(queued, WakeEvent::Proposal { .. }))
+                .count()
+                >= MAX_PROPOSAL_WAKES
+            {
+                event = WakeEvent::ProposalBacklog {
+                    first: id.clone(),
+                    last: id.clone(),
+                };
+            }
+        }
+        if let WakeEvent::ProposalBacklog { first, last } = &event {
+            for queued in &mut self.queue {
+                if let WakeEvent::ProposalBacklog {
+                    first: lower,
+                    last: upper,
+                } = queued
+                {
+                    if first < lower {
+                        *lower = first.clone();
+                    }
+                    if last > upper {
+                        *upper = last.clone();
+                    }
+                    return;
+                }
+            }
+        }
         if !self.queue.contains(&event) {
             self.queue.push(event);
         }
-        self.dispatch(now)
     }
     /// Checks at `now` whether a held-back queue may start now without a new event.
     pub fn poll(&mut self, now: Duration) -> Step {
