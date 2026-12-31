@@ -3025,12 +3025,7 @@ mod control_daemon_process {
         let (_task, _run) = seed_recorded_run(&home);
         let empty = tempfile::tempdir().expect("a temporary directory");
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
-        let through = log_as_supervisor(
-            &home,
-            "alpha",
-            &empty_home,
-            &["--round", "round-20261121-132909-zzzz"],
-        );
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &["--round", "round-20261121-132909-zzzz"]);
         assert_eq!(
             through.status.code(),
             Some(3),
