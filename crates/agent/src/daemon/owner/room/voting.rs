@@ -1,17 +1,11 @@
 //! Authenticated votes are saved before decisions execute; hidden votes never leave the owner.
 use super::actions::{BoundedCount, MAX_PROPOSAL_BYTES, RETAINED_BUDGET_BYTES};
 use super::{Client, Failure, FailureKind, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
+use agent_core::config::{Agreement as ConfiguredAgreement, SupervisorName};
+use agent_core::decide::agreement::{self, Ballot, Voter};
 use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::protocol::{Command, ProposalView};
 use agent_core::state::{Proposal, ProposalId, RoomText, Vote};
-
-/// Human votes are terminal decisions; older proposal records without one remain open.
-fn resolved(proposal: &Proposal) -> bool {
-    proposal
-        .votes
-        .iter()
-        .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
-}
 
 /// A recorded vote either completes here or hands one approved request back to normal dispatch.
 pub(in crate::daemon::owner) enum Voted {
@@ -19,6 +13,15 @@ pub(in crate::daemon::owner) enum Voted {
     Recorded,
     /// Execute under the original proposer's authority after rechecking permissions and targets.
     Execute(Box<Command>, Authority),
+}
+
+/// The rule of the configured agreement, in the terms of the pure rules of `decide::agreement`.
+fn rule_of(configured: ConfiguredAgreement) -> agreement::Agreement {
+    match configured {
+        ConfiguredAgreement::Lead => agreement::Agreement::Lead,
+        ConfiguredAgreement::ConsensusOrHuman => agreement::Agreement::ConsensusOrHuman,
+        ConfiguredAgreement::Majority => agreement::Agreement::Majority,
+    }
 }
 
 /// What a request becomes after the proposal commands: a reply to deliver, or a request to dispatch.
@@ -31,6 +34,54 @@ pub(in crate::daemon::owner) enum Routed {
 }
 
 impl Owner {
+    /// Whether the votes already agree on `proposal` under the configured rule, so that it runs now.
+    ///
+    /// `extra` is a vote being cast and not saved yet. The rule is judged at the opening of the proposal, so only the
+    /// votes count here: a proposal still waiting for its objection time is not agreed yet.
+    fn agreed(&self, proposal: &Proposal, extra: Option<&Vote>) -> bool {
+        let settings = self.parts.settings.config.supervision();
+        let supervisors: Vec<SupervisorName> = self.parts.settings.config.supervisors().keys().cloned().collect();
+        let Some(lead) = supervisors.first() else {
+            return false;
+        };
+        let mut ballots = Vec::new();
+        for vote in proposal.votes.iter().chain(extra) {
+            let voter = match &vote.by {
+                RoomAuthor::Human { .. } => Voter::Human,
+                RoomAuthor::Supervisor(name) => Voter::Supervisor(name.clone()),
+                // The daemon never votes: its entries count for nothing.
+                RoomAuthor::Daemon => continue,
+            };
+            let vote = if vote.yes {
+                agreement::Vote::Yes
+            } else {
+                agreement::Vote::No
+            };
+            ballots.push(Ballot { voter, vote });
+        }
+        let input = agreement::Input {
+            supervisors: &supervisors,
+            proposer: &proposal.by,
+            lead,
+            votes: &ballots,
+            opened_at: proposal.at,
+            objection_minutes: settings.objection_minutes(),
+            now: proposal.at,
+        };
+        agreement::decide(rule_of(settings.agreement()), &input) == agreement::Outcome::Run
+    }
+
+    /// A human's decision or an agreement settles a proposal: no further vote is taken on it.
+    ///
+    /// Older proposal records without a human decision or an agreement remain open.
+    fn settled(&self, proposal: &Proposal) -> bool {
+        proposal
+            .votes
+            .iter()
+            .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
+            || self.agreed(proposal, None)
+    }
+
     /// Resolves identity from credentials, never from request payloads.
     fn voting_author(&self, client: &Client, authority: &Authority) -> Result<RoomAuthor, Failure> {
         match authority {
@@ -62,7 +113,7 @@ impl Owner {
             .proposals()
             .iter()
             .map(|saved| {
-                let resolved = resolved(saved);
+                let resolved = self.settled(saved);
                 let missing = self
                     .parts
                     .settings
@@ -106,7 +157,7 @@ impl Owner {
         let Some(saved) = self.parts.state.proposals().iter().find(|p| p.id == id) else {
             return Ok(Err(refused("unknown proposal")));
         };
-        if resolved(saved) {
+        if self.settled(saved) {
             return Ok(Err(refused("proposal is already resolved")));
         }
         if author == RoomAuthor::Supervisor(saved.by.clone()) {
@@ -136,9 +187,11 @@ impl Owner {
         if let Err(error) = serde_json::to_writer_pretty(&mut counter, &(self.parts.state.proposals(), &vote)) {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
-        let approving = human && yes;
-        // An approval records its outcome in the room; a room that cannot take it refuses before the vote resolves.
-        if approving && let Err(failure) = self.check_room_action() {
+        // A human's yes runs the proposal; so does a supervisor's vote that completes the agreement.
+        let agreed = !human && self.agreed(saved, Some(&vote));
+        let runs = (human && yes) || agreed;
+        // A run records its outcome in the room; a room that cannot take it refuses before the vote resolves.
+        if runs && let Err(failure) = self.check_room_action() {
             return Ok(Err(failure));
         }
         let previous = self.parts.state.proposals().to_vec();
@@ -147,8 +200,13 @@ impl Owner {
             return Ok(Err(refused("unknown proposal")));
         };
         proposal.votes.push(vote);
-        let approved = if approving {
-            Some((proposal.command.clone(), proposal.by.clone()))
+        let how = if human {
+            "approved by the human"
+        } else {
+            "agreed by the supervisors"
+        };
+        let approved = if runs {
+            Some((proposal.command.clone(), proposal.by.clone(), how))
         } else {
             None
         };
@@ -157,7 +215,7 @@ impl Owner {
             self.parts.state.set_proposals(previous);
             return Err(error);
         }
-        let Some((command, name)) = approved else {
+        let Some((command, name, how)) = approved else {
             return Ok(Ok(Voted::Recorded));
         };
         let allowed = self
@@ -181,10 +239,7 @@ impl Owner {
             )));
         }
         if let Err(failure) = self
-            .record_room_action(&format!(
-                "proposal {id} approved by the human; executing {} as {name}",
-                command.name()
-            ))
+            .record_room_action(&format!("proposal {id} {how}; executing {} as {name}", command.name()))
             .await?
         {
             return Ok(Err(failure));
