@@ -21,9 +21,12 @@ use std::path::Path;
 use agent_core::history::{Record, SequencedRecord};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTimeError, Zone};
+use agent_core::protocol::FailureKind;
 use agent_core::state::InvalidTimestamp;
 use agent_core::story::{RunExit, RunFacts, Selection, StoryOptions, json_lines, render_with_facts};
 use agent_runtime::history::{ReadError, Reader};
+
+use crate::client::ClientError;
 
 /// The exit status of `agent log` when the round or team asked for is not in the history.
 pub(crate) const UNKNOWN_ID_EXIT: u8 = 3;
@@ -135,6 +138,10 @@ impl LogError {
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::UnknownRound { .. } | Self::UnknownTeam { .. } | Self::UnknownTask { .. } => UNKNOWN_ID_EXIT,
+            // A view the daemon refused because the round or team is not in its history exits as the file would.
+            Self::Daemon(ClientError::Refused(failure)) if matches!(failure.kind, FailureKind::NotFound) => {
+                UNKNOWN_ID_EXIT
+            }
             Self::NoSubject
             | Self::TwoSubjects
             | Self::Read(_)
