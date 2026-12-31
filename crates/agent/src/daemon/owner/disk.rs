@@ -145,6 +145,9 @@ struct Crossing {
     teams: u64,
     /// Jobs this crossing owns that have not ended yet.
     pending: HashSet<Id>,
+    /// Whether this crossing waits for the next idle scan to end before it may be reported, because a finished team
+    /// may still be removed at low disk space as work of this crossing.
+    awaiting_scan: bool,
 }
 
 impl Crossing {
@@ -224,10 +227,19 @@ impl Reclaim {
                 build_dirs: 0,
                 teams: 0,
                 pending: HashSet::new(),
+                awaiting_scan: false,
             },
         );
         self.current = Some(id);
         id
+    }
+
+    /// Makes `crossing` wait for the next idle scan to end before it may be reported, because a finished team may
+    /// still be removed at low disk space as work of this crossing.
+    fn await_idle_scan(&mut self, crossing: u64) {
+        if let Some(owned) = self.crossings.get_mut(&crossing) {
+            owned.awaiting_scan = true;
+        }
     }
 
     /// Registers the build-directory removal `job`, which removes `directories` existing configured directories, as
@@ -283,6 +295,14 @@ impl Reclaim {
         self.take_ready()
     }
 
+    /// Marks every crossing as having had its idle scan, and releases the scan's hold on reports.
+    fn scan_ended(&mut self) -> Vec<ReclaimFinalized> {
+        for crossing in self.crossings.values_mut() {
+            crossing.awaiting_scan = false;
+        }
+        self.release_hold()
+    }
+
     /// Retires `job` from its crossing, applying `credit` to the crossing, and returns every crossing whose work has
     /// ended and can be reported now.
     fn retire(&mut self, job: Id, credit: impl FnOnce(&mut Crossing, &OwnedJob)) -> Vec<ReclaimFinalized> {
@@ -333,7 +353,7 @@ impl Reclaim {
         let ready: Vec<u64> = self
             .crossings
             .iter()
-            .filter(|(_, crossing)| crossing.pending.is_empty())
+            .filter(|(_, crossing)| crossing.pending.is_empty() && !crossing.awaiting_scan)
             .map(|(id, _)| *id)
             .collect();
         let mut finished = Vec::with_capacity(ready.len());
@@ -503,6 +523,11 @@ impl Owner {
             return;
         }
         let crossing = self.reclaim.crossing_begins(free_gb, limit_gb);
+        // A finished team is removed by the next idle scan at low disk space, and that removal is work of this
+        // crossing, so the crossing waits for that scan before its notice and record go out.
+        if self.parts.state.teams().iter().any(crate::daemon::team::is_finished) {
+            self.reclaim.await_idle_scan(crossing);
+        }
         for candidate in self.ended_reviewers_with_build_dirs() {
             if let Some((job, directories)) = self.pending_removals.target_job_of(&candidate.task) {
                 if !self.reclaim.owns(job) {
@@ -592,7 +617,7 @@ impl Owner {
 
     /// Releases the idle scan's hold and reports every crossing whose work has ended.
     pub(super) fn reclaim_idle_scan_end(&mut self) {
-        let ready = self.reclaim.release_hold();
+        let ready = self.reclaim.scan_ended();
         self.finish_reclaim_ready(ready);
     }
 
