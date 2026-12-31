@@ -1,6 +1,40 @@
 //! Action retention shares the room's redactor and persistence without advancing a turn.
 use super::{Failure, Owner, OwnerError, Reply, RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp, refused};
 
+use agent_core::state::Proposal;
+
+/// Maximum retained proposal count, bounding repeated request work.
+const MAX_RETAINED_PROPOSALS: usize = 128;
+/// Encoded proposal budget, leaving headroom below the state's 64 MiB limit.
+const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
+
+/// A new proposal would exceed the retained backlog's resource budget.
+#[derive(Debug, thiserror::Error)]
+enum ProposalCapacityError {
+    /// No more proposals fit in the retained count budget.
+    #[error("retained proposal count limit reached")]
+    Count,
+    /// Task-list serialization clones its input, so bound it before encoding.
+    #[error("proposal task list exceeds one mebibyte")]
+    TaskList,
+    /// Streaming encoding failed, including exhaustion of the fixed byte budget.
+    #[error("cannot encode retained proposals within one mebibyte")]
+    Encoding(#[source] serde_json::Error),
+}
+
+/// Checks encoded capacity without cloning the retained vector or growing an output buffer.
+fn check_proposal_capacity(retained: &[Proposal], next: &Proposal) -> Result<(), ProposalCapacityError> {
+    if retained.iter().chain(std::iter::once(next)).any(|proposal| {
+        matches!(&proposal.command, agent_core::protocol::Command::Run(request)
+            if request.task_list.text().len() >= MAX_PROPOSAL_BYTES)
+    }) {
+        return Err(ProposalCapacityError::TaskList);
+    }
+    let mut buffer = vec![0; MAX_PROPOSAL_BYTES];
+    // The tuple adds delimiters and indentation, conservatively bounding the saved flat array.
+    serde_json::to_writer_pretty(buffer.as_mut_slice(), &(retained, next)).map_err(ProposalCapacityError::Encoding)
+}
+
 impl Owner {
     /// Rejects known identity collisions before a supervisor command can change anything.
     pub(in crate::daemon) fn check_room_action(&self) -> Result<Option<RoomId>, Failure> {
@@ -43,12 +77,15 @@ impl Owner {
         by: agent_core::ids::SupervisorName,
         command: agent_core::protocol::Command,
     ) -> Result<Result<Option<agent_core::state::ProposalId>, Failure>, OwnerError> {
-        use agent_core::state::{Proposal, ProposalId, Vote};
+        use agent_core::state::{ProposalId, Vote};
         if let Err(failure) = self.check_room_action() {
             return Ok(Err(failure));
         }
         if self.parts.settings.config.supervisors().len() < 2 || !self.proposal_target_exists(&command) {
             return Ok(Ok(None));
+        }
+        if self.parts.state.proposals().len() >= MAX_RETAINED_PROPOSALS {
+            return Ok(Err(refused(ProposalCapacityError::Count.to_string())));
         }
         let id = match ProposalId::next(self.parts.state.proposals().iter().map(|p| &p.id).max()) {
             Ok(id) => id,
@@ -61,9 +98,7 @@ impl Owner {
             .bounded_room_text("")
             .map_err(agent_runtime::history::RoomAppendError::from)?;
         let command_name = command.name();
-        let previous = self.parts.state.proposals().to_vec();
-        let mut proposals = previous.clone();
-        proposals.push(Proposal {
+        let proposal = Proposal {
             id: id.clone(),
             by: by.clone(),
             command,
@@ -75,7 +110,13 @@ impl Owner {
                 reason,
                 at,
             }],
-        });
+        };
+        if let Err(error) = check_proposal_capacity(self.parts.state.proposals(), &proposal) {
+            return Ok(Err(refused(agent_runtime::process::error_chain(&error))));
+        }
+        let previous = self.parts.state.proposals().to_vec();
+        let mut proposals = previous.clone();
+        proposals.push(proposal);
         self.parts.state.set_proposals(proposals);
         if let Err(error) = self.save().await {
             self.parts.state.set_proposals(previous);
