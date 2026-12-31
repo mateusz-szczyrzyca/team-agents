@@ -531,7 +531,20 @@ async fn restart_with(f: &mut Fixture, agreement: &str, supervisors: &str) -> io
     )?;
     f.shutdown = CancellationToken::new();
     f.start().await;
-    Ok(())
+    wait_for_supervisor_socket(f).await
+}
+
+/// Waits until the restarted daemon has bound its supervisors' socket: `Fixture::start` waits only for the control
+/// socket, which the daemon binds first, so a connection made at once can find no socket yet.
+async fn wait_for_supervisor_socket(f: &Fixture) -> io::Result<()> {
+    let socket = f.home.supervisor_socket_file();
+    tokio::time::timeout(PATIENCE, async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)
 }
 
 /// Under `consensus_or_human` the supervisor's yes that completes the agreement runs the proposal as its proposer:
