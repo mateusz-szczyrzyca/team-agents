@@ -2375,6 +2375,64 @@ async fn a_solo_tasks_answer_sends_no_chat_through_the_answer_path() {
     assert_eq!(coordinator_chats_for_an_answer(Role::Solo, false).await, 0);
 }
 
+/// Like [`coordinator_chats_for_an_answer`] for a member's ordinary question, but the answer comes from `decider`, a
+/// supervisor with the answer permission instead of the human.
+async fn coordinator_chats_for_a_decider_answer(decider: agent_core::decide::control::DecidedBy) -> usize {
+    use agent_core::questions::Entry;
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Question;
+
+    use crate::daemon::team::BusJob;
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let mut state = pair_state();
+    {
+        // Task 2 waits for the answer to question 1, as a run that stopped with `STATUS: QUESTIONS` leaves it.
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+        let path = AbsolutePath::from_str(daemon.questions_file(2, 1).to_str().unwrap()).unwrap();
+        member.ask_question(Question::new(n(1), path, at(0))).unwrap();
+    }
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let entry = Entry::new(n(1), "Which store?").unwrap();
+    let file = QuestionsFile::new("Questions", vec![entry]).unwrap();
+    let open = super::WaitingQuestions {
+        located: super::super::Located {
+            team: team_id(0),
+            role: Role::Member,
+            agent: "claude-2".to_owned(),
+        },
+        number: n(1),
+        path: daemon.questions_file(2, 1),
+        asked_at: "2026-12-30T10:00:00Z".parse().unwrap(),
+    };
+    let answered = answered_with(file, "Use the disk");
+    owner
+        .record_answer(&task(2), &open, AnsweredVia::SavedFile, &answered, &decider)
+        .await
+        .expect("the answer is recorded");
+    owner
+        .outbox
+        .iter()
+        .filter(|sent| matches!(&sent.job, BusJob::Chat { to, .. } if to.as_str() == "claude-1"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_supervisors_answer_to_a_members_question_sends_no_chat_saying_the_human_answered() {
+    use agent_core::decide::control::DecidedBy;
+
+    let decider = DecidedBy::Supervisor {
+        name: "alpha".parse().unwrap(),
+    };
+    assert_eq!(coordinator_chats_for_a_decider_answer(decider).await, 0);
+}
+
 #[tokio::test]
 async fn a_members_checks_answer_sends_no_chat_through_the_answer_path() {
     assert_eq!(coordinator_chats_for_an_answer(Role::Member, true).await, 0);
