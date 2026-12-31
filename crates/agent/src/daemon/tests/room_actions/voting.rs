@@ -366,7 +366,10 @@ async fn a_resolved_proposal_refuses_a_supervisor_who_has_not_voted() -> io::Res
     let beta = token(&f, "supervisors/beta/token")?;
     let mut participant = connect(&f.home.supervisor_socket_file()).await?;
     let late = cast_vote(&mut participant, Some(&beta), "P-1", true, "too late").await?;
-    assert_eq!(late["status"], "error", "beta never voted, yet the outcome is final: {late}");
+    assert_eq!(
+        late["status"], "error",
+        "beta never voted, yet the outcome is final: {late}"
+    );
     assert_eq!(late["error"]["kind"], "refused");
     f.stop().await.map_err(io::Error::other)
 }
@@ -450,7 +453,12 @@ async fn a_large_proposal_still_takes_the_humans_no() -> io::Result<()> {
     });
     let filed = request(&mut proposer, Some(&alpha), large).await?;
     assert!(
-        matches!(filed, Outcome::Ok { reply: Reply::Proposed { .. } }),
+        matches!(
+            filed,
+            Outcome::Ok {
+                reply: Reply::Proposed { .. }
+            }
+        ),
         "a large proposal within the budget is filed: {filed:?}"
     );
     let owner = token(&f, "control.token")?;

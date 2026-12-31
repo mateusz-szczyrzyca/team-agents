@@ -92,7 +92,9 @@ async fn a_vote_reason_is_checked_before_connecting() {
     assert!(
         matches!(
             result,
-            Err(CommandError::Proposals(crate::commands::proposals::ProposalsError::Text(_)))
+            Err(CommandError::Proposals(
+                crate::commands::proposals::ProposalsError::Text(_)
+            ))
         ),
         "{result:?}"
     );
