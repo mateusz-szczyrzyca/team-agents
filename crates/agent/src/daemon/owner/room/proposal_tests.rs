@@ -17,7 +17,7 @@ use agent_core::protocol::{
     AcceptRequest, AddRequest, AgentList, ControlRequest, Event, Failure, FailureKind, RemoveRequest, RunRequest,
     SayRequest, SwapRequest, Target,
 };
-use agent_core::state::{MergeMode, Proposal, ProposalId, RoomAuthor, RoomText, TaskListText, Vote};
+use agent_core::state::{MergeMode, Proposal, ProposalId, RoomAuthor, RoomText, TaskListText, Timestamp, Vote};
 use agent_runtime::agentbus::RequestId;
 use agent_runtime::history::Started;
 use std::num::NonZeroU64;
@@ -316,6 +316,175 @@ async fn a_save_failure_answers_internal_and_keeps_the_saved_proposals() {
         drained(&mut checked.events),
         Vec::<EventKind>::new(),
         "a failed save publishes no proposal event"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// Operation-level retained supervisor proposal capacity: count.
+///
+/// Seeds 127 saved Stop proposals with distinct sequential IDs, saves and drains prior
+/// events, then accepts one more (total 128) and refuses the next (129).
+#[tokio::test]
+async fn a_count_cap_128_refuses_at_128() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let clock = checked.owner.parts.clock.clone();
+    let mut proposals = Vec::new();
+    for number in 1..=127 {
+        proposals.push(Proposal {
+            id: format!("P-{number}").parse().unwrap(),
+            by: "alpha".parse().unwrap(),
+            command: Command::Stop(ControlRequest {
+                target: Target::Task(task(2)),
+            }),
+            reason: RoomText::try_from(String::new()).unwrap(),
+            at: Timestamp::now(&clock).unwrap(),
+            votes: vec![Vote {
+                by: RoomAuthor::Supervisor("alpha".parse().unwrap()),
+                yes: true,
+                reason: RoomText::try_from(String::new()).unwrap(),
+                at: Timestamp::now(&clock).unwrap(),
+            }],
+        });
+    }
+    checked.owner.parts.state.set_proposals(proposals);
+
+    let before = checked.owner.parts.state.proposals().to_vec();
+    assert_eq!(before.len(), 127);
+    assert_eq!(
+        drained(&mut checked.events),
+        Vec::<EventKind>::new(),
+        "seeded proposals publish no events"
+    );
+
+    // One more should be accepted (total 128).
+    let expected_128: ProposalId = "P-128".parse().unwrap();
+    assert_eq!(
+        offer(
+            &mut checked.owner,
+            "alpha",
+            Command::Stop(ControlRequest {
+                target: Target::Task(task(1))
+            })
+        )
+        .await,
+        Ok(Some(expected_128)),
+        "127 retained accepts one more"
+    );
+
+    // The 129th should be refused with unchanged state.
+    let state_before = checked.owner.parts.state.proposals().to_vec();
+    let outcome = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(3)),
+        }),
+    )
+    .await;
+
+    let Err(failure) = &outcome else {
+        panic!("the 129th proposal at 128 was not refused but {outcome:?}")
+    };
+    assert_eq!(failure.kind, FailureKind::Refused, "the 129th is refused");
+    let proposals = checked.owner.parts.state.proposals();
+    assert_eq!(proposals.len(), 128, "the refused proposal kept the previous 128");
+    assert_eq!(proposals, state_before);
+    assert_eq!(
+        drained(&mut checked.events),
+        Vec::<EventKind>::new(),
+        "a refused count cap publishes no events"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// Operation-level retained supervisor proposal capacity: aggregate Unicode payload overflow.
+///
+/// Two Run commands with 600 000-byte Unicode task lists each; the second is refused
+/// because the aggregate exceeds the 1 MiB limit.
+#[tokio::test]
+async fn two_600k_run_payloads_overflow_the_aggregate_limit() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let payload: String = "\u{1F600}".repeat(150_000); // ~600 000 bytes (😀 = 4 bytes UTF-8)
+    let task_list_1 = TaskListText::new(payload.clone()).unwrap();
+    let task_list_2 = TaskListText::new(payload).unwrap();
+    assert_eq!(task_list_1.text().len(), 600_000);
+
+    let first = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: "/tmp/agent-proposal-checkout".parse().unwrap(),
+        agents: AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
+        task_list: task_list_1,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let second = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: "/tmp/agent-proposal-checkout".parse().unwrap(),
+        agents: AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
+        task_list: task_list_2,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+
+    let expected: ProposalId = "P-1".parse().unwrap();
+    assert_eq!(
+        offer(&mut checked.owner, "alpha", first).await,
+        Ok(Some(expected)),
+        "the first oversized Run is accepted"
+    );
+
+    let state_before = checked.owner.parts.state.proposals().to_vec();
+    let outcome = offer(&mut checked.owner, "alpha", second).await;
+
+    let Err(failure) = &outcome else {
+        panic!("the second Run at aggregate overflow was not refused but {outcome:?}")
+    };
+    assert_eq!(failure.kind, FailureKind::Refused, "aggregate overflow is refused");
+    let proposals = checked.owner.parts.state.proposals();
+    assert_eq!(proposals.len(), 1, "the refused Run kept only the first");
+    assert_eq!(proposals, state_before);
+    assert_eq!(
+        drained(&mut checked.events),
+        Vec::<EventKind>::new(),
+        "an aggregate overflow refusal publishes no events"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// Operation-level retained supervisor proposal capacity: a single oversized Run.
+///
+/// A single Run command with a 1 048 576-byte task list is refused immediately.
+#[tokio::test]
+async fn a_single_1m_byte_run_is_refused() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let payload: String = "\u{1F600}".repeat(262_144); // ~1 048 576 bytes (😀 = 4 bytes UTF-8)
+    let task_list = TaskListText::new(payload).unwrap();
+    assert_eq!(task_list.text().len(), 1_048_576);
+
+    let huge = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: "/tmp/agent-proposal-checkout".parse().unwrap(),
+        agents: AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
+        task_list,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+
+    let outcome = offer(&mut checked.owner, "alpha", huge).await;
+
+    let Err(failure) = &outcome else {
+        panic!("the 1 MiB Run was not refused but {outcome:?}")
+    };
+    assert_eq!(failure.kind, FailureKind::Refused, "1 MiB Run is refused");
+    let proposals = checked.owner.parts.state.proposals();
+    assert!(proposals.is_empty(), "the refused Run kept no proposal");
+    assert_eq!(
+        drained(&mut checked.events),
+        Vec::<EventKind>::new(),
+        "an oversized-run refusal publishes no events"
     );
     checked.started.writer.close().unwrap();
 }
