@@ -549,7 +549,7 @@ enum Rule {
 /// The supervisor policy of each command, one arm per variant.
 fn rule_of(command: &Command) -> Rule {
     match command {
-        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) | Command::History(_) => Rule::Always,
+        Command::Status(_) | Command::Show(_) | Command::Subscribe(_) | Command::History(_) | Command::Vote { .. } | Command::Proposals => Rule::Always,
         Command::Gate(_)
         | Command::ResourceRun(_)
         | Command::RestartCheck
@@ -567,7 +567,6 @@ fn rule_of(command: &Command) -> Rule {
             | agent_core::protocol::RoomRequest::PollTurn { .. }
             | agent_core::protocol::RoomRequest::StartTurn { .. } => Rule::Always,
         },
-        Command::Vote { .. } | Command::Proposals => Rule::Always,
         Command::Run(_) => Rule::Needs(Permission::Run),
         Command::Answer(_) => Rule::Needs(Permission::Answer),
         Command::Stop(_) => Rule::Needs(Permission::Stop),
