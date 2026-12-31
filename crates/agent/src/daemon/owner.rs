@@ -4929,7 +4929,7 @@ impl Owner {
                     authority,
                     reply,
                 } => {
-                    let (command, authority) = match self.route_proposal(&client, command, authority).await? {
+                    let (command, authority) = match self.route_proposal(&client, command, authority).await {
                         room::voting::Routed::Answered(answer) => {
                             deliver_answer(reply, answer);
                             return Ok(());

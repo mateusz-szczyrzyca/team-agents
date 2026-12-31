@@ -62,6 +62,7 @@ impl VoteArgs {
 
 /// A vote that passed validation: the proposal it names and the request that carries it, built together so the two
 /// cannot disagree.
+#[derive(Debug)]
 pub(crate) struct ValidVote {
     /// The proposal the request votes on, printed once the daemon has recorded the vote.
     id: ProposalId,

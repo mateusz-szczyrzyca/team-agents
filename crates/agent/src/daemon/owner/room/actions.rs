@@ -28,6 +28,7 @@ enum ProposalCapacityError {
 }
 
 /// Writes nothing, and fails once more than `limit` bytes are encoded: a size check that needs no output buffer.
+#[derive(Debug)]
 pub(super) struct BoundedCount {
     /// Bytes encoded so far.
     written: usize,

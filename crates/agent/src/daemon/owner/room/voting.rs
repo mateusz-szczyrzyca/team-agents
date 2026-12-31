@@ -22,6 +22,7 @@ pub(in crate::daemon::owner) enum Voted {
 }
 
 /// What a request becomes after the proposal commands: a reply to deliver, or a request to dispatch.
+#[derive(Debug)]
 pub(in crate::daemon::owner) enum Routed {
     /// The request is finished and its reply is ready.
     Answered(Result<Reply, Failure>),
@@ -193,16 +194,15 @@ impl Owner {
 
     /// Answers the proposal commands; every other request is handed back for dispatch unchanged.
     ///
-    /// # Errors
-    /// [`OwnerError`] when a vote cannot be saved.
+    /// A vote that cannot be saved is answered as an internal failure, so routing itself never fails.
     pub(in crate::daemon::owner) async fn route_proposal(
         &mut self,
         client: &Client,
         command: Command,
         authority: Authority,
-    ) -> Result<Routed, OwnerError> {
+    ) -> Routed {
         match command {
-            Command::Proposals => Ok(Routed::Answered(self.proposals_reply(client, &authority))),
+            Command::Proposals => Routed::Answered(self.proposals_reply(client, &authority)),
             Command::Vote { proposal, yes, reason } => {
                 let voted = self.vote_request(client, &authority, proposal, yes, reason).await;
                 let voted = voted
@@ -211,13 +211,13 @@ impl Owner {
                         message: agent_runtime::process::error_chain(&error),
                     })
                     .and_then(|result| result);
-                Ok(match voted {
+                match voted {
                     Ok(Voted::Execute(command, authority)) => Routed::Dispatch(command, authority),
                     Ok(Voted::Recorded) => Routed::Answered(Ok(Reply::Applied { tasks: Vec::new() })),
                     Err(failure) => Routed::Answered(Err(failure)),
-                })
+                }
             }
-            command => Ok(Routed::Dispatch(Box::new(command), authority)),
+            command => Routed::Dispatch(Box::new(command), authority),
         }
     }
 }
