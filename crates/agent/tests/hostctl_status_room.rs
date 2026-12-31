@@ -144,7 +144,7 @@ async fn serve_owner_connection(
     stream: UnixStream,
     capture: Arc<Mutex<Vec<CapturedRequest>>>,
     hold: Option<(Arc<Notify>, Arc<Notify>)>,
-    held: Arc<AtomicBool>,
+    first_held: Arc<AtomicBool>,
     mode: Arc<AtomicU8>,
 ) -> Result<(), TestError> {
     let (reader, mut writer) = stream.into_split();
@@ -153,7 +153,7 @@ async fn serve_owner_connection(
         let (request, format) = Request::from_line_negotiated(&line)?;
         if matches!(&request.command, DaemonCommand::Status(_))
             && let Some((received, release)) = &hold
-            && !held.swap(true, Ordering::SeqCst)
+            && !first_held.swap(true, Ordering::SeqCst)
         {
             received.notify_one();
             release.notified().await;
@@ -211,7 +211,7 @@ async fn serve_owner(
     hold: Option<(Arc<Notify>, Arc<Notify>)>,
     mode: Arc<AtomicU8>,
 ) -> Result<(), TestError> {
-    let held = Arc::new(AtomicBool::new(false));
+    let first_held = Arc::new(AtomicBool::new(false));
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -224,7 +224,7 @@ async fn serve_owner(
                     stream,
                     Arc::clone(&capture),
                     hold.clone(),
-                    Arc::clone(&held),
+                    Arc::clone(&first_held),
                     Arc::clone(&mode),
                 ));
             }
