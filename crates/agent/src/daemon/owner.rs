@@ -4925,6 +4925,33 @@ impl Owner {
                     authority,
                     reply,
                 } => {
+                    let (command, authority) = match command {
+                        Command::Proposals => {
+                            deliver_answer(reply, self.proposals_reply(&client, &authority));
+                            return Ok(());
+                        }
+                        Command::Vote { proposal, yes, reason } => {
+                            let result = match self.vote_request(&client, &authority, proposal, yes, reason).await {
+                                Ok(result) => result,
+                                Err(error) => Err(Failure {
+                                    kind: FailureKind::Internal,
+                                    message: agent_runtime::process::error_chain(&error),
+                                }),
+                            };
+                            match result {
+                                Ok(room::voting::Voted::Execute(command, authority)) => (command, authority),
+                                Ok(room::voting::Voted::Recorded) => {
+                                    deliver_answer(reply, Ok(Reply::Applied { tasks: Vec::new() }));
+                                    return Ok(());
+                                }
+                                Err(failure) => {
+                                    deliver_answer(reply, Err(failure));
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        command => (command, authority),
+                    };
                     // A run starts when its team and its task exist, and its fetch of the base may take a while:
                     // it is handled before the rest, outside the state.
                     let command = match command {
@@ -5059,6 +5086,8 @@ impl Owner {
             | Command::Renew(_)
             | Command::Say(_)
             | Command::Room(_)
+            | Command::Vote { .. }
+            | Command::Proposals
             | Command::Unhold(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "the controls are carried out by the owner, not answered from the state".to_owned(),

@@ -6,7 +6,7 @@ use agent_core::state::Proposal;
 /// Maximum retained proposal count, bounding repeated request work.
 const MAX_RETAINED_PROPOSALS: usize = 128;
 /// Encoded proposal budget, leaving headroom below the state's 64 MiB limit.
-const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
 
 /// A new proposal would exceed the retained backlog's resource budget.
 #[derive(Debug, thiserror::Error)]
@@ -134,7 +134,7 @@ impl Owner {
     }
 
     /// Checks existence only; normal dispatch still owns operation-specific refusals.
-    fn proposal_target_exists(&self, command: &agent_core::protocol::Command) -> bool {
+    pub(super) fn proposal_target_exists(&self, command: &agent_core::protocol::Command) -> bool {
         use agent_core::protocol::{Command, Target};
         let state = &self.parts.state;
         let task_exists = |id: &agent_core::ids::TaskId| {
@@ -169,6 +169,8 @@ impl Owner {
             Command::Run(request) => self.parts.settings.config.repo(&request.repo).is_some(),
             // Calling the human stays immediate, after the room audit checks above.
             Command::Notify(_)
+            | Command::Vote { .. }
+            | Command::Proposals
             | Command::Status(_)
             | Command::Show(_)
             | Command::Subscribe(_)

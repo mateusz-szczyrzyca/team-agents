@@ -1,0 +1,175 @@
+//! Authenticated votes are saved before decisions execute; hidden votes never leave the owner.
+use super::{Client, Failure, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
+use agent_core::decide::control::{Authority, supervisor_may};
+use agent_core::protocol::{Command, ProposalView};
+use agent_core::state::{Proposal, ProposalId, RoomText, Vote};
+
+/// Human votes are terminal decisions; older proposal records without one remain open.
+fn resolved(proposal: &Proposal) -> bool {
+    proposal
+        .votes
+        .iter()
+        .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
+}
+
+/// A recorded vote either completes here or hands one approved request back to normal dispatch.
+pub(in crate::daemon::owner) enum Voted {
+    /// A supervisor vote or human rejection has no command to execute.
+    Recorded,
+    /// Execute under the original proposer's authority after rechecking permissions and targets.
+    Execute(Command, Authority),
+}
+
+impl Owner {
+    /// Resolves identity from credentials, never from request payloads.
+    fn voting_author(&self, client: &Client, authority: &Authority) -> Result<RoomAuthor, Failure> {
+        match authority {
+            Authority::Owner => Ok(RoomAuthor::Human {
+                login: match client {
+                    Client::Dashboard { login } => Some(login.clone()),
+                    Client::Cli | Client::Run { .. } => None,
+                },
+            }),
+            Authority::Supervisor { name } if self.parts.settings.config.supervisors().contains_key(name) => {
+                Ok(RoomAuthor::Supervisor(name.clone()))
+            }
+            _ => Err(refused("voting requires the owner or a configured supervisor")),
+        }
+    }
+
+    /// Filters the complete serialized record, including reasons, before replying.
+    pub(in crate::daemon::owner) fn proposals_reply(
+        &self,
+        client: &Client,
+        authority: &Authority,
+    ) -> Result<Reply, Failure> {
+        let author = self.voting_author(client, authority)?;
+        let proposals = self
+            .parts
+            .state
+            .proposals()
+            .iter()
+            .map(|saved| {
+                let resolved = resolved(saved);
+                let missing = self
+                    .parts
+                    .settings
+                    .config
+                    .supervisors()
+                    .keys()
+                    .filter(|name| {
+                        !saved
+                            .votes
+                            .iter()
+                            .any(|vote| vote.by == RoomAuthor::Supervisor((*name).clone()))
+                    })
+                    .count();
+                let mut proposal = saved.clone();
+                if !resolved && matches!(author, RoomAuthor::Supervisor(_)) {
+                    proposal.votes.retain(|vote| vote.by == author);
+                }
+                ProposalView {
+                    proposal,
+                    missing,
+                    resolved,
+                }
+            })
+            .collect();
+        Ok(Reply::Proposals { proposals })
+    }
+
+    /// Saves one bounded vote atomically before a human-approved command can run.
+    pub(in crate::daemon::owner) async fn vote_request(
+        &mut self,
+        client: &Client,
+        authority: &Authority,
+        id: ProposalId,
+        yes: bool,
+        reason: RoomText,
+    ) -> Result<Result<Voted, Failure>, OwnerError> {
+        let author = match self.voting_author(client, authority) {
+            Ok(author) => author,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let Some(saved) = self.parts.state.proposals().iter().find(|p| p.id == id) else {
+            return Ok(Err(refused("unknown proposal")));
+        };
+        if resolved(saved) {
+            return Ok(Err(refused("proposal is already resolved")));
+        }
+        if author == RoomAuthor::Supervisor(saved.by.clone()) {
+            return Ok(Err(refused("the proposer cannot vote on its own proposal")));
+        }
+        if saved.votes.iter().any(|vote| vote.by == author) {
+            return Ok(Err(refused("this supervisor already voted")));
+        }
+        let vote = Vote {
+            by: author,
+            yes,
+            reason: self
+                .history
+                .bounded_room_text(reason.as_str())
+                .map_err(agent_runtime::history::RoomAppendError::from)?,
+            at: Timestamp::now(&self.parts.clock)?,
+        };
+        let mut buffer = vec![0; super::actions::MAX_PROPOSAL_BYTES];
+        // The extra tuple's delimiters conservatively include the added vote's persisted bytes.
+        if let Err(error) = serde_json::to_writer_pretty(buffer.as_mut_slice(), &(self.parts.state.proposals(), &vote))
+        {
+            return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
+        }
+        let human = matches!(vote.by, RoomAuthor::Human { .. });
+        let previous = self.parts.state.proposals().to_vec();
+        let mut proposals = previous.clone();
+        let Some(proposal) = proposals.iter_mut().find(|p| p.id == id) else {
+            return Ok(Err(refused("unknown proposal")));
+        };
+        proposal.votes.push(vote);
+        let approved = if human && yes {
+            Some((proposal.command.clone(), proposal.by.clone()))
+        } else {
+            None
+        };
+        self.parts.state.set_proposals(proposals);
+        if let Err(error) = self.save().await {
+            self.parts.state.set_proposals(previous);
+            return Err(error);
+        }
+        let Some((command, name)) = approved else {
+            return Ok(Ok(Voted::Recorded));
+        };
+        let allowed = self
+            .parts
+            .settings
+            .config
+            .supervisors()
+            .get(&name)
+            .is_some_and(|config| supervisor_may(&command, &config.permissions));
+        if !allowed || !self.proposal_target_exists(&command) {
+            if let Err(failure) = self
+                .record_room_action(&format!(
+                    "proposal {id} dropped: permission or target is no longer available"
+                ))
+                .await?
+            {
+                return Ok(Err(failure));
+            }
+            return Ok(Err(refused(
+                "proposal dropped: permission or target is no longer available",
+            )));
+        }
+        if let Err(failure) = self.check_room_action() {
+            return Ok(Err(failure));
+        }
+        if let Err(failure) = self
+            .record_room_action(&format!(
+                "proposal {id} approved by the human; executing {} as {name}",
+                command.name()
+            ))
+            .await?
+        {
+            return Ok(Err(failure));
+        }
+        Ok(Ok(Voted::Execute(command, Authority::Supervisor { name })))
+    }
+}

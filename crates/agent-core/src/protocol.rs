@@ -35,9 +35,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use event::{ControlAction, Event, EventKind};
 pub use reply::{
     AcceptanceCheck, AcceptanceSummary, AddRefusal, AnsweredQuestion, Failure, FailureKind, ItemCounts, MemberSummary,
-    Outcome, PlanStepSummary, Removal, Reply, ResourceHolder, ResourceOutcome, ResourceRunResult, ResourceStatus,
-    Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal,
-    TeamSummary, Versions, mark_runs_elsewhere,
+    Outcome, PlanStepSummary, ProposalView, Removal, Reply, ResourceHolder, ResourceOutcome, ResourceRunResult,
+    ResourceStatus, Response, Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent,
+    SwapRefusal, TeamSummary, Versions, mark_runs_elsewhere,
 };
 pub use reply::{Coverage, HistoryEnd, HistoryRun, HistoryUsage};
 pub use request::{
