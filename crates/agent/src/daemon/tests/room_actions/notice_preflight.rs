@@ -40,7 +40,7 @@ async fn notify_preflight_refused_one_supervisor() -> io::Result<()> {
     .await?;
     assert!(matches!(outcome, Outcome::Error { error } if error.kind == FailureKind::Refused));
     // No new notification should be recorded.
-    assert!(f.notifications().is_empty());
+    assert_eq!(f.notifications(), Vec::<String>::new());
     // Room entries unchanged (still only the max entry).
     assert_eq!(f.state().room().len(), 1);
     f.stop().await.map_err(io::Error::other)
@@ -64,7 +64,7 @@ async fn notify_preflight_refused_two_supervisors() -> io::Result<()> {
     )
     .await?;
     assert!(matches!(outcome, Outcome::Error { error } if error.kind == FailureKind::Refused));
-    assert!(f.notifications().is_empty());
+    assert_eq!(f.notifications(), Vec::<String>::new());
     assert_eq!(f.state().room().len(), 1);
     f.stop().await.map_err(io::Error::other)
 }

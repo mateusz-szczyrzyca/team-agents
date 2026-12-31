@@ -285,7 +285,7 @@ async fn missing_change_targets_are_refused_without_proposals() -> io::Result<()
     let alpha = token(&f, "supervisors/alpha/token")?;
     let mut socket = connect(&f.home.supervisor_socket_file()).await?;
     let Command::Answer(mut missing_answer) = answer()? else {
-        unreachable!()
+        return Err(io::Error::other("answer fixture produced another command"));
     };
     missing_answer.task = task(9);
     let commands = vec![
@@ -329,8 +329,8 @@ async fn missing_change_targets_are_refused_without_proposals() -> io::Result<()
                 allow_unpushed_base: false,
                 repo: "missing".parse().map_err(io::Error::other)?,
                 checkout: f
-                    ._dir
-                    .path()
+                    .home
+                    .root()
                     .to_str()
                     .ok_or_else(|| io::Error::other("non-UTF8 fixture path"))?
                     .parse()
