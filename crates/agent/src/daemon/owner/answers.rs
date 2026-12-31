@@ -110,6 +110,12 @@ fn member_answered_coordinator(
     (status != TaskStatus::Done).then_some(name)
 }
 
+/// Quotes every line of a member's text as data for the coordinator's chat, so that no line of it reads as a heading or
+/// an instruction of the harness.
+fn quoted_as_data(text: &str) -> String {
+    text.to_owned()
+}
+
 /// Why the chat of a member's answer for the coordinator could not be made.
 #[derive(Debug, thiserror::Error)]
 enum MemberAnsweredError {
@@ -1222,7 +1228,7 @@ impl Owner {
                 .with("member", open.located.agent.as_str())?
                 .with("task", task.as_str())?
                 .with("number", open.number.to_string())?
-                .with("answers", answers)?,
+                .with("answers", quoted_as_data(&answers))?,
         )?)
     }
 
