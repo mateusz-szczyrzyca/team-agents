@@ -97,3 +97,21 @@ async fn a_vote_reason_is_checked_before_connecting() {
         "{result:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_vote_waits_for_the_command_that_an_approval_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| Answer::After {
+        // Slower than the ordinary request timeout: the daemon answers once the approved command has finished.
+        wait: std::time::Duration::from_secs(31),
+        lines: vec![
+            Frame::Response(Response::ok(request.id, Reply::Proposals { proposals: Vec::new() }))
+                .to_line()
+                .unwrap(),
+        ],
+    });
+    let (result, output) = execute(&dir, &["vote", "P-1", "yes", "--reason", "approved"]).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(output.contains("voted P-1"), "{output}");
+    assert_eq!(daemon.requests().len(), 1);
+}
