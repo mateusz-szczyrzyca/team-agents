@@ -92,12 +92,14 @@ pub(super) async fn record(
             return Err(AuditError::Refused);
         }
         match Frame::from_line(&answer)? {
+            // The daemon acknowledges a retained host action with `Applied`, as every room write; `Room` is kept
+            // for an owner that answers with the room.
             Frame::Response(response)
                 if response.id == request.id
                     && matches!(
                         response.result,
                         Outcome::Ok {
-                            reply: Reply::Room { .. }
+                            reply: Reply::Applied { .. } | Reply::Room { .. }
                         }
                     ) =>
             {
