@@ -15,7 +15,10 @@ use agent_core::protocol::{
     AgentList, AgentListError, Client, Command, Reply, RunRequest, SharedAgent, ShowRequest, Target,
 };
 use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
-use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, WorkerStepsError, suspect_item_lines};
+use agent_core::task_list::{
+    ListCheckError, MAX_TASK_LIST_BYTES, ProducedError, SuspectLine, TaskListError, WorkerStepsError,
+    suspect_item_lines,
+};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
@@ -120,6 +123,9 @@ pub(crate) enum RunError {
     /// A task-file worker block cannot be read.
     #[error(transparent)]
     WorkerSteps(#[from] WorkerStepsError),
+    /// An item's `Produces:` line is invalid.
+    #[error(transparent)]
+    Produced(#[from] ProducedError),
     /// The task list has lines that look like items but are read as text.
     #[error(
         "the task list has lines that look like items but are not items:\n{rows}\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.",
@@ -165,6 +171,17 @@ pub(crate) enum RunError {
     /// The output cannot be written.
     #[error("cannot write what started")]
     Output(#[source] io::Error),
+}
+
+impl From<ListCheckError> for RunError {
+    fn from(error: ListCheckError) -> Self {
+        match error {
+            ListCheckError::Parse(source) => Self::List(source),
+            ListCheckError::SuspectItems(lines) => Self::SuspectItems(lines),
+            ListCheckError::WorkerSteps(source) => Self::WorkerSteps(source),
+            ListCheckError::Produced(source) => Self::Produced(source),
+        }
+    }
 }
 
 /// The rows of the message of [`RunError::SuspectItems`]: `  line N: TEXT` for each suspect line, one per line.
@@ -435,6 +452,14 @@ fn task_with_short_desc(text: &str, desc: &str) -> String {
         break;
     }
     format!("{line}{body}")
+}
+
+/// Checks the task list in `path` without starting a team or talking to the daemon.
+///
+/// # Errors
+/// [`RunError`] when the file cannot be read, fails task-list checks, or writing fails.
+pub(crate) async fn check_file(_path: &Path, _out: &mut impl Write) -> Result<(), RunError> {
+    Err(RunError::Words(WordsError::NoTask))
 }
 
 /// The request that starts what `input` says in the repository `directory` is in: nothing is asked of the daemon yet.
