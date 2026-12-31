@@ -148,37 +148,62 @@ impl StatusSignature {
     }
 }
 
+/// The last status answer written to the room for a supervisor, ordered by its audit's claim sequence.
+#[derive(Debug)]
+struct WrittenStatus {
+    /// The outcome and first text line written to the room.
+    signature: StatusSignature,
+    /// The sequence of the status audit that wrote this answer.
+    sequence: u64,
+}
+
 /// The status signatures the service remembers per supervisor; only ever changed under one short-lived mutex.
 #[derive(Debug, Default)]
 struct StatusState {
-    /// The outcome and first text line of each supervisor's last status answer written to the room.
-    last_written: HashMap<SupervisorName, StatusSignature>,
+    /// The outcome and first text line of each supervisor's last status answer written to the room, with its order.
+    last_written: HashMap<SupervisorName, WrittenStatus>,
     /// The signatures of each supervisor's status audits in flight, cleared as each finishes or stops early.
     in_flight: HashMap<SupervisorName, Vec<StatusSignature>>,
+    /// The next claim sequence, which orders overlapping audits of one supervisor by when they were claimed.
+    next_sequence: u64,
 }
 
 impl StatusState {
     /// Whether `signature` for `supervisor` is already written or already in flight.
     fn is_recorded(&self, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
-        self.last_written.get(supervisor) == Some(signature)
+        self.last_written
+            .get(supervisor)
+            .is_some_and(|written| &written.signature == signature)
             || self
                 .in_flight
                 .get(supervisor)
                 .is_some_and(|pending| pending.contains(signature))
     }
 
-    /// Marks `signature` as in flight for `supervisor`; the caller has checked that it is not recorded.
-    fn claim(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
+    /// Marks `signature` as in flight for `supervisor` and returns its claim sequence; the caller has checked that it
+    /// is not recorded.
+    fn claim(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) -> u64 {
+        let sequence = self.next_sequence;
+        self.next_sequence = self.next_sequence.saturating_add(1);
         self.in_flight
             .entry(supervisor.clone())
             .or_default()
             .push(signature.clone());
+        sequence
     }
 
-    /// Records `signature` as written for `supervisor` and clears the matching in-flight claim.
-    fn written(&mut self, supervisor: &SupervisorName, signature: StatusSignature) {
+    /// Records `signature` as written for `supervisor` and clears the matching in-flight claim. A late audit of an
+    /// earlier claim does not overwrite the answer of a newer claim.
+    fn written(&mut self, supervisor: &SupervisorName, signature: StatusSignature, sequence: u64) {
         self.remove_in_flight(supervisor, &signature);
-        self.last_written.insert(supervisor.clone(), signature);
+        let is_latest = self
+            .last_written
+            .get(supervisor)
+            .is_none_or(|written| sequence >= written.sequence);
+        if is_latest {
+            self.last_written
+                .insert(supervisor.clone(), WrittenStatus { signature, sequence });
+        }
     }
 
     /// Clears the in-flight claim of `signature` for `supervisor` when its audit did not finish.
@@ -205,6 +230,8 @@ struct StatusAuditClaim<'a> {
     supervisor: SupervisorName,
     /// The signature being audited.
     signature: StatusSignature,
+    /// The claim sequence that orders this audit against other overlapping status audits.
+    sequence: u64,
     /// Whether the audit succeeded and recorded the signature as written.
     committed: bool,
 }
@@ -213,7 +240,7 @@ impl StatusAuditClaim<'_> {
     /// Records the signature as the last written one and clears its in-flight claim.
     fn written(mut self) {
         let mut state = self.service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
-        state.written(&self.supervisor, self.signature.clone());
+        state.written(&self.supervisor, self.signature.clone(), self.sequence);
         self.committed = true;
     }
 }
@@ -521,11 +548,12 @@ fn claim_status_audit(
     if state.is_recorded(&supervisor, &signature) {
         return None;
     }
-    state.claim(&supervisor, &signature);
+    let sequence = state.claim(&supervisor, &signature);
     Some(StatusAuditClaim {
         service,
         supervisor,
         signature,
+        sequence,
         committed: false,
     })
 }
