@@ -1310,26 +1310,32 @@ async fn a_team_removed_after_an_off_scan_crossing_counts_for_it() {
         },
     )
     .unwrap();
-    let crew = agent_core::state::Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
-    let team = agent_core::state::Team::new(
-        team_id(0),
-        repo(),
-        at(0),
-        MergeMode::Autopilot,
-        TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done already.\n".to_owned()).unwrap(),
-        crew,
-    );
     let mut state = agent_core::state::State::new();
-    state.insert_team(team).unwrap();
-    if let Some((_, mut member)) = state.find_task_mut(&task(1)) {
-        member.transition(agent_core::status::TaskStatus::Running).unwrap();
-        member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+    for (index, agent) in ["claude-1", "claude-2", "claude-3", "claude-4"].into_iter().enumerate() {
+        let number = u32::try_from(index).unwrap();
+        let crew =
+            agent_core::state::Crew::solo(crate::fixtures::member(number + 1, crate::fixtures::normal(agent))).unwrap();
+        let team = agent_core::state::Team::new(
+            team_id(number),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done already.\n".to_owned()).unwrap(),
+            crew,
+        );
+        state.insert_team(team).unwrap();
+        if let Some((_, mut member)) = state.find_task_mut(&task(number + 1)) {
+            member.transition(agent_core::status::TaskStatus::Running).unwrap();
+            member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+        }
     }
     let daemon = Daemon::new(&state, None);
-    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
-    let file = std::fs::File::create(worktree.join("output.bin")).unwrap();
-    file.set_len(2 * GIBIBYTE).unwrap();
+    for number in 1..=4 {
+        let worktree = daemon.home.worktree_dir(&repo(), &task(number));
+        std::fs::create_dir_all(&worktree).unwrap();
+        let file = std::fs::File::create(worktree.join("output.bin")).unwrap();
+        file.set_len(2 * GIBIBYTE).unwrap();
+    }
     let layer = HistoryLayer::new(
         LogLevel::Debug,
         SharedClock::new(daemon.clock.clone()),
@@ -1346,22 +1352,33 @@ async fn a_team_removed_after_an_off_scan_crossing_counts_for_it() {
         finish_disk_jobs(&mut owner).await;
         owner.check_idle_teams().await.unwrap();
         finish_disk_jobs(&mut owner).await;
+        owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
     }
     .with_subscriber(dispatch)
     .await;
 
     started.writer.close().unwrap();
     let logs = logs_in(&path);
-    let reclaimed = row(&logs, LogEvent::DiskReclaimed);
-    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(1));
+    let reclaimed_rows: Vec<_> = logs
+        .iter()
+        .filter(|entry| entry.event() == LogEvent::DiskReclaimed)
+        .collect();
+    assert_eq!(
+        reclaimed_rows.len(),
+        1,
+        "one completion record for the crossing: {logs:#?}"
+    );
+    let reclaimed = reclaimed_rows[0];
+    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(4));
     assert!(
         reclaimed.fields()["freed_bytes"]
             .as_u64()
-            .is_some_and(|bytes| bytes >= 2 * GIBIBYTE)
+            .is_some_and(|bytes| bytes >= 8 * GIBIBYTE)
     );
     let notice = notice_text(&daemon, "Low free disk space");
     assert!(
-        notice.contains("Reclaimed: 2 GB from 0 build directories, 1 teams removed"),
+        notice.contains("Reclaimed: 8 GB from 0 build directories, 4 teams removed"),
         "{notice}"
     );
 }
