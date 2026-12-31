@@ -56,6 +56,8 @@ fn a_second_produces_line_is_refused_with_its_line() {
 
 #[test]
 fn a_produced_path_outside_the_rules_is_refused() {
+    type ErrorCheck = fn(&ProducedError) -> bool;
+
     let too_long = format!("{}.md", "a".repeat(MAX_PRODUCED_PATH_BYTES - 2));
     let exact_max = format!("{}.md", "a".repeat(MAX_PRODUCED_PATH_BYTES - 3));
 
@@ -68,7 +70,7 @@ fn a_produced_path_outside_the_rules_is_refused() {
         Some(exact_max)
     );
 
-    let cases: [(&str, fn(&ProducedError) -> bool); 15] = [
+    let cases: [(&str, ErrorCheck); 15] = [
         (
             "    Produces:",
             |e| matches!(e, ProducedError::Syntax { line } if line.get() == 3),
