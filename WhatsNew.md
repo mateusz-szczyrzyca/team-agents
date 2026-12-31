@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.508.0 · agent-core 0.426.0 — 31.12.2026 — PR #1327
+
+### New features
+- [agent] [agent-core] An agreed proposal runs as its proposer asked; one the supervisors cannot agree on is sent to you, and one whose target is gone is dropped.
+
 ## agent 0.507.0 · agent-core 0.425.0 — 31.12.2026 — PR #1330
 
 ### New features
