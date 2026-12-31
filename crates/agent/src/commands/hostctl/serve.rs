@@ -153,33 +153,46 @@ impl StatusSignature {
 struct StatusState {
     /// The outcome and first text line of each supervisor's last status answer written to the room.
     last_written: HashMap<SupervisorName, StatusSignature>,
-    /// The signature of each supervisor's status audit in flight, cleared when it finishes or stops early.
-    in_flight: HashMap<SupervisorName, StatusSignature>,
+    /// The signatures of each supervisor's status audits in flight, cleared as each finishes or stops early.
+    in_flight: HashMap<SupervisorName, Vec<StatusSignature>>,
 }
 
 impl StatusState {
     /// Whether `signature` for `supervisor` is already written or already in flight.
     fn is_recorded(&self, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
-        self.last_written.get(supervisor) == Some(signature) || self.in_flight.get(supervisor) == Some(signature)
+        self.last_written.get(supervisor) == Some(signature)
+            || self
+                .in_flight
+                .get(supervisor)
+                .is_some_and(|pending| pending.contains(signature))
     }
 
     /// Marks `signature` as in flight for `supervisor`; the caller has checked that it is not recorded.
     fn claim(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
-        self.in_flight.insert(supervisor.clone(), signature.clone());
+        self.in_flight
+            .entry(supervisor.clone())
+            .or_default()
+            .push(signature.clone());
     }
 
     /// Records `signature` as written for `supervisor` and clears the matching in-flight claim.
     fn written(&mut self, supervisor: &SupervisorName, signature: StatusSignature) {
-        if self.in_flight.get(supervisor) == Some(&signature) {
-            self.in_flight.remove(supervisor);
-        }
+        self.remove_in_flight(supervisor, &signature);
         self.last_written.insert(supervisor.clone(), signature);
     }
 
     /// Clears the in-flight claim of `signature` for `supervisor` when its audit did not finish.
     fn abandon(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
-        if self.in_flight.get(supervisor) == Some(signature) {
-            self.in_flight.remove(supervisor);
+        self.remove_in_flight(supervisor, signature);
+    }
+
+    /// Removes `signature` from `supervisor`'s outstanding claims and drops an empty claim list.
+    fn remove_in_flight(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
+        if let Some(pending) = self.in_flight.get_mut(supervisor) {
+            pending.retain(|item| item != signature);
+            if pending.is_empty() {
+                self.in_flight.remove(supervisor);
+            }
         }
     }
 }
