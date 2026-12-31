@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use agent_core::config::CheckName;
 use agent_core::ids::{AgentName, InvalidId, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
-use agent_core::protocol::{SayError, Target};
+use agent_core::protocol::{HistoryView, SayError, Target, ViewFormat, ViewZone};
 use agent_core::state::MergeMode;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
@@ -1466,11 +1466,9 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     use agent_core::story::{PromptView, StepView, StoryOptions};
 
     let home = environment.home()?;
-    let local_only = args.models
-        || args.reminders
-        || args.calls
-        || !args.rows.requested() && args.round.is_some() != args.team.is_some();
-    if RunEnvironment::from_process().supervisor.is_some() && !home.history_file().exists() && local_only {
+    let supervisor = RunEnvironment::from_process().supervisor;
+    let local_only = args.models || args.reminders || args.calls;
+    if supervisor.is_some() && !home.history_file().exists() && local_only {
         return Err(LogError::missing_local_history(args.round.as_ref(), args.team.as_ref()).into());
     }
     if args.models {
@@ -1544,9 +1542,41 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             .print(&home.history_file(), &home.socket_file(), scope, format, zones, out)?;
         return Ok(());
     }
+    if supervisor.is_some() && !home.history_file().exists() {
+        let (view, view_zone) = story_view(environment, &args, format);
+        crate::commands::log::through::print(&home.socket_file(), view, view_zone, out)?;
+        return Ok(());
+    }
     let request = LogRequest::new(args.round, args.team, format)?;
     log_in(&home.history_file(), &request, zone, out)?;
     Ok(())
+}
+
+/// The `history_view` request of the story form: its scope, its format and where its times are shown.
+///
+/// The zone is the process's own offset, so a time on the other side of a daylight-saving change is shown at today's
+/// offset; `--utc` is exact. A process whose zone is unknown asks for the marked UTC form.
+fn story_view(environment: &Environment, args: &LogArgs, format: commands::log::Format) -> (HistoryView, ViewZone) {
+    use agent_core::story::StoryOptions;
+
+    let view = HistoryView::Story {
+        round: args.round.clone(),
+        team: args.team.clone(),
+        format: match format {
+            commands::log::Format::Text(StoryOptions { prompts, steps }) => ViewFormat::Text { prompts, steps },
+            commands::log::Format::Json => ViewFormat::Json,
+        },
+    };
+    let zone = if args.utc {
+        ViewZone::Utc
+    } else if !environment.zone_known() || environment.offset_error().is_some() {
+        ViewZone::Unknown
+    } else {
+        ViewZone::Offset {
+            seconds: environment.local_offset().whole_seconds(),
+        }
+    };
+    (view, zone)
 }
 
 /// Carries out `agent checkpoints`: reads the history in the home and prints the checkpoints; the daemon is not asked.

@@ -2921,21 +2921,33 @@ mod control_daemon_process {
     }
 
     #[test]
-    fn a_supervisor_story_without_a_history_names_the_row_form() {
+    fn a_supervisor_story_without_a_history_is_read_through_the_daemon() {
         let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
         let (_task, _run) = seed_recorded_run(&home);
         let empty = tempfile::tempdir().expect("a temporary directory");
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
         for args in [
-            vec!["--team", "team-20261121-132909-4qem"],
-            vec!["--round", "round-20261121-132909-q1w2"],
+            vec!["--utc", "--team", "team-20261121-132909-4qem"],
+            vec!["--utc", "--round", "round-20261121-132909-q1w2"],
         ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
             let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
-            assert!(!through.status.success(), "{args:?} must not open the missing history");
-            let stderr = String::from_utf8_lossy(&through.stderr);
-            assert!(
-                stderr.contains("-n") && stderr.contains("agent log"),
-                "{args:?}: {stderr}"
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
             );
         }
         let row_args = [
@@ -2967,6 +2979,96 @@ mod control_daemon_process {
         );
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_story_through_the_daemon_matches_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        for args in [
+            vec!["--utc", "--team", "team-20261121-132909-4qem"],
+            vec!["--utc", "--round", "round-20261121-132909-q1w2"],
+            vec!["--utc", "--json", "--round", "round-20261121-132909-q1w2"],
+            vec!["--utc", "--prompts", "--full", "--team", "team-20261121-132909-4qem"],
+            vec!["--utc", "--no-steps", "--round", "round-20261121-132909-q1w2"],
+            vec!["--round", "round-20261121-132909-q1w2"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_story_of_an_unknown_round_exits_3() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let through = log_as_supervisor(
+            &home,
+            "alpha",
+            &empty_home,
+            &["--round", "round-20261121-132909-zzzz"],
+        );
+        assert_eq!(
+            through.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&through.stderr).contains("the history has no round"),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_story_with_a_local_history_does_not_ask_the_daemon() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let args = ["--utc", "--team", "team-20261121-132909-4qem"];
+        let direct = log_from_file(&home, &args);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        let through = log_as_supervisor(&home, "alpha", home.root(), &args);
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
     }
 
     #[test]

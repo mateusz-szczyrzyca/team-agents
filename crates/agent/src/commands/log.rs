@@ -6,6 +6,7 @@ pub(crate) mod models;
 pub(crate) mod reminders;
 pub(crate) mod rows;
 pub(crate) mod steps;
+pub(crate) mod through;
 
 #[cfg(test)]
 mod tests;

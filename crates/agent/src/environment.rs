@@ -33,6 +33,8 @@ pub(crate) struct Environment {
     offset_error: Option<IndeterminateOffset>,
     /// The zone the times a person reads in this process are written in.
     zone: Zone,
+    /// Whether the zone of the process is one the system knows: when it is not, a time sent to the daemon is marked UTC.
+    zone_known: bool,
     /// How the team of the run this process belongs to publishes its items, as `AGENT_PUBLICATION` told it: the commit
     /// guard judges a merge only for the mode that publishes each item from its branch of its own.
     publication: PublicationMode,
@@ -146,7 +148,8 @@ impl Environment {
     pub(crate) fn from_process() -> Self {
         // `time` reads `TZ` and the zone database once, while the process has one thread. When they cannot be read or
         // do not name a known zone, every moment falls back to UTC, marked.
-        let zone = if time::util::refresh_tz().is_some() && zone_is_known() {
+        let zone_known = time::util::refresh_tz().is_some() && zone_is_known();
+        let zone = if zone_known {
             Zone::Lookup(system_offset_at)
         } else {
             Zone::Lookup(unknown_offset_at)
@@ -168,6 +171,7 @@ impl Environment {
             local_offset,
             offset_error,
             zone,
+            zone_known,
             publication: publication_of(std::env::var(PublicationMode::ENVIRONMENT_VARIABLE).ok().as_deref()),
             hosted_bus: std::env::var_os(HOSTED_BUS_VARIABLE).is_some_and(|value| value == "1"),
         }
@@ -184,6 +188,7 @@ impl Environment {
             local_offset: UtcOffset::UTC,
             offset_error: None,
             zone: Zone::Utc,
+            zone_known: true,
             publication: PublicationMode::Integration,
             hosted_bus: false,
         }
@@ -231,6 +236,11 @@ impl Environment {
     /// a time before a change of summer time has the offset of its day. UTC, marked, when the machine cannot tell it.
     pub(crate) const fn zone(&self) -> Zone {
         self.zone
+    }
+
+    /// Whether the zone of the process is one the system knows: when it is not, a time sent to the daemon is marked UTC.
+    pub(crate) const fn zone_known(&self) -> bool {
+        self.zone_known
     }
 
     /// The machine's offset from UTC.
