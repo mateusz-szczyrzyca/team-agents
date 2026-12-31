@@ -12,7 +12,7 @@ use agent_core::state::{
     Acceptance, AcceptanceBy, AcceptanceQuestionState, CommitId, FollowUpKey, PrNumber, StageCheckOutcome,
     StageCheckRecord, TaskListText, Team, Timestamp,
 };
-use agent_core::task_list::{TaskListError, WorkerStepsError, suspect_item_lines};
+use agent_core::task_list::{ListCheckError, ProducedError, TaskListError, WorkerStepsError, check_like_run};
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
@@ -83,8 +83,28 @@ pub(super) enum FollowUpRefusal {
     SuspectItems(String, String),
     #[error("follow-up task list {0}: {1}")]
     InvalidWorkerSteps(String, #[source] WorkerStepsError),
+    #[error("follow-up task list {0}: {1}")]
+    InvalidProduced(String, #[source] ProducedError),
     #[error("agents of team {0}: {1}")]
     InvalidAgents(TeamId, #[source] AgentListError),
+}
+
+impl FollowUpRefusal {
+    /// Maps a [`ListCheckError`] from [`check_like_run`] onto the refusal variant for `name`.
+    fn from_check(name: String, error: ListCheckError) -> Self {
+        match error {
+            ListCheckError::Parse(source) => Self::InvalidTaskList(name, source),
+            ListCheckError::SuspectItems(suspect) => {
+                let rows: Vec<String> = suspect
+                    .iter()
+                    .map(|l| format!("  line {}: {}", l.line, l.text))
+                    .collect();
+                Self::SuspectItems(name, rows.join("\n"))
+            }
+            ListCheckError::WorkerSteps(source) => Self::InvalidWorkerSteps(name, source),
+            ListCheckError::Produced(source) => Self::InvalidProduced(name, source),
+        }
+    }
 }
 
 /// Whether `record` is a failed or timed-out `before_task_closes` record of `commit` for one of `checks`.
@@ -492,22 +512,9 @@ impl Owner {
         let merged = pr.map_or_else(String::new, |pr| format!(", after the merge of pull request {pr}"));
         let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}{merged}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
+        check_like_run(&task_list_text).map_err(|e| FollowUpRefusal::from_check(list.name(), e))?;
         let task_list =
             TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;
-        let suspect = suspect_item_lines(task_list.text());
-        if !suspect.is_empty() {
-            let rows: Vec<String> = suspect
-                .iter()
-                .map(|l| format!("  line {}: {}", l.line, l.text))
-                .collect();
-            return Err(FollowUpRefusal::SuspectItems(list.name(), rows.join("\n")));
-        }
-        for item in task_list.list().items() {
-            task_list
-                .list()
-                .worker_steps(item.id)
-                .map_err(|e| FollowUpRefusal::InvalidWorkerSteps(list.name(), e))?;
-        }
         let mut names: Vec<AgentName> = Vec::new();
         for (role, member) in found.crew().roster() {
             if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) {

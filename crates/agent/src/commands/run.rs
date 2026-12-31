@@ -16,8 +16,7 @@ use agent_core::protocol::{
 };
 use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
 use agent_core::task_list::{
-    ListCheckError, MAX_TASK_LIST_BYTES, ProducedError, SuspectLine, TaskListError, WorkerStepsError,
-    suspect_item_lines,
+    ListCheckError, MAX_TASK_LIST_BYTES, ProducedError, SuspectLine, TaskListError, WorkerStepsError, check_like_run,
 };
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::settings::{Settings, SettingsError};
@@ -458,8 +457,13 @@ fn task_with_short_desc(text: &str, desc: &str) -> String {
 ///
 /// # Errors
 /// [`RunError`] when the file cannot be read, fails task-list checks, or writing fails.
-pub(crate) async fn check_file(_path: &Path, _out: &mut impl Write) -> Result<(), RunError> {
-    Err(RunError::Words(WordsError::NoTask))
+pub(crate) async fn check_file(path: &Path, out: &mut impl Write) -> Result<(), RunError> {
+    let text = read_list(path).await?;
+    let list = check_like_run(&text)?;
+    let features = list.features().len();
+    let items = list.items().count();
+    writeln!(out, "task list ok: {features} features, {items} items").map_err(RunError::Output)?;
+    out.flush().map_err(RunError::Output)
 }
 
 /// The request that starts what `input` says in the repository `directory` is in: nothing is asked of the daemon yet.
@@ -475,14 +479,8 @@ pub(crate) async fn prepare(directory: &Path, input: RunInput) -> Result<RunRequ
         (None, Some(text)) => text,
         (None, None) => return Err(WordsError::NoTask.into()),
     };
+    check_like_run(&text)?;
     let task_list = TaskListText::new(text)?;
-    let suspect = suspect_item_lines(task_list.text());
-    if !suspect.is_empty() {
-        return Err(RunError::SuspectItems(suspect));
-    }
-    for item in task_list.list().items() {
-        task_list.list().worker_steps(item.id)?;
-    }
     let (checkout, repo) = repository(directory).await?;
     Ok(RunRequest {
         allow_unpushed_base: input.allow_unpushed_base,
