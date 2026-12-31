@@ -550,14 +550,14 @@ fn render_event_lines(events: &[WakeEvent]) -> String {
     events
         .iter()
         .map(|e| match e {
-            WakeEvent::Proposal { .. } => "- proposal\n",
-            WakeEvent::Question => "- question\n",
-            WakeEvent::Notice => "- notice\n",
-            WakeEvent::Merge => "- merge\n",
-            WakeEvent::Stall => "- stall\n",
-            WakeEvent::DaemonSilent => "- daemon_silent\n",
-            WakeEvent::Room => "- room\n",
-            WakeEvent::Tick => "- tick\n",
+            WakeEvent::Proposal { id, command } => format!("- proposal {id}: {command}\n"),
+            WakeEvent::Question => "- question\n".into(),
+            WakeEvent::Notice => "- notice\n".into(),
+            WakeEvent::Merge => "- merge\n".into(),
+            WakeEvent::Stall => "- stall\n".into(),
+            WakeEvent::DaemonSilent => "- daemon_silent\n".into(),
+            WakeEvent::Room => "- room\n".into(),
+            WakeEvent::Tick => "- tick\n".into(),
         })
         .collect()
 }

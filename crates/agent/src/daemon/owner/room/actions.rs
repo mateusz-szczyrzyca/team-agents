@@ -60,6 +60,7 @@ impl Owner {
             .history
             .bounded_room_text("")
             .map_err(agent_runtime::history::RoomAppendError::from)?;
+        let command_name = command.name();
         let previous = self.parts.state.proposals().to_vec();
         let mut proposals = previous.clone();
         proposals.push(Proposal {
@@ -69,7 +70,7 @@ impl Owner {
             reason: reason.clone(),
             at,
             votes: vec![Vote {
-                by: RoomAuthor::Supervisor(by),
+                by: RoomAuthor::Supervisor(by.clone()),
                 yes: true,
                 reason,
                 at,
@@ -80,6 +81,14 @@ impl Owner {
             self.parts.state.set_proposals(previous);
             return Err(error);
         }
+        self.publish(
+            at,
+            agent_core::protocol::EventKind::Proposal {
+                id: id.clone(),
+                by,
+                command: command_name.into(),
+            },
+        );
         Ok(Ok(Some(id)))
     }
 

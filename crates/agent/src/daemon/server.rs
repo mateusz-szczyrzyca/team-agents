@@ -332,6 +332,11 @@ struct Subscription {
 impl Subscription {
     /// Whether this authenticated subscriber receives the event.
     fn wants(&self, event: &EventKind) -> bool {
+        if let EventKind::Proposal { by, .. } = event
+            && self.supervisor.as_ref() == Some(by)
+        {
+            return false;
+        }
         self.team.as_ref().is_none_or(|team| Some(team) == team_of(event))
     }
 }

@@ -66,7 +66,7 @@ pub enum Step {
 pub struct Supervision {
     /// The limits this supervisor was configured with.
     limits: Limits,
-    /// Events that wait for a run to start, in arrival order, one per kind.
+    /// Events that wait for a run to start, in arrival order, with equal events coalesced.
     queue: Vec<WakeEvent>,
     /// When the run in progress started; `None` when idle.
     run_started: Option<Duration>,

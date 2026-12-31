@@ -251,7 +251,10 @@ impl Host for HostClient {
 #[must_use]
 pub(crate) fn wake_of(kind: &EventKind) -> Option<WakeEvent> {
     match kind {
-        EventKind::Proposal { .. } => None,
+        EventKind::Proposal { id, command, .. } => Some(WakeEvent::Proposal {
+            id: id.clone(),
+            command: command.clone(),
+        }),
         EventKind::QuestionAsked { .. } => Some(WakeEvent::Question),
         EventKind::RoundClosed {
             how: RoundEnd::Merged, ..
