@@ -511,3 +511,116 @@ async fn a_human_no_fits_in_the_reserve_kept_from_proposals() -> io::Result<()> 
 
 /// Two supervisors, alpha allowed to run changes, for proposals that carry a run request.
 const RUN_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"run\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Alpha and beta, both with their configured permissions, for the agreement tests.
+const AGREEING_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Alpha without the `answer` permission, for the test that removes it before a run.
+const ALPHA_WITHOUT_ANSWER: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Stops the daemon of `f` and starts it again with `agreement` in `[supervision]` and the `supervisors` tables, so
+/// the next requests see them. The proposals saved so far stay in the state file.
+async fn restart_with(f: &mut Fixture, agreement: &str, supervisors: &str) -> io::Result<()> {
+    f.stop().await.map_err(io::Error::other)?;
+    fs::write(
+        f.home.config_file(),
+        format!(
+            "{}\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nroom_keep = 20\nagreement = \"{agreement}\"\n{supervisors}",
+            config(3)
+        ),
+    )?;
+    f.shutdown = CancellationToken::new();
+    f.start().await;
+    Ok(())
+}
+
+/// Under `consensus_or_human` the supervisor's yes that completes the agreement runs the proposal as its proposer:
+/// the question is answered at once and the room records the run under alpha's name.
+#[tokio::test]
+async fn an_agreed_proposal_runs_as_the_proposer() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
+    assert_eq!(
+        member_one(&f.state()).open_question(),
+        None,
+        "the agreed answer runs at once"
+    );
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("P-1 agreed by the supervisors; executing answer as alpha")),
+        "the run is recorded under the proposer's name"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A permission the proposer lost before the agreement completes refuses the run: the proposal is dropped, the
+/// question stays open and the room says so.
+#[tokio::test]
+async fn a_permission_removed_before_the_run_refuses_it() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    restart_with(&mut f, "consensus_or_human", ALPHA_WITHOUT_ANSWER).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the run is refused: {yes_beta}");
+    assert_eq!(yes_beta["error"]["kind"], "refused");
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "the question stays open when the permission is gone"
+    );
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the dropped proposal is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal whose question the human answered meanwhile is dropped when the agreement completes: the refusal is
+/// recorded and nothing runs.
+#[tokio::test]
+async fn a_proposal_for_an_answered_question_is_dropped() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let answered = request(&mut human, Some(&owner), answer()?).await?;
+    assert!(
+        matches!(answered, Outcome::Ok { .. }),
+        "the human answers the question directly: {answered:?}"
+    );
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the gone target is not run: {yes_beta}");
+    assert_eq!(yes_beta["error"]["kind"], "refused");
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the dropped proposal is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
