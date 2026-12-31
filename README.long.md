@@ -693,8 +693,11 @@ with one, the close sends it to the human instead. Another supervisor's proposal
 lead votes yes. Under `consensus_or_human` a proposal runs when every other supervisor has voted yes;
 under `majority`, when more than half of all supervisors, the proposer included, have voted yes. A
 proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
-not run: it is sent to the human, who decides with a vote. A proposal is dropped when its proposer or
-the lead is no longer a configured supervisor, or when its target is gone.
+not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
+again, and a proposal that is still unresolved notifies the human once, with the proposal, every
+vote and reason, and the command to decide. The notice is saved before it is sent, so a restart of
+the daemon never notifies twice. A proposal is dropped when its proposer or the lead is no
+longer a configured supervisor, or when its target is gone.
 
 The human votes with the same `agent vote` command through the owner socket, and a human vote decides
 at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
