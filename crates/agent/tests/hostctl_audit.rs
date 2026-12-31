@@ -14,13 +14,13 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::hostctl::{HostOutcome, HostReply};
 use agent_core::ids::SupervisorName;
-use agent_core::protocol::{Command as DaemonCommand, Frame, Reply, Request, Response, RoomRequest};
+use agent_core::protocol::{Command as DaemonCommand, Frame, Reply, Request, Response, RoomRequest, Versions};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -179,14 +179,20 @@ fn write_token(path: &Path, token: &str) -> Result<(), TestError> {
     Ok(())
 }
 
-/// Answers real daemon protocol lines, retaining only owner `HostAction` requests.
-async fn serve_owner_audit(listener: UnixListener, capture: Arc<Mutex<Vec<CapturedRequest>>>) -> Result<(), TestError> {
+/// Answers real daemon protocol lines, retaining only owner `HostAction` requests. When `status_versions` is set,
+/// status answers carry invented daemon versions; it is off for every test that does not opt in.
+async fn serve_owner_audit(
+    listener: UnixListener,
+    capture: Arc<Mutex<Vec<CapturedRequest>>>,
+    status_versions: Option<Arc<AtomicBool>>,
+) -> Result<(), TestError> {
     loop {
         let (stream, _) = listener.accept().await?;
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
         while let Some(line) = timeout(IO_TIMEOUT, lines.next_line()).await?? {
             let (request, format) = Request::from_line_negotiated(&line)?;
+            let is_status = matches!(&request.command, DaemonCommand::Status(_));
             let reply = match request.command {
                 DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
                 DaemonCommand::RestartCheck => Reply::RestartCheck { blockers: vec![] },
@@ -226,7 +232,19 @@ async fn serve_owner_audit(listener: UnixListener, capture: Arc<Mutex<Vec<Captur
                 }
                 other => return Err(format!("unexpected fake-owner command: {other:?}").into()),
             };
-            let response = Response::ok(request.id, reply);
+            let mut response = Response::ok(request.id, reply);
+            if is_status
+                && status_versions
+                    .as_ref()
+                    .is_some_and(|enabled| enabled.load(Ordering::SeqCst))
+            {
+                response.daemon_versions = Some(Versions {
+                    agent: "test-agent".to_owned(),
+                    agent_core: "test-core".to_owned(),
+                    agent_runtime: "test-runtime".to_owned(),
+                    agent_web: "test-web".to_owned(),
+                });
+            }
             let line = Frame::Response(response).to_line_for(format)?;
             writer.write_all(line.as_bytes()).await?;
         }
@@ -238,6 +256,17 @@ async fn run_with_fake_owner(
     root: &Path,
     agents_home: &Path,
     capture: Arc<Mutex<Vec<CapturedRequest>>>,
+) -> Result<(OwnerAuditCapture, PathBuf), TestError> {
+    run_with_fake_owner_status_versions(root, agents_home, capture, None).await
+}
+
+/// Starts the temporary service with an owner token and a joined fake daemon whose status answers can opt in to
+/// carrying invented versions.
+async fn run_with_fake_owner_status_versions(
+    root: &Path,
+    agents_home: &Path,
+    capture: Arc<Mutex<Vec<CapturedRequest>>>,
+    status_versions: Option<Arc<AtomicBool>>,
 ) -> Result<(OwnerAuditCapture, PathBuf), TestError> {
     let service = root.join("service");
     let socket = service.join("hostctl.sock");
@@ -251,7 +280,7 @@ async fn run_with_fake_owner(
         write_token(&beta_dir.join("token"), "beta-invented-unused")?;
     }
     let listener = UnixListener::bind(agents_home.join("agent.sock"))?;
-    let server = tokio::spawn(serve_owner_audit(listener, capture));
+    let server = tokio::spawn(serve_owner_audit(listener, capture, status_versions));
     let child = Command::new(env!("CARGO_BIN_EXE_agent"))
         .arg("hostctl")
         .arg("serve")
@@ -510,8 +539,10 @@ async fn hostctl_audit_rotates_control_token_between_calls() -> Result<(), TestE
 
     let capture = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&capture);
+    let status_versions = Arc::new(AtomicBool::new(false));
 
-    let (fixture, socket) = run_with_fake_owner(&root, &home, capture_clone).await?;
+    let (fixture, socket) =
+        run_with_fake_owner_status_versions(&root, &home, capture_clone, Some(Arc::clone(&status_versions))).await?;
 
     let request = format!(r#"{{"verb":"status","from":"beta","token":"{old_token}"}}"#);
     let reply1 = ask(&socket, &request).await?;
@@ -522,6 +553,7 @@ async fn hostctl_audit_rotates_control_token_between_calls() -> Result<(), TestE
         assert_supervisor_identity(&first, "alpha");
         assert_eq!(first[0].token, "owner-invented-initial");
     }
+    status_versions.store(true, Ordering::SeqCst);
     write_token(&home.join("control.token"), &new_token)?;
     let reply2 = ask(&socket, &request).await?;
     assert_auth_succeeded(&reply2);
