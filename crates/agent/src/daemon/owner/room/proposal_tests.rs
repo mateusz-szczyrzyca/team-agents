@@ -68,6 +68,98 @@ async fn a_saved_proposal_publishes_a_vote_free_event() {
     started.writer.close().unwrap();
 }
 
+/// A failed room entry for a human approval is a side effect: the committed yes still runs the command.
+#[tokio::test]
+async fn a_failed_resolution_room_entry_still_runs_the_approved_command() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let id = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    checked.started.writer.close().unwrap();
+    let (reply, result) = tokio::sync::oneshot::channel();
+    checked
+        .owner
+        .handle(Message::Request {
+            client: agent_core::protocol::Client::Cli,
+            command: Command::Vote {
+                proposal: id,
+                yes: true,
+                reason: RoomText::try_from("approved after the audit closed".to_owned()).unwrap(),
+            },
+            authority: agent_core::decide::control::Authority::Owner,
+            reply,
+        })
+        .await
+        .unwrap();
+    let outcome = result.await.unwrap();
+    assert_eq!(
+        outcome,
+        Ok(agent_core::protocol::Reply::Applied { tasks: vec![task(2)] }),
+        "the human's yes still runs the approved stop"
+    );
+    let proposal = &checked.owner.parts.state.proposals()[0];
+    assert!(
+        proposal
+            .votes
+            .iter()
+            .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }) && vote.yes),
+        "the human's yes stays persisted"
+    );
+}
+
+/// A failed room entry for a human rejection is a side effect: the committed no still resolves the proposal.
+#[tokio::test]
+async fn a_failed_resolution_room_entry_still_accepts_the_human_rejection() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let id = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    checked.started.writer.close().unwrap();
+    let (reply, result) = tokio::sync::oneshot::channel();
+    checked
+        .owner
+        .handle(Message::Request {
+            client: agent_core::protocol::Client::Cli,
+            command: Command::Vote {
+                proposal: id,
+                yes: false,
+                reason: RoomText::try_from("rejected after the audit closed".to_owned()).unwrap(),
+            },
+            authority: agent_core::decide::control::Authority::Owner,
+            reply,
+        })
+        .await
+        .unwrap();
+    let outcome = result.await.unwrap();
+    assert_eq!(
+        outcome,
+        Ok(agent_core::protocol::Reply::Applied { tasks: Vec::new() }),
+        "the human's no is still recorded"
+    );
+    let proposal = &checked.owner.parts.state.proposals()[0];
+    assert!(
+        proposal
+            .votes
+            .iter()
+            .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }) && !vote.yes),
+        "the human's no stays persisted"
+    );
+}
+
 /// The open round of the table's state, which `add` names.
 const OPEN_ROUND: &str = "round-20261231-040000-c3d4";
 
