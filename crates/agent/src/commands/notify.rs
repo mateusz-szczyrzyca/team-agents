@@ -21,6 +21,9 @@ pub(crate) async fn notify(
     let reply = connection
         .request(CLIENT, Command::Notify(NotifyRequest { title, text }))
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Notified { from } = reply else {
         return Err(unexpected(&reply));
     };

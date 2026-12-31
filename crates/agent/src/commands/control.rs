@@ -45,9 +45,8 @@ pub(super) async fn applied(
 /// # Errors
 /// [`ControlError`].
 pub(super) fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> Result<(), ControlError> {
-    if let Reply::Proposed { id } = reply {
-        writeln!(out, "proposed {id}, waits for agreement").map_err(ControlError::Output)?;
-        return out.flush().map_err(ControlError::Output);
+    if print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
     }
     let (tasks, outside) = match reply {
         Reply::Applied { tasks } => (tasks, Vec::new()),
@@ -61,6 +60,19 @@ pub(super) fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> R
         writeln!(out, "task {task} has no open round: it was stopped again").map_err(ControlError::Output)?;
     }
     out.flush().map_err(ControlError::Output)
+}
+
+/// Prints an acknowledgement when the daemon retained a proposal.
+///
+/// # Errors
+/// Returns the output error if writing or flushing the acknowledgement fails.
+pub(super) fn print_proposed(reply: &Reply, out: &mut impl Write) -> io::Result<bool> {
+    let Reply::Proposed { id } = reply else {
+        return Ok(false);
+    };
+    writeln!(out, "proposed {id}, waits for agreement")?;
+    out.flush()?;
+    Ok(true)
 }
 
 /// The kind of the reply, for [`ControlError::UnexpectedReply`].

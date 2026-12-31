@@ -20,6 +20,9 @@ pub(crate) async fn accept(
     let reply = connection
         .request(CLIENT, Command::Accept(AcceptRequest { team }))
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Accepted { team } = reply else {
         return Err(unexpected(&reply));
     };
