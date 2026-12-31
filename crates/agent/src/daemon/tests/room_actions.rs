@@ -445,3 +445,5 @@ async fn an_asynchronous_run_refusal_is_recorded_before_the_response() -> io::Re
 
 mod notice_preflight;
 mod proposals;
+
+mod voting;
