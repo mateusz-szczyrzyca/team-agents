@@ -2541,6 +2541,7 @@ whatever it says about a restart; `1` when it is silent, or when the configurati
 Unlike `agent restart-check`, a blocker does not give `75`: this command reports, it does not wait. A
 supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart`
 and `rebuild`; human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
+**Note:** the deduplication of status requests: repeated status requests are written to the room only when their outcome changes.
 
 ### `agent hostctl serve`
 
