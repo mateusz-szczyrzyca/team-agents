@@ -110,14 +110,23 @@ fn member_answered_coordinator(
     (status != TaskStatus::Done).then_some(name)
 }
 
-/// Quotes every line of a member's text as data for the coordinator's chat, so that no line of it reads as a heading or
-/// an instruction of the harness.
+/// Quotes a member's text as data for the coordinator's chat, so that no part of it reads as a heading or an
+/// instruction of the harness. Every line starts with `> `; control characters are written as `\u{..}` escapes.
 fn quoted_as_data(text: &str) -> String {
-    // Every line starts with the quote marker, so no line of the member's text starts a line of its own outside the quote.
-    text.lines()
-        .map(|line| format!("> {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    // Only `\n` starts a new quoted line. Other control characters and the Unicode line and paragraph separators
+    // would also break a line in the model's view, so they are escaped and stay inside the quote.
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push_str("> ");
+    for c in text.chars() {
+        match c {
+            '\n' => quoted.push_str("\n> "),
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
+                quoted.push_str(&c.escape_unicode().to_string());
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted
 }
 
 /// Why the chat of a member's answer for the coordinator could not be made.
