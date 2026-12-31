@@ -16,7 +16,7 @@ async fn setup_turn_test() -> (Daemon, Owner, Sinks, Started) {
     let daemon = Daemon::new(&state, None);
     // Configure with two supervisors as described in the plan
     daemon.append_config(
-        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.zeta]\ncli = \"claude\"\n[supervisors.alpha]\ncli = \"claude\"\n",
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"lead\"\nlead_hours = 168\n[supervisors.zeta]\ncli = \"claude\"\n[supervisors.alpha]\ncli = \"claude\"\n",
     );
     let (mut owner, sinks) = daemon.bare_owner().await;
     let started = History::start(
