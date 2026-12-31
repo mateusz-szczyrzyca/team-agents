@@ -114,7 +114,7 @@ fn member_answered_coordinator(
 #[derive(Debug, thiserror::Error)]
 enum MemberAnsweredError {
     /// The answers cannot be handed to a run, or the text of the questions cannot be made.
-    #[error("the answers of a member cannot be given to the coordinator: {0}")]
+    #[error("the answers of a member cannot be given to the coordinator")]
     Answers(#[from] crate::daemon::questions::TextError),
     /// A text of a team's life cannot be rendered.
     #[error("the chat of the answers of a member cannot be rendered")]
