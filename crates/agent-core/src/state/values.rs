@@ -55,6 +55,9 @@ pub enum InvalidTimestamp {
 }
 
 impl Timestamp {
+    /// The Unix epoch, 1970-01-01T00:00:00Z; the anchor [`crate::decide::turn::Turn::open`] uses without a clock.
+    pub const EPOCH: Self = Self(UtcDateTime::UNIX_EPOCH);
+
     /// The time `value`.
     ///
     /// # Errors
