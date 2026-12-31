@@ -5,7 +5,7 @@ use agent_core::config::{Agreement as ConfiguredAgreement, SupervisorName};
 use agent_core::decide::agreement::{self, Ballot, Voter};
 use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::protocol::{Command, ProposalView};
-use agent_core::state::{Proposal, ProposalId, RoomText, Vote};
+use agent_core::state::{Proposal, ProposalId, ProposalSettlement, RoomText, Settlement, Vote};
 
 /// A recorded vote either completes here or hands one approved request back to normal dispatch.
 pub(in crate::daemon::owner) enum Voted {
@@ -24,6 +24,26 @@ fn rule_of(configured: ConfiguredAgreement) -> agreement::Agreement {
     }
 }
 
+/// What a saved vote leads to: nothing more, a run as the proposer asked, or a drop with the reason for the room.
+enum Next {
+    /// The vote is only recorded.
+    Record,
+    /// The proposal runs as its proposer asked; `how` says who approved it, for the room.
+    Run {
+        /// The command the proposal offers.
+        command: Box<Command>,
+        /// The proposer, whose authority the command runs under.
+        proposer: SupervisorName,
+        /// Who approved the run, in words for the room.
+        how: &'static str,
+    },
+    /// The proposal is dropped; `reason` is what the room and the refusal say.
+    Drop {
+        /// Why the proposal cannot run, in words for the room.
+        reason: &'static str,
+    },
+}
+
 /// What a request becomes after the proposal commands: a reply to deliver, or a request to dispatch.
 #[derive(Debug)]
 pub(in crate::daemon::owner) enum Routed {
@@ -34,16 +54,15 @@ pub(in crate::daemon::owner) enum Routed {
 }
 
 impl Owner {
-    /// Whether the votes already agree on `proposal` under the configured rule, so that it runs now.
-    ///
-    /// `extra` is a vote being cast and not saved yet. The rule is judged at the opening of the proposal, so only the
-    /// votes count here: a proposal still waiting for its objection time is not agreed yet.
-    fn agreed(&self, proposal: &Proposal, extra: Option<&Vote>) -> bool {
+    /// The verdict of the configured rule on `proposal` as its votes stand; `extra` is a vote being cast and not saved
+    /// yet. The rule is judged at the opening of the proposal, so only the votes count here: a proposal still waiting
+    /// for its objection time is not agreed yet.
+    fn verdict(&self, proposal: &Proposal, extra: Option<&Vote>) -> agreement::Outcome {
         let settings = self.parts.settings.config.supervision();
-        let supervisors: Vec<SupervisorName> = self.parts.settings.config.supervisors().keys().cloned().collect();
-        let Some(lead) = supervisors.first() else {
-            return false;
-        };
+        let supervisors = self.parts.settings.config.supervisor_order();
+        // The lead is the first declared supervisor, as the README says. With none declared the proposer stands in as
+        // lead: it is not configured either, so `decide` drops the proposal.
+        let lead = supervisors.first().unwrap_or(&proposal.by);
         let mut ballots = Vec::new();
         for vote in proposal.votes.iter().chain(extra) {
             let voter = match &vote.by {
@@ -60,7 +79,7 @@ impl Owner {
             ballots.push(Ballot { voter, vote });
         }
         let input = agreement::Input {
-            supervisors: &supervisors,
+            supervisors,
             proposer: &proposal.by,
             lead,
             votes: &ballots,
@@ -68,18 +87,31 @@ impl Owner {
             objection_minutes: settings.objection_minutes(),
             now: proposal.at,
         };
-        agreement::decide(rule_of(settings.agreement()), &input) == agreement::Outcome::Run
+        agreement::decide(rule_of(settings.agreement()), &input)
     }
 
-    /// A human's decision or an agreement settles a proposal: no further vote is taken on it.
+    /// Whether `proposal` may run now: its proposer still holds the permission and its target still exists.
+    fn proposal_may_run(&self, proposal: &Proposal) -> bool {
+        let allowed = self
+            .parts
+            .settings
+            .config
+            .supervisors()
+            .get(&proposal.by)
+            .is_some_and(|config| supervisor_may(&proposal.command, &config.permissions));
+        allowed && self.proposal_target_exists(&proposal.command)
+    }
+
+    /// A human's decision or a recorded settlement ends a proposal: no further vote is taken on it.
     ///
-    /// Older proposal records without a human decision or an agreement remain open.
+    /// The settlement is the one saved when the proposal ran or was dropped, so a later change of the configuration
+    /// neither reopens it nor settles it again. Proposals saved before settlements stay open until a decision.
     fn settled(&self, proposal: &Proposal) -> bool {
-        proposal
-            .votes
-            .iter()
-            .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
-            || self.agreed(proposal, None)
+        self.parts.state.proposal_settlement(&proposal.id).is_some()
+            || proposal
+                .votes
+                .iter()
+                .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
     }
 
     /// Resolves identity from credentials, never from request payloads.
@@ -141,7 +173,10 @@ impl Owner {
         Ok(Reply::Proposals { proposals })
     }
 
-    /// Saves one bounded vote atomically before a human-approved command can run.
+    /// Saves one bounded vote atomically, with the settlement it causes, before a command runs or is dropped.
+    ///
+    /// A human's yes runs the proposal, and a supervisor's vote runs it when the rule agrees. A run is checked against
+    /// the proposer's permission and the target before the vote is saved: when either is gone the proposal is dropped.
     pub(in crate::daemon::owner) async fn vote_request(
         &mut self,
         client: &Client,
@@ -187,64 +222,97 @@ impl Owner {
         if let Err(error) = serde_json::to_writer_pretty(&mut counter, &(self.parts.state.proposals(), &vote)) {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
-        // A human's yes runs the proposal; so does a supervisor's vote that completes the agreement.
-        let agreed = !human && self.agreed(saved, Some(&vote));
-        let runs = (human && yes) || agreed;
-        // A run records its outcome in the room; a room that cannot take it refuses before the vote resolves.
-        if runs && let Err(failure) = self.check_room_action() {
+        // A supervisor's vote is judged by the rule at once; a human's vote is not judged by it.
+        let verdict = (!human).then(|| self.verdict(saved, Some(&vote)));
+        let rule_drops = verdict == Some(agreement::Outcome::Drop);
+        let runs = (human && yes) || verdict == Some(agreement::Outcome::Run);
+        let may_run = runs && self.proposal_may_run(saved);
+        let settlement = if human {
+            None
+        } else if may_run {
+            Some(Settlement::Agreed)
+        } else if runs || rule_drops {
+            Some(Settlement::Dropped)
+        } else {
+            None
+        };
+        let next = if may_run {
+            Next::Run {
+                command: Box::new(saved.command.clone()),
+                proposer: saved.by.clone(),
+                how: if human {
+                    "approved by the human"
+                } else {
+                    "agreed by the supervisors"
+                },
+            }
+        } else if rule_drops {
+            Next::Drop {
+                reason: "its proposer or the lead is no longer a configured supervisor",
+            }
+        } else if runs {
+            Next::Drop {
+                reason: "permission or target is no longer available",
+            }
+        } else {
+            Next::Record
+        };
+        // A run or a drop records its outcome in the room; a room that cannot take it refuses before the vote resolves.
+        if (runs || rule_drops)
+            && let Err(failure) = self.check_room_action()
+        {
             return Ok(Err(failure));
         }
         let previous = self.parts.state.proposals().to_vec();
+        let previous_settlements = self.parts.state.proposal_settlements().to_vec();
         let mut proposals = previous.clone();
         let Some(proposal) = proposals.iter_mut().find(|p| p.id == id) else {
             return Ok(Err(refused("unknown proposal")));
         };
         proposal.votes.push(vote);
-        let how = if human {
-            "approved by the human"
-        } else {
-            "agreed by the supervisors"
-        };
-        let approved = if runs {
-            Some((proposal.command.clone(), proposal.by.clone(), how))
-        } else {
-            None
-        };
         self.parts.state.set_proposals(proposals);
+        if let Some(settlement) = settlement {
+            let mut settlements = previous_settlements.clone();
+            settlements.push(ProposalSettlement {
+                id: id.clone(),
+                settlement,
+            });
+            self.parts.state.set_proposal_settlements(settlements);
+        }
         if let Err(error) = self.save().await {
             self.parts.state.set_proposals(previous);
+            self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
-        let Some((command, name, how)) = approved else {
-            return Ok(Ok(Voted::Recorded));
-        };
-        let allowed = self
-            .parts
-            .settings
-            .config
-            .supervisors()
-            .get(&name)
-            .is_some_and(|config| supervisor_may(&command, &config.permissions));
-        if !allowed || !self.proposal_target_exists(&command) {
-            if let Err(failure) = self
-                .record_room_action(&format!(
-                    "proposal {id} dropped: permission or target is no longer available"
-                ))
-                .await?
-            {
-                return Ok(Err(failure));
+        self.finish_vote(&id, next).await
+    }
+
+    /// Records the room entry of a saved vote's outcome and returns what the request answers or runs.
+    async fn finish_vote(&mut self, id: &ProposalId, next: Next) -> Result<Result<Voted, Failure>, OwnerError> {
+        match next {
+            Next::Record => Ok(Ok(Voted::Recorded)),
+            Next::Run { command, proposer, how } => {
+                if let Err(failure) = self
+                    .record_room_action(&format!(
+                        "proposal {id} {how}; executing {} as {proposer}",
+                        command.name()
+                    ))
+                    .await?
+                {
+                    return Ok(Err(failure));
+                }
+                Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer })))
             }
-            return Ok(Err(refused(
-                "proposal dropped: permission or target is no longer available",
-            )));
+            Next::Drop { reason } => {
+                if let Err(failure) = self
+                    .record_room_action(&format!("proposal {id} dropped: {reason}"))
+                    .await?
+                {
+                    return Ok(Err(failure));
+                }
+                Ok(Err(refused(format!("proposal dropped: {reason}"))))
+            }
         }
-        if let Err(failure) = self
-            .record_room_action(&format!("proposal {id} {how}; executing {} as {name}", command.name()))
-            .await?
-        {
-            return Ok(Err(failure));
-        }
-        Ok(Ok(Voted::Execute(Box::new(command), Authority::Supervisor { name })))
     }
 
     /// Answers the proposal commands; every other request is handed back for dispatch unchanged.
