@@ -26,7 +26,6 @@ async fn send_proposes_and_waits_for_agreement() {
                         question: NonZeroU32::MIN,
                         verdict: Verdict::Accept,
                     }])
-                    .map_err(|_| agent_core::protocol::AnswerListError::Empty)
                     .unwrap(),
                 })
             );
@@ -54,7 +53,6 @@ async fn send_proposes_and_waits_for_agreement() {
         question: NonZeroU32::MIN,
         verdict: Verdict::Accept,
     }])
-    .map_err(|_| agent_core::protocol::AnswerListError::Empty)
     .unwrap();
 
     send(&mut connection, &delivery, list, &mut out).await.unwrap();

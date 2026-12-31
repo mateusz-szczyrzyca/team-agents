@@ -10,7 +10,7 @@ use agent_runtime::store::Home;
 use super::*;
 use crate::testing::{Answer, FakeDaemon};
 
-/// Constructs a minimal RunRequest without needing git or CLI setup.
+/// Constructs a minimal `RunRequest` without needing git or CLI setup.
 fn run_request() -> RunRequest {
     RunRequest {
         allow_unpushed_base: false,
