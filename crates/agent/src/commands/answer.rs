@@ -234,10 +234,15 @@ async fn send(
             }
             Ok(())
         }
-        Ok(other) => Err(AnswerError::UnexpectedReply {
-            kind: kind_of(&other),
-            wanted: "the task that took the answers",
-        }),
+        Ok(other) => {
+            if super::control::print_proposed(&other, out).map_err(AnswerError::Output)? {
+                return Ok(());
+            }
+            Err(AnswerError::UnexpectedReply {
+                kind: kind_of(&other),
+                wanted: "the task that took the answers",
+            })
+        }
         Err(ClientError::Refused(failure)) if failure.kind == FailureKind::Invalid => Err(AnswerError::Incomplete {
             message: failure.message,
             task,
@@ -385,3 +390,6 @@ mod tests;
 
 #[cfg(test)]
 mod split_tests;
+
+#[cfg(test)]
+mod proposal_tests;

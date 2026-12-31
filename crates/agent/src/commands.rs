@@ -32,3 +32,6 @@ pub(crate) mod unpause;
 
 /// Stdio relay for a daemon-owned bus socket.
 pub(crate) mod bus_relay;
+
+#[cfg(test)]
+mod proposal_tests;

@@ -684,7 +684,23 @@ mode (`lead` for the lead supervisor's decision (default), `consensus_or_human` 
 or `majority` for majority vote); `objection_minutes` sets the voting window for other supervisors (default 15 minutes,
 bounds 1–240); `lead_hours` sets the interval before the lead role passes to the next supervisor in table order
 under `agreement = "lead"` (default 24 hours, bounds 1–168).
-For now, the keys are read but have no effect yet; single-supervisor behavior remains unchanged.
+With two or more configured supervisors, a permitted changing request on `supervisor.sock` is stored instead of
+executed. The reply is `proposed P-N, waits for agreement`, and the proposer supplies the initial yes vote.
+Reads and room messages remain immediate, as do changes from a single supervisor.
+Notifications to the human remain immediate with several supervisors: agreement must not delay a supervisor calling
+the human. They retain room action entries and per-supervisor hourly limits. Missing targets and answers to questions
+that are no longer open are refused immediately, with the usual action entry and no proposal.
+Proposals survive daemon restarts; their format is described in [`docs/state.md`](docs/state.md#supervision-room).
+The daemon allows at most 128 retained proposals and 1 MiB of encoded proposal data.
+A request that would exceed either limit is refused without changing saved proposals or waking other supervisors.
+Older saved backlogs remain readable; further growth is refused while they exceed these limits.
+Voting and agreement execution are not available yet, so stored proposals wait without running their commands.
+
+Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
+no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
+While a supervisor is busy or rate limited, it keeps at most sixteen individual proposal wakes. Additional IDs
+coalesce into one inclusive range so a later run can recover the backlog from saved proposals. The wake names
+the range and warns that it may include the supervisor's own or already settled proposals; it carries no votes.
 
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;

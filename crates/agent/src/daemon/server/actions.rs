@@ -3,6 +3,14 @@ use super::{AccessGate, Authority, Command, Failure, Listener, Message, Request,
 use agent_core::ids::SupervisorName;
 use agent_core::protocol::{FailureKind, Target};
 
+/// An authorized request either dispatches now or waits as a stored proposal.
+pub(super) enum Authorized {
+    /// A request that may execute immediately.
+    Dispatch(Authority, Option<Action>),
+    /// A change retained for agreement instead of execution.
+    Proposed(agent_core::state::ProposalId),
+}
+
 /// Only authenticated changing requests have a room action.
 pub(super) struct Action {
     /// The name proven by the socket credential before checking permissions.
@@ -116,13 +124,21 @@ pub(super) async fn finish<T>(
 }
 
 /// Checks known identity collisions before an authorized change is dispatched.
-async fn preflight(inbox: &mpsc::Sender<Message>, action: Option<&Action>) -> Result<(), Failure> {
-    if action.is_none() {
-        return Ok(());
-    }
+async fn preflight(
+    inbox: &mpsc::Sender<Message>,
+    action: Option<&Action>,
+    command: &Command,
+) -> Result<Option<agent_core::state::ProposalId>, Failure> {
+    let Some(action) = action else {
+        return Ok(None);
+    };
     let (reply, answer) = oneshot::channel();
     inbox
-        .send(Message::CheckAction { reply })
+        .send(Message::CheckAction {
+            by: action.supervisor.clone(),
+            command: command.clone(),
+            reply,
+        })
         .await
         .map_err(|_closed| gone())?;
     answer.await.map_err(|_dropped| gone())?
@@ -143,7 +159,7 @@ pub(super) async fn authorize(
     listener: Listener,
     request: &Request,
     inbox: &mpsc::Sender<Message>,
-) -> Result<(Authority, Option<Action>), Failure> {
+) -> Result<Authorized, Failure> {
     let (decision, supervisor) = if listener == Listener::Supervisor {
         access.check_attributed(listener, request)
     } else {
@@ -151,10 +167,10 @@ pub(super) async fn authorize(
     };
     let action = Action::new(&request.command, supervisor);
     match decision {
-        Ok(authority) => {
-            preflight(inbox, action.as_ref()).await?;
-            Ok((authority, action))
-        }
+        Ok(authority) => match preflight(inbox, action.as_ref(), &request.command).await? {
+            Some(id) => Ok(Authorized::Proposed(id)),
+            None => Ok(Authorized::Dispatch(authority, action)),
+        },
         Err(refusal) => {
             let failure = refused(request, &refusal);
             finish(inbox, action, Err(failure)).await

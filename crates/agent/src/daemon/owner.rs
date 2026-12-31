@@ -227,7 +227,6 @@ const SECS_PER_MINUTE: u64 = 60;
 
 /// What a connection asks of the owner.
 #[derive(Debug)]
-#[expect(clippy::large_enum_variant, reason = "one move per request, reply fixed by protocol")]
 pub(super) enum Message {
     /// A request, to answer.
     Request {
@@ -264,8 +263,12 @@ pub(super) enum Message {
     },
     /// Checks known room retention refusals before dispatching a supervisor change.
     CheckAction {
-        /// Acknowledges that the current room identities can be retained.
-        reply: oneshot::Sender<Result<(), Failure>>,
+        /// Authenticated author whose permission has already been checked.
+        by: agent_core::ids::SupervisorName,
+        /// The permitted changing request, retained when agreement is needed.
+        command: Command,
+        /// A stored proposal, or permission to dispatch immediately.
+        reply: oneshot::Sender<Result<Option<agent_core::state::ProposalId>, Failure>>,
     },
     /// A final authenticated supervisor outcome to retain before its socket response.
     RecordAction {
@@ -4996,7 +4999,7 @@ impl Owner {
                         tracing::debug!(event = LogEvent::PeerGone.as_str(), "the stop connection closed");
                     }
                 }
-                Message::CheckAction { reply } => self.check_action_request(reply),
+                Message::CheckAction { by, command, reply } => self.check_action_request(by, command, reply).await,
                 Message::RecordAction { text, reply } => self.record_action_request(&text, reply).await,
                 Message::Subscribe { team, reply } => {
                     // The receiver is made before the teams are read, and nothing changes between: no event is missed.

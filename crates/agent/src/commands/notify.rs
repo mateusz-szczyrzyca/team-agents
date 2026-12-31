@@ -21,6 +21,10 @@ pub(crate) async fn notify(
     let reply = connection
         .request(CLIENT, Command::Notify(NotifyRequest { title, text }))
         .await?;
+    // Decode proposal replies from older daemons that still subject notices to agreement.
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Notified { from } = reply else {
         return Err(unexpected(&reply));
     };

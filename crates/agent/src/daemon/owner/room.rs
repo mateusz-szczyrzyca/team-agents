@@ -264,3 +264,6 @@ impl Owner {
 mod tests;
 #[cfg(test)]
 mod turn_tests;
+
+#[cfg(test)]
+mod proposal_tests;

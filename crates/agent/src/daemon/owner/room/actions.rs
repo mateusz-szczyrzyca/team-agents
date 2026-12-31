@@ -1,6 +1,40 @@
 //! Action retention shares the room's redactor and persistence without advancing a turn.
 use super::{Failure, Owner, OwnerError, Reply, RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp, refused};
 
+use agent_core::state::Proposal;
+
+/// Maximum retained proposal count, bounding repeated request work.
+const MAX_RETAINED_PROPOSALS: usize = 128;
+/// Encoded proposal budget, leaving headroom below the state's 64 MiB limit.
+const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
+
+/// A new proposal would exceed the retained backlog's resource budget.
+#[derive(Debug, thiserror::Error)]
+enum ProposalCapacityError {
+    /// No more proposals fit in the retained count budget.
+    #[error("retained proposal count limit reached")]
+    Count,
+    /// Task-list serialization clones its input, so bound it before encoding.
+    #[error("proposal task list exceeds one mebibyte")]
+    TaskList,
+    /// Streaming encoding failed, including exhaustion of the fixed byte budget.
+    #[error("cannot encode retained proposals within one mebibyte")]
+    Encoding(#[source] serde_json::Error),
+}
+
+/// Checks encoded capacity without cloning the retained vector or growing an output buffer.
+fn check_proposal_capacity(retained: &[Proposal], next: &Proposal) -> Result<(), ProposalCapacityError> {
+    if retained.iter().chain(std::iter::once(next)).any(|proposal| {
+        matches!(&proposal.command, agent_core::protocol::Command::Run(request)
+            if request.task_list.text().len() >= MAX_PROPOSAL_BYTES)
+    }) {
+        return Err(ProposalCapacityError::TaskList);
+    }
+    let mut buffer = vec![0; MAX_PROPOSAL_BYTES];
+    // The tuple adds delimiters and indentation, conservatively bounding the saved flat array.
+    serde_json::to_writer_pretty(buffer.as_mut_slice(), &(retained, next)).map_err(ProposalCapacityError::Encoding)
+}
+
 impl Owner {
     /// Rejects known identity collisions before a supervisor command can change anything.
     pub(in crate::daemon) fn check_room_action(&self) -> Result<Option<RoomId>, Failure> {
@@ -15,13 +49,136 @@ impl Owner {
         Ok(Some(id))
     }
 
-    /// Replies to the socket preflight without changing room state.
-    pub(in crate::daemon) fn check_action_request(&self, reply: tokio::sync::oneshot::Sender<Result<(), Failure>>) {
-        if reply.send(self.check_room_action().map(|_id| ())).is_err() {
+    /// Persists an allowed proposal before acknowledging the socket preflight.
+    pub(in crate::daemon) async fn check_action_request(
+        &mut self,
+        by: agent_core::ids::SupervisorName,
+        command: agent_core::protocol::Command,
+        reply: tokio::sync::oneshot::Sender<Result<Option<agent_core::state::ProposalId>, Failure>>,
+    ) {
+        let result = match self.propose(by, command).await {
+            Ok(result) => result,
+            Err(error) => Err(Failure {
+                kind: agent_core::protocol::FailureKind::Internal,
+                message: agent_runtime::process::error_chain(&error),
+            }),
+        };
+        if reply.send(result).is_err() {
             tracing::debug!(
                 event = agent_core::log::LogEvent::PeerGone.as_str(),
                 "the action preflight connection closed"
             );
+        }
+    }
+
+    /// Leaves stale requests on the normal refusal path, preserving their audit and error kind.
+    async fn propose(
+        &mut self,
+        by: agent_core::ids::SupervisorName,
+        command: agent_core::protocol::Command,
+    ) -> Result<Result<Option<agent_core::state::ProposalId>, Failure>, OwnerError> {
+        use agent_core::state::{ProposalId, Vote};
+        if let Err(failure) = self.check_room_action() {
+            return Ok(Err(failure));
+        }
+        if self.parts.settings.config.supervisors().len() < 2 || !self.proposal_target_exists(&command) {
+            return Ok(Ok(None));
+        }
+        if self.parts.state.proposals().len() >= MAX_RETAINED_PROPOSALS {
+            return Ok(Err(refused(ProposalCapacityError::Count.to_string())));
+        }
+        let id = match ProposalId::next(self.parts.state.proposals().iter().map(|p| &p.id).max()) {
+            Ok(id) => id,
+            Err(error) => return Ok(Err(refused(format!("cannot allocate proposal: {error}")))),
+        };
+        let at = Timestamp::now(&self.parts.clock)?;
+        // Changing socket requests carry no reason field; the bounded empty reason records that absence.
+        let reason = self
+            .history
+            .bounded_room_text("")
+            .map_err(agent_runtime::history::RoomAppendError::from)?;
+        let command_name = command.name();
+        let proposal = Proposal {
+            id: id.clone(),
+            by: by.clone(),
+            command,
+            reason: reason.clone(),
+            at,
+            votes: vec![Vote {
+                by: RoomAuthor::Supervisor(by.clone()),
+                yes: true,
+                reason,
+                at,
+            }],
+        };
+        if let Err(error) = check_proposal_capacity(self.parts.state.proposals(), &proposal) {
+            return Ok(Err(refused(agent_runtime::process::error_chain(&error))));
+        }
+        let previous = self.parts.state.proposals().to_vec();
+        let mut proposals = previous.clone();
+        proposals.push(proposal);
+        self.parts.state.set_proposals(proposals);
+        if let Err(error) = self.save().await {
+            self.parts.state.set_proposals(previous);
+            return Err(error);
+        }
+        self.publish(
+            at,
+            agent_core::protocol::EventKind::Proposal {
+                id: id.clone(),
+                by,
+                command: command_name.into(),
+            },
+        );
+        Ok(Ok(Some(id)))
+    }
+
+    /// Checks existence only; normal dispatch still owns operation-specific refusals.
+    fn proposal_target_exists(&self, command: &agent_core::protocol::Command) -> bool {
+        use agent_core::protocol::{Command, Target};
+        let state = &self.parts.state;
+        let task_exists = |id: &agent_core::ids::TaskId| {
+            state
+                .find_task(id)
+                .is_some_and(|task| task.member.status() != agent_core::status::TaskStatus::Done)
+                || self.serving.contains_key(id)
+        };
+        let target_exists = |target: &Target| match target {
+            Target::Task(id) => task_exists(id),
+            Target::Team(id) => state.team(id).is_some(),
+            Target::Round(_) => false,
+        };
+        match command {
+            Command::Answer(request) => state.find_task(&request.task).is_some_and(|task| {
+                task.member
+                    .open_question()
+                    .is_some_and(|q| q.number() == request.number)
+            }),
+            Command::Stop(request)
+            | Command::Pause(request)
+            | Command::Unpause(request)
+            | Command::Resume(request)
+            | Command::Renew(request) => target_exists(&request.target),
+            Command::Say(request) => target_exists(&request.target),
+            Command::Remove(request) => state.team(&request.team).is_some(),
+            Command::Accept(request) => state.team(&request.team).is_some(),
+            Command::Swap(request) => task_exists(&request.task),
+            Command::Add(request) => state
+                .find_round(&request.round)
+                .is_some_and(|(_, round)| round.ended().is_none()),
+            Command::Run(request) => self.parts.settings.config.repo(&request.repo).is_some(),
+            // Calling the human stays immediate, after the room audit checks above.
+            Command::Notify(_)
+            | Command::Status(_)
+            | Command::Show(_)
+            | Command::Subscribe(_)
+            | Command::History(_)
+            | Command::RestartCheck
+            | Command::Room(_)
+            | Command::Gate(_)
+            | Command::WorkerRequests(_)
+            | Command::ResourceRun(_)
+            | Command::Unhold(_) => false,
         }
     }
 

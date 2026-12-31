@@ -19,6 +19,9 @@ pub(crate) async fn renew(
     let reply = connection
         .request(CLIENT, Command::Renew(ControlRequest { target }))
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Applied { tasks } = reply else {
         return Err(unexpected(&reply));
     };

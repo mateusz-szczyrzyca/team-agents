@@ -211,6 +211,15 @@ pub enum EventKind {
         /// Who used it.
         by: Client,
     },
+    /// A supervisor proposed a change; votes and reasons are intentionally absent.
+    Proposal {
+        /// The stored proposal.
+        id: crate::state::ProposalId,
+        /// The proposer, excluded from its own wake.
+        by: crate::ids::SupervisorName,
+        /// The command name, without arguments or secrets.
+        command: String,
+    },
 }
 
 impl EventKind {
