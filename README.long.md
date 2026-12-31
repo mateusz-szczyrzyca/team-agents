@@ -691,6 +691,9 @@ Notifications to the human remain immediate with several supervisors: agreement 
 the human. They retain room action entries and per-supervisor hourly limits. Missing targets and answers to questions
 that are no longer open are refused immediately, with the usual action entry and no proposal.
 Proposals survive daemon restarts; their format is described in [`docs/state.md`](docs/state.md#supervision-room).
+The daemon allows at most 128 retained proposals and 1 MiB of encoded proposal data.
+A request that would exceed either limit is refused without changing saved proposals or waking other supervisors.
+Older saved backlogs remain readable; further growth is refused while they exceed these limits.
 Voting and agreement execution are not available yet, so stored proposals wait without running their commands.
 
 Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
