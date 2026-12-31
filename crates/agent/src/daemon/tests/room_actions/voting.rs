@@ -468,5 +468,46 @@ async fn a_large_proposal_still_takes_the_humans_no() -> io::Result<()> {
     f.stop().await.map_err(io::Error::other)
 }
 
+/// A proposal filed just under the supervisors' budget leaves room only in the reserve: the human's no with a long
+/// reason is accepted, although the same vote would not fit in the budget that proposals and supervisor votes share.
+#[tokio::test]
+async fn a_human_no_fits_in_the_reserve_kept_from_proposals() -> io::Result<()> {
+    use agent_core::protocol::RunRequest;
+    use agent_core::state::{MergeMode, TaskListText};
+
+    let mut f = setup_with(&solo_state(), RUN_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    let near_budget = Command::Run(RunRequest {
+        allow_unpushed_base: false,
+        repo: repo(),
+        checkout: abs(f.home.root()),
+        agents: vec!["claude-1".parse().map_err(io::Error::other)?]
+            .try_into()
+            .map_err(io::Error::other)?,
+        task_list: TaskListText::new("a".repeat(980_000)).map_err(io::Error::other)?,
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    });
+    let filed = request(&mut proposer, Some(&alpha), near_budget).await?;
+    assert!(
+        matches!(
+            filed,
+            Outcome::Ok {
+                reply: Reply::Proposed { .. }
+            }
+        ),
+        "a proposal just under the supervisors' budget is filed: {filed:?}"
+    );
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let rejected = cast_vote(&mut human, Some(&owner), "P-1", false, &"r".repeat(4000)).await?;
+    assert_eq!(
+        rejected["status"], "ok",
+        "the human's no uses the reserve and is recorded: {rejected}"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
 /// Two supervisors, alpha allowed to run changes, for proposals that carry a run request.
 const RUN_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"run\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
