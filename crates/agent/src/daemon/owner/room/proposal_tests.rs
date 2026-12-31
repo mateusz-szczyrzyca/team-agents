@@ -665,4 +665,15 @@ async fn a_failed_room_record_of_an_agreed_run_leaves_the_proposal_open() {
         saved.as_slice(),
         "the failed vote is rolled back to the proposal as it was saved"
     );
+    let stored = checked.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_settlement(&id),
+        None,
+        "the rolled-back settlement is saved, not only held in memory"
+    );
+    assert_eq!(
+        stored.proposals(),
+        saved.as_slice(),
+        "the rolled-back proposal is saved, not only held in memory"
+    );
 }
