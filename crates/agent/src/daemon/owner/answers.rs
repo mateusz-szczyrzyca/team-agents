@@ -101,7 +101,6 @@ pub(super) enum AnswerSource {
 }
 
 impl AnswerSource {
-    /// The source of a socket answer with the authority its connection granted.
     pub(super) fn from_authority(authority: &agent_core::decide::control::Authority) -> Self {
         if matches!(authority, agent_core::decide::control::Authority::Owner) {
             Self::Human
@@ -110,7 +109,6 @@ impl AnswerSource {
         }
     }
 
-    /// The decider recorded in the question state and the history.
     fn decided_by(&self) -> DecidedBy {
         match self {
             Self::Human => DecidedBy::Human,
@@ -118,8 +116,6 @@ impl AnswerSource {
         }
     }
 }
-
-/// The agent the chat of a member's answered questions goes to: the team's coordinator, for a member whose file is no checks file, while the coordinator is not done.
 fn member_answered_coordinator(
     role: Role,
     checks: bool,
@@ -156,6 +152,17 @@ enum MemberAnsweredError {
     /// A variable name of the program is not valid.
     #[error("a variable of the chat of the answers of a member is not valid")]
     Variable(#[from] agent_core::prompt::VariablesError),
+}
+
+impl MemberAnsweredError {
+    fn warn(&self, task: &TaskId) {
+        tracing::warn!(
+            event = LogEvent::QuestionsFileInvalid.as_str(),
+            task = %task,
+            error = %error_chain(self),
+            "the chat of the answers of a member cannot be made for the coordinator"
+        );
+    }
 }
 
 /// Warns that the answers saved for the run of `task` number `number` cannot reach it while it goes, with `what` naming
@@ -1211,7 +1218,7 @@ impl Owner {
     }
 
     /// Puts the chat of a member's answers on the outbox for the team's coordinator (#1223); only an owner-authenticated or saved-file human answer is told, and a render failure is only warned about (F-567, finding 11).
-    fn tell_the_coordinator_of_member_answers(
+    fn tell_coordinator(
         &mut self,
         task: &TaskId,
         open: &WaitingQuestions,
@@ -1347,14 +1354,8 @@ impl Owner {
             channel,
             "the questions are answered"
         );
-        if let Err(error) = self.tell_the_coordinator_of_member_answers(task, open, file, &source) {
-            tracing::warn!(
-                event = LogEvent::QuestionsFileInvalid.as_str(),
-                task = %task,
-                error = %error_chain(&error),
-                "the chat of the answers of a member cannot be made for the coordinator"
-            );
-        }
+        self.tell_coordinator(task, open, file, &source)
+            .unwrap_or_else(|error| error.warn(task));
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
     }
