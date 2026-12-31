@@ -297,15 +297,17 @@ async fn waiting_questions(
     Ok(asked(&member))
 }
 
-/// The open questions of `member`, or its status when it asks nothing.
+/// The questions `member` waits for answers to, or its status when it asks nothing. The same as the daemon's test: the
+/// open questions of a member in `questions`, or the open round overdue question of a member stopped for its round
+/// (#1314).
 fn asked(member: &Member) -> Result<WaitingQuestions, TaskStatus> {
-    match member.open_question() {
-        Some(question) if member.status() == TaskStatus::Questions => Ok(WaitingQuestions {
+    member
+        .awaiting_answer()
+        .map(|question| WaitingQuestions {
             number: question.number(),
             file: question.file().as_path().to_path_buf(),
-        }),
-        Some(_) | None => Err(member.status()),
-    }
+        })
+        .ok_or_else(|| member.status())
 }
 
 /// The verdicts of the questions file at `path`: one for each question it has an answer to.
