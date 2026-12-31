@@ -83,7 +83,9 @@ impl Owner {
         request: RoomRequest,
         by: DecidedBy,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
-        self.expire_room_turn(Timestamp::now(&self.parts.clock)?).await?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        let since = Timestamp::from_utc(self.started_at)?;
+        self.expire_room_turn(now).await?;
         if self.parts.settings.config.supervisors().is_empty() {
             return Ok(Err(refused("no supervisor is configured")));
         }
@@ -170,29 +172,37 @@ impl Owner {
         };
         let entry = RoomEntry {
             id,
-            at: Timestamp::now(&self.parts.clock)?,
+            at: now,
             from: author,
             kind: RoomKind::Message,
             text,
             to,
             reply_to,
         };
-        let next_turn = self.next_room_turn(&entry, credential.as_ref());
+        let next_turn = self.next_room_turn(&entry, credential.as_ref(), since, now);
         self.post_room(entry, next_turn, credential.as_ref()).await
     }
 
     /// Selects the saved turn after a human message or authenticated completion.
-    fn next_room_turn(&self, entry: &RoomEntry, credential: Option<&ControlToken>) -> Option<Turn> {
+    fn next_room_turn(
+        &self,
+        entry: &RoomEntry,
+        credential: Option<&ControlToken>,
+        since: Timestamp,
+        now: Timestamp,
+    ) -> Option<Turn> {
         match &entry.from {
             RoomAuthor::Human { .. } => match self.parts.state.room_turn().cloned() {
                 Some(mut turn) => {
                     turn.join(entry.id.clone());
                     Some(turn)
                 }
-                None => Turn::open(
+                None => Turn::open_at(
                     &self.parts.settings.config,
                     entry.id.clone(),
                     entry.to.as_ref().map(agent_core::state::RoomRecipient::supervisor),
+                    since,
+                    now,
                 ),
             },
             RoomAuthor::Supervisor(_) | RoomAuthor::Daemon

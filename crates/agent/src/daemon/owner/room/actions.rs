@@ -1,7 +1,7 @@
 //! Action retention shares the room's redactor and persistence without advancing a turn.
 use super::{Failure, Owner, OwnerError, Reply, RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp, refused};
 
-use agent_core::state::Proposal;
+use agent_core::state::{Proposal, RoomText};
 
 /// Maximum retained proposal count, bounding repeated request work.
 const MAX_RETAINED_PROPOSALS: usize = 128;
@@ -159,6 +159,22 @@ impl Owner {
             self.parts.state.set_proposals(previous);
             return Err(error);
         }
+        let open_text = format!("proposal {id} opened by {by}: {command_name}");
+        // The proposal is already saved and acknowledged; a failed room audit is a side effect and its wake still
+        // goes out, so a retry does not create a second proposal.
+        match self.record_room_action(&open_text).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(failure)) => tracing::warn!(
+                proposal = %id,
+                message = %failure.message,
+                "the opened proposal cannot be written to the room; the proposal stays saved and wakes the others"
+            ),
+            Err(error) => tracing::warn!(
+                proposal = %id,
+                error = %agent_runtime::process::error_chain(&error),
+                "the opened proposal cannot be written to the room; the proposal stays saved and wakes the others"
+            ),
+        }
         self.publish(
             at,
             agent_core::protocol::EventKind::Proposal {
@@ -257,6 +273,24 @@ impl Owner {
             .history
             .bounded_room_text(text)
             .map_err(agent_runtime::history::RoomAppendError::from)?;
+        self.post_room_action(id, text).await
+    }
+
+    /// Retains a trusted room action whose text already fits the room's 16 KiB limit.
+    pub(in crate::daemon) async fn record_room_action_text(
+        &mut self,
+        text: RoomText,
+    ) -> Result<Result<Reply, Failure>, OwnerError> {
+        let id = match self.check_room_action() {
+            Ok(Some(id)) => id,
+            Ok(None) => return Ok(Ok(Reply::Applied { tasks: vec![] })),
+            Err(failure) => return Ok(Err(failure)),
+        };
+        self.post_room_action(id, text).await
+    }
+
+    /// Posts one daemon action entry without changing the turn.
+    async fn post_room_action(&mut self, id: RoomId, text: RoomText) -> Result<Result<Reply, Failure>, OwnerError> {
         let entry = RoomEntry {
             id,
             at: Timestamp::now(&self.parts.clock)?,

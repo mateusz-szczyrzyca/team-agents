@@ -13,6 +13,35 @@ fn resolved(proposal: &Proposal) -> bool {
         .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
 }
 
+/// Largest unredacted byte length of one resolution room entry, leaving headroom below the 16 KiB room text limit.
+const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
+
+/// Formats one vote as its author, side and debug-quoted reason so quotes and separators stay unambiguous.
+fn vote_line(vote: &Vote) -> String {
+    let side = if vote.yes { "yes" } else { "no" };
+    format!("{} {side} {:?}", String::from(vote.by.clone()), vote.reason.as_str())
+}
+
+/// Splits resolution text into room-sized pieces on character boundaries without losing any character.
+fn room_chunks(text: &str) -> Result<Vec<RoomText>, agent_core::state::InvalidRoomText> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut bytes = 0usize;
+    for character in text.chars() {
+        let size = character.len_utf8();
+        if bytes.saturating_add(size) > MAX_RESOLUTION_ENTRY_BYTES && !current.is_empty() {
+            chunks.push(RoomText::try_from(std::mem::take(&mut current))?);
+            bytes = 0;
+        }
+        current.push(character);
+        bytes = bytes.saturating_add(size);
+    }
+    if !current.is_empty() {
+        chunks.push(RoomText::try_from(current)?);
+    }
+    Ok(chunks)
+}
+
 /// A recorded vote either completes here or hands one approved request back to normal dispatch.
 pub(in crate::daemon::owner) enum Voted {
     /// A supervisor vote or human rejection has no command to execute.
@@ -90,6 +119,50 @@ impl Owner {
         Ok(Reply::Proposals { proposals })
     }
 
+    /// Records the outcome and every vote with its reason, putting the outcome and the human's vote first.
+    ///
+    /// The human's vote is already saved when this runs: a failed room entry is a logged side effect so the
+    /// committed decision still completes.
+    async fn record_proposal_resolution(&mut self, id: &ProposalId, outcome: &str, votes: &[Vote]) {
+        let human = votes.iter().find(|vote| matches!(vote.by, RoomAuthor::Human { .. }));
+        let mut lines = Vec::with_capacity(votes.len().saturating_add(1));
+        match human {
+            Some(vote) => lines.push(format!("{outcome}; {}", vote_line(vote))),
+            None => lines.push(outcome.to_owned()),
+        }
+        for vote in votes.iter().filter(|vote| !matches!(vote.by, RoomAuthor::Human { .. })) {
+            lines.push(format!("proposal {id} vote {}", vote_line(vote)));
+        }
+        for line in lines {
+            let chunks = match room_chunks(&line) {
+                Ok(chunks) => chunks,
+                Err(error) => {
+                    tracing::warn!(
+                        proposal = %id,
+                        error = %error,
+                        "the proposal resolution cannot be written to the room; the decision still completes"
+                    );
+                    continue;
+                }
+            };
+            for chunk in chunks {
+                match self.record_room_action_text(chunk).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(failure)) => tracing::warn!(
+                        proposal = %id,
+                        message = %failure.message,
+                        "the proposal resolution cannot be written to the room; the decision still completes"
+                    ),
+                    Err(error) => tracing::warn!(
+                        proposal = %id,
+                        error = %agent_runtime::process::error_chain(&error),
+                        "the proposal resolution cannot be written to the room; the decision still completes"
+                    ),
+                }
+            }
+        }
+    }
+
     /// Saves one bounded vote atomically before a human-approved command can run.
     pub(in crate::daemon::owner) async fn vote_request(
         &mut self,
@@ -137,8 +210,8 @@ impl Owner {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
         let approving = human && yes;
-        // An approval records its outcome in the room; a room that cannot take it refuses before the vote resolves.
-        if approving && let Err(failure) = self.check_room_action() {
+        // A human decision's room entry is preflighted before the vote resolves; a later write failure is a side effect.
+        if human && let Err(failure) = self.check_room_action() {
             return Ok(Err(failure));
         }
         let previous = self.parts.state.proposals().to_vec();
@@ -147,6 +220,7 @@ impl Owner {
             return Ok(Err(refused("unknown proposal")));
         };
         proposal.votes.push(vote);
+        let votes = proposal.votes.clone();
         let approved = if approving {
             Some((proposal.command.clone(), proposal.by.clone()))
         } else {
@@ -158,6 +232,10 @@ impl Owner {
             return Err(error);
         }
         let Some((command, name)) = approved else {
+            if human {
+                let outcome = format!("proposal {id} rejected by the human");
+                self.record_proposal_resolution(&id, &outcome, &votes).await;
+            }
             return Ok(Ok(Voted::Recorded));
         };
         let allowed = self
@@ -168,27 +246,17 @@ impl Owner {
             .get(&name)
             .is_some_and(|config| supervisor_may(&command, &config.permissions));
         if !allowed || !self.proposal_target_exists(&command) {
-            if let Err(failure) = self
-                .record_room_action(&format!(
-                    "proposal {id} dropped: permission or target is no longer available"
-                ))
-                .await?
-            {
-                return Ok(Err(failure));
-            }
+            let outcome = format!("proposal {id} dropped: permission or target is no longer available");
+            self.record_proposal_resolution(&id, &outcome, &votes).await;
             return Ok(Err(refused(
                 "proposal dropped: permission or target is no longer available",
             )));
         }
-        if let Err(failure) = self
-            .record_room_action(&format!(
-                "proposal {id} approved by the human; executing {} as {name}",
-                command.name()
-            ))
-            .await?
-        {
-            return Ok(Err(failure));
-        }
+        let outcome = format!(
+            "proposal {id} approved by the human; executing {} as {name}",
+            command.name()
+        );
+        self.record_proposal_resolution(&id, &outcome, &votes).await;
         Ok(Ok(Voted::Execute(Box::new(command), Authority::Supervisor { name })))
     }
 

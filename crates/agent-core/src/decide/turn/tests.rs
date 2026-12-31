@@ -113,6 +113,38 @@ fn the_configured_turn_limit_is_used_at_both_bounds() {
 }
 
 #[test]
+fn open_at_puts_the_current_lead_first_under_lead() {
+    let config = Config::from_toml_str(
+        "[supervision]\nagreement = 'lead'\nlead_hours = 1\n[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n\
+         [supervisors.zeta]\ncli = 'codex'\n[supervisors.alpha]\ncli = 'claude'\n",
+    )
+    .unwrap();
+    let since = "2026-12-30T00:00:00Z".parse().unwrap();
+    let now = "2026-12-30T01:00:00Z".parse().unwrap();
+
+    let turn = Turn::open_at(&config, "M-1".parse().unwrap(), None, since, now).unwrap();
+
+    assert_eq!(turn.current(), &"alpha".parse().unwrap());
+    assert_eq!(turn.advance().unwrap().current(), &"zeta".parse().unwrap());
+}
+
+#[test]
+fn open_at_keeps_table_order_under_majority() {
+    let config = Config::from_toml_str(
+        "[supervision]\nagreement = 'majority'\nlead_hours = 1\n[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n\
+         [supervisors.zeta]\ncli = 'codex'\n[supervisors.alpha]\ncli = 'claude'\n",
+    )
+    .unwrap();
+    let since = "2026-12-30T00:00:00Z".parse().unwrap();
+    let now = "2026-12-30T01:00:00Z".parse().unwrap();
+
+    let turn = Turn::open_at(&config, "M-1".parse().unwrap(), None, since, now).unwrap();
+
+    assert_eq!(turn.current(), &"zeta".parse().unwrap());
+    assert_eq!(turn.advance().unwrap().current(), &"alpha".parse().unwrap());
+}
+
+#[test]
 fn persisted_turns_cannot_reverse_messages_or_repeat_participants() {
     let turn = Turn::open(&config(), "M-1".parse().unwrap(), None).unwrap();
     let original = serde_json::to_value(&turn).unwrap();

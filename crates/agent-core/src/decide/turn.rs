@@ -113,15 +113,40 @@ impl Turn {
     /// Returns `None` when no supervisor is selected, including an unknown name.
     #[must_use]
     pub fn open(config: &Config, message: RoomId, target: Option<&SupervisorName>) -> Option<Self> {
-        let mut remaining: VecDeque<_> = match target {
+        Self::open_at(config, message, target, Timestamp::EPOCH, Timestamp::EPOCH)
+    }
+
+    /// Selects supervisors like [`Turn::open`], putting the current lead first under [`crate::config::Agreement::Lead`].
+    #[must_use]
+    pub fn open_at(
+        config: &Config,
+        message: RoomId,
+        target: Option<&SupervisorName>,
+        since: Timestamp,
+        now: Timestamp,
+    ) -> Option<Self> {
+        let mut names: Vec<SupervisorName> = match target {
             Some(name) => config
                 .supervisor_order()
                 .iter()
                 .filter(|candidate| *candidate == name)
                 .cloned()
                 .collect(),
-            None => config.supervisor_order().iter().cloned().collect(),
+            None => config.supervisor_order().to_vec(),
         };
+        if config.supervision().agreement() == crate::config::Agreement::Lead
+            && let Some(lead) = crate::decide::agreement::current_lead(
+                config.supervisor_order(),
+                config.supervision().lead_hours(),
+                since,
+                now,
+            )
+            && let Some(index) = names.iter().position(|name| name == lead)
+        {
+            let lead = names.remove(index);
+            names.insert(0, lead);
+        }
+        let mut remaining: VecDeque<_> = names.into();
         Some(Self {
             current: remaining.pop_front()?,
             remaining,

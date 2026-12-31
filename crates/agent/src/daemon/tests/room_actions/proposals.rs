@@ -357,3 +357,44 @@ async fn missing_change_targets_are_refused_without_proposals() -> io::Result<()
     }
     f.stop().await.map_err(io::Error::other)
 }
+
+/// A change asked for while a room turn is open is still a proposal like any other.
+#[tokio::test]
+async fn a_change_within_a_turn_is_a_proposal() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let outcome = request(
+        &mut human,
+        Some(&owner),
+        Command::Room(RoomRequest::Say {
+            supervisor: None,
+            text: "please look at the question"
+                .to_owned()
+                .try_into()
+                .map_err(io::Error::other)?,
+        }),
+    )
+    .await?;
+    assert!(
+        matches!(outcome, Outcome::Ok { .. }),
+        "the human opened a turn: {outcome:?}"
+    );
+    assert!(f.state().room_turn().is_some(), "a room turn is open");
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut socket = connect(&f.home.supervisor_socket_file()).await?;
+    let command = answer()?;
+    let outcome = request(&mut socket, Some(&alpha), command.clone()).await?;
+    assert_eq!(
+        serde_json::to_value(outcome).map_err(io::Error::other)?,
+        serde_json::json!({ "status": "ok", "reply": { "kind": "proposed", "id": "P-1" } })
+    );
+    assert_eq!(f.state().proposals().len(), 1);
+    assert_eq!(f.state().proposals()[0].command, command);
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "the target is untouched"
+    );
+    assert!(f.state().room_turn().is_some(), "the turn stays open");
+    f.stop().await.map_err(io::Error::other)
+}
