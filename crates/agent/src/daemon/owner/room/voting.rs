@@ -126,7 +126,7 @@ impl Owner {
         };
         let human = matches!(vote.by, RoomAuthor::Human { .. });
         // A human's decision may use the reserve kept from proposals and supervisor votes; those stay inside the
-        // retained budget, so that a decision always fits.
+        // retained budget. The reserve is shared by all human decisions, so a decision is refused once the budget is full.
         let limit = if human {
             MAX_PROPOSAL_BYTES
         } else {

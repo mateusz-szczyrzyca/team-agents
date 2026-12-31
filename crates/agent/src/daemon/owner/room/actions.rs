@@ -7,8 +7,9 @@ use agent_core::state::Proposal;
 const MAX_RETAINED_PROPOSALS: usize = 128;
 /// Encoded budget of the retained proposals, leaving headroom below the state's 64 MiB limit.
 pub(super) const MAX_PROPOSAL_BYTES: usize = 1024 * 1024;
-/// Bytes kept free of proposals and supervisor votes, so that a human's decision always fits: a rejection with the
-/// longest admitted reason takes less than this.
+/// Bytes kept free of proposals and supervisor votes for human decisions. All human decisions share it: once earlier
+/// decisions have used it, a later decision fits only while the whole budget has room, and is refused otherwise
+/// (the proposal then stays open).
 pub(super) const TERMINAL_VOTE_RESERVE: usize = 64 * 1024;
 /// Encoded bytes that filed proposals and supervisor votes may occupy together.
 pub(super) const RETAINED_BUDGET_BYTES: usize = MAX_PROPOSAL_BYTES - TERMINAL_VOTE_RESERVE;
