@@ -60,7 +60,7 @@ fn assert_acknowledged<E: std::fmt::Display>(result: Result<(), E>, out: &[u8]) 
 
 /// A daemon that speaks the negotiated protocol, as the add and swap commands ask for.
 #[derive(Debug)]
-struct NegotiatedDaemon {
+pub(super) struct NegotiatedDaemon {
     /// The socket the client connects to.
     socket: PathBuf,
     /// The task that accepts the connection.
@@ -69,7 +69,7 @@ struct NegotiatedDaemon {
 
 impl NegotiatedDaemon {
     /// The socket.
-    fn socket(&self) -> &Path {
+    pub(super) fn socket(&self) -> &Path {
         &self.socket
     }
 }
@@ -81,7 +81,7 @@ impl Drop for NegotiatedDaemon {
 }
 
 /// A daemon that answers every request with `answer`, in the format the request asked for.
-fn negotiated_daemon(
+pub(super) fn negotiated_daemon(
     dir: &tempfile::TempDir,
     answer: impl Fn(&Request) -> Reply + Send + Sync + 'static,
 ) -> NegotiatedDaemon {

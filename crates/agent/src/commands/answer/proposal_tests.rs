@@ -2,12 +2,12 @@
 
 use std::num::NonZeroU32;
 
-use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Command, Frame, Reply, Response};
+use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Command, Reply};
 use agent_core::questions::Verdict;
 
+use super::super::proposal_tests::negotiated_daemon;
 use super::*;
 use crate::fixtures::task;
-use crate::testing::{Answer, FakeDaemon};
 
 #[tokio::test]
 async fn send_proposes_and_waits_for_agreement() {
@@ -15,30 +15,25 @@ async fn send_proposes_and_waits_for_agreement() {
     use super::Origin;
 
     let directory = tempfile::tempdir().unwrap();
-    let daemon = FakeDaemon::serve(&directory.path().join("agent.sock"), |request| {
-        assert_eq!(
-            request.command,
-            Command::Answer(AnswerRequest {
-                task: task(1),
-                number: NonZeroU32::MIN,
-                answers: AnswerList::try_from(vec![AnswerInput {
-                    question: NonZeroU32::MIN,
-                    verdict: Verdict::Accept,
-                }])
-                .map_err(|_| agent_core::protocol::AnswerListError::Empty)
-                .unwrap(),
-            })
-        );
-        Answer::Lines(vec![
-            Frame::Response(Response::ok(
-                request.id,
-                Reply::Proposed {
-                    id: "P-1".parse().unwrap(),
-                },
-            ))
-            .to_line()
-            .unwrap(),
-        ])
+    let daemon = negotiated_daemon(&directory, |request| {
+        if matches!(request.command, Command::Answer(_)) {
+            assert_eq!(
+                request.command,
+                Command::Answer(AnswerRequest {
+                    task: task(1),
+                    number: NonZeroU32::MIN,
+                    answers: AnswerList::try_from(vec![AnswerInput {
+                        question: NonZeroU32::MIN,
+                        verdict: Verdict::Accept,
+                    }])
+                    .map_err(|_| agent_core::protocol::AnswerListError::Empty)
+                    .unwrap(),
+                })
+            );
+        }
+        Reply::Proposed {
+            id: "P-1".parse().unwrap(),
+        }
     });
 
     let mut connection = Connection::connect(daemon.socket()).await.unwrap();
