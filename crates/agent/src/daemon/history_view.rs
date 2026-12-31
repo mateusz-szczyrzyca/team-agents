@@ -9,11 +9,12 @@ use std::path::Path;
 use agent_core::local_time::Zone;
 use agent_core::protocol::{Failure, FailureKind, HistoryView, HistoryViewRequest, Reply, ViewFormat, ViewZone};
 use agent_core::story::StoryOptions;
+use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use time::UtcOffset;
 
 use super::history_query::{CONTINUATION_BYTES, HistoryWork, MAX_HISTORY_ANSWER_BYTES};
-use crate::commands::log::{Format, LogError, LogRequest, log_in};
+use crate::commands::log::{Format, LogError, LogRequest, log_from_reader};
 use crate::environment::unknown_offset_at;
 
 /// The result of a history view, refused with a [`Failure`] the client can act on.
@@ -29,8 +30,11 @@ pub(super) async fn answer(work: &HistoryWork, path: Option<&Path>, request: His
     let text = work
         .run(move |cancel| {
             cancel.check()?;
+            let reader = Reader::open(&path).map_err(|error| view_failure(&LogError::Read(error)))?;
+            cancel.attach(reader.interrupt_handle());
+            cancel.check()?;
             let mut out = Vec::new();
-            log_in(&path, &log_request, zone, &mut out).map_err(|error| view_failure(&error))?;
+            log_from_reader(&reader, &log_request, zone, &mut out).map_err(|error| view_failure(&error))?;
             cancel.check()?;
             Ok(out)
         })

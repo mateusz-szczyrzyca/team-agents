@@ -87,7 +87,7 @@ impl Cancel {
     fn is_cancelled(&self) -> bool {
         self.0.0.load(Ordering::SeqCst)
     }
-    fn attach(&self, interrupt: impl Fn() + Send + Sync + 'static) {
+    pub(super) fn attach(&self, interrupt: impl Fn() + Send + Sync + 'static) {
         *self.0.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(interrupt));
         if self.is_cancelled() {
             self.cancel();

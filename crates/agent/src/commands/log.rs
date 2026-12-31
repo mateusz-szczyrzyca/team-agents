@@ -193,6 +193,20 @@ pub(crate) fn log(history: &Path, request: &LogRequest, out: &mut impl Write) ->
 /// has no record of what is asked for, [`LogError::Output`] when `out` refuses the text.
 pub(crate) fn log_in(history: &Path, request: &LogRequest, zone: Zone, out: &mut impl Write) -> Result<(), LogError> {
     let reader = Reader::open(history)?;
+    log_from_reader(&reader, request, zone, out)
+}
+
+/// Prints what `request` asks of `reader`, with every time in `zone`.
+///
+/// # Errors
+/// [`LogError::Read`] when the history cannot be read, [`LogError::UnknownRound`] or [`LogError::UnknownTeam`] when it
+/// has no record of what is asked for, [`LogError::Output`] when `out` refuses the text.
+pub(crate) fn log_from_reader(
+    reader: &Reader,
+    request: &LogRequest,
+    zone: Zone,
+    out: &mut impl Write,
+) -> Result<(), LogError> {
     let records = match &request.selection {
         Selection::Round(round) => reader.round_records(round)?,
         Selection::Team(team) => reader.team_records(team)?,
