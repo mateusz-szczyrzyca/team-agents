@@ -156,6 +156,28 @@ async fn a_follow_up_file_with_invalid_worker_steps_is_refused() {
 }
 
 #[tokio::test]
+async fn a_follow_up_file_with_invalid_produces_is_refused() {
+    let file_text =
+        "Repair the site.\n\n1. Fix the site\n[ ] 1.1 Find the broken link\n    Produces: task-list ../escape.md\n";
+    let (_daemon, owner, _sinks, source, record, file, _commit) = request_owner(Some(file_text)).await;
+    let refusal = owner
+        .follow_up_request(&source, &record, FollowUpList::File(file))
+        .await
+        .unwrap_err();
+    let super::FollowUpRefusal::InvalidProduced(name, cause) = &refusal else {
+        panic!("expected FollowUpRefusal::InvalidProduced, got {refusal:?}");
+    };
+    assert!(name.ends_with("fix-site.md"), "{name}");
+    assert!(
+        matches!(cause, agent_core::task_list::ProducedError::InvalidPath { .. }),
+        "expected InvalidPath, got {cause:?}"
+    );
+    assert_eq!(cause.line().get(), 7);
+    let text = refusal.to_string();
+    assert!(text.contains("line 7"), "{text}");
+}
+
+#[tokio::test]
 async fn a_lost_follow_up_start_answer_asks_the_human_instead() {
     let (_daemon, mut owner, _sinks, source, record, file, _commit) = request_owner(Some(LIST)).await;
     let lead = owner.lead_of(&source).unwrap();
