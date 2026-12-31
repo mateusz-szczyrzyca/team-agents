@@ -127,8 +127,8 @@ impl Owner {
                 .is_some_and(|(_, round)| round.ended().is_none()),
             Command::Run(request) => self.parts.settings.config.repo(&request.repo).is_some(),
             // Calling the human stays immediate, after the room audit checks above.
-            Command::Notify(_) => false,
-            Command::Status(_)
+            Command::Notify(_)
+            | Command::Status(_)
             | Command::Show(_)
             | Command::Subscribe(_)
             | Command::History(_)
