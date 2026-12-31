@@ -159,6 +159,10 @@ impl Owner {
             self.parts.state.set_proposals(previous);
             return Err(error);
         }
+        let open_text = format!("proposal {id} opened by {by}: {command_name}");
+        if let Err(failure) = self.record_room_action(&open_text).await? {
+            return Ok(Err(failure));
+        }
         self.publish(
             at,
             agent_core::protocol::EventKind::Proposal {

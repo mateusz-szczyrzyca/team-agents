@@ -13,6 +13,19 @@ fn resolved(proposal: &Proposal) -> bool {
         .any(|vote| matches!(vote.by, RoomAuthor::Human { .. }))
 }
 
+/// Formats every vote with its author, side and reason for a resolved proposal's room entry.
+fn votes_summary(votes: &[Vote]) -> String {
+    votes
+        .iter()
+        .map(|vote| {
+            let author = String::from(vote.by.clone());
+            let side = if vote.yes { "yes" } else { "no" };
+            format!("{author} {side} \"{}\"", vote.reason.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// A recorded vote either completes here or hands one approved request back to normal dispatch.
 pub(in crate::daemon::owner) enum Voted {
     /// A supervisor vote or human rejection has no command to execute.
@@ -137,8 +150,8 @@ impl Owner {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
         let approving = human && yes;
-        // An approval records its outcome in the room; a room that cannot take it refuses before the vote resolves.
-        if approving && let Err(failure) = self.check_room_action() {
+        // A human decision records its outcome in the room; a room that cannot take it refuses before the vote resolves.
+        if human && let Err(failure) = self.check_room_action() {
             return Ok(Err(failure));
         }
         let previous = self.parts.state.proposals().to_vec();
@@ -147,6 +160,7 @@ impl Owner {
             return Ok(Err(refused("unknown proposal")));
         };
         proposal.votes.push(vote);
+        let votes = votes_summary(&proposal.votes);
         let approved = if approving {
             Some((proposal.command.clone(), proposal.by.clone()))
         } else {
@@ -158,6 +172,12 @@ impl Owner {
             return Err(error);
         }
         let Some((command, name)) = approved else {
+            if human {
+                let text = format!("proposal {id} rejected by the human; votes: {votes}");
+                if let Err(failure) = self.record_room_action(&text).await? {
+                    return Ok(Err(failure));
+                }
+            }
             return Ok(Ok(Voted::Recorded));
         };
         let allowed = self
@@ -170,7 +190,7 @@ impl Owner {
         if !allowed || !self.proposal_target_exists(&command) {
             if let Err(failure) = self
                 .record_room_action(&format!(
-                    "proposal {id} dropped: permission or target is no longer available"
+                    "proposal {id} dropped: permission or target is no longer available; votes: {votes}"
                 ))
                 .await?
             {
@@ -182,7 +202,7 @@ impl Owner {
         }
         if let Err(failure) = self
             .record_room_action(&format!(
-                "proposal {id} approved by the human; executing {} as {name}",
+                "proposal {id} approved by the human; executing {} as {name}; votes: {votes}",
                 command.name()
             ))
             .await?
