@@ -119,6 +119,8 @@ pub enum TeamPrompt {
     MemberNoStatus,
     /// The message to the coordinator that a member ended its turn without a status line while holding an item.
     MemberNoStatusItem,
+    /// The message to the coordinator that the human answered its member's questions (`member`, `task`, `number`, `answers`).
+    MemberAnswered,
     /// The message to the lead that the work of a member whose new session went bad too, and which no other agent can
     /// take over, is its own now.
     LeadTakesWork,
@@ -286,6 +288,7 @@ impl TeamPrompt {
         Self::MemberRunNoStatus,
         Self::MemberRunTurnLimit,
         Self::MemberNoStatusItem,
+        Self::MemberAnswered,
         Self::LeadTakesWork,
         Self::HelperResult,
         Self::CommitRemind,
@@ -503,6 +506,11 @@ impl TeamPrompt {
                 "harness/team/bus-member-no-status-item.md",
                 Audience::Model,
                 &["member", "item", "branch"],
+            ),
+            Self::MemberAnswered => PromptSpec::new(
+                "harness/team/bus-member-answered.md",
+                Audience::Model,
+                &["member", "task", "number", "answers"],
             ),
             Self::LeadTakesWork => lead_takes_work_spec(),
             Self::HelperResult => PromptSpec::new(

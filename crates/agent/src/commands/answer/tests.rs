@@ -74,3 +74,57 @@ async fn legacy_questions_still_send_ok_and_partial_own_answers() {
     let list = answers_in(&path, &task(1)).await.unwrap();
     assert_eq!(list.as_slice()[0].verdict, Verdict::Accept);
 }
+
+/// A member stopped for `cause`, with question 1 asked of it.
+fn stopped_with_question(cause: agent_core::state::StopCause) -> Member {
+    use crate::fixtures::{at, member, normal};
+    use agent_core::state::{IdleCause, Question};
+
+    let mut stopped = member(2, normal("claude-1"));
+    stopped.transition(TaskStatus::Stopped).unwrap();
+    stopped.set_idle(Some(IdleCause::Stopped(cause)));
+    stopped
+        .ask_question(Question::new(
+            NonZeroU32::new(1).unwrap(),
+            "/example/records/task-2/questions-1.md".parse().unwrap(),
+            at(20),
+        ))
+        .unwrap();
+    stopped
+}
+
+/// #1314: the harness asks a member it stopped for its round whether it gets one more session; `agent answer` takes the
+/// answers of that open question as the daemon does, not only those of a member in `questions`.
+#[test]
+fn the_open_round_overdue_question_of_a_stopped_member_is_answerable() {
+    let stopped = stopped_with_question(agent_core::state::StopCause::RoundOverdue);
+    let open = asked(&stopped).expect("the round overdue question is open");
+    assert_eq!(open.number, NonZeroU32::new(1).unwrap());
+    assert_eq!(
+        open.file,
+        std::path::PathBuf::from("/example/records/task-2/questions-1.md")
+    );
+}
+
+/// A round overdue question already answered asks nothing more: the member's status is returned.
+#[test]
+fn an_answered_round_overdue_question_is_not_answerable_again() {
+    use crate::fixtures::at;
+    let mut stopped = stopped_with_question(agent_core::state::StopCause::RoundOverdue);
+    stopped
+        .answer_question(
+            NonZeroU32::new(1).unwrap(),
+            at(30),
+            agent_core::state::AnsweredVia::SavedFile,
+            None,
+        )
+        .unwrap();
+    assert_eq!(asked(&stopped).err(), Some(TaskStatus::Stopped));
+}
+
+/// A member stopped for another cause asks nothing of the human, even with a question on record.
+#[test]
+fn a_member_stopped_by_the_human_is_not_answerable() {
+    let stopped = stopped_with_question(agent_core::state::StopCause::Human);
+    assert_eq!(asked(&stopped).err(), Some(TaskStatus::Stopped));
+}

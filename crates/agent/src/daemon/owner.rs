@@ -182,6 +182,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use self::answers::AnswerSource;
 use self::briefing::{Briefed, LastMessage};
 use self::busy::OwnerStep;
 pub(crate) use self::rounds::{Pulls, PullsError};
@@ -4937,7 +4938,7 @@ impl Owner {
                     let decided_by = DecidedBy::from(&authority);
                     let answer = match command {
                         Command::Answer(request) => self
-                            .answer_request(&client, request, decided_by)
+                            .answer_request(&client, request, AnswerSource::from_authority(&authority))
                             .await?
                             .map(|(reply, _split)| reply),
                         Command::Stop(request) => {
@@ -4973,7 +4974,7 @@ impl Owner {
                     reply,
                 } => {
                     let answer = self
-                        .answer_request(&client, request, DecidedBy::from(&authority))
+                        .answer_request(&client, request, AnswerSource::from_authority(&authority))
                         .await?;
                     if let Err(ref failure) = answer {
                         tracing::warn!(event = LogEvent::RequestRefused.as_str(),

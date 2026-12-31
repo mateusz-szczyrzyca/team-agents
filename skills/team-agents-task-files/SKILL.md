@@ -99,6 +99,9 @@ Format traps that silently break a file:
 - The run environment: the sandbox, where logs go (not `/tmp`), and "if git, cargo, the gate or the bus fails in a
   way that looks like the sandbox, stop and ask with the exact command and its output".
 - No new dependency, no change of `agentbus/` unless the task is about it.
+- A loop that runs tests many times (a flaky test's proof) runs under `tools/test-lock.sh`, in batches under ten
+  minutes, with bounded load: the machine runs one test run at a time.
+- Give no work to a member without an open round of its own: the harness stops a run outside a round.
 
 Not only code: a task may be research, a document, a report or another repository. The same rules hold (decided
 scope, checked facts, a check per item); see `docs/examples/task-list-research.md`.
