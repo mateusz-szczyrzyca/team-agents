@@ -1,27 +1,75 @@
 //! Automatic idle removal uses the same safeguards as the human command.
 use super::removal::Measurement;
 use super::{IDLE_REMOVALS_PER_SCAN, IDLE_SCAN_SECONDS, Owner, OwnerError};
-use agent_core::decide::idle::{Decision, Hold, decide};
+use agent_core::decide::idle::{Decision, DiskReclaim, Hold, TeamState, decide_reclaim};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::TeamId;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, RemoveRequest};
 use agent_core::state::{IdleCause, IdleWatch, RoundLife, RunState, StopCause, Team, Timestamp};
 use agent_core::status::TaskStatus;
+use agent_runtime::disk::GIBIBYTE;
 use std::collections::BTreeMap;
 mod activity;
 mod journal;
 use journal::Outcome;
 
+/// Why the idle scan treats a team as due for removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DueReason {
+    /// The team has been idle for its configured limit.
+    Idle,
+    /// Free space is below the low limit with reclamation on; a finished team without a hold is due at once.
+    LowDisk,
+}
+
+/// Whether a team has finished its work, as the idle scan sees it.
+fn team_state(team: &Team) -> TeamState {
+    if crate::daemon::team::is_finished(team) {
+        TeamState::Finished
+    } else {
+        TeamState::Unfinished
+    }
+}
+
+/// Why a team that [`decide_reclaim`] removes is due.
+fn due_reason(disk: DiskReclaim, state: TeamState, hold: Hold) -> DueReason {
+    if disk.active() && state == TeamState::Finished && hold == Hold::None {
+        DueReason::LowDisk
+    } else {
+        DueReason::Idle
+    }
+}
+
+/// The reason recorded in history and the removal notice for a due team.
+fn removal_reason(due_reason: DueReason, idle_since: Timestamp, limit: std::time::Duration) -> String {
+    match due_reason {
+        DueReason::LowDisk => "low disk space".to_owned(),
+        DueReason::Idle => format!("idle since {idle_since} (limit {} seconds)", limit.as_secs()),
+    }
+}
+
 impl Owner {
+    /// The low-disk reclamation state of this scan: with `reclaim` off nothing is measured here, as before.
+    fn disk_reclaim(&mut self) -> DiskReclaim {
+        let reclaim = self.parts.settings.config.disk().reclaim;
+        if !reclaim {
+            return DiskReclaim { low: false, reclaim };
+        }
+        let low_limit_bytes = self.parts.settings.config.disk().low_free_gb.saturating_mul(GIBIBYTE);
+        let low = self.check_free_space().is_some_and(|free| free < low_limit_bytes);
+        DiskReclaim { low, reclaim }
+    }
+
     /// Observes activity and attempts removal of teams beyond their idle limit.
     pub(super) async fn check_idle_teams(&mut self) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let started_at = Timestamp::from_utc(self.started_at)?;
         self.idle_attempts.retain(|id, _| self.parts.state.team(id).is_some());
         let teams: Vec<_> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+        let disk = self.disk_reclaim();
         // Observe every team first: the observations of a scan do not depend on which removals the cap allows.
-        let mut due: Vec<(Timestamp, TeamId)> = Vec::new();
+        let mut due: Vec<(Timestamp, TeamId, DueReason)> = Vec::new();
         // A scan that observes any team with idle removal enabled saves once after the loop. Earlier scans saved
         // after each team, so the state file was rewritten every scan; a home with idle removal off never saved.
         let mut save_after_scan = false;
@@ -36,7 +84,8 @@ impl Owner {
                 .limits()
                 .idle_team_minutes
                 .as_duration();
-            if limit.is_zero() {
+            let state = team_state(team);
+            if limit.is_zero() && !(disk.active() && state == TeamState::Finished) {
                 continue;
             }
             save_after_scan = true;
@@ -57,12 +106,12 @@ impl Owner {
                 }
             };
             let idle_since = watch.last_activity.max(started_at);
-            let decision = decide(now, idle_since, limit, hold);
+            let decision = decide_reclaim(now, idle_since, limit, hold, state, disk);
             if let Some(mut team) = self.parts.state.team_mut(&id) {
                 team.record_idle_watch(watch);
             }
             if decision == Decision::Remove {
-                due.push((idle_since, id));
+                due.push((idle_since, id, due_reason(disk, state, hold)));
             }
         }
         // One save for the whole scan: the watches are in memory, and a failed save still fails the scan.
@@ -71,7 +120,7 @@ impl Owner {
         }
         // Untried teams go first, idlest first; refusals must not consume the cap before every team is reached.
         // Retry the least recently attempted teams first, including persisted refusals after a restart.
-        due.sort_by_key(|(idle_since, id)| {
+        due.sort_by_key(|(idle_since, id, _)| {
             let last_attempt = self.idle_attempts.get(id).copied();
             let refused = self
                 .parts
@@ -82,7 +131,7 @@ impl Owner {
             (last_attempt.is_some() || refused, last_attempt, *idle_since)
         });
         let mut attempted = 0usize;
-        for (idle_since, id) in due {
+        for (idle_since, id, due_reason) in due {
             if attempted >= IDLE_REMOVALS_PER_SCAN {
                 break;
             }
@@ -103,7 +152,7 @@ impl Owner {
             {
                 continue;
             }
-            let reason = format!("idle since {idle_since} (limit {} seconds)", limit.as_secs());
+            let reason = removal_reason(due_reason, idle_since, limit);
             // Persisted refusal deduplicates notices; each retry still needs its own history acknowledgement.
             self.idle_attempts.insert(id.clone(), now);
             // A refused removal costs as much as a successful one, so both count against the cap.

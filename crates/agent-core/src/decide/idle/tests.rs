@@ -37,3 +37,155 @@ fn a_new_commit_moves_the_idle_boundary_forward() {
         Decision::Keep
     );
 }
+
+#[test]
+fn a_finished_team_is_due_at_once_when_disk_is_low() {
+    let now: Timestamp = "2026-11-23T03:00:00Z".parse().unwrap();
+    let last: Timestamp = "2026-11-23T02:59:59Z".parse().unwrap();
+    let low = DiskReclaim {
+        low: true,
+        reclaim: true,
+    };
+    assert_eq!(
+        decide_reclaim(
+            now,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            low
+        ),
+        Decision::Remove,
+        "a finished team without a hold is due at once below the low limit"
+    );
+    assert_eq!(
+        decide_reclaim(now, last, Duration::ZERO, Hold::None, TeamState::Finished, low),
+        Decision::Remove,
+        "zero idle_team_minutes still removes a finished team below the low limit"
+    );
+    assert_eq!(
+        decide_reclaim(
+            now,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Unfinished,
+            low
+        ),
+        Decision::Keep,
+        "an unfinished team is not due below the low limit"
+    );
+}
+
+#[test]
+fn low_disk_does_not_override_a_hold() {
+    let now: Timestamp = "2026-11-23T03:00:00Z".parse().unwrap();
+    let last: Timestamp = "2026-11-23T02:59:59Z".parse().unwrap();
+    let low = DiskReclaim {
+        low: true,
+        reclaim: true,
+    };
+    for hold in [
+        Hold::Running,
+        Hold::Queued,
+        Hold::Human,
+        Hold::Provider,
+        Hold::ExternalMerge,
+    ] {
+        assert_eq!(
+            decide_reclaim(now, last, Duration::ZERO, hold, TeamState::Finished, low),
+            Decision::Keep,
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn low_disk_with_reclaim_off_decides_as_before() {
+    let last: Timestamp = "2026-11-23T00:00:00Z".parse().unwrap();
+    let now: Timestamp = "2026-11-23T01:59:59Z".parse().unwrap();
+    let disk_off = DiskReclaim {
+        low: true,
+        reclaim: false,
+    };
+    assert_eq!(
+        decide_reclaim(
+            now,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            disk_off
+        ),
+        Decision::Keep,
+        "before the idle limit the team is kept"
+    );
+    assert_eq!(
+        decide_reclaim(now, last, Duration::ZERO, Hold::None, TeamState::Finished, disk_off),
+        Decision::Keep,
+        "a zero idle limit disables removal as before"
+    );
+    assert_eq!(
+        decide_reclaim(
+            "2026-11-23T02:00:00Z".parse().unwrap(),
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            disk_off
+        ),
+        Decision::Remove,
+        "at the idle limit the team is due as before"
+    );
+}
+
+#[test]
+fn low_disk_at_or_above_the_limit_decides_as_before() {
+    let last: Timestamp = "2026-11-23T00:00:00Z".parse().unwrap();
+    let before_limit: Timestamp = "2026-11-23T01:59:59Z".parse().unwrap();
+    let at_limit: Timestamp = "2026-11-23T02:00:00Z".parse().unwrap();
+    let not_low = DiskReclaim {
+        low: false,
+        reclaim: true,
+    };
+    assert!(
+        !not_low.active(),
+        "reclaim on with free space at or above the limit is not active"
+    );
+    assert_eq!(
+        decide_reclaim(
+            before_limit,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            not_low
+        ),
+        Decision::Keep,
+        "with free space at or above the limit the idle interval still holds"
+    );
+    assert_eq!(
+        decide_reclaim(
+            before_limit,
+            last,
+            Duration::ZERO,
+            Hold::None,
+            TeamState::Finished,
+            not_low
+        ),
+        Decision::Keep,
+        "with free space at or above the limit a zero idle limit still disables removal"
+    );
+    assert_eq!(
+        decide_reclaim(
+            at_limit,
+            last,
+            Duration::from_secs(7200),
+            Hold::None,
+            TeamState::Finished,
+            not_low
+        ),
+        Decision::Remove,
+        "at the idle limit the team is due as before"
+    );
+}
