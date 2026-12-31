@@ -1193,13 +1193,18 @@ impl Owner {
     }
 
     /// Puts the chat of a member's answers on the outbox for the team's coordinator (#1223). A rendering failure keeps
-    /// the answer and is only warned about.
+    /// the answer and is only warned about. Only the human's answers are told: the chat says that the human answered,
+    /// and a supervisor's answer must not be attributed to the human (F-567).
     fn tell_the_coordinator_of_member_answers(
         &mut self,
         task: &TaskId,
         open: &WaitingQuestions,
         file: &agent_core::questions::QuestionsFile,
+        decided_by: &DecidedBy,
     ) {
+        if !matches!(decided_by, DecidedBy::Human) {
+            return;
+        }
         let coordinator = self.parts.state.team(&open.located.team).and_then(|found| {
             found
                 .crew()
@@ -1350,7 +1355,7 @@ impl Owner {
         );
         // The coordinator of the team is told with the answers, or it asks the human what its member was told again
         // (#1223). A rendering that cannot be made keeps the answer itself, and is warned about for the human.
-        self.tell_the_coordinator_of_member_answers(task, open, file);
+        self.tell_the_coordinator_of_member_answers(task, open, file, decided_by);
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
     }
