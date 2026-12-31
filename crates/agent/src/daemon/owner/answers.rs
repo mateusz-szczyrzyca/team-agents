@@ -113,7 +113,11 @@ fn member_answered_coordinator(
 /// Quotes every line of a member's text as data for the coordinator's chat, so that no line of it reads as a heading or
 /// an instruction of the harness.
 fn quoted_as_data(text: &str) -> String {
-    text.to_owned()
+    // Every line starts with the quote marker, so no line of the member's text starts a line of its own outside the quote.
+    text.lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Why the chat of a member's answer for the coordinator could not be made.
