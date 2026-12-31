@@ -6,7 +6,9 @@ use agent_core::state::Timestamp;
 use agent_core::story::{PromptView, StepView};
 use agent_runtime::history::HistoryDb;
 
+use super::view_failure;
 use super::{HistoryWork, answer, fit, zone_of};
+use crate::commands::log::LogError;
 
 /// The moment the zone tests show.
 fn at() -> Timestamp {
@@ -25,6 +27,13 @@ fn a_text_over_the_budget_is_refused_naming_narrower_forms() {
         error.message.contains("--round") && error.message.contains("--no-steps"),
         "the refusal names narrower forms: {error:?}"
     );
+}
+
+#[test]
+fn an_invalid_argument_of_a_view_is_refused_as_invalid() {
+    let error = view_failure(&LogError::ModelsRange);
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
 }
 
 #[test]
