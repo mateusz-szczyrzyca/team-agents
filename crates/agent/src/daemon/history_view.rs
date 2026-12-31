@@ -43,22 +43,11 @@ pub(super) async fn answer(work: &HistoryWork, path: Option<&Path>, request: His
 /// The `agent log` request of a view: its scope and how it prints.
 fn log_request_of(view: HistoryView) -> Res<LogRequest> {
     let HistoryView::Story { round, team, format } = view;
-    let selection = match (round, team) {
-        (Some(round), None) => agent_core::story::Selection::Round(round),
-        (None, Some(team)) => agent_core::story::Selection::Team(team),
-        (None, None) => {
-            return Err(failure(
-                FailureKind::Invalid,
-                "name a round (--round round-...) or a team (--team team-...)",
-            ));
-        }
-        (Some(_), Some(_)) => return Err(failure(FailureKind::Invalid, "name a round or a team, not both")),
-    };
     let format = match format {
         ViewFormat::Text { prompts, steps } => Format::Text(StoryOptions { prompts, steps }),
         ViewFormat::Json => Format::Json,
     };
-    Ok(LogRequest { selection, format })
+    LogRequest::new(round, team, format).map_err(|error| view_failure(&error))
 }
 
 /// The text of `text` when it fits `max` bytes, or a refusal naming narrower forms.
@@ -90,10 +79,21 @@ fn view_failure(error: &LogError) -> Failure {
         LogError::UnknownRound { .. } | LogError::UnknownTeam { .. } | LogError::UnknownTask { .. } => {
             FailureKind::NotFound
         }
-        LogError::NoSubject | LogError::TwoSubjects | LogError::Time { .. } | LogError::RemindersAlone => {
-            FailureKind::Invalid
-        }
-        _ => FailureKind::Internal,
+        LogError::NoSubject
+        | LogError::TwoSubjects
+        | LogError::Time { .. }
+        | LogError::RemindersAlone
+        | LogError::ModelsRange => FailureKind::Invalid,
+        LogError::FollowRuntime(_)
+        | LogError::Read(_)
+        | LogError::Daemon(_)
+        | LogError::InvalidHistory(_)
+        | LogError::UnexpectedReply(_)
+        | LogError::HistoryCut(_)
+        | LogError::NoLocalHistory(_)
+        | LogError::Output(_)
+        | LogError::Clock(_)
+        | LogError::ModelsLocalTime(_) => FailureKind::Internal,
     };
     failure(kind, error_chain(error))
 }
