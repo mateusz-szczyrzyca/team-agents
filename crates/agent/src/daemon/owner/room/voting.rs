@@ -45,7 +45,10 @@ enum Next {
 }
 
 /// The proposals and settlements as they were before a vote was saved: restored when the vote's room entry is not written.
+#[derive(Debug)]
 struct Previous {
+    /// The proposal the vote was cast on; named in the room entry that records the undo.
+    id: ProposalId,
     /// The proposals before the vote, with their votes.
     proposals: Vec<Proposal>,
     /// The settlements before the vote; a run or drop that is not recorded must not stay settled.
@@ -53,9 +56,13 @@ struct Previous {
 }
 
 impl Previous {
-    /// Keeps the proposals and settlements of a state as they were before a vote was saved.
-    fn new(proposals: Vec<Proposal>, settlements: Vec<ProposalSettlement>) -> Self {
-        Self { proposals, settlements }
+    /// Keeps the proposals and settlements of a state as they were before a vote on `id` was saved.
+    fn new(id: ProposalId, proposals: Vec<Proposal>, settlements: Vec<ProposalSettlement>) -> Self {
+        Self {
+            id,
+            proposals,
+            settlements,
+        }
     }
 }
 
@@ -299,7 +306,7 @@ impl Owner {
             self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
-        self.finish_vote(&id, next, Previous::new(previous, previous_settlements))
+        self.finish_vote(&id, next, Previous::new(id.clone(), previous, previous_settlements))
             .await
     }
 
@@ -361,11 +368,33 @@ impl Owner {
         }
     }
 
-    /// Puts back the proposals and settlements saved before a vote, and saves them.
+    /// Puts back the proposals and settlements saved before a vote, saves them, and records that the outcome was undone.
+    ///
+    /// The outcome's room entry may already be in the history, and the history cannot retract it, so a later entry
+    /// says the proposal was not executed. That entry is best effort: the state is already restored, so a failure to
+    /// write it is logged and does not replace the failure of the vote.
     async fn undo_vote(&mut self, previous: Previous) -> Result<(), OwnerError> {
-        self.parts.state.set_proposals(previous.proposals);
-        self.parts.state.set_proposal_settlements(previous.settlements);
-        self.save().await
+        let Previous {
+            id,
+            proposals,
+            settlements,
+        } = previous;
+        self.parts.state.set_proposals(proposals);
+        self.parts.state.set_proposal_settlements(settlements);
+        self.save().await?;
+        match self
+            .record_room_action(&format!("proposal {id} not executed: its vote was not saved"))
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(failure)) => {
+                tracing::warn!(message = %failure.message, "cannot record that a proposal's outcome was undone");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot record that a proposal's outcome was undone");
+            }
+        }
+        Ok(())
     }
 
     /// Answers the proposal commands; every other request is handed back for dispatch unchanged.
