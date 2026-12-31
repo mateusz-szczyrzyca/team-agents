@@ -61,8 +61,17 @@ impl Owner {
         DiskReclaim { low, reclaim }
     }
 
-    /// Observes activity and attempts removal of teams beyond their idle limit.
+    /// Observes activity and attempts removal of teams beyond their idle limit. The crossing the scan may discover
+    /// keeps its report open until the scan has started the low-disk removals it decides on.
     pub(super) async fn check_idle_teams(&mut self) -> Result<(), OwnerError> {
+        self.reclaim_idle_scan_begin();
+        let result = self.check_idle_teams_scan().await;
+        self.reclaim_idle_scan_end();
+        result
+    }
+
+    /// The body of [`Owner::check_idle_teams`] while the reclaim crossing of the scan is held open.
+    async fn check_idle_teams_scan(&mut self) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let started_at = Timestamp::from_utc(self.started_at)?;
         self.idle_attempts.retain(|id, _| self.parts.state.team(id).is_some());
@@ -165,7 +174,7 @@ impl Owner {
                 team: id.clone(),
                 force: false,
             };
-            if let Err(failure) = self.remove_idle(request, &reason).await? {
+            if let Err(failure) = self.remove_idle(request, &reason, due_reason).await? {
                 self.idle_refusal(&id, failure).await?;
             }
         }
@@ -178,7 +187,12 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
-    async fn remove_idle(&mut self, request: RemoveRequest, reason: &str) -> Result<Result<(), Failure>, OwnerError> {
+    async fn remove_idle(
+        &mut self,
+        request: RemoveRequest,
+        reason: &str,
+        due_reason: DueReason,
+    ) -> Result<Result<(), Failure>, OwnerError> {
         let state = match self
             .removal_inline(
                 &Client::Cli,
@@ -191,7 +205,10 @@ impl Owner {
             Ok(state) => state,
             Err(failure) => return Ok(Err(failure)),
         };
-        self.start_removal_job(state, reason.to_owned());
+        let job = self.start_removal_job(state, reason.to_owned());
+        if due_reason == DueReason::LowDisk {
+            self.reclaim_team_job_started(job);
+        }
         Ok(Ok(()))
     }
 

@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 
 use agent_core::config::default_build_dirs;
 use agent_core::ids::TaskId;
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
 use agent_core::protocol::Removal;
 use agent_runtime::disk::{
     BuildDirError, DirectorySizeError, FreeSpace, GIBIBYTE, WorktreeUsage, gibibytes_text, largest_worktrees,
     remove_build_directories,
 };
+use agent_runtime::harness_prompts::RenderTextError;
 use agent_runtime::notify::{Notification, NotifyError};
 use agent_runtime::process::error_chain;
 use tokio::task::{Id, JoinError};
@@ -30,12 +32,23 @@ pub(super) struct PendingRemovals {
     by_job: HashMap<Id, Vec<TaskId>>,
     /// How many removals of each task have not ended.
     by_task: BTreeMap<TaskId, usize>,
+    /// The task and existing build-directory count of each build-directory removal job that has not ended, by the
+    /// job's id.
+    target_jobs: HashMap<Id, (TaskId, u64)>,
 }
 
 impl PendingRemovals {
-    /// Records that the removal job `job` of `task` has started.
+    /// Records that the build-directory removal job `job` of `task` has started.
     pub(super) fn start(&mut self, job: Id, task: &TaskId) {
+        self.target_jobs.insert(job, (task.clone(), 0));
         self.start_all(job, std::slice::from_ref(task));
+    }
+
+    /// Records that the build-directory removal job `job` removes `directories` existing configured build directories.
+    pub(super) fn record_directories(&mut self, job: Id, directories: u64) {
+        if let Some((_, count)) = self.target_jobs.get_mut(&job) {
+            *count = directories;
+        }
     }
 
     /// Records that the removal job `job`, which removes every task in `tasks`, has started.
@@ -49,6 +62,7 @@ impl PendingRemovals {
 
     /// Records that the removal job `job` has ended, whatever its outcome; an unknown job changes nothing.
     pub(super) fn finish(&mut self, job: Id) {
+        self.target_jobs.remove(&job);
         let Some(tasks) = self.by_job.remove(&job) else {
             return;
         };
@@ -66,6 +80,15 @@ impl PendingRemovals {
     /// Whether a removal of `task` has started and not ended.
     pub(super) fn contains(&self, task: &TaskId) -> bool {
         self.by_task.contains_key(task)
+    }
+
+    /// The build-directory removal job of `task` that has not ended and its existing configured directory count, if
+    /// there is one.
+    pub(super) fn target_job_of(&self, task: &TaskId) -> Option<(Id, u64)> {
+        self.target_jobs
+            .iter()
+            .find(|(_, (owner, _))| owner == task)
+            .map(|(job, (_, directories))| (*job, *directories))
     }
 }
 
@@ -95,52 +118,239 @@ impl From<Result<u64, BuildDirError>> for BuildDirOutcome {
     }
 }
 
-/// The reclaim work of the low-space crossing the owner is in: what this crossing has freed so far, the removal jobs
-/// it started that have not ended, and the low-space notice those removals hold back, so that the notice can say what
-/// was reclaimed.
+/// What one crossing of the low-space limit freed, captured when its work ended so that its notice and log record
+/// keep their own totals even after a later crossing begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReclaimReport {
+    /// Bytes freed by the crossing's ended removals.
+    freed_bytes: u64,
+    /// Build directories removed by the crossing's ended removals.
+    build_dirs: u64,
+    /// Teams removed at low disk space by the crossing's ended removals.
+    teams: u64,
+}
+
+/// One low-space crossing whose work has not ended and been reported yet.
+#[derive(Debug)]
+struct Crossing {
+    /// Free space measured when the crossing began, in whole gibibytes.
+    free_gb: u64,
+    /// The `disk.low_free_gb` limit when the crossing began, in whole gibibytes.
+    limit_gb: u64,
+    /// Bytes freed by this crossing's ended removals.
+    freed_bytes: u64,
+    /// Build directories removed by this crossing's ended removals.
+    build_dirs: u64,
+    /// Teams removed at low disk space by this crossing's ended removals.
+    teams: u64,
+    /// Jobs this crossing owns that have not ended yet.
+    pending: HashSet<Id>,
+}
+
+impl Crossing {
+    /// The totals of this crossing, as its log record and notice report them.
+    fn report(&self) -> ReclaimReport {
+        ReclaimReport {
+            freed_bytes: self.freed_bytes,
+            build_dirs: self.build_dirs,
+            teams: self.teams,
+        }
+    }
+}
+
+/// What kind of removal a crossing owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    /// The removal of a reviewer's build directories.
+    Target,
+    /// The removal of a whole team at low disk space.
+    Team,
+}
+
+/// The crossing that owns one pending removal job and what its completion contributes to the crossing.
+#[derive(Debug)]
+struct OwnedJob {
+    /// The crossing that owns the job.
+    crossing: u64,
+    /// How many configured build directories the job removes when it succeeds; zero for a team removal.
+    directories: u64,
+    /// Whether the job removes a reviewer's build directories or a whole team.
+    kind: JobKind,
+}
+
+/// One crossing whose work has ended and whose report is ready to be logged and sent.
+#[derive(Debug)]
+struct ReclaimFinalized {
+    /// Free space measured at the crossing, in whole gibibytes.
+    free_gb: u64,
+    /// The `disk.low_free_gb` limit at the crossing, in whole gibibytes.
+    limit_gb: u64,
+    /// What the crossing freed.
+    report: ReclaimReport,
+}
+
+/// The reclaim work of the low-space crossings the owner has begun: each crossing keeps its own jobs and totals until
+/// its work ends and its notice is sent, so overlapping crossings do not overwrite one another.
 ///
-/// The struct turns the two fields of `[disk] reclaim` that the owner's loop keeps (`was_low_space` and the removals)
-/// into one place: a crossing is a fall from at or above `disk.low_free_gb` to below it, its work is the removal of the
-/// ended reviewers' build directories, and it is over when its removals have ended.
+/// A crossing is a fall from at or above `disk.low_free_gb` to below it. Its work is the removal of the ended
+/// reviewers' build directories and of the finished teams the idle scan removes at low disk space; it is over when
+/// every job it owns has ended, whatever the outcome.
 #[derive(Debug, Default)]
 pub(super) struct Reclaim {
-    /// The bytes freed by the removals of this crossing so far.
-    freed_bytes: u64,
-    /// How many build directories the removals of this crossing have removed so far.
-    build_dirs: u64,
-    /// How many teams were removed while this crossing went on, whatever the reason.
-    teams: u64,
-    /// The removal jobs this crossing started, by the id of the job, until their outcome moves their part of the count
-    /// into `freed_bytes` and `build_dirs`.
-    starting_jobs: HashSet<Id>,
-    /// The low-space notice this crossing holds back until its removals have ended: free space and limit, in whole
-    /// gibibytes, measured when the crossing began.
-    held_notice: Option<(u64, u64)>,
+    /// The crossings whose work has not ended and been reported yet, by their id.
+    crossings: BTreeMap<u64, Crossing>,
+    /// The crossing of each pending job, by the job's id.
+    jobs: HashMap<Id, OwnedJob>,
+    /// The id the next crossing gets.
+    next_id: u64,
+    /// The crossing that low-disk team removals of the current idle scan belong to, while it has not been reported.
+    current: Option<u64>,
+    /// How many scheduling scopes hold crossing reports back, because they may still start work of a crossing (the
+    /// idle scan, which starts the team removals after the crossing was measured).
+    holds: u32,
 }
 
 impl Reclaim {
-    /// A new crossing begins: the counts and the removals of the previous one are over, whatever is still out. A
-    /// notice its removals lost to a fall-back-crossing this quick cannot be made up again: the next crossing's notice
-    /// is the one the human gets.
-    fn crossing_begins(&mut self, free_gb: u64, limit_gb: u64) {
-        *self = Self {
-            held_notice: Some((free_gb, limit_gb)),
-            ..Self::default()
-        };
+    /// A new crossing begins and returns its id; the caller registers the removals it starts.
+    fn crossing_begins(&mut self, free_gb: u64, limit_gb: u64) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        self.crossings.insert(
+            id,
+            Crossing {
+                free_gb,
+                limit_gb,
+                freed_bytes: 0,
+                build_dirs: 0,
+                teams: 0,
+                pending: HashSet::new(),
+            },
+        );
+        self.current = Some(id);
+        id
     }
 
-    /// Moves `outcome` of a removal job of this crossing into the count, and says whether the crossing's work has
-    /// ended with this job: the owner then logs the event and sends the notice the removals held back. A job the
-    /// crossing does not own changes nothing: its outcome is the ordinary removal bookkeeping's.
-    fn target_done(&mut self, job: Id, outcome: &BuildDirOutcome) -> bool {
-        if !self.starting_jobs.remove(&job) {
-            return false;
+    /// Registers the build-directory removal `job`, which removes `directories` existing configured directories, as
+    /// work of `crossing`.
+    fn target_started(&mut self, crossing: u64, job: Id, directories: u64) {
+        let Some(owned) = self.crossings.get_mut(&crossing) else {
+            return;
+        };
+        owned.pending.insert(job);
+        self.jobs.insert(
+            job,
+            OwnedJob {
+                crossing,
+                directories,
+                kind: JobKind::Target,
+            },
+        );
+    }
+
+    /// Whether `job` is already work of a crossing.
+    fn owns(&self, job: Id) -> bool {
+        self.jobs.contains_key(&job)
+    }
+
+    /// Registers the low-disk team removal `job` as work of the current crossing, when there is one.
+    fn team_started(&mut self, job: Id) {
+        let Some(crossing) = self.current else {
+            return;
+        };
+        let Some(owned) = self.crossings.get_mut(&crossing) else {
+            return;
+        };
+        owned.pending.insert(job);
+        self.jobs.insert(
+            job,
+            OwnedJob {
+                crossing,
+                directories: 0,
+                kind: JobKind::Team,
+            },
+        );
+    }
+
+    /// Holds crossing reports back until [`Reclaim::release_hold`], for a scope that may still start work of a
+    /// crossing.
+    fn hold(&mut self) {
+        self.holds = self.holds.saturating_add(1);
+    }
+
+    /// Releases one hold and returns every crossing whose work has ended and can be reported now.
+    fn release_hold(&mut self) -> Vec<ReclaimFinalized> {
+        self.holds = self.holds.saturating_sub(1);
+        self.take_ready()
+    }
+
+    /// Retires `job` from its crossing, applying `credit` to the crossing, and returns every crossing whose work has
+    /// ended and can be reported now.
+    fn retire(&mut self, job: Id, credit: impl FnOnce(&mut Crossing, &OwnedJob)) -> Vec<ReclaimFinalized> {
+        if let Some(owned) = self.jobs.remove(&job)
+            && let Some(crossing) = self.crossings.get_mut(&owned.crossing)
+        {
+            crossing.pending.remove(&job);
+            credit(crossing, &owned);
         }
-        if let BuildDirOutcome::Released { bytes } = outcome {
-            self.freed_bytes = self.freed_bytes.saturating_add(*bytes);
-            self.build_dirs = self.build_dirs.saturating_add(1);
+        self.take_ready()
+    }
+
+    /// Retires a build-directory removal job with its outcome: a released directory adds its bytes and configured
+    /// directory count, a kept directory adds nothing.
+    fn target_done(&mut self, job: Id, outcome: &BuildDirOutcome) -> Vec<ReclaimFinalized> {
+        self.retire(job, |crossing, owned| {
+            if owned.kind != JobKind::Target {
+                return;
+            }
+            if let BuildDirOutcome::Released { bytes } = outcome {
+                crossing.freed_bytes = crossing.freed_bytes.saturating_add(*bytes);
+                crossing.build_dirs = crossing.build_dirs.saturating_add(owned.directories);
+            }
+        })
+    }
+
+    /// Retires a team removal job with the bytes it freed: a low-disk removal adds one removed team and its bytes.
+    fn removal_done(&mut self, job: Id, freed_bytes: u64) -> Vec<ReclaimFinalized> {
+        self.retire(job, |crossing, owned| {
+            if owned.kind != JobKind::Team {
+                return;
+            }
+            crossing.teams = crossing.teams.saturating_add(1);
+            crossing.freed_bytes = crossing.freed_bytes.saturating_add(freed_bytes);
+        })
+    }
+
+    /// Retires a job that ended without an outcome: it frees nothing, but the crossing's work goes on without it.
+    fn job_failed(&mut self, job: Id) -> Vec<ReclaimFinalized> {
+        self.retire(job, |_, _| {})
+    }
+
+    /// Returns every crossing whose work has ended and that no hold keeps back, removing them from the pending set.
+    fn take_ready(&mut self) -> Vec<ReclaimFinalized> {
+        if self.holds > 0 {
+            return Vec::new();
         }
-        self.starting_jobs.is_empty()
+        let ready: Vec<u64> = self
+            .crossings
+            .iter()
+            .filter(|(_, crossing)| crossing.pending.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        let mut finished = Vec::with_capacity(ready.len());
+        for id in ready {
+            let Some(crossing) = self.crossings.remove(&id) else {
+                continue;
+            };
+            if self.current == Some(id) {
+                self.current = None;
+            }
+            finished.push(ReclaimFinalized {
+                free_gb: crossing.free_gb,
+                limit_gb: crossing.limit_gb,
+                report: crossing.report(),
+            });
+        }
+        finished
     }
 }
 
@@ -161,6 +371,8 @@ pub(super) enum DiskJob {
         limit_gb: u64,
         /// The largest worktrees, or why they could not be listed.
         largest: Result<Vec<WorktreeUsage>, DirectorySizeError>,
+        /// What the crossing of this notice reclaimed, or `None` when `disk.reclaim` is off.
+        reclaim: Option<ReclaimReport>,
     },
     /// The files of a removed team are gone: the reply completed with what the deletion freed and left behind, and
     /// the reason of the removal for its log record and notice.
@@ -170,6 +382,17 @@ pub(super) enum DiskJob {
         /// Why the team was removed.
         reason: String,
     },
+}
+
+/// One ended reviewer whose worktree holds a build directory to release at a low-space crossing.
+#[derive(Debug)]
+struct ReviewerBuildDir {
+    /// The reviewer task whose build directories are removed.
+    task: TaskId,
+    /// The worktree holding the build directories.
+    worktree_dir: PathBuf,
+    /// How many configured build directories exist in the worktree.
+    directories: u64,
 }
 
 impl Owner {
@@ -218,6 +441,13 @@ impl Owner {
                     .map(|repo| repo.build_dirs.clone())
             })
             .unwrap_or_else(default_build_dirs);
+        let directories = build_dirs.iter().fold(0_u64, |count, build_dir| {
+            if worktree_dir.join(build_dir.as_str()).is_dir() {
+                count.saturating_add(1)
+            } else {
+                count
+            }
+        });
         let home = self.parts.store.home().clone();
         let dir: PathBuf = worktree_dir.to_path_buf();
         let owner_of = task.clone();
@@ -226,6 +456,7 @@ impl Owner {
             outcome: BuildDirOutcome::from(remove_build_directories(&home, &dir, &build_dirs)),
         });
         self.pending_removals.start(job.id(), task);
+        self.pending_removals.record_directories(job.id(), directories);
         job.id()
     }
 
@@ -253,12 +484,13 @@ impl Owner {
     }
 
     /// Starts the measure of the largest worktrees for the low-space notice, which is sent when it is ready.
-    fn start_low_space_notice(&mut self, free_gb: u64, limit_gb: u64) {
+    fn start_low_space_notice(&mut self, free_gb: u64, limit_gb: u64, reclaim: Option<ReclaimReport>) {
         let home = self.parts.store.home().clone();
         self.disk_jobs.spawn_blocking(move || DiskJob::LowSpace {
             free_gb,
             limit_gb,
             largest: largest_worktrees(&home, 5),
+            reclaim,
         });
     }
 
@@ -267,85 +499,106 @@ impl Owner {
     /// the crossing does what it has always done, and the notice goes out at once.
     fn start_reclaim_crossing(&mut self, free_gb: u64, limit_gb: u64) {
         if !self.parts.settings.config.disk().reclaim {
-            self.start_low_space_notice(free_gb, limit_gb);
+            self.start_low_space_notice(free_gb, limit_gb, None);
             return;
         }
-        self.reclaim.crossing_begins(free_gb, limit_gb);
-        for (task, worktree_dir) in self.ended_reviewers_with_build_dirs() {
-            let job = self.remove_target(&task, &worktree_dir);
-            self.reclaim.starting_jobs.insert(job);
+        let crossing = self.reclaim.crossing_begins(free_gb, limit_gb);
+        for candidate in self.ended_reviewers_with_build_dirs() {
+            if let Some((job, directories)) = self.pending_removals.target_job_of(&candidate.task) {
+                if !self.reclaim.owns(job) {
+                    self.reclaim.target_started(crossing, job, directories);
+                }
+                continue;
+            }
+            if self.pending_removals.contains(&candidate.task) {
+                continue;
+            }
+            let job = self.remove_target(&candidate.task, &candidate.worktree_dir);
+            self.reclaim.target_started(crossing, job, candidate.directories);
         }
-        if self.reclaim.starting_jobs.is_empty() {
-            self.reclaim_work_ended();
-        }
+        let ready = self.reclaim.take_ready();
+        self.finish_reclaim_ready(ready);
     }
 
-    /// Every reviewer task whose no run is going, whose build directory exists, and whose directory no removal already
-    /// under way takes, with the worktree the directory sits in.
-    fn ended_reviewers_with_build_dirs(&self) -> Vec<(TaskId, PathBuf)> {
+    /// Every reviewer task (`Role::Reviewer`, not an investigator or a security checker) whose no run is going and
+    /// whose worktree holds a configured build directory, with the worktree and how many directories exist.
+    fn ended_reviewers_with_build_dirs(&self) -> Vec<ReviewerBuildDir> {
         let home = self.parts.store.home();
-        let candidates = self
-            .parts
-            .state
-            .teams()
-            .iter()
-            .flat_map(|team| {
-                let repo = team.repo().clone();
-                let build_dirs = self
+        let mut candidates = Vec::new();
+        for team in self.parts.state.teams() {
+            let repo = team.repo();
+            let build_dirs = self
+                .parts
+                .settings
+                .config_for(repo)
+                .repo(repo)
+                .map_or_else(default_build_dirs, |repository| repository.build_dirs.clone());
+            for member in team.reviewers() {
+                if member.role().unwrap_or(Role::Reviewer) != Role::Reviewer {
+                    continue;
+                }
+                let task = member.task();
+                if self
                     .parts
-                    .settings
-                    .config_for(&repo)
-                    .repo(&repo)
-                    .map_or_else(default_build_dirs, |repository| repository.build_dirs.clone());
-                team.reviewers()
-                    .iter()
-                    .map(move |member| (member.task().clone(), repo.clone(), build_dirs.clone()))
-            })
-            .filter(|(task, _repo, _build_dirs)| {
-                !self.pending_removals.contains(task)
-                    && self
-                        .parts
-                        .state
-                        .find_task(task)
-                        .is_none_or(|found| found.member.current_run().is_none())
-            })
-            .collect::<Vec<(
-                TaskId,
-                agent_core::config::RepoName,
-                Vec<agent_core::repo_path::RepoPath>,
-            )>>();
+                    .state
+                    .find_task(task)
+                    .is_some_and(|found| found.member.current_run().is_some())
+                {
+                    continue;
+                }
+                let worktree_dir = home.worktree_dir(repo, task);
+                let directories = build_dirs.iter().fold(0_u64, |count, build_dir| {
+                    if worktree_dir.join(build_dir.as_str()).is_dir() {
+                        count.saturating_add(1)
+                    } else {
+                        count
+                    }
+                });
+                if directories > 0 {
+                    candidates.push(ReviewerBuildDir {
+                        task: task.clone(),
+                        worktree_dir,
+                        directories,
+                    });
+                }
+            }
+        }
         candidates
-            .into_iter()
-            .filter_map(|(task, repo, build_dirs)| {
-                let worktree_dir = home.worktree_dir(&repo, &task);
-                let sits = build_dirs
-                    .iter()
-                    .any(|build_dir| worktree_dir.join(build_dir.as_str()).is_dir());
-                sits.then_some((task, worktree_dir))
-            })
-            .collect()
     }
 
-    /// What the crossing's reclaim work freed so far. The notice of the crossing is sent after its removals have
-    /// ended, so the notice can carry this.
-    fn log_disk_reclaimed(&self) {
+    /// Logs what one finished crossing freed.
+    fn log_disk_reclaimed(report: &ReclaimReport) {
         tracing::info!(
             event = LogEvent::DiskReclaimed.as_str(),
-            freed_bytes = self.reclaim.freed_bytes,
-            build_dirs = self.reclaim.build_dirs,
-            teams = self.reclaim.teams,
+            freed_bytes = report.freed_bytes,
+            build_dirs = report.build_dirs,
+            teams = report.teams,
             "the reclaim work of a low-space crossing has ended"
         );
     }
 
-    /// Ends the reclaim work of a crossing: logs what it freed and sends the notice its removals held back. A call
-    /// with the notice already sent changes nothing: the crossing ended the first time its removals were done.
-    fn reclaim_work_ended(&mut self) {
-        let Some((free_gb, limit_gb)) = self.reclaim.held_notice.take() else {
-            return;
-        };
-        self.log_disk_reclaimed();
-        self.start_low_space_notice(free_gb, limit_gb);
+    /// Logs and sends the notice of every crossing whose work has ended.
+    fn finish_reclaim_ready(&mut self, ready: Vec<ReclaimFinalized>) {
+        for done in ready {
+            Self::log_disk_reclaimed(&done.report);
+            self.start_low_space_notice(done.free_gb, done.limit_gb, Some(done.report));
+        }
+    }
+
+    /// Holds crossing reports back for the idle scan, which may still start low-disk team removals of the crossing.
+    pub(super) fn reclaim_idle_scan_begin(&mut self) {
+        self.reclaim.hold();
+    }
+
+    /// Releases the idle scan's hold and reports every crossing whose work has ended.
+    pub(super) fn reclaim_idle_scan_end(&mut self) {
+        let ready = self.reclaim.release_hold();
+        self.finish_reclaim_ready(ready);
+    }
+
+    /// Registers the low-disk team removal `job` as work of the current crossing, when there is one.
+    pub(super) fn reclaim_team_job_started(&mut self, job: Id) {
+        self.reclaim.team_started(job);
     }
 
     /// Acts on the outcome of a disk job the loop has taken: logs and announces a finished team removal, logs a build
@@ -354,9 +607,8 @@ impl Owner {
         match joined {
             Ok((job, DiskJob::Target { task, outcome })) => {
                 self.pending_removals.finish(job);
-                if self.reclaim.target_done(job, &outcome) {
-                    self.reclaim_work_ended();
-                }
+                let ready = self.reclaim.target_done(job, &outcome);
+                self.finish_reclaim_ready(ready);
                 log_removal(&task, outcome);
             }
             Ok((
@@ -365,15 +617,14 @@ impl Owner {
                     free_gb,
                     limit_gb,
                     largest,
+                    reclaim,
                 },
-            )) => self.send_low_space_notice(free_gb, limit_gb, largest).await,
+            )) => self.send_low_space_notice(free_gb, limit_gb, largest, reclaim).await,
             Ok((job, DiskJob::Removal { removal, reason })) => {
                 self.pending_removals.finish(job);
-                if self.was_low_space && self.parts.settings.config.disk().reclaim {
-                    // A team removed while the space is low counts for the notice of the crossing in the matter, so
-                    // the human learns how much of the freed space a removal of a whole team was.
-                    self.reclaim.teams = self.reclaim.teams.saturating_add(1);
-                }
+                let freed_bytes = removal.freed_bytes;
+                let ready = self.reclaim.removal_done(job, freed_bytes);
+                self.finish_reclaim_ready(ready);
                 super::removal::log_team_removed(&removal, &reason);
                 self.removal_notice(&removal, &reason).await;
                 if let Some(reply) = self.removal_waiters.remove(&job) {
@@ -381,8 +632,11 @@ impl Owner {
                 }
             }
             Err(error) => {
-                self.pending_removals.finish(error.id());
-                if let Some(reply) = self.removal_waiters.remove(&error.id()) {
+                let job = error.id();
+                self.pending_removals.finish(job);
+                let ready = self.reclaim.job_failed(job);
+                self.finish_reclaim_ready(ready);
+                if let Some(reply) = self.removal_waiters.remove(&job) {
                     super::deliver_answer(
                         reply,
                         Err(super::removal::internal(
@@ -397,12 +651,13 @@ impl Owner {
     }
 
     /// Tells the human that free disk space is below `disk.low_free_gb`, with the largest worktrees or the reason they
-    /// could not be listed.
+    /// could not be listed. With a [`ReclaimReport`] the notice carries the crossing's `Reclaimed:` line.
     async fn send_low_space_notice(
         &mut self,
         free_gb: u64,
         limit_gb: u64,
         largest: Result<Vec<WorktreeUsage>, DirectorySizeError>,
+        reclaim: Option<ReclaimReport>,
     ) {
         let worktrees = match largest {
             Ok(list) if list.is_empty() => "none".to_owned(),
@@ -436,55 +691,48 @@ impl Owner {
         let body = split.next().unwrap_or_default().trim();
         // The notice of the crossing is sent after its removals have ended, so it can say what was reclaimed; the one
         // the crossing's removals did not hold back belongs to a `reclaim = false` owner, which does no reclaiming.
-        let body = if self.parts.settings.config.disk().reclaim {
-            match self.reclaimed_line() {
-                Some(line) => format!("{body}\n\n{line}"),
-                None => body.to_owned(),
-            }
-        } else {
-            body.to_owned()
+        let body = match reclaim {
+            Some(report) => match self.reclaimed_line(&report) {
+                Ok(line) => format!("{body}\n\n{line}"),
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
+                    body.to_owned()
+                }
+            },
+            None => body.to_owned(),
         };
         self.deliver(title, &body, "low disk notice").await;
     }
 
-    /// The `Reclaimed:` line of the low-space notice, rendered from the prompt catalog with the counts of the crossing:
-    /// the freed bytes, the build directories and the teams. `None` when the line cannot be rendered: the log then says
-    /// why, and the notice goes out without it.
-    fn reclaimed_line(&self) -> Option<String> {
-        let freed_gb = self.reclaim.freed_bytes / GIBIBYTE;
-        let (build_dirs, teams) = (self.reclaim.build_dirs, self.reclaim.teams);
+    /// The `Reclaimed:` line of the low-space notice, rendered from the prompt catalog with the counts of `report`:
+    /// the freed bytes, the build directories and the teams.
+    ///
+    /// # Errors
+    /// [`ReclaimedLineError`] when the variables cannot be built, the catalog text cannot be rendered, or the rendered
+    /// text has no title line.
+    fn reclaimed_line(&self, report: &ReclaimReport) -> Result<String, ReclaimedLineError> {
+        let freed_gb = report.freed_bytes.div_ceil(GIBIBYTE);
+        let (build_dirs, teams) = (report.build_dirs, report.teams);
         // Nothing was freed at this crossing: the catalog carries its own text for that.
         if build_dirs == 0 && teams == 0 {
-            return match self
+            let line = self
                 .parts
                 .texts
                 .render(HarnessPrompt::NoticeLowDiskReclaimedNone, &Variables::new())
-            {
-                Ok(line) => Some(body_of(&line)),
-                Err(error) => {
-                    tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
-                    None
-                }
-            };
+                .map_err(ReclaimedLineError::Render)?;
+            return body_of(&line);
         }
-        let values = match Variables::new()
+        let values = Variables::new()
             .with("freed", freed_gb.to_string())
             .and_then(|values| values.with("build_dirs", build_dirs.to_string()))
             .and_then(|values| values.with("teams", teams.to_string()))
-        {
-            Ok(values) => values,
-            Err(error) => {
-                tracing::warn!(error = %error_chain(&error), "cannot build the reclaimed line's variables");
-                return None;
-            }
-        };
-        match self.parts.texts.render(HarnessPrompt::NoticeLowDiskReclaimed, &values) {
-            Ok(line) => Some(body_of(&line)),
-            Err(error) => {
-                tracing::warn!(error = %error_chain(&error), "cannot render the reclaimed line of the low-space notice");
-                None
-            }
-        }
+            .map_err(ReclaimedLineError::Variables)?;
+        let line = self
+            .parts
+            .texts
+            .render(HarnessPrompt::NoticeLowDiskReclaimed, &values)
+            .map_err(ReclaimedLineError::Render)?;
+        body_of(&line)
     }
 
     /// Sends a notification, logging a failure: a notice that cannot be sent must not stop the owner.
@@ -562,12 +810,26 @@ enum Call {
 #[error("the notification was not delivered; the log says why")]
 pub(super) struct NotDelivered;
 
+/// Why the `Reclaimed:` line of the low-space notice could not be rendered.
+#[derive(Debug, thiserror::Error)]
+enum ReclaimedLineError {
+    /// The variables of the line could not be built.
+    #[error("cannot build the variables of the reclaimed line")]
+    Variables(#[source] VariablesError),
+    /// The prompt catalog could not render the line.
+    #[error("cannot render the reclaimed line")]
+    Render(#[source] RenderTextError),
+    /// The rendered text has no title line separating its title from its body.
+    #[error("the rendered reclaimed line has no title line")]
+    NoTitleLine,
+}
+
 /// The body of a catalog text whose first line is its title: every notification text of the catalog has a title line
 /// and a body, and the low-space notice adds only the body of its reclaimed line to itself.
-fn body_of(text: &str) -> String {
+fn body_of(text: &str) -> Result<String, ReclaimedLineError> {
     text.split_once('\n')
         .map(|(_, body)| body.trim().to_owned())
-        .unwrap_or_default()
+        .ok_or(ReclaimedLineError::NoTitleLine)
 }
 
 /// Logs one removal of a build directory: released bytes at `info`, a kept directory at `warn`.

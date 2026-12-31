@@ -1921,6 +1921,11 @@ impl Owner {
             if !self.launch_allowed().await {
                 break;
             }
+            // A measurement below the low limit may have started the removal of this task's build directory; the task
+            // waits for that removal rather than starting on a directory being deleted.
+            if self.pending_removals.contains(&item.task) {
+                continue;
+            }
             Box::pin(self.start_if_room(item, &mut going)).await?;
         }
         Ok(())
@@ -2778,6 +2783,7 @@ impl Owner {
                 let low_limit_bytes = self.parts.settings.config.disk().low_free_gb.saturating_mul(GIBIBYTE);
                 if let Some(free) = free_bytes
                     && free < low_limit_bytes
+                    && !self.pending_removals.contains(task)
                     && let Some(team) = self.parts.state.team(&located.team)
                 {
                     let worktree_dir = self.parts.store.home().worktree_dir(team.repo(), task);
