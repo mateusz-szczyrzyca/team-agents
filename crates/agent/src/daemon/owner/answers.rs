@@ -154,17 +154,6 @@ enum MemberAnsweredError {
     Variable(#[from] agent_core::prompt::VariablesError),
 }
 
-impl MemberAnsweredError {
-    fn warn(&self, task: &TaskId) {
-        tracing::warn!(
-            event = LogEvent::QuestionsFileInvalid.as_str(),
-            task = %task,
-            error = %error_chain(self),
-            "the chat of the answers of a member cannot be made for the coordinator"
-        );
-    }
-}
-
 /// Warns that the answers saved for the run of `task` number `number` cannot reach it while it goes, with `what` naming
 /// what failed and `error` why; the answers are still taken when the run ends.
 fn warn_answers_unreachable(task: &TaskId, number: NonZeroU32, what: &str, error: &dyn std::error::Error) {
@@ -1224,29 +1213,39 @@ impl Owner {
         open: &WaitingQuestions,
         file: &agent_core::questions::QuestionsFile,
         source: &AnswerSource,
-    ) -> Result<(), MemberAnsweredError> {
-        let AnswerSource::Human = source else {
-            return Ok(());
-        };
-        let coordinator = self.parts.state.team(&open.located.team).and_then(|found| {
-            let lead = found.crew().coordinator()?;
-            Some((lead.agent().agent_name(), lead.status()))
-        });
-        let Some(to) = member_answered_coordinator(open.located.role, file.is_checks(), coordinator) else {
-            return Ok(());
-        };
-        let answers = questions::expanded_answers(file, &self.parts.question_texts)?;
-        let variables = Variables::new()
-            .with("member", open.located.agent.as_str())?
-            .with("task", task.as_str())?
-            .with("number", open.number.to_string())?
-            .with("answers", quoted_as_data(&answers))?;
-        let text = self.parts.team_texts.render(TeamPrompt::MemberAnswered, &variables)?;
-        self.outbox.push_back(super::Outbound {
-            team: open.located.team.clone(),
-            job: crate::daemon::team::BusJob::Chat { to, text },
-        });
-        Ok(())
+    ) {
+        let chat = (|| -> Result<(), MemberAnsweredError> {
+            let AnswerSource::Human = source else {
+                return Ok(());
+            };
+            let coordinator = self.parts.state.team(&open.located.team).and_then(|found| {
+                let lead = found.crew().coordinator()?;
+                Some((lead.agent().agent_name(), lead.status()))
+            });
+            let Some(to) = member_answered_coordinator(open.located.role, file.is_checks(), coordinator) else {
+                return Ok(());
+            };
+            let answers = questions::expanded_answers(file, &self.parts.question_texts)?;
+            let variables = Variables::new()
+                .with("member", open.located.agent.as_str())?
+                .with("task", task.as_str())?
+                .with("number", open.number.to_string())?
+                .with("answers", quoted_as_data(&answers))?;
+            let text = self.parts.team_texts.render(TeamPrompt::MemberAnswered, &variables)?;
+            self.outbox.push_back(super::Outbound {
+                team: open.located.team.clone(),
+                job: crate::daemon::team::BusJob::Chat { to, text },
+            });
+            Ok(())
+        })();
+        if let Err(error) = chat {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the chat of the answers of a member cannot be made for the coordinator"
+            );
+        }
     }
 
     /// Records the answer to `open` through `via` and queues the task, which goes on with the answers.
@@ -1354,8 +1353,7 @@ impl Owner {
             channel,
             "the questions are answered"
         );
-        self.tell_coordinator(task, open, file, &source)
-            .unwrap_or_else(|error| error.warn(task));
+        self.tell_coordinator(task, open, file, &source);
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
     }
