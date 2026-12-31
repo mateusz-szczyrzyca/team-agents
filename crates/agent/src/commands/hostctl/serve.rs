@@ -157,27 +157,46 @@ struct WrittenStatus {
     sequence: u64,
 }
 
+/// A status audit in flight for a supervisor, ordered by its claim sequence.
+#[derive(Debug)]
+struct PendingStatus {
+    /// The outcome and first text line being audited.
+    signature: StatusSignature,
+    /// The sequence in which this audit claimed its supervisor's status.
+    sequence: u64,
+}
+
 /// The status signatures the service remembers per supervisor; only ever changed under one short-lived mutex.
 #[derive(Debug, Default)]
 struct StatusState {
     /// The outcome and first text line of each supervisor's last status answer written to the room, with its order.
     last_written: HashMap<SupervisorName, WrittenStatus>,
-    /// The signatures of each supervisor's status audits in flight, cleared as each finishes or stops early.
-    in_flight: HashMap<SupervisorName, Vec<StatusSignature>>,
+    /// The audits in flight for each supervisor, cleared as each finishes or stops early.
+    in_flight: HashMap<SupervisorName, Vec<PendingStatus>>,
     /// The next claim sequence, which orders overlapping audits of one supervisor by when they were claimed.
     next_sequence: u64,
 }
 
 impl StatusState {
-    /// Whether `signature` for `supervisor` is already written or already in flight.
+    /// Whether `signature` for `supervisor` equals its latest status claim, whether written or still in flight.
     fn is_recorded(&self, supervisor: &SupervisorName, signature: &StatusSignature) -> bool {
-        self.last_written
+        self.latest_signature(supervisor)
+            .is_some_and(|latest| latest == signature)
+    }
+
+    /// The signature of `supervisor`'s highest-sequence status claim, whether written or still in flight.
+    fn latest_signature(&self, supervisor: &SupervisorName) -> Option<&StatusSignature> {
+        let written = self.last_written.get(supervisor);
+        let pending = self
+            .in_flight
             .get(supervisor)
-            .is_some_and(|written| &written.signature == signature)
-            || self
-                .in_flight
-                .get(supervisor)
-                .is_some_and(|pending| pending.contains(signature))
+            .and_then(|pending| pending.iter().max_by_key(|claim| claim.sequence));
+        match (written, pending) {
+            (Some(written), Some(pending)) if pending.sequence > written.sequence => Some(&pending.signature),
+            (Some(written), _) => Some(&written.signature),
+            (None, Some(pending)) => Some(&pending.signature),
+            (None, None) => None,
+        }
     }
 
     /// Marks `signature` as in flight for `supervisor` and returns its claim sequence; the caller has checked that it
@@ -188,14 +207,17 @@ impl StatusState {
         self.in_flight
             .entry(supervisor.clone())
             .or_default()
-            .push(signature.clone());
+            .push(PendingStatus {
+                signature: signature.clone(),
+                sequence,
+            });
         sequence
     }
 
     /// Records `signature` as written for `supervisor` and clears the matching in-flight claim. A late audit of an
     /// earlier claim does not overwrite the answer of a newer claim.
     fn written(&mut self, supervisor: &SupervisorName, signature: StatusSignature, sequence: u64) {
-        self.remove_in_flight(supervisor, &signature);
+        self.remove_in_flight(supervisor, sequence);
         let is_latest = self
             .last_written
             .get(supervisor)
@@ -206,15 +228,15 @@ impl StatusState {
         }
     }
 
-    /// Clears the in-flight claim of `signature` for `supervisor` when its audit did not finish.
-    fn abandon(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
-        self.remove_in_flight(supervisor, signature);
+    /// Clears the in-flight claim with `sequence` for `supervisor` when its audit did not finish.
+    fn abandon(&mut self, supervisor: &SupervisorName, sequence: u64) {
+        self.remove_in_flight(supervisor, sequence);
     }
 
-    /// Removes `signature` from `supervisor`'s outstanding claims and drops an empty claim list.
-    fn remove_in_flight(&mut self, supervisor: &SupervisorName, signature: &StatusSignature) {
+    /// Removes the outstanding claim with `sequence` from `supervisor` and drops an empty claim list.
+    fn remove_in_flight(&mut self, supervisor: &SupervisorName, sequence: u64) {
         if let Some(pending) = self.in_flight.get_mut(supervisor) {
-            pending.retain(|item| item != signature);
+            pending.retain(|item| item.sequence != sequence);
             if pending.is_empty() {
                 self.in_flight.remove(supervisor);
             }
@@ -249,7 +271,7 @@ impl Drop for StatusAuditClaim<'_> {
     fn drop(&mut self) {
         if !self.committed {
             let mut state = self.service.statuses.lock().unwrap_or_else(PoisonError::into_inner);
-            state.abandon(&self.supervisor, &self.signature);
+            state.abandon(&self.supervisor, self.sequence);
         }
     }
 }
