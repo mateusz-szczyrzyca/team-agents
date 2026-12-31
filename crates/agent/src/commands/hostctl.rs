@@ -27,7 +27,7 @@ mod tests;
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum HostctlVerb {
     /// Asks the daemon of the configuration's `AGENTS_HOME` for its versions and for what a restart would cut now; exits
-    /// 0 when the daemon answers, 1 when it does not.
+    /// 0 when the daemon answers or is alive but busy, 1 when it is silent.
     Status(StatusArgs),
     /// Serves the configuration's socket, one request at a time, until the service is stopped.
     Serve {

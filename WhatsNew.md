@@ -9,6 +9,21 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.499.0 — 31.12.2026 — PR #1322
+
+### Bug fixes
+- [agent] A supervisor no longer restarts a daemon that is only busy: `agent hostctl status` reports a daemon that does not answer within 10 s as alive but busy (exit 0), and only a daemon that is not running counts as silent.
+
+## agent 0.498.0 · agent-core 0.421.0 — 31.12.2026 — PR #1320
+
+### New features
+- [agent] [agent-core] With several supervisors a change one of them asks for becomes a proposal the others vote on.
+
+## agent 0.497.0 · agent-core 0.420.0 · agent-runtime 0.322.0 — 31.12.2026 — PR #1318
+
+### New features
+- [agent] [agent-core] [agent-runtime] Below `disk.low_free_gb` with `disk.reclaim` on (the default), the daemon releases the build directory of every reviewer task whose run has ended at the crossing itself, once per crossing, and the low-space notice says what was reclaimed with one line `Reclaimed: <N> GB from <K> build directories, <T> teams removed` (or `Reclaimed: nothing`); `disk_reclaimed` is logged with `freed_bytes`, `build_dirs` and `teams`. With `reclaim = false` the crossing keeps today's behaviour byte for byte, the notice included.
+
 ## agent 0.496.0 · agent-web 0.161.0 — 31.12.2026 — PR #1312
 
 ### Enhancements

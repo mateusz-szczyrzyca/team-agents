@@ -228,7 +228,6 @@ const SECS_PER_MINUTE: u64 = 60;
 
 /// What a connection asks of the owner.
 #[derive(Debug)]
-#[expect(clippy::large_enum_variant, reason = "one move per request, reply fixed by protocol")]
 pub(super) enum Message {
     /// A request, to answer.
     Request {
@@ -265,8 +264,12 @@ pub(super) enum Message {
     },
     /// Checks known room retention refusals before dispatching a supervisor change.
     CheckAction {
-        /// Acknowledges that the current room identities can be retained.
-        reply: oneshot::Sender<Result<(), Failure>>,
+        /// Authenticated author whose permission has already been checked.
+        by: agent_core::ids::SupervisorName,
+        /// The permitted changing request, retained when agreement is needed.
+        command: Command,
+        /// A stored proposal, or permission to dispatch immediately.
+        reply: oneshot::Sender<Result<Option<agent_core::state::ProposalId>, Failure>>,
     },
     /// A final authenticated supervisor outcome to retain before its socket response.
     RecordAction {
@@ -1117,6 +1120,9 @@ pub(super) struct Owner {
     solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
     pending_removals: disk::PendingRemovals,
+    /// The reclaim work of the low-space crossing the owner is in: its counts, its removals still out, and the
+    /// low-space notice those removals hold back.
+    reclaim: disk::Reclaim,
     /// Removal clients waiting for the final outcome of their disk job, including during shutdown.
     removal_waiters: HashMap<JoinId, oneshot::Sender<Result<Reply, Failure>>>,
     /// Whether free space was below min threshold on last check.
@@ -1340,6 +1346,7 @@ impl Owner {
             deferred_rounds: BTreeMap::new(),
             solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
+            reclaim: disk::Reclaim::default(),
             removal_waiters: HashMap::new(),
             was_min_space: false,
             task_plans: HashMap::new(),
@@ -1917,6 +1924,11 @@ impl Owner {
             // Each launch is measured on its own: the space may have fallen since the last one started.
             if !self.launch_allowed().await {
                 break;
+            }
+            // A measurement below the low limit may have started the removal of this task's build directory; the task
+            // waits for that removal rather than starting on a directory being deleted.
+            if self.pending_removals.contains(&item.task) {
+                continue;
             }
             Box::pin(self.start_if_room(item, &mut going)).await?;
         }
@@ -2775,6 +2787,7 @@ impl Owner {
                 let low_limit_bytes = self.parts.settings.config.disk().low_free_gb.saturating_mul(GIBIBYTE);
                 if let Some(free) = free_bytes
                     && free < low_limit_bytes
+                    && !self.pending_removals.contains(task)
                     && let Some(team) = self.parts.state.team(&located.team)
                 {
                     let worktree_dir = self.parts.store.home().worktree_dir(team.repo(), task);
@@ -4987,7 +5000,7 @@ impl Owner {
                         tracing::debug!(event = LogEvent::PeerGone.as_str(), "the stop connection closed");
                     }
                 }
-                Message::CheckAction { reply } => self.check_action_request(reply),
+                Message::CheckAction { by, command, reply } => self.check_action_request(by, command, reply).await,
                 Message::RecordAction { text, reply } => self.record_action_request(&text, reply).await,
                 Message::Subscribe { team, reply } => {
                     // The receiver is made before the teams are read, and nothing changes between: no event is missed.

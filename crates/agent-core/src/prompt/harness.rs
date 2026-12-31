@@ -208,6 +208,10 @@ pub enum HarnessPrompt {
     NoticeSoloSplit,
     /// The notification that open rounds wait for disk space.
     NoticeDiskWait,
+    /// The line under the low-space notice that says what the reclaim of the crossing freed.
+    NoticeLowDiskReclaimed,
+    /// The line under the low-space notice when the reclaim of the crossing freed nothing.
+    NoticeLowDiskReclaimedNone,
     /// The notification of a message an agent sent to the human on the bus: its sender, its team and its text.
     NoticeMessageToHuman,
     /// How a solo agent, a member or a coordinator keeps the plan of its task in `.agent/plan.md`, and its form.
@@ -367,6 +371,8 @@ impl HarnessPrompt {
         Self::NoticeIdleRefused,
         Self::NoticeSoloSplit,
         Self::NoticeDiskWait,
+        Self::NoticeLowDiskReclaimed,
+        Self::NoticeLowDiskReclaimedNone,
         Self::NoticeMessageToHuman,
         Self::Plan,
         Self::PlanMissing,
@@ -722,6 +728,14 @@ impl HarnessPrompt {
             ),
             Self::NoticeDiskWait => {
                 PromptSpec::new("harness/run/notice-disk-wait.md", Audience::Human, &["free", "min"])
+            }
+            Self::NoticeLowDiskReclaimed => PromptSpec::new(
+                "harness/run/notice-low-disk-reclaimed.md",
+                Audience::Human,
+                &["freed", "build_dirs", "teams"],
+            ),
+            Self::NoticeLowDiskReclaimedNone => {
+                PromptSpec::new("harness/run/notice-low-disk-reclaimed-none.md", Audience::Human, &[])
             }
             Self::NoticeMessageToHuman => PromptSpec::new(
                 "harness/run/notice-message-to-human.md",

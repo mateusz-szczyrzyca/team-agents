@@ -489,6 +489,9 @@ pub(crate) async fn start(
     let reply = connection
         .request_until_answered(Client::Cli, Command::Run(request))
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(RunError::Output)? {
+        return Ok(());
+    }
     let Reply::Started { team, shared, .. } = reply else {
         return Err(RunError::UnexpectedReply { kind: kind_of(&reply) });
     };
@@ -637,3 +640,6 @@ mod short_desc_tests;
 
 #[cfg(test)]
 mod rules_limits_tests;
+
+#[cfg(test)]
+mod proposal_tests;

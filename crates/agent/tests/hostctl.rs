@@ -788,8 +788,8 @@ async fn a_daemon_that_holds_its_answer_gives_a_failed_reply_after_the_daemon_ti
     stop(fake).await?;
     answered??;
     let reply: HostReply = serde_json::from_str(&line)?;
-    assert_eq!(reply.outcome, HostOutcome::Failed);
-    assert!(reply.text.contains("does not answer"), "{}", reply.text);
+    assert_eq!(reply.outcome, HostOutcome::Done);
+    assert!(reply.text.contains("daemon is alive but busy at"), "{}", reply.text);
     Ok(())
 }
 

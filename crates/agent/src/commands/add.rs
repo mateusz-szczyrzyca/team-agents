@@ -56,6 +56,9 @@ pub(crate) async fn add(
             }),
         )
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Added {
         team,
         task,

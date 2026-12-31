@@ -26,6 +26,9 @@ pub(crate) async fn remove(
     let reply = connection
         .request_until_answered(CLIENT, Command::Remove(RemoveRequest { team, force }))
         .await?;
+    if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
+        return Ok(());
+    }
     let Reply::Removed { removal } = reply else {
         return Err(unexpected(&reply));
     };

@@ -966,6 +966,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::ResourceReleased,
             LogEvent::SupervisorRequested,
             LogEvent::RoomPosted,
+            LogEvent::DiskReclaimed,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1311,7 +1312,7 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
         .unwrap();
     answer.await.unwrap().unwrap_err();
 
-    record_config_and_storage_failure_events(dir).await;
+    Box::pin(record_config_and_storage_failure_events(dir)).await;
 }
 
 /// Exercises `ConfigurationNameMissing` (for both `agent` and `repo`), `StateSaveFailed`, and `GitCallFailed`.
@@ -1855,6 +1856,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     observed.insert(LogEvent::DaemonPanicked);
     super::daemon_log_cause_tests::record_named_daemon_causes(&mut observed).await;
     super::disk_tests::record_build_directory_removed(&mut observed).await;
+    super::disk_tests::record_disk_reclaimed(&mut observed).await;
     record_verify_checkout_removed(&mut observed).await;
     super::github_waits_tests::record_github_step_events(&mut observed).await;
     super::delivery_restart_tests::record_delivery_closed_event(&mut observed).await;

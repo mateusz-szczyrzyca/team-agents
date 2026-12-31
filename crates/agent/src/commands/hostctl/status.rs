@@ -57,18 +57,39 @@ pub(crate) enum Check {
 pub(crate) enum Answer {
     /// The daemon answered; the text is its report, with each line ended by a newline.
     Answering(String),
-    /// The daemon did not answer in time or at all; the text names its socket and the reason.
+    /// The daemon is alive but busy: it did not answer in time or was too busy to take the connection; the text names
+    /// its socket and the reason.
+    Busy(String),
+    /// The daemon did not answer at all: nothing listens on its socket or it closed the connection without an answer;
+    /// the text names its socket and the reason.
     Silent(String),
 }
 
-/// Asks the daemon at `socket` for its report. A daemon that does not answer in [`DAEMON_TIMEOUT`] is an answer too.
+/// Asks the daemon at `socket` for its report. A daemon that does not answer in [`DAEMON_TIMEOUT`], or is too slow or
+/// busy to accept the connection, is alive and [`Answer::Busy`]. A daemon that is not running or closes the connection
+/// without an answer is [`Answer::Silent`], as is any other failure.
 pub(crate) async fn answer(socket: &Path) -> Answer {
-    let reason = match tokio::time::timeout(DAEMON_TIMEOUT, query(socket)).await {
-        Ok(Ok(report)) => return Answer::Answering(report_text(&report)),
-        Ok(Err(error)) => agent_runtime::process::error_chain(&error),
-        Err(_elapsed) => format!("no answer within {DAEMON_TIMEOUT:?}"),
-    };
-    Answer::Silent(format!("daemon does not answer at {}: {reason}\n", socket.display()))
+    match tokio::time::timeout(DAEMON_TIMEOUT, query(socket)).await {
+        Ok(Ok(report)) => Answer::Answering(report_text(&report)),
+        Ok(Err(QueryError::Client(error))) if silent(&error) => {
+            Answer::Silent(silent_text(socket, &agent_runtime::process::error_chain(&error)))
+        }
+        Ok(Err(QueryError::Client(error))) if slow(&error) => {
+            Answer::Busy(busy_text(socket, &agent_runtime::process::error_chain(&error)))
+        }
+        Ok(Err(error)) => Answer::Silent(silent_text(socket, &agent_runtime::process::error_chain(&error))),
+        Err(_elapsed) => Answer::Busy(busy_text(socket, &format!("no answer within {DAEMON_TIMEOUT:?}"))),
+    }
+}
+
+/// The one-line report of a daemon that does not answer at `socket`, with `reason` saying why.
+fn silent_text(socket: &Path, reason: &str) -> String {
+    format!("daemon does not answer at {}: {reason}\n", socket.display())
+}
+
+/// The one-line report of a daemon that is alive but busy at `socket`, with `reason` saying why.
+fn busy_text(socket: &Path, reason: &str) -> String {
+    format!("daemon is alive but busy at {}: {reason}\n", socket.display())
 }
 
 /// How long the client waits for the service's answer to the status verb: the service asks the daemon for up to
@@ -107,14 +128,14 @@ pub(crate) async fn send_authenticated(
     super::notify::send_authenticated(socket, &request, Some(token), out, STATUS_ANSWER_TIMEOUT).await
 }
 
-/// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers,
-/// whatever it says about a restart, and failure when it does not; the reason it does not is written too.
+/// Asks the daemon at `socket` and writes its report to `out`. The exit status is success when the daemon answers or is
+/// alive but busy, whatever it says about a restart, and failure when it is silent; the reason is written too.
 ///
 /// # Errors
 /// [`HostctlError::Output`] when the report cannot be written.
 pub(crate) async fn report(socket: &Path, out: &mut impl Write) -> Result<ExitCode, HostctlError> {
     let (exit, text) = match answer(socket).await {
-        Answer::Answering(text) => (ExitCode::SUCCESS, text),
+        Answer::Answering(text) | Answer::Busy(text) => (ExitCode::SUCCESS, text),
         Answer::Silent(text) => (ExitCode::FAILURE, text),
     };
     out.write_all(text.as_bytes()).map_err(HostctlError::Output)?;

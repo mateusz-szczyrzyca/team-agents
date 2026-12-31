@@ -214,7 +214,7 @@ async fn room_history_migrates_the_previous_database_without_losing_its_rows() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 103);
+    assert_eq!(version, crate::history::schema::MIGRATIONS.last().unwrap().version);
     let searched: i64 = connection
         .query_row(
             "SELECT count(*) FROM history_search WHERE history_search MATCH 'older'",

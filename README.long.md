@@ -684,7 +684,23 @@ mode (`lead` for the lead supervisor's decision (default), `consensus_or_human` 
 or `majority` for majority vote); `objection_minutes` sets the voting window for other supervisors (default 15 minutes,
 bounds 1–240); `lead_hours` sets the interval before the lead role passes to the next supervisor in table order
 under `agreement = "lead"` (default 24 hours, bounds 1–168).
-For now, the keys are read but have no effect yet; single-supervisor behavior remains unchanged.
+With two or more configured supervisors, a permitted changing request on `supervisor.sock` is stored instead of
+executed. The reply is `proposed P-N, waits for agreement`, and the proposer supplies the initial yes vote.
+Reads and room messages remain immediate, as do changes from a single supervisor.
+Notifications to the human remain immediate with several supervisors: agreement must not delay a supervisor calling
+the human. They retain room action entries and per-supervisor hourly limits. Missing targets and answers to questions
+that are no longer open are refused immediately, with the usual action entry and no proposal.
+Proposals survive daemon restarts; their format is described in [`docs/state.md`](docs/state.md#supervision-room).
+The daemon allows at most 128 retained proposals and 1 MiB of encoded proposal data.
+A request that would exceed either limit is refused without changing saved proposals or waking other supervisors.
+Older saved backlogs remain readable; further growth is refused while they exceed these limits.
+Voting and agreement execution are not available yet, so stored proposals wait without running their commands.
+
+Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
+no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
+While a supervisor is busy or rate limited, it keeps at most sixteen individual proposal wakes. Additional IDs
+coalesce into one inclusive range so a later run can recover the backlog from saved proposals. The wake names
+the range and warns that it may include the supervisor's own or already settled proposals; it carries no votes.
 
 The `turn_minutes` deadline starts at the carrying run's actual launch. The current supervisor's
 `agent room post "text"` or `agent room pass "reason"` advances a running part to the next supervisor;
@@ -1681,7 +1697,7 @@ agent restart-check                   what a restart of the daemon would cut now
                                       gates and merges the harness owes; exit 75 when something, 0 when nothing,
                                       1 when the daemon does not answer
 agent hostctl status --config FILE   the daemon of the AGENTS_HOME that FILE (hostctl.toml) names: its versions and
-                                      what a restart would cut now; 0 when it answers, 1 when it does not
+                                      what a restart would cut now; 0 when it answers or is busy, 1 when it is silent
 agent hostctl serve --config FILE    the host service on its private socket, in the foreground
 agent hostctl notify --config FILE --title T --text X
                                       sends a notification to the service: 0 when it is done, 75 when the hourly limit
@@ -2517,12 +2533,14 @@ daemon answers: agent 0.435.0 · agent-core 0.368.0 · agent-runtime 0.287.0 · 
 nothing would be cut
 ```
 
-or, one line for each thing a restart would cut (the lines of `agent restart-check`). A daemon that does not answer (not
-running, no socket, a refused connection, no reply in time) is reported as `daemon does not answer at <socket>: <reason>`.
-Exit codes: `0` when the daemon answers, whatever it says about a restart; `1` when it does not, or when the
-configuration cannot be read or is not valid. Unlike `agent restart-check`, a blocker does not give `75`: this command
-reports, it does not wait. A supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart` and `rebuild`;
-human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
+or, one line for each thing a restart would cut (the lines of `agent restart-check`). A daemon that does not answer
+within 10 seconds is reported as alive but busy (`daemon is alive but busy at <socket>: <reason>`), with exit `0`;
+only a daemon that is not running or closes the connection is silent, reported as
+`daemon does not answer at <socket>: <reason>`, with exit `1`. Exit codes: `0` when the daemon answers or is busy,
+whatever it says about a restart; `1` when it is silent, or when the configuration cannot be read or is not valid.
+Unlike `agent restart-check`, a blocker does not give `75`: this command reports, it does not wait. A
+supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart`
+and `rebuild`; human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
 
 ### `agent hostctl serve`
 
@@ -2570,7 +2588,7 @@ The briefing also has a section **The pull request and its review**, built from 
 
 The briefing opens, after its first paragraph, with **the last checkpoint** of the task's round, told as `agent checkpoints --show` tells it (what is to be done, what is done per requirement, what is left), and the line "This is where the work stands. Go on from it: do what is left, do not do again what is done." It is the task's own newest checkpoint of the round, or the round's newest when the task has none; a change of holder, and the end of a run that left the worktree as the checkpoint before it kept it, are skipped, because they tell the same work as the checkpoint before them. A round with no checkpoint says `No checkpoint yet.` The snapshot of the briefing is the snapshot of that checkpoint when the worktree is as the checkpoint kept it (the same head and the same tree): no new snapshot reference is made, and the briefing still names the checkpoint. A worktree changed since gets a new snapshot. Every new holder's first prompt is this briefing, from the last checkpoint: `agent renew`, an agent that was busy elsewhere and is replaced, a failed member, a round the round limit cut (`round_overdue`: the commits that were never pushed are under "What is done", and the plan's steps that are not done and the line `commit what is finished, run the gate and hand the round over` under "What is left"), a new session after the daemon or the machine went down, and a session that ended three times without a status. A lead that is given the work of a member is told the same checkpoint in a section of its own, "Where the member's work stands". A history that cannot be read fails the start of the new session, with the error of the runs, as before.
 
-Build directories (`target/` by default, or the relative directories named by `[repo] build_dirs` of the repository's rules file — each a relative path with no `..`, `[]` removes nothing) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only the configured build directories within harness worktrees are ever removed; symbolic links in their paths are refused. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored. The `disk.reclaim` key (default `true`) switches the daemon's own low-space reclamation: below `disk.low_free_gb` with the switch on, the idle scan removes a finished team at once instead of waiting for its idle limit — even when `[limits] idle_team_minutes = 0` has disabled the ordinary idle removal — while every hold still protects the team and an unfinished team is decided as before; `false` preserves the existing behaviour described here.
+Build directories (`target/` by default, or the relative directories named by `[repo] build_dirs` of the repository's rules file — each a relative path with no `..`, `[]` removes nothing) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only the configured build directories within harness worktrees are ever removed; symbolic links in their paths are refused. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored. The `disk.reclaim` key (default `true`) switches the daemon's own low-space reclamation: below `disk.low_free_gb` with the switch on, the idle scan removes a finished team at once instead of waiting for its idle limit — even when `[limits] idle_team_minutes = 0` has disabled the ordinary idle removal — while every hold still protects the team and an unfinished team is decided as before. The same crossing with `disk.reclaim` on (the default) releases the build directory of every **reviewer** task whose run has ended (a reviewer whose run is still in progress keeps it; its run's end releases it as before). The reclamation runs once per crossing: measures that stay below do not start it again, a rise to at-or-above and a new fall begin a new one. The low-space notice of a crossing then carries one more line, `Reclaimed: <N> GB from <K> build directories, <T> teams removed` (the totals of the crossing, including the finished teams), or `Reclaimed: nothing` when nothing was freed, and `disk_reclaimed` is logged with `freed_bytes`, `build_dirs` and `teams` when the crossing's work has ended. `disk.reclaim = false` preserves the existing behaviour described here.
 
 `agent run` also refuses an agent named as the coordinator or a member (or the agent of a solo task) whose account is held by `hold_at` or paused after a provider's refusal until later than `[replacement] limit_wait_minutes` from now. The refusal names the agent, its account and the end of the hold; choose another agent. A shorter hold is accepted: the task waits for it.
 

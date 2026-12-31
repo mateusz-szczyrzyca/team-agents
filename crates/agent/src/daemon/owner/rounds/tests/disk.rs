@@ -23,6 +23,7 @@ use super::rig::{CHAIN, ONE, Rig, investigator, normal};
 use crate::client::{ClientError, Connection};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::Daemon;
+use crate::fixtures::{at, run, team_id, team_state};
 use crate::fixtures::{repo, solo_state, task};
 use agent_core::ids::TaskId;
 
@@ -229,6 +230,65 @@ async fn removing_a_build_directory_is_logged_as_build_directory_removed() {
     let mut observed = BTreeSet::new();
     record_build_directory_removed(&mut observed).await;
     assert!(observed.contains(&LogEvent::BuildDirectoryRemoved));
+}
+
+/// Falls below `disk.low_free_gb` with a reviewer build directory waiting and records `DiskReclaimed` in `observed`
+/// once its row is found at its level, so the record of one reclaim of a crossing stands in the daemon log.
+pub(super) async fn record_disk_reclaimed(observed: &mut BTreeSet<LogEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&team_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    let worktree_dir = daemon.home.worktree_dir(&repo(), &task(4));
+    let target = worktree_dir.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("output.bin"), b"build output").unwrap();
+
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+        50 * agent_runtime::disk::GIBIBYTE,
+    ));
+    async {
+        owner.check_free_space();
+        let joined = owner
+            .disk_jobs
+            .join_next_with_id()
+            .await
+            .expect("the crossing started the reviewer's removal");
+        owner.disk_job_done(joined).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed = row(&logs, LogEvent::DiskReclaimed);
+    assert_eq!(reclaimed.level(), LogEvent::DiskReclaimed.level(), "{reclaimed:?}");
+    assert!(
+        reclaimed.fields()["freed_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0)
+    );
+    assert_eq!(reclaimed.fields()["build_dirs"].as_i64(), Some(1));
+    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(0));
+    observed.insert(LogEvent::DiskReclaimed);
 }
 
 /// The rows of `daemon_logs` in the history file `path`.
@@ -739,5 +799,586 @@ async fn repository_rules_build_dirs_choose_the_directories_removed_from_a_workt
     assert!(
         !worktree_dir.join("node_modules").exists(),
         "the configured node_modules is removed"
+    );
+}
+
+// ---- the reclaim work of the low-space crossing -------------------------------------------------------------------------------------
+
+/// An owner with a reviewer task whose worktree can hold a build directory, whose free-space readings are taken one
+/// after another (the last one stays), and the home of its notifications.
+/// The first reading is asked for by `check_free_space` alone: the test calls it, never a launch.
+async fn reviewer_owner_reading(gibibytes: &[u64]) -> (Daemon, Owner) {
+    let daemon = Daemon::new(&team_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let readings = Readings(Mutex::new(gibibytes.iter().map(|gb| gb * GIBIBYTE).collect()));
+    owner.parts.free_space = SharedFreeSpace::new(readings);
+    (daemon, owner)
+}
+
+/// The build directory of the reviewer task of `team_state()`, with `gibibytes` GiB inside (a sparse file).
+fn reviewer_target(daemon: &Daemon, gibibytes: u64) -> std::path::PathBuf {
+    let worktree_dir = daemon.home.worktree_dir(&repo(), &task(4));
+    let target = worktree_dir.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let file = std::fs::File::create(target.join("output.bin")).unwrap();
+    file.set_len(gibibytes * GIBIBYTE).unwrap();
+    target
+}
+
+/// The text of the first notification of `daemon`'s home that contains `needle`.
+fn notice_text(daemon: &Daemon, needle: &str) -> String {
+    std::fs::read_dir(daemon.home.notifications_dir())
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .find(|text| text.contains(needle))
+        .unwrap()
+}
+#[tokio::test]
+async fn an_ended_reviewers_build_dir_is_removed_at_the_crossing() {
+    let (daemon, mut owner) = reviewer_owner_reading(&[150, 50]).await;
+    let target = reviewer_target(&daemon, 2);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    assert!(target.is_dir(), "the build stays while the space is fine");
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    assert!(
+        !target.exists(),
+        "the crossing releases the ended reviewer's build directory"
+    );
+    assert!(
+        daemon.home.worktree_dir(&repo(), &task(4)).is_dir(),
+        "the checkout of the reviewer stays"
+    );
+}
+
+#[tokio::test]
+async fn a_running_reviewers_build_dir_is_kept_at_the_crossing() {
+    let mut state = team_state();
+    let team = team_id(0);
+    let reviewer = state.team(&team).unwrap().reviewers()[0].task().clone();
+    assert_eq!(reviewer, task(4), "the reviewer of the fixture team");
+    state.team_mut(&team).unwrap().reviewers_mut()[0]
+        .begin_run(run(9), at(0), None)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let readings = Readings(Mutex::new([150, 50].iter().map(|gb| gb * GIBIBYTE).collect()));
+    owner.parts.free_space = SharedFreeSpace::new(readings);
+    let target = reviewer_target(&daemon, 2);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+
+    assert!(
+        target.is_dir(),
+        "the build directory of a reviewer whose run is in progress is kept at the crossing"
+    );
+}
+
+#[tokio::test]
+async fn the_reclaim_runs_once_per_crossing() {
+    let (daemon, mut owner) = reviewer_owner_reading(&[50, 50, 150, 50]).await;
+    let target = reviewer_target(&daemon, 2);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(low_space_notices(&daemon), 1, "the first crossing is notified");
+    assert!(!target.exists(), "the first crossing removed the build directory");
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(
+        low_space_notices(&daemon),
+        1,
+        "measures that stay below start no removals again"
+    );
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(
+        low_space_notices(&daemon),
+        1,
+        "recovering above the limit is not notified"
+    );
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(low_space_notices(&daemon), 2, "a rise and a new fall is a new crossing");
+}
+
+#[tokio::test]
+async fn the_low_space_notice_says_what_was_reclaimed() {
+    let (daemon, mut owner) = reviewer_owner_reading(&[50]).await;
+    let _target = reviewer_target(&daemon, 2);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(
+        notice.contains("Reclaimed: 2 GB from 1 build directories, 0 teams removed"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn reclaim_off_keeps_the_old_notice() {
+    // This test pins today's behaviour: it stays the same without the crossing's reclaim work.
+    let daemon = Daemon::new(&team_state(), None);
+    daemon.append_config("\n[disk]\nreclaim = false\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let readings = Readings(Mutex::new([150, 50].iter().map(|gb| gb * GIBIBYTE).collect()));
+    owner.parts.free_space = SharedFreeSpace::new(readings);
+    let target = reviewer_target(&daemon, 2);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(!notice.contains("Reclaimed:"), "{notice}");
+    assert!(target.is_dir(), "the build directory stays at the crossing");
+}
+
+#[tokio::test]
+async fn the_reclaimed_work_is_logged_once_per_crossing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&team_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let target = reviewer_target(&daemon, 2);
+    let mut owner = owner.with_history(started.history.clone());
+
+    async {
+        owner.check_free_space();
+        finish_disk_jobs(&mut owner).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed: Vec<&LogEntry> = logs
+        .iter()
+        .filter(|entry| entry.event() == LogEvent::DiskReclaimed)
+        .collect();
+    assert_eq!(reclaimed.len(), 1, "one `disk_reclaimed` row per crossing: {logs:#?}");
+    let entry = reclaimed[0];
+    assert_eq!(entry.level(), LogLevel::Info, "{entry:?}");
+    assert_eq!(
+        entry.fields().get("freed_bytes"),
+        Some(&serde_json::json!(2 * GIBIBYTE)),
+        "{entry:?}"
+    );
+    assert_eq!(
+        entry.fields().get("build_dirs"),
+        Some(&serde_json::json!(1)),
+        "{entry:?}"
+    );
+    assert_eq!(entry.fields().get("teams"), Some(&serde_json::json!(0)), "{entry:?}");
+    drop(target);
+}
+
+/// A build directory of `task_id` holding one sparse file of `bytes` bytes.
+fn build_dir_with(daemon: &Daemon, task_id: &TaskId, bytes: u64) -> PathBuf {
+    let worktree_dir = daemon.home.worktree_dir(&repo(), task_id);
+    let target = worktree_dir.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let file = std::fs::File::create(target.join("output.bin")).unwrap();
+    file.set_len(bytes).unwrap();
+    target
+}
+
+#[tokio::test]
+async fn a_security_checkers_build_dir_is_kept_at_the_crossing() {
+    let mut state = team_state();
+    let checker = crate::fixtures::member(5, crate::fixtures::investigator("inv-sec"))
+        .with_role(agent_core::kinds::Role::Security);
+    state.add_reviewer(&team_id(0), checker).unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let reviewer = build_dir_with(&daemon, &task(4), 2 * GIBIBYTE);
+    let security = build_dir_with(&daemon, &task(5), 2 * GIBIBYTE);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+
+    assert!(!reviewer.exists(), "the reviewer's build directory is removed");
+    assert!(security.is_dir(), "the security checker's build directory stays");
+}
+
+#[tokio::test]
+async fn a_crossing_that_frees_nothing_says_reclaimed_nothing() {
+    let (daemon, mut owner) = reviewer_owner_reading(&[50]).await;
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(notice.contains("Reclaimed: nothing"), "{notice}");
+}
+
+#[tokio::test]
+async fn a_partial_gibibyte_of_reclaimed_space_rounds_up_in_the_notice() {
+    let (daemon, mut owner) = reviewer_owner_reading(&[50]).await;
+    let _target = build_dir_with(&daemon, &task(4), GIBIBYTE + GIBIBYTE / 2);
+
+    owner.check_free_space();
+    finish_disk_jobs(&mut owner).await;
+
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(
+        notice.contains("Reclaimed: 2 GB from 1 build directories, 0 teams removed"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn two_build_directories_are_both_counted_at_the_crossing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&team_state(), None);
+    let rules_dir = daemon.home.rules_dir();
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    std::fs::write(
+        rules_dir.join("team-agents.toml"),
+        "[repo]\nbuild_dirs = [\"target\", \"dist\"]\n",
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let worktree_dir = daemon.home.worktree_dir(&repo(), &task(4));
+    for name in ["target", "dist"] {
+        let build_dir = worktree_dir.join(name);
+        std::fs::create_dir_all(&build_dir).unwrap();
+        let file = std::fs::File::create(build_dir.join("output.bin")).unwrap();
+        file.set_len(GIBIBYTE).unwrap();
+    }
+    let mut owner = owner.with_history(started.history.clone());
+
+    async {
+        owner.check_free_space();
+        finish_disk_jobs(&mut owner).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed = row(&logs, LogEvent::DiskReclaimed);
+    assert_eq!(reclaimed.fields()["build_dirs"].as_i64(), Some(2));
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(
+        notice.contains("Reclaimed: 2 GB from 2 build directories, 0 teams removed"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_crossings_report_their_own_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&team_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let readings = Readings(Mutex::new([50, 150, 50].iter().map(|gb| gb * GIBIBYTE).collect()));
+    owner.parts.free_space = SharedFreeSpace::new(readings);
+    let _target = reviewer_target(&daemon, 2);
+    let mut owner = owner.with_history(started.history.clone());
+
+    async {
+        owner.check_free_space();
+        owner.check_free_space();
+        owner.check_free_space();
+        finish_disk_jobs(&mut owner).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let mut totals: Vec<(u64, i64, i64)> = logs
+        .iter()
+        .filter(|entry| entry.event() == LogEvent::DiskReclaimed)
+        .map(|entry| {
+            (
+                entry.fields()["freed_bytes"].as_u64().unwrap(),
+                entry.fields()["build_dirs"].as_i64().unwrap(),
+                entry.fields()["teams"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    totals.sort_unstable();
+    assert_eq!(
+        totals,
+        vec![(0, 0, 0), (2 * GIBIBYTE, 1, 0)],
+        "each crossing logs its own totals"
+    );
+    let notices: Vec<String> = std::fs::read_dir(daemon.home.notifications_dir())
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .filter(|text| text.contains("Low free disk space"))
+        .collect();
+    assert_eq!(notices.len(), 2, "one notice per crossing: {notices:?}");
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains("Reclaimed: 2 GB from 1 build directories, 0 teams removed")),
+        "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|text| text.contains("Reclaimed: nothing")),
+        "{notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_team_removed_at_low_disk_space_counts_for_the_crossing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let crew = agent_core::state::Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
+    let team = agent_core::state::Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done already.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = agent_core::state::State::new();
+    state.insert_team(team).unwrap();
+    if let Some((_, mut member)) = state.find_task_mut(&task(1)) {
+        member.transition(agent_core::status::TaskStatus::Running).unwrap();
+        member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::create_dir_all(&worktree).unwrap();
+    let file = std::fs::File::create(worktree.join("output.bin")).unwrap();
+    file.set_len(2 * GIBIBYTE).unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let mut owner = owner.with_history(started.history.clone());
+
+    async {
+        owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed = row(&logs, LogEvent::DiskReclaimed);
+    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(1));
+    assert!(
+        reclaimed.fields()["freed_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes >= 2 * GIBIBYTE)
+    );
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(
+        notice.contains("Reclaimed: 2 GB from 0 build directories, 1 teams removed"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn a_reviewer_stays_queued_while_the_crossing_removes_its_build_dir() {
+    let mut state = team_state();
+    for number in [1, 2, 3] {
+        if let Some((_, mut member)) = state.find_task_mut(&task(number)) {
+            member.transition(agent_core::status::TaskStatus::Running).unwrap();
+            member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+        }
+    }
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let _target = reviewer_target(&daemon, 2);
+
+    owner.start_queued().await.unwrap();
+
+    assert!(
+        owner.pending_removals.contains(&task(4)),
+        "the crossing started the removal of the queued reviewer's build directory"
+    );
+    assert_eq!(owner.runs.len(), 0, "the reviewer waits for its removal");
+    let status = owner.parts.state.find_task(&task(4)).unwrap().member.status();
+    assert_eq!(status, agent_core::status::TaskStatus::Queued);
+}
+
+#[tokio::test]
+async fn a_run_end_cleanup_schedules_one_removal_for_a_reviewer_at_the_crossing() {
+    let (daemon, mut owner) = reviewer_owner_reading(&[50]).await;
+    let _target = reviewer_target(&daemon, 2);
+
+    owner.release_run_worktree_targets(&task(4));
+    let mut targets = 0;
+    while let Some(joined) = owner.disk_jobs.join_next_with_id().await {
+        if matches!(&joined, Ok((_, crate::daemon::owner::disk::DiskJob::Target { .. }))) {
+            targets += 1;
+        }
+        owner.disk_job_done(joined).await;
+    }
+
+    assert_eq!(targets, 1, "one build-directory removal job per reviewer");
+}
+
+#[tokio::test]
+async fn a_team_removed_after_an_off_scan_crossing_counts_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let mut state = agent_core::state::State::new();
+    for (index, agent) in ["claude-1", "claude-2", "claude-3", "claude-4"].into_iter().enumerate() {
+        let number = u32::try_from(index).unwrap();
+        let crew =
+            agent_core::state::Crew::solo(crate::fixtures::member(number + 1, crate::fixtures::normal(agent))).unwrap();
+        let team = agent_core::state::Team::new(
+            team_id(number),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done already.\n".to_owned()).unwrap(),
+            crew,
+        );
+        state.insert_team(team).unwrap();
+        if let Some((_, mut member)) = state.find_task_mut(&task(number + 1)) {
+            member.transition(agent_core::status::TaskStatus::Running).unwrap();
+            member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+        }
+    }
+    let daemon = Daemon::new(&state, None);
+    for number in 1..=4 {
+        let worktree = daemon.home.worktree_dir(&repo(), &task(number));
+        std::fs::create_dir_all(&worktree).unwrap();
+        let file = std::fs::File::create(worktree.join("output.bin")).unwrap();
+        file.set_len(2 * GIBIBYTE).unwrap();
+    }
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let mut owner = owner.with_history(started.history.clone());
+
+    async {
+        owner.check_free_space();
+        finish_disk_jobs(&mut owner).await;
+        owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
+        owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed_rows: Vec<_> = logs
+        .iter()
+        .filter(|entry| entry.event() == LogEvent::DiskReclaimed)
+        .collect();
+    assert_eq!(
+        reclaimed_rows.len(),
+        1,
+        "one completion record for the crossing: {logs:#?}"
+    );
+    let reclaimed = reclaimed_rows[0];
+    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(4));
+    assert!(
+        reclaimed.fields()["freed_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes >= 8 * GIBIBYTE)
+    );
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(
+        notice.contains("Reclaimed: 8 GB from 0 build directories, 4 teams removed"),
+        "{notice}"
     );
 }
