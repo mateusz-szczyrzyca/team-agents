@@ -23,7 +23,8 @@ use super::rig::{CHAIN, ONE, Rig, investigator, normal};
 use crate::client::{ClientError, Connection};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::Daemon;
-use crate::fixtures::{at, repo, run, solo_state, task, team_id, team_state};
+use crate::fixtures::{at, run, team_id, team_state};
+use crate::fixtures::{repo, solo_state, task};
 use agent_core::ids::TaskId;
 
 /// A published lead and two approving reviewers.
