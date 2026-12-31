@@ -17,9 +17,9 @@ fn proposed() -> Reply {
     Reply::Proposed { id: proposal() }
 }
 
-/// The acknowledgement line `print_reached` writes for [`proposed`], with the verb the tests use.
+/// The acknowledgement line for a retained proposal, independent of the action verb.
 fn acknowledgement() -> &'static str {
-    "Stopped P-1\n"
+    "proposed P-1, waits for agreement\n"
 }
 
 /// A writer that refuses every line with the error of `kind`.
