@@ -175,6 +175,23 @@ Both parse with `TaskList::parse`.
   ```
 
   No `Share:` line makes a list invalid: the parser never fails on one.
+- **`Produces: task-list PATH`** — an indented line inside an item (spaces or tabs), after the item line. It names
+  a task list the item produces: the kind `task-list` and one path, relative to the repository root. Like a
+  `Share:` line it also stays in the item's description and parts, where the holder reads it, and the parser
+  never fails on one: a stored list keeps loading even when its `Produces:` line is invalid.
+  `TaskList::produced` reads and validates an item's line on demand and reports a `ProducedError` naming the
+  physical line of the fault. Only the kind `task-list` is known; an item has at most one `Produces:` line;
+  the path is relative, without `.` or `..` segments, at most 256 bytes, ends in `.md`, and does not reach
+  `AGENTS.md`, `CLAUDE.md` or `.github/` (reusing the `Allow:` rules). `agent run --check -f FILE` runs
+  `check_like_run` over a file — parsing, suspect item lines, every item's `Worker steps:` block, and every
+  item's `Produces:` line — without the daemon and without starting anything: it prints
+  `task list ok: N features, M items` on success or the error, and exits with status 0 or 1. Example:
+
+  ```text
+  [ ] 2.1 Write the task list for the export feature
+      Research the formats and write the items into docs/export-task-list.md.
+      Produces: task-list docs/export-task-list.md
+  ```
 - **The parts** — `Expected result:` and `Checks:`, each **alone on its line, at the same indentation as the item's
   first line of text**, start a part that runs to the next label or the end of the item. A label elsewhere —
   with text after it on the line, deeper or shallower, in a bullet, in another case — is ordinary text. A part with no
@@ -242,6 +259,19 @@ mark, blank lines and the coordinator line count). The first fault in the text i
 | `AcceptanceLine` | a line of the `## Acceptance` section that is not blank and not `- <name>: <command>` |
 | `InvalidAcceptanceCheck` | a `- ...` line of the section is not `- <name>: <command>`, or its name or command is invalid |
 | `DuplicateAcceptanceCheck` | two checks of the section have the same name; the error gives the line of the second |
+
+`TaskList::produced` validates an item's `Produces:` line on demand and reports `ProducedError`; every variant
+names the physical line of the fault:
+
+| Variant | When |
+|---|---|
+| `Duplicate` | an item has a second `Produces:` line (the first line is in the error) |
+| `Syntax` | the `Produces:` line is not `Produces: <kind> <path>` (empty, missing path, or extra words) |
+| `UnknownKind` | the kind after `Produces:` is not `task-list` |
+| `PathTooLong` | the path is longer than 256 bytes |
+| `InvalidPath` | the path is not a valid relative repository path (absolute, empty segment, `.` or `..` segment, or control character) |
+| `NotMarkdown` | the path does not end in `.md` |
+| `ProtectedPath` | the path reaches `AGENTS.md`, `CLAUDE.md` or `.github/` |
 
 ## What the parser gives
 

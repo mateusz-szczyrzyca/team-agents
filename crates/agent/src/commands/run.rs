@@ -15,7 +15,10 @@ use agent_core::protocol::{
     AgentList, AgentListError, Client, Command, Reply, RunRequest, SharedAgent, ShowRequest, Target,
 };
 use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
-use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, WorkerStepsError, suspect_item_lines};
+use agent_core::task_list::{
+    ListCheckError, MAX_TASK_LIST_BYTES, ProducedError, SuspectLine, TaskListError, WorkerStepsError, check_like_run,
+    suspect_rows,
+};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
@@ -120,6 +123,9 @@ pub(crate) enum RunError {
     /// A task-file worker block cannot be read.
     #[error(transparent)]
     WorkerSteps(#[from] WorkerStepsError),
+    /// An item's `Produces:` line is invalid.
+    #[error(transparent)]
+    Produced(#[from] ProducedError),
     /// The task list has lines that look like items but are read as text.
     #[error(
         "the task list has lines that look like items but are not items:\n{rows}\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.",
@@ -167,13 +173,15 @@ pub(crate) enum RunError {
     Output(#[source] io::Error),
 }
 
-/// The rows of the message of [`RunError::SuspectItems`]: `  line N: TEXT` for each suspect line, one per line.
-fn suspect_rows(lines: &[SuspectLine]) -> String {
-    lines
-        .iter()
-        .map(|suspect| format!("  line {}: {}", suspect.line, suspect.text))
-        .collect::<Vec<_>>()
-        .join("\n")
+impl From<ListCheckError> for RunError {
+    fn from(error: ListCheckError) -> Self {
+        match error {
+            ListCheckError::Parse(source) => Self::List(source),
+            ListCheckError::SuspectItems(lines) => Self::SuspectItems(lines),
+            ListCheckError::WorkerSteps(source) => Self::WorkerSteps(source),
+            ListCheckError::Produced(source) => Self::Produced(source),
+        }
+    }
 }
 
 /// The agents and the task the words of a command line say: all words are agents when a file holds the task, else the
@@ -437,6 +445,19 @@ fn task_with_short_desc(text: &str, desc: &str) -> String {
     format!("{line}{body}")
 }
 
+/// Checks the task list in `path` without starting a team or talking to the daemon.
+///
+/// # Errors
+/// [`RunError`] when the file cannot be read, fails task-list checks, or writing fails.
+pub(crate) async fn check_file(path: &Path, out: &mut impl Write) -> Result<(), RunError> {
+    let text = read_list(path).await?;
+    let list = check_like_run(&text)?;
+    let features = list.features().len();
+    let items = list.items().count();
+    writeln!(out, "task list ok: {features} features, {items} items").map_err(RunError::Output)?;
+    out.flush().map_err(RunError::Output)
+}
+
 /// The request that starts what `input` says in the repository `directory` is in: nothing is asked of the daemon yet.
 ///
 /// # Errors
@@ -450,14 +471,8 @@ pub(crate) async fn prepare(directory: &Path, input: RunInput) -> Result<RunRequ
         (None, Some(text)) => text,
         (None, None) => return Err(WordsError::NoTask.into()),
     };
+    check_like_run(&text)?;
     let task_list = TaskListText::new(text)?;
-    let suspect = suspect_item_lines(task_list.text());
-    if !suspect.is_empty() {
-        return Err(RunError::SuspectItems(suspect));
-    }
-    for item in task_list.list().items() {
-        task_list.list().worker_steps(item.id)?;
-    }
     let (checkout, repo) = repository(directory).await?;
     Ok(RunRequest {
         allow_unpushed_base: input.allow_unpushed_base,
