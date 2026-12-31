@@ -734,7 +734,8 @@ For a supervisor-authenticated hostctl call, the host helper requests a daemon `
 any of `status`, `notify`, `restart` and `rebuild`, with the validated supervisor name, verb, mode,
 actual outcome and bounded detail. The host service establishes identity by verifying the supervisor's
 credential, never from supplied `from` text. It submits the result through an owner-only daemon audit
-request and rereads the owner's token after a restart. Supervisor, run and anonymous credentials cannot
+request and rereads the owner's token after a restart. A supervisor's status requests are written to the room only
+when their outcome changes. Supervisor, run and anonymous credentials cannot
 submit this audit request. If room recording fails, the host helper logs the audit failure and preserves
 the host operation's actual result. See [the hostctl protocol](docs/hostctl-protocol.md)
 for the wire format and compatibility rules.
@@ -2541,7 +2542,6 @@ whatever it says about a restart; `1` when it is silent, or when the configurati
 Unlike `agent restart-check`, a blocker does not give `75`: this command reports, it does not wait. A
 supervisor-authenticated call also records its host action in the room. The host service handles `notify`, `restart`
 and `rebuild`; human host clients read `AGENTS_HOME/hostctl.token` for those calls, including when the daemon is down.
-**Note:** the deduplication of status requests: repeated status requests are written to the room only when their outcome changes.
 
 ### `agent hostctl serve`
 
