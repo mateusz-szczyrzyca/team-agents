@@ -1,5 +1,6 @@
 //! Proposal interception uses real socket authentication and persisted state.
 use super::*;
+use agent_core::protocol::NotifyRequest;
 use agent_core::state::{Proposal, Vote};
 
 /// The same valid answer for direct execution and for a stored proposal.
@@ -157,4 +158,39 @@ async fn an_answer_without_an_open_question_is_refused_without_a_proposal() -> i
     ));
     assert_eq!(f.state().proposals(), &[]);
     f.stop().await.map_err(io::Error::other)
+}
+
+/// The notice of a supervisor is immediate: it is filed for the human, not kept for the agreement of the others.
+#[tokio::test]
+async fn with_two_supervisors_a_notice_is_not_a_proposal() -> io::Result<()> {
+    let supervisor_config = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"notify\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+    let mut f = setup_with(&solo_state(), supervisor_config).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut socket = connect(&f.home.supervisor_socket_file()).await?;
+    assert_eq!(
+        request(
+            &mut socket,
+            Some(&alpha),
+            Command::Notify(NotifyRequest {
+                title: "alpha notice".to_owned(),
+                text: "the build is green".to_owned()
+            })
+        )
+        .await?,
+        Outcome::Ok {
+            reply: Reply::Notified {
+                from: "supervisor alpha".to_owned()
+            }
+        }
+    );
+    assert_eq!(f.state().proposals(), &[]);
+    f.stop().await.map_err(io::Error::other)?;
+    let notifications = f.notifications();
+    assert!(
+        notifications
+            .iter()
+            .any(|text| text == "alpha notice\nFrom: supervisor alpha\n\nthe build is green\n"),
+        "the notice of alpha is filed: {notifications:?}"
+    );
+    Ok(())
 }
