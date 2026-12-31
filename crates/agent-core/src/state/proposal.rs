@@ -140,17 +140,24 @@ impl State {
         }
     }
     /// Proposals whose unresolved outcome the human has been told about, in the order they were told.
-    ///
-    /// Stub of the red commit: nothing is recorded yet.
     #[must_use]
     pub fn proposal_escalations(&self) -> &[ProposalId] {
-        &[]
+        match &self.supervision {
+            Some(room) => &room.escalations,
+            None => &[],
+        }
     }
 
     /// Replaces the proposals the human has been told about; an empty list is omitted from the saved state.
-    ///
-    /// Stub of the red commit: the list is not kept yet.
-    pub fn set_proposal_escalations(&mut self, _ids: Vec<ProposalId>) {}
+    pub fn set_proposal_escalations(&mut self, ids: Vec<ProposalId>) {
+        if ids.is_empty() {
+            if let Some(room) = &mut self.supervision {
+                room.escalations.clear();
+            }
+        } else {
+            self.supervision.get_or_insert_default().escalations = ids;
+        }
+    }
 
     /// Proposals retained in state, oldest first; empty in state written before proposals.
     #[must_use]

@@ -11,7 +11,7 @@ use agent_core::state::{Proposal, ProposalId, ProposalSettlement, RoomText, Sett
 const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
 
 /// Formats one vote as its author, side and debug-quoted reason so quotes and separators stay unambiguous.
-fn vote_line(vote: &Vote) -> String {
+pub(super) fn vote_line(vote: &Vote) -> String {
     let side = if vote.yes { "yes" } else { "no" };
     format!("{} {side} {:?}", String::from(vote.by.clone()), vote.reason.as_str())
 }
@@ -105,10 +105,10 @@ pub(in crate::daemon::owner) enum Routed {
 }
 
 impl Owner {
-    /// The verdict of the configured rule on `proposal` as its votes stand; `extra` is a vote being cast and not saved
-    /// yet. The rule is judged at the opening of the proposal, so only the votes count here: a proposal still waiting
-    /// for its objection time is not agreed yet.
-    fn verdict(&self, proposal: &Proposal, extra: Option<&Vote>) -> agreement::Outcome {
+    /// The verdict of the configured rule on `proposal` as its votes stand at `now`; `extra` is a vote being cast and
+    /// not saved yet. A vote is judged at the opening of the proposal, where the deadline is still open, so only the
+    /// votes count there; the owner's deadline judges at the current time, when the objection time may have passed.
+    pub(super) fn verdict(&self, proposal: &Proposal, extra: Option<&Vote>, now: Timestamp) -> agreement::Outcome {
         let settings = self.parts.settings.config.supervision();
         let supervisors = self.parts.settings.config.supervisor_order();
         // The lead is the first declared supervisor, as the README says. With none declared the proposer stands in as
@@ -136,7 +136,7 @@ impl Owner {
             votes: &ballots,
             opened_at: proposal.at,
             objection_minutes: settings.objection_minutes(),
-            now: proposal.at,
+            now,
         };
         agreement::decide(rule_of(settings.agreement()), &input)
     }
@@ -157,7 +157,7 @@ impl Owner {
     ///
     /// The settlement is the one saved when the proposal ran or was dropped, so a later change of the configuration
     /// neither reopens it nor settles it again. Proposals saved before settlements stay open until a decision.
-    fn settled(&self, proposal: &Proposal) -> bool {
+    pub(super) fn settled(&self, proposal: &Proposal) -> bool {
         self.parts.state.proposal_settlement(&proposal.id).is_some()
             || proposal
                 .votes
@@ -275,7 +275,7 @@ impl Owner {
     fn outcome_of_vote(&self, saved: &Proposal, vote: &Vote) -> (Option<Settlement>, Next) {
         let human = matches!(vote.by, RoomAuthor::Human { .. });
         // A supervisor's vote is judged by the rule at once; a human's vote is not judged by it.
-        let verdict = (!human).then(|| self.verdict(saved, Some(vote)));
+        let verdict = (!human).then(|| self.verdict(saved, Some(vote), saved.at));
         let rule_drops = verdict == Some(agreement::Outcome::Drop);
         let runs = (human && vote.yes) || verdict == Some(agreement::Outcome::Run);
         let may_run = runs && self.proposal_may_run(saved);
