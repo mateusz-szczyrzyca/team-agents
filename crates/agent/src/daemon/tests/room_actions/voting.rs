@@ -557,34 +557,47 @@ async fn a_resolved_proposal_shows_every_vote_and_reason() -> io::Result<()> {
     propose(&mut proposer, &alpha).await?;
     let beta = token(&f, "supervisors/beta/token")?;
     let mut participant = connect(&f.home.supervisor_socket_file()).await?;
-    let beta_reason = "beta-yes-reason-7c1";
-    cast_vote(&mut participant, Some(&beta), "P-1", true, beta_reason).await?;
+    let beta_reason = "b".repeat(4000);
+    cast_vote(&mut participant, Some(&beta), "P-1", true, &beta_reason).await?;
     let owner = token(&f, "control.token")?;
     let mut human = connect(&f.home.socket_file()).await?;
-    let human_reason = "human-yes-reason-9d4";
+    let human_reason = "human-approval-9d4";
     let decided = cast_vote(&mut human, Some(&owner), "P-1", true, human_reason).await?;
     assert_eq!(
         decided["status"], "ok",
         "the human's yes resolves the proposal: {decided}"
     );
     let entries = room(&f).await?;
-    let resolved = entries
+    let resolution: Vec<&str> = entries
         .iter()
-        .rfind(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .filter(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .map(|entry| entry.text.as_str())
+        .filter(|text| !text.contains("opened by"))
+        .collect();
+    let first = resolution
+        .first()
         .ok_or_else(|| io::Error::other("the resolved proposal is not in the room"))?;
-    let text = resolved.text.as_str();
-    for expected in [
-        "P-1",
-        "approved",
-        "supervisor:alpha",
-        "supervisor:beta",
-        beta_reason,
-        "human",
-        human_reason,
-    ] {
-        assert!(text.contains(expected), "missing {expected} in {text:?}");
+    assert!(first.contains("approved"), "the outcome is named first: {first:?}");
+    let human_vote = format!("human yes {human_reason:?}");
+    assert!(
+        first.contains(&human_vote),
+        "the human's vote and reason come first: {first:?}"
+    );
+    let expected = [
+        "supervisor:alpha yes \"\"".to_owned(),
+        format!("supervisor:beta yes {beta_reason:?}"),
+        human_vote,
+    ];
+    for vote in &expected {
+        assert!(
+            resolution.iter().any(|text| text.contains(vote.as_str())),
+            "missing vote {vote:?} in {resolution:?}"
+        );
     }
-    assert!(text.contains("yes"), "the outcome entry names each vote: {text:?}");
+    assert!(
+        resolution.iter().all(|text| !text.contains("[truncated]")),
+        "no vote is truncated: {resolution:?}"
+    );
     f.stop().await.map_err(io::Error::other)
 }
 
@@ -597,33 +610,42 @@ async fn a_human_rejection_shows_every_vote_and_reason() -> io::Result<()> {
     propose(&mut proposer, &alpha).await?;
     let beta = token(&f, "supervisors/beta/token")?;
     let mut participant = connect(&f.home.supervisor_socket_file()).await?;
-    let beta_reason = "beta-no-reason-3a8";
+    let beta_reason = "beta-dissent-3a8";
     cast_vote(&mut participant, Some(&beta), "P-1", false, beta_reason).await?;
     let owner = token(&f, "control.token")?;
     let mut human = connect(&f.home.socket_file()).await?;
-    let human_reason = "human-no-reason-8e2";
+    let human_reason = "human-dissent-8e2";
     let decided = cast_vote(&mut human, Some(&owner), "P-1", false, human_reason).await?;
     assert_eq!(
         decided["status"], "ok",
         "the human's no resolves the proposal: {decided}"
     );
     let entries = room(&f).await?;
-    let resolved = entries
+    let resolution: Vec<&str> = entries
         .iter()
-        .rfind(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .filter(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
+        .map(|entry| entry.text.as_str())
+        .filter(|text| !text.contains("opened by"))
+        .collect();
+    let first = resolution
+        .first()
         .ok_or_else(|| io::Error::other("the rejected proposal is not in the room"))?;
-    let text = resolved.text.as_str();
-    for expected in [
-        "P-1",
-        "rejected",
-        "supervisor:alpha",
-        "supervisor:beta",
-        beta_reason,
-        "human",
-        human_reason,
-    ] {
-        assert!(text.contains(expected), "missing {expected} in {text:?}");
+    assert!(first.contains("rejected"), "the outcome is named first: {first:?}");
+    let human_vote = format!("human no {human_reason:?}");
+    assert!(
+        first.contains(&human_vote),
+        "the human's vote and reason come first: {first:?}"
+    );
+    let expected = [
+        "supervisor:alpha yes \"\"".to_owned(),
+        format!("supervisor:beta no {beta_reason:?}"),
+        human_vote,
+    ];
+    for vote in &expected {
+        assert!(
+            resolution.iter().any(|text| text.contains(vote.as_str())),
+            "missing vote {vote:?} in {resolution:?}"
+        );
     }
-    assert!(text.contains("no"), "the outcome entry names each vote: {text:?}");
     f.stop().await.map_err(io::Error::other)
 }
