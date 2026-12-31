@@ -253,6 +253,8 @@ pub enum LogEvent {
     QuestionsFileOpened,
     /// A build directory was removed to release disk space.
     BuildDirectoryRemoved,
+    /// The reclaim work of a low-space crossing has ended: what it freed, in bytes and directories, and the teams removed.
+    DiskReclaimed,
     /// A leftover checkout or a task's verify directory under `verify/<task>/` was removed.
     VerifyCheckoutRemoved,
     /// A pure decision of `agent_core::decide` takes action, with its input and result.
@@ -600,6 +602,7 @@ impl LogEvent {
             | Self::NotificationSent
             | Self::QuestionsFileOpened
             | Self::BuildDirectoryRemoved
+            | Self::DiskReclaimed
             | Self::VerifyCheckoutRemoved
             | Self::CommitReminded
             | Self::CommitFollowed
