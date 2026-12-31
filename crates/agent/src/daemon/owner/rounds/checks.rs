@@ -884,6 +884,7 @@ impl Owner {
             Held::ProducedList { tip, text } => {
                 self.release(&lead.task, Why::Gate(text.clone()), look)?;
                 if matches!(self.reasons.get(&lead.task), Some(Why::Gate(queued)) if *queued == text) {
+                    self.watch.produced_sent_back.insert((lead.task.clone(), tip.clone()));
                     tracing::info!(
                         event = agent_core::log::LogEvent::ChecksDecided.as_str(),
                         outcome = "sent_back",

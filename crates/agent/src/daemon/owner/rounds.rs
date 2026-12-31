@@ -227,6 +227,9 @@ pub(super) struct PullWatch {
     /// start of the same one waits, and the answer of the start finds its pull request here.
     pub(super) after_merge_follow_ups_pending:
         HashMap<(TeamId, agent_core::config::CheckName, CommitId), follow_up::MergedStart>,
+    /// The lead task and commit tips already sent back for a missing or invalid produced task list, so the same tip
+    /// is sent back at most once.
+    pub(super) produced_sent_back: HashSet<(TaskId, CommitId)>,
 }
 
 impl PullWatch {
