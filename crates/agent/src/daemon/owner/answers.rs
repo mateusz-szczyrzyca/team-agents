@@ -115,8 +115,7 @@ fn member_answered_coordinator(
 fn quoted_as_data(text: &str) -> String {
     // Only `\n` starts a new quoted line. Other control characters and the Unicode line and paragraph separators
     // would also break a line in the model's view, so they are escaped and stay inside the quote.
-    let mut quoted = String::with_capacity(text.len() + 2);
-    quoted.push_str("> ");
+    let mut quoted = String::from("> ");
     for c in text.chars() {
         match c {
             '\n' => quoted.push_str("\n> "),
