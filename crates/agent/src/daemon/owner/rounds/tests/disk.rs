@@ -1295,3 +1295,72 @@ async fn a_run_end_cleanup_schedules_one_removal_for_a_reviewer_at_the_crossing(
 
     assert_eq!(targets, 1, "one build-directory removal job per reviewer");
 }
+
+#[tokio::test]
+async fn a_team_removed_after_an_off_scan_crossing_counts_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let crew = agent_core::state::Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
+    let team = agent_core::state::Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done already.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = agent_core::state::State::new();
+    state.insert_team(team).unwrap();
+    if let Some((_, mut member)) = state.find_task_mut(&task(1)) {
+        member.transition(agent_core::status::TaskStatus::Running).unwrap();
+        member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::create_dir_all(&worktree).unwrap();
+    let file = std::fs::File::create(worktree.join("output.bin")).unwrap();
+    file.set_len(2 * GIBIBYTE).unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(50 * GIBIBYTE));
+    let mut owner = owner.with_history(started.history.clone());
+
+    async {
+        owner.check_free_space();
+        finish_disk_jobs(&mut owner).await;
+        owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = logs_in(&path);
+    let reclaimed = row(&logs, LogEvent::DiskReclaimed);
+    assert_eq!(reclaimed.fields()["teams"].as_i64(), Some(1));
+    assert!(
+        reclaimed.fields()["freed_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes >= 2 * GIBIBYTE)
+    );
+    let notice = notice_text(&daemon, "Low free disk space");
+    assert!(
+        notice.contains("Reclaimed: 2 GB from 0 build directories, 1 teams removed"),
+        "{notice}"
+    );
+}
