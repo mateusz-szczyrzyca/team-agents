@@ -696,8 +696,9 @@ proposal the supervisors cannot agree on — the window closing without the vote
 not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
 again, and a proposal that is still unresolved notifies the human once, with the proposal, every
 vote and reason, and the command to decide. The notice is saved before it is sent, so a restart of
-the daemon never notifies twice. A proposal is dropped when its proposer or the lead is no
-longer a configured supervisor, or when its target is gone.
+the daemon never notifies twice. A proposal whose proposer or lead is no longer a configured supervisor
+is dropped at its next vote; one whose proposer's permission or target is gone is dropped when a vote
+would run it.
 
 The human votes with the same `agent vote` command through the owner socket, and a human vote decides
 at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
