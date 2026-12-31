@@ -570,8 +570,7 @@ async fn a_resolved_proposal_shows_every_vote_and_reason() -> io::Result<()> {
     let entries = room(&f).await?;
     let resolved = entries
         .iter()
-        .filter(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
-        .last()
+        .rfind(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
         .ok_or_else(|| io::Error::other("the resolved proposal is not in the room"))?;
     let text = resolved.text.as_str();
     for expected in [
@@ -611,8 +610,7 @@ async fn a_human_rejection_shows_every_vote_and_reason() -> io::Result<()> {
     let entries = room(&f).await?;
     let resolved = entries
         .iter()
-        .filter(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
-        .last()
+        .rfind(|entry| entry.kind == RoomKind::Action && entry.text.as_str().contains("P-1"))
         .ok_or_else(|| io::Error::other("the rejected proposal is not in the room"))?;
     let text = resolved.text.as_str();
     for expected in [
