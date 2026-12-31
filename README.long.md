@@ -675,7 +675,8 @@ a present `NAME` is validated against the configured supervisors and recorded on
 which pages after `--since` and polls with `--follow`. Messages during an open turn join it. The current
 supervisor's room event waits behind its running work and shares its `runs_per_hour` budget.
 Its `wake.md` includes the initiating message, all entries through the snapshot and up to 50 preceding
-entries from history, even with `room_keep = 20`. Missing retained context or a supervisor no longer
+entries from history, even with `room_keep = 20` — only those of the last 24 hours: older entries stay in the room
+and on the page but are not given to the supervisor. Missing retained context or a supervisor no longer
 configured skips that part with a daemon `turn` entry.
 
 Agreement handling is configured globally in `[supervision]`: `agreement` selects the decision-making
@@ -1808,7 +1809,8 @@ The Supervisor page (`/supervisor`) shows the supervision room the human and the
 ([Supervisors](#supervisors)): the state's open turn, if one is open, shows under a `Turn` heading — the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
 entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
-oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
+oldest first, the newest at the bottom: the page opens at the newest entry with the write form under it, and every
+new entry brings the view down to it; a refresh that adds nothing leaves the view where the reader scrolled. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
 `human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
 where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
 its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is

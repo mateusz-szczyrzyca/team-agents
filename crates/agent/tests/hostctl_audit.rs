@@ -133,11 +133,17 @@ struct OwnerAuditCapture {
 
 impl OwnerAuditCapture {
     /// Stops both fixture tasks and observes their termination.
+    ///
+    /// The fake daemon is stopped before the service is killed (#1304): a service killed while an answer of the fake
+    /// daemon is still unread in its socket resets that connection, and the fake daemon's next read would report the
+    /// reset as the test's failure. An error the fake daemon met during the test has ended its task already, and is
+    /// still returned.
     async fn shutdown(mut self) -> Result<(), TestError> {
+        self.server.abort();
+        let server = timeout(IO_TIMEOUT, &mut self.server).await?;
         self.child.start_kill()?;
         timeout(IO_TIMEOUT, self.child.wait()).await??;
-        self.server.abort();
-        match timeout(IO_TIMEOUT, &mut self.server).await? {
+        match server {
             Err(error) if error.is_cancelled() => Ok(()),
             Err(error) => Err(error.into()),
             Ok(result) => result,
