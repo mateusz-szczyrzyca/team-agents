@@ -763,7 +763,7 @@ async fn a_resolved_proposal_splits_an_escaped_reason_across_room_entries() -> i
     );
     let alpha_vote = "proposal P-1 vote supervisor:alpha yes \"\"";
     assert!(
-        resolution.iter().any(|text| *text == alpha_vote),
+        resolution.contains(&alpha_vote),
         "the other vote stays intact: {resolution:?}"
     );
     f.stop().await.map_err(io::Error::other)
