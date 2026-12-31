@@ -750,7 +750,7 @@ async fn subscribe_to(
     *subscription = Some(Subscription {
         supervisor: match authority {
             Authority::Supervisor { name } => Some(name.clone()),
-            _ => None,
+            Authority::Owner | Authority::Legacy | Authority::Run { .. } => None,
         },
         team,
         events,
