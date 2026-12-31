@@ -540,7 +540,7 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
 
 /// Writes a supervisor's status answer to the room unless it repeats the last outcome and first text line recorded
 /// for that supervisor. A repeated answer is still replied to and logged by the connection, and its room audit is
-/// skipped.
+/// skipped. An answer the daemon read but acknowledged too late counts as written.
 ///
 /// # Errors
 /// [`audit::AuditError`] when the room cannot be reached, refuses the host action or cannot authenticate it.
@@ -554,9 +554,13 @@ async fn audit_status(
     let Some(claim) = claim_status_audit(service, supervisor.clone(), signature) else {
         return Ok(());
     };
-    audit::record(&service.agents_home, &service.daemon_socket, supervisor, request, reply).await?;
-    claim.written();
-    Ok(())
+    let result = audit::record(&service.agents_home, &service.daemon_socket, supervisor, request, reply).await;
+    if matches!(result, Ok(()) | Err(audit::AuditError::Unconfirmed)) {
+        // A busy daemon writes an action it has read, only later: writing the next identical status again would
+        // repeat the entry. The late acknowledgement is still logged by the caller.
+        claim.written();
+    }
+    result
 }
 
 /// Claims the room audit of `signature` for `supervisor` unless it repeats the last written status or an identical
