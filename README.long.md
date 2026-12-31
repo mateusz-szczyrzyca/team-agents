@@ -1681,6 +1681,7 @@ agent daemon                          runs the daemon: the owner of the state an
 agent run <agent> "task"              a solo task on the repository the current directory is in
 agent run <agents...> -f tasks.md     a team: one agent is a task of its own, more are a team
           [--coordinator NAME] [--short-desc TEXT] [--no-merge] [--allow-unpushed-base]
+agent run --check -f tasks.md         checks a task list without starting a team or needing a daemon
 agent status [--running] [--task]     the teams, their rounds, their tasks and a count of their tasks;
                                       --running: teams with open rounds or tasks running or waiting for human answers, with their workers;
                                       --task: every task with its plan, the parts of a split and the shares of each item
@@ -1731,6 +1732,11 @@ agent hostctl rebuild --config FILE   the image of origin/main built and tagged,
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
 `agent guard-commit` (the `commit-msg` hook of the runs) and `agent _delegation-check` (called by `agentbus` when an
 agent delegates a step). The next section describes what the daemon does, by topic.
+
+`agent run --check -f FILE` validates a task list file with the same rules `agent run` applies before starting a team
+(parsing, suspect item lines, `Worker steps:` blocks, and `Produces:` lines), without starting anything and without
+needing a running daemon. On success it prints `task list ok: N features, M items` and exits 0; on failure it prints
+the error and exits 1.
 
 `agent run` starts a team even when one of its agents works in another open team, and after the tasks it prints a line
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its
