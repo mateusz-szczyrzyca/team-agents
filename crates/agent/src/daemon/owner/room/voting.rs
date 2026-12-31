@@ -1,6 +1,6 @@
 //! Authenticated votes are saved before decisions execute; hidden votes never leave the owner.
 use super::actions::{BoundedCount, MAX_PROPOSAL_BYTES, RETAINED_BUDGET_BYTES};
-use super::{Client, Failure, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
+use super::{Client, Failure, FailureKind, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
 use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::protocol::{Command, ProposalView};
 use agent_core::state::{Proposal, ProposalId, RoomText, Vote};
@@ -19,6 +19,14 @@ pub(in crate::daemon::owner) enum Voted {
     Recorded,
     /// Execute under the original proposer's authority after rechecking permissions and targets.
     Execute(Box<Command>, Authority),
+}
+
+/// What a request becomes after the proposal commands: a reply to deliver, or a request to dispatch.
+pub(in crate::daemon::owner) enum Routed {
+    /// The request is finished and its reply is ready.
+    Answered(Result<Reply, Failure>),
+    /// Dispatch this request under this authority; the proposer's authority for an approved proposal.
+    Dispatch(Box<Command>, Authority),
 }
 
 impl Owner {
@@ -181,5 +189,35 @@ impl Owner {
             return Ok(Err(failure));
         }
         Ok(Ok(Voted::Execute(Box::new(command), Authority::Supervisor { name })))
+    }
+
+    /// Answers the proposal commands; every other request is handed back for dispatch unchanged.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a vote cannot be saved.
+    pub(in crate::daemon::owner) async fn route_proposal(
+        &mut self,
+        client: &Client,
+        command: Command,
+        authority: Authority,
+    ) -> Result<Routed, OwnerError> {
+        match command {
+            Command::Proposals => Ok(Routed::Answered(self.proposals_reply(client, &authority))),
+            Command::Vote { proposal, yes, reason } => {
+                let voted = self.vote_request(client, &authority, proposal, yes, reason).await;
+                let voted = voted
+                    .map_err(|error| Failure {
+                        kind: FailureKind::Internal,
+                        message: agent_runtime::process::error_chain(&error),
+                    })
+                    .and_then(|result| result);
+                Ok(match voted {
+                    Ok(Voted::Execute(command, authority)) => Routed::Dispatch(command, authority),
+                    Ok(Voted::Recorded) => Routed::Answered(Ok(Reply::Applied { tasks: Vec::new() })),
+                    Err(failure) => Routed::Answered(Err(failure)),
+                })
+            }
+            command => Ok(Routed::Dispatch(Box::new(command), authority)),
+        }
     }
 }

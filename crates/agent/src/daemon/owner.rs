@@ -4915,6 +4915,10 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when a request changes the state and it cannot be saved.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the request loop answers every request kind in one match; the proposal routing adds seven lines to it"
+    )]
     async fn handle(&mut self, message: Message) -> Result<(), OwnerError> {
         let span = owner_request_span();
         Box::pin(async move {
@@ -4925,32 +4929,12 @@ impl Owner {
                     authority,
                     reply,
                 } => {
-                    let (command, authority) = match command {
-                        Command::Proposals => {
-                            deliver_answer(reply, self.proposals_reply(&client, &authority));
+                    let (command, authority) = match self.route_proposal(&client, command, authority).await? {
+                        room::voting::Routed::Answered(answer) => {
+                            deliver_answer(reply, answer);
                             return Ok(());
                         }
-                        Command::Vote { proposal, yes, reason } => {
-                            let voted = self.vote_request(&client, &authority, proposal, yes, reason).await;
-                            let voted = voted
-                                .map_err(|error| Failure {
-                                    kind: FailureKind::Internal,
-                                    message: agent_runtime::process::error_chain(&error),
-                                })
-                                .and_then(|result| result);
-                            match voted {
-                                Ok(room::voting::Voted::Execute(command, authority)) => (*command, authority),
-                                Ok(room::voting::Voted::Recorded) => {
-                                    deliver_answer(reply, Ok(Reply::Applied { tasks: Vec::new() }));
-                                    return Ok(());
-                                }
-                                Err(failure) => {
-                                    deliver_answer(reply, Err(failure));
-                                    return Ok(());
-                                }
-                            }
-                        }
-                        command => (command, authority),
+                        room::voting::Routed::Dispatch(command, authority) => (*command, authority),
                     };
                     // A run starts when its team and its task exist, and its fetch of the base may take a while:
                     // it is handled before the rest, outside the state.
