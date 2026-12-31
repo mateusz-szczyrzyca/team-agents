@@ -8,6 +8,10 @@ use agent_core::{
 };
 use agent_runtime::history::Reader;
 
+/// How far back the room history before a turn reaches (owner 30.12: a supervisor gets the last 24 hours only); older
+/// entries stay in the room and on the page, but are not given to the supervisor whose turn it is.
+const HISTORY_WINDOW: time::Duration = time::Duration::hours(24);
+
 /// Whether polling requests a summary or one bounded context page.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContextMode {
@@ -87,7 +91,15 @@ impl Owner {
             };
             match page {
                 Ok(page) => {
-                    part.preceding = page.context().preceding().to_vec();
+                    // Owner 30.12: the history before the turn covers the last day only; the turn's own entries stay.
+                    let since = Timestamp::now(&self.parts.clock)?.as_utc() - HISTORY_WINDOW;
+                    part.preceding = page
+                        .context()
+                        .preceding()
+                        .iter()
+                        .filter(|entry| entry.at.as_utc() >= since)
+                        .cloned()
+                        .collect();
                     part.turn = page.context().turn().to_vec();
                     part.more = page.has_more();
                     part.through = Some(bounds.1.clone());

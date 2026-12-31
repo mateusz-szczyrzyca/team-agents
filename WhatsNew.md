@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.496.0 · agent-web 0.161.0 — 31.12.2026 — PR #1312
+
+### Enhancements
+- [agent] A supervisor answering in the room is given only the room's history of the last 24 hours; older entries stay in the room and on the page.
+- [agent-web] The Supervisor page opens at the newest entry (the oldest are at the top), and every new entry brings the view down to it; a refresh with nothing new leaves the view where you scrolled.
+
 ## agent 0.495.0 · agent-core 0.419.0 — 31.12.2026 — PR #1317
 
 ### New features
@@ -40,7 +46,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-core 0.415.0 — 30.12.2026 — PR #1308
 
 ### Configuration
-- [agent-core] new: `[disk] reclaim` (default `true`) — below `low_free_gb` the daemon removes finished teams at once and the build directories of ended reviewers; `false` keeps the old behaviour.
+- [agent-core] new: `[disk] reclaim` (default `true`) — whether the daemon frees disk space itself below `low_free_gb`. This version adds only the key; it changes nothing yet.
 
 ## agent 0.492.0 · agent-web 0.160.0 — 30.12.2026 — PR #1303
 
