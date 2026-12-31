@@ -1383,8 +1383,8 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
     let socket = home.socket_file();
     match steer {
         Steer::Vote(args) => {
-            let (id, request) = args.request()?;
-            commands::proposals::vote(&mut Connection::connect(&socket).await?, id, request, out).await?;
+            let vote = args.validated()?;
+            commands::proposals::vote(&mut Connection::connect(&socket).await?, vote, out).await?;
         }
         Steer::Proposals => commands::proposals::list(&mut Connection::connect(&socket).await?, out).await?,
         Steer::Answer(AnswerArgs { task, file }) => {

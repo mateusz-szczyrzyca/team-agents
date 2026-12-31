@@ -45,20 +45,28 @@ pub(crate) enum ProposalsError {
     Output(#[from] io::Error),
 }
 impl VoteArgs {
-    /// Validates the reason before any socket operation.
+    /// Validates the reason before any socket operation; the id printed afterwards is the one the command names.
     ///
     /// # Errors
     /// Returns [`ProposalsError::Text`] for an oversized reason.
-    pub(crate) fn request(self) -> Result<(ProposalId, Command), ProposalsError> {
-        Ok((
-            self.proposal.clone(),
-            Command::Vote {
-                proposal: self.proposal,
-                yes: matches!(self.yes, Choice::Yes),
-                reason: self.reason.try_into()?,
-            },
-        ))
+    pub(crate) fn validated(self) -> Result<ValidVote, ProposalsError> {
+        let id = self.proposal.clone();
+        let command = Command::Vote {
+            proposal: self.proposal,
+            yes: matches!(self.yes, Choice::Yes),
+            reason: self.reason.try_into()?,
+        };
+        Ok(ValidVote { id, command })
     }
+}
+
+/// A vote that passed validation: the proposal it names and the request that carries it, built together so the two
+/// cannot disagree.
+pub(crate) struct ValidVote {
+    /// The proposal the request votes on, printed once the daemon has recorded the vote.
+    id: ProposalId,
+    /// The request sent to the daemon.
+    command: Command,
 }
 /// Sends a vote and acknowledges its recording, including when approval starts a request.
 ///
@@ -66,13 +74,12 @@ impl VoteArgs {
 /// Returns [`ProposalsError`] for daemon or output failures.
 pub(crate) async fn vote(
     connection: &mut Connection,
-    id: ProposalId,
-    request: Command,
+    vote: ValidVote,
     out: &mut impl Write,
 ) -> Result<(), ProposalsError> {
-    // Human approval can return the original command's successful reply, such as Started.
-    connection.request(CLIENT, request).await?;
-    writeln!(out, "voted {id}")?;
+    // A human approval runs the proposed command before it answers, so the wait is the one that command takes.
+    connection.request_until_answered(CLIENT, vote.command).await?;
+    writeln!(out, "voted {}", vote.id)?;
     out.flush()?;
     Ok(())
 }
