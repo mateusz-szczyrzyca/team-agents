@@ -23,16 +23,20 @@ use crate::log::render::event::{Detail, event_text};
 use crate::protocol::{Client, ControlAction, Target};
 use crate::state::{AnsweredVia, CommitId, PrNumber, RunEnd, Timestamp};
 
-use super::{PREVIEW_LINES, PromptView, RunExit, RunFacts, Selection, StepView, StoryOptions, usage_line};
+use super::{PREVIEW_LINES, PromptView, RunExit, RunFacts, Selection, StepView, StoryOptions, StoryStop, usage_line};
 
 /// How many characters of an ID of a commit a story shows.
 const SHORT_COMMIT_CHARS: usize = 7;
 
 /// The page being written.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Page {
     /// The text so far.
     text: String,
+    /// The byte budget and cancellation probe when bounded.
+    limit: Option<(usize, Box<dyn Fn() -> bool + Send + Sync>)>,
+    /// Why writing stopped, if it did.
+    stopped: Option<StoryStop>,
     /// The zone the times of the page are written in; the RFC 3339 form of the files by default.
     zone: Zone,
     /// The usage of the runs that have a row; empty when the history keeps none, which tells no usage line.
@@ -42,8 +46,27 @@ struct Page {
 }
 
 impl Page {
+    /// Reserves `bytes` more of the budget and whether the render may continue.
+    fn room(&mut self, bytes: usize) -> bool {
+        if self.stopped.is_none() && self.limit.as_ref().is_some_and(|(_, cancelled)| cancelled()) {
+            self.stopped = Some(StoryStop::Cancelled);
+        }
+        if self.stopped.is_none()
+            && self
+                .limit
+                .as_ref()
+                .is_some_and(|(limit, _)| self.text.len().saturating_add(bytes) > *limit)
+        {
+            self.stopped = Some(StoryStop::TooLarge);
+        }
+        self.stopped.is_none()
+    }
+
     /// A line of `text`, indented by `indent` spaces.
     fn line(&mut self, indent: usize, text: &str) {
+        if !self.room(indent.saturating_add(text.len()).saturating_add(1)) {
+            return;
+        }
         self.text.push_str(&" ".repeat(indent));
         self.text.push_str(text);
         self.text.push('\n');
@@ -51,12 +74,17 @@ impl Page {
 
     /// An empty line.
     fn blank(&mut self) {
-        self.text.push('\n');
+        if self.room(1) {
+            self.text.push('\n');
+        }
     }
 
     /// `text` as it was stored, between two marker lines that say what it is and how long.
     fn raw(&mut self, indent: usize, label: &str, text: &str) {
         self.line(indent, &format!("----- {label} ({} bytes) -----", text.len()));
+        if !self.room(text.len()) {
+            return;
+        }
         self.text.push_str(text);
         if !text.ends_with('\n') {
             self.text.push('\n');
@@ -80,8 +108,10 @@ pub(super) fn render(
     options: StoryOptions,
     zone: Zone,
     facts: &RunFacts,
-) -> String {
+    bounded: Option<(usize, Box<dyn Fn() -> bool + Send + Sync>)>,
+) -> (String, Option<StoryStop>) {
     let mut page = Page {
+        limit: bounded,
         zone,
         usage: facts.usage.clone(),
         exits: facts.exits.clone(),
@@ -139,7 +169,7 @@ pub(super) fn render(
         }
         (Selection::Round(_), None) => {}
     }
-    page.text
+    (page.text, page.stopped)
 }
 
 /// Whether `record` is the end of the team.
@@ -380,6 +410,9 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
     let mut runs: Vec<RunBlock<'_>> = Vec::new();
     let mut index: HashMap<&RunId, usize> = HashMap::new();
     for stored in records {
+        if !page.room(0) {
+            break;
+        }
         let run_of = match &stored.record {
             Record::Run(start) => Some(&start.run),
             Record::Launch(launch) => Some(&launch.run),
@@ -419,6 +452,9 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
     }
     order_review_runs(&mut items, &runs, records);
     for item in items {
+        if !page.room(0) {
+            break;
+        }
         match item {
             Item::Run(at) => {
                 if let Some(entry) = runs.get(at) {
@@ -769,6 +805,9 @@ fn steps(page: &mut Page, block: &RunBlock<'_>, options: StoryOptions) {
             let mut listed: Vec<&(&SequencedRecord, &Step)> = block.steps.iter().collect();
             listed.sort_by_key(|(_, step)| step.number);
             for (stored, s) in listed {
+                if !page.room(0) {
+                    break;
+                }
                 let cut: Vec<&str> = stored.cut.fields().collect();
                 let note = if cut.is_empty() {
                     String::new()

@@ -14,7 +14,7 @@ use agent_runtime::process::error_chain;
 use time::UtcOffset;
 
 use super::history_query::{CONTINUATION_BYTES, HistoryWork, MAX_HISTORY_ANSWER_BYTES};
-use crate::commands::log::{Format, LogError, LogRequest, log_from_reader};
+use crate::commands::log::{Format, LogError, LogRequest, log_from_reader_within};
 use crate::environment::unknown_offset_at;
 
 /// The result of a history view, refused with a [`Failure`] the client can act on.
@@ -37,21 +37,20 @@ async fn answer_within(
         .to_path_buf();
     let zone = zone_of(request.zone)?;
     let log_request = log_request_of(request.view)?;
-    let _ = max_bytes;
     let text = work
         .run(move |cancel| {
             cancel.check()?;
             let reader = Reader::open(&path).map_err(|error| view_failure(&LogError::Read(error)))?;
             cancel.attach(reader.interrupt_handle());
             cancel.check()?;
-            let mut out = Vec::new();
-            log_from_reader(&reader, &log_request, zone, &mut out).map_err(|error| view_failure(&error))?;
+            let text = log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
+                .map_err(|error| view_failure(&error))?;
             cancel.check()?;
-            Ok(out)
+            Ok(text)
         })
         .await?;
     Ok(Reply::HistoryText {
-        text: fit(text, MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES)?,
+        text: fit(text.into_bytes(), max_bytes)?,
     })
 }
 

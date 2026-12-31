@@ -98,6 +98,11 @@ impl Cancel {
             .then_some(())
             .ok_or_else(|| failure(Refused, "history read cancelled"))
     }
+    /// A closure that reports whether this read is cancelled, without cancelling it when dropped.
+    pub(super) fn probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let state = Arc::clone(&self.0);
+        move || state.0.load(Ordering::SeqCst)
+    }
 }
 /// The UTF-8 byte length of the JSON text `encode` writes.
 fn encoded_len(encode: impl FnOnce() -> Result<String, serde_json::Error>) -> Res<usize> {

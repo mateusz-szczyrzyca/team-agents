@@ -1095,7 +1095,7 @@ impl Reader {
     /// [`ReadError`].
     pub fn team_records(&self, team: &TeamId) -> Result<Vec<SequencedRecord>, ReadError> {
         let snapshot = self.snapshot("history_records")?;
-        sequenced::team_records(&snapshot, team)
+        sequenced::team_records(&snapshot, team, None)
     }
 
     /// Every record of `round` and the start of its team, in the order they were written; none when the history knows no
@@ -1105,22 +1105,25 @@ impl Reader {
     /// [`ReadError`].
     pub fn round_records(&self, round: &RoundId) -> Result<Vec<SequencedRecord>, ReadError> {
         let snapshot = self.snapshot("history_records")?;
-        sequenced::round_records(&snapshot, round)
+        sequenced::round_records(&snapshot, round, None)
     }
 
-    /// Every record of `selection` in the order written, refused when their size passes `limit` bytes or `cancelled` is true.
+    /// Every record of `selection` in write order, refused when their size passes `limit` bytes or `cancelled` is true.
     ///
     /// # Errors
-    /// [`ReadError::TooLarge`] when the records pass `limit`; [`ReadError::Cancelled`] when `cancelled` is true;
-    /// [`ReadError`] when the history cannot be read.
+    /// [`ReadError`] when the history cannot be read or the bounded read stops early.
     pub fn records_within(
         &self,
         selection: &agent_core::story::Selection,
         limit: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<SequencedRecord>, ReadError> {
-        let _ = (selection, limit, cancelled);
-        Ok(Vec::new())
+        let snapshot = self.snapshot("history_records")?;
+        let bound = Some((limit, cancelled));
+        match selection {
+            agent_core::story::Selection::Round(round) => sequenced::round_records(&snapshot, round, bound),
+            agent_core::story::Selection::Team(team) => sequenced::team_records(&snapshot, team, bound),
+        }
     }
 
     /// Closed rounds opened in the half-open interval, attributed to their first eligible owner.

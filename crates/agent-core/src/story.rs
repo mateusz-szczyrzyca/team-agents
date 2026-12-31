@@ -151,7 +151,7 @@ pub fn render_with_facts(
     if chosen.is_empty() {
         return String::new();
     }
-    text::render(&chosen, selection, options, zone, facts)
+    text::render(&chosen, selection, options, zone, facts, None).0
 }
 
 /// The line that tells the usage of `run`: each part its CLI told, "not told" for a part it did not tell and for all
@@ -189,16 +189,16 @@ pub enum StoryStop {
     Cancelled,
 }
 
-/// The JSON byte length of `record`, for bounding how much history a reader loads.
+/// The JSON byte length of `record`.
 #[must_use]
 pub fn record_bytes(record: &SequencedRecord) -> usize {
     json::record_json(record).to_string().len()
 }
 
-/// The story as [`render_with_facts`] writes it, within `max_bytes` and stopping when `cancelled` returns true.
+/// The story as [`render_with_facts`] writes it, within `max_bytes` and cancelled when `cancelled` returns true.
 ///
 /// # Errors
-/// [`StoryStop::TooLarge`] when the text would pass `max_bytes`; [`StoryStop::Cancelled`] when `cancelled` returns true.
+/// [`StoryStop`] when the text would pass `max_bytes` or `cancelled` returns true.
 pub fn try_render_with_facts(
     records: &[SequencedRecord],
     selection: &Selection,
@@ -208,20 +208,36 @@ pub fn try_render_with_facts(
     max_bytes: usize,
     cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<String, StoryStop> {
-    let _ = (records, selection, options, zone, facts, max_bytes, cancelled);
-    Ok(String::new())
+    let chosen = selected(records, selection);
+    if chosen.is_empty() {
+        return Ok(String::new());
+    }
+    let cancelled: Box<dyn Fn() -> bool + Send + Sync> = Box::new(cancelled);
+    let (text, stop) = text::render(&chosen, selection, options, zone, facts, Some((max_bytes, cancelled)));
+    stop.map_or(Ok(text), Err)
 }
 
-/// The records of `selection` as [`json_lines`] writes them, within `max_bytes` and stopping when `cancelled` returns true.
+/// The records of `selection` as [`json_lines`] writes them, within `max_bytes` and cancelled when `cancelled` returns true.
 ///
 /// # Errors
-/// [`StoryStop::TooLarge`] when the text would pass `max_bytes`; [`StoryStop::Cancelled`] when `cancelled` returns true.
+/// [`StoryStop`] when the text would pass `max_bytes` or `cancelled` returns true.
 pub fn try_json_lines(
     records: &[SequencedRecord],
     selection: &Selection,
     max_bytes: usize,
     cancelled: impl Fn() -> bool,
 ) -> Result<String, StoryStop> {
-    let _ = (records, selection, max_bytes, cancelled);
-    Ok(String::new())
+    let mut text = String::new();
+    for record in selected(records, selection) {
+        if cancelled() {
+            return Err(StoryStop::Cancelled);
+        }
+        let line = json::record_json(record).to_string();
+        if text.len().saturating_add(line.len()).saturating_add(1) > max_bytes {
+            return Err(StoryStop::TooLarge);
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    Ok(text)
 }

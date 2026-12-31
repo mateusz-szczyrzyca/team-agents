@@ -103,13 +103,17 @@ struct Raw {
 const SELECT: &str = "SELECT h.sequence, h.kind, h.key, h.at, h.team, h.payload, h.cut, r.round \
      FROM history_records AS h LEFT JOIN history_record_rounds AS r ON r.sequence = h.sequence";
 
-/// Every record of `team`, in the order they were written.
+/// Every record of `team` in write order, bounded by `limit` (bytes and cancel probe) when given.
 ///
 /// # Errors
-/// [`ReadError`]: a query fails, or a row is not what the ledger says it is.
-pub(super) fn team_records(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Vec<SequencedRecord>, ReadError> {
+/// [`ReadError`]: a query fails, a row is invalid, or a bounded read stops early.
+pub(super) fn team_records(
+    snapshot: &Transaction<'_>,
+    team: &TeamId,
+    limit: Option<(usize, &dyn Fn() -> bool)>,
+) -> Result<Vec<SequencedRecord>, ReadError> {
     let sql = format!("{SELECT} WHERE h.team = ?1 ORDER BY h.sequence, r.position");
-    decode_all(snapshot, &sql, params![team.as_str()])
+    decode_all(snapshot, &sql, params![team.as_str()], limit)
 }
 
 /// The run records of `task`, newest first: at most `limit` of those whose sequence is below `before`, or of all of
@@ -138,22 +142,32 @@ pub(super) fn task_run_records(
         snapshot,
         &sql,
         params![RecordKind::Run.to_string(), task.as_str(), before],
+        None,
     )
 }
 
-/// Every record of `round` and the start of its team, in the order they were written; none when no record is linked to
-/// the round.
+/// Every record of `round` and the start of its team in write order, bounded by `limit` when given; none when no
+/// record is linked to the round.
 ///
 /// # Errors
-/// [`ReadError`]: a query fails, or a row is not what the ledger says it is.
-pub(super) fn round_records(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Vec<SequencedRecord>, ReadError> {
+/// [`ReadError`]: a query fails, a row is invalid, or a bounded read stops early.
+pub(super) fn round_records(
+    snapshot: &Transaction<'_>,
+    round: &RoundId,
+    limit: Option<(usize, &dyn Fn() -> bool)>,
+) -> Result<Vec<SequencedRecord>, ReadError> {
     let sql = format!(
         "{SELECT} WHERE h.sequence IN (SELECT sequence FROM history_record_rounds WHERE round = ?1) \
          OR (h.kind = ?2 AND h.team = (SELECT hr.team FROM history_records AS hr \
              JOIN history_record_rounds AS rr ON rr.sequence = hr.sequence WHERE rr.round = ?1 LIMIT 1)) \
          ORDER BY h.sequence, r.position"
     );
-    let found = decode_all(snapshot, &sql, params![round.as_str(), RecordKind::Team.to_string()])?;
+    let found = decode_all(
+        snapshot,
+        &sql,
+        params![round.as_str(), RecordKind::Team.to_string()],
+        limit,
+    )?;
     // A round with no record linked to it is no round: the start of a team alone is not its story.
     if found.iter().all(|stored| stored.rounds.is_empty()) {
         return Ok(Vec::new());
@@ -161,24 +175,29 @@ pub(super) fn round_records(snapshot: &Transaction<'_>, round: &RoundId) -> Resu
     Ok(found)
 }
 
-/// The rows `sql` gives, folded into one [`Raw`] for each record and decoded.
+/// The rows `sql` gives, folded into one [`Raw`] for each record and decoded, bounded by `limit` when given.
 fn decode_all(
     snapshot: &Transaction<'_>,
     sql: &str,
     arguments: impl rusqlite::Params,
+    limit: Option<(usize, &dyn Fn() -> bool)>,
 ) -> Result<Vec<SequencedRecord>, ReadError> {
     let table = "history_records";
     let mut statement = snapshot.prepare(sql).map_err(query(table))?;
     let mut rows = statement.query(arguments).map_err(query(table))?;
     let mut found: Vec<Raw> = Vec::new();
+    let mut raw_bytes = 0usize;
     while let Some(row) = rows.next().map_err(query(table))? {
+        if limit.is_some_and(|(_, cancelled)| cancelled()) {
+            return Err(ReadError::Cancelled);
+        }
         let sequence: i64 = row.get(0).map_err(query(table))?;
         let round: Option<String> = row.get(7).map_err(query(table))?;
         if let Some(last) = found.last_mut().filter(|last| last.sequence == sequence) {
             last.rounds.extend(round);
             continue;
         }
-        found.push(Raw {
+        let raw = Raw {
             sequence,
             kind: row.get(1).map_err(query(table))?,
             key: row.get(2).map_err(query(table))?,
@@ -187,10 +206,40 @@ fn decode_all(
             payload: row.get(5).map_err(query(table))?,
             cut: row.get(6).map_err(query(table))?,
             rounds: round.into_iter().collect(),
-        });
+        };
+        if let Some((limit, _)) = limit {
+            raw_bytes = raw_bytes.saturating_add(
+                64 + raw.kind.len()
+                    + raw.key.as_ref().map_or(0, String::len)
+                    + raw.at.len()
+                    + raw.team.len()
+                    + raw.payload.as_ref().map_or(0, String::len)
+                    + raw.cut.len()
+                    + raw.rounds.iter().map(String::len).sum::<usize>(),
+            );
+            if raw_bytes > limit {
+                return Err(ReadError::TooLarge { limit });
+            }
+        }
+        found.push(raw);
     }
     let mut caches = Caches::default();
-    found.iter().map(|raw| decode(snapshot, raw, &mut caches)).collect()
+    let mut records = Vec::new();
+    let mut used = 0usize;
+    for raw in &found {
+        if limit.is_some_and(|(_, cancelled)| cancelled()) {
+            return Err(ReadError::Cancelled);
+        }
+        let record = decode(snapshot, raw, &mut caches)?;
+        if let Some((limit, _)) = limit {
+            used = used.saturating_add(agent_core::story::record_bytes(&record));
+            if used > limit {
+                return Err(ReadError::TooLarge { limit });
+            }
+        }
+        records.push(record);
+    }
+    Ok(records)
 }
 
 /// Per-query caches used while decoding a sequence of ledger rows in linear time.

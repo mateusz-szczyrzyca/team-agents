@@ -23,7 +23,10 @@ use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTimeError, Zone};
 use agent_core::protocol::FailureKind;
 use agent_core::state::InvalidTimestamp;
-use agent_core::story::{RunExit, RunFacts, Selection, StoryOptions, json_lines, render_with_facts};
+use agent_core::story::{
+    RunExit, RunFacts, Selection, StoryOptions, StoryStop, json_lines, render_with_facts, try_json_lines,
+    try_render_with_facts,
+};
 use agent_runtime::history::{ReadError, Reader};
 
 use crate::client::ClientError;
@@ -256,8 +259,36 @@ pub(crate) fn log_from_reader_within(
     max_bytes: usize,
     cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<String, LogError> {
-    let _ = (reader, request, zone, max_bytes, cancelled);
-    Ok(String::new())
+    let records = reader
+        .records_within(&request.selection, max_bytes, &cancelled)
+        .map_err(|error| match error {
+            ReadError::TooLarge { .. } => LogError::TooLarge,
+            ReadError::Cancelled => LogError::Cancelled,
+            error => LogError::Read(error),
+        })?;
+    if records.is_empty() {
+        return Err(match &request.selection {
+            Selection::Round(round) => LogError::UnknownRound { round: round.clone() },
+            Selection::Team(team) => LogError::UnknownTeam { team: team.clone() },
+        });
+    }
+    let stopped = |stop: StoryStop| match stop {
+        StoryStop::TooLarge => LogError::TooLarge,
+        StoryStop::Cancelled => LogError::Cancelled,
+    };
+    match request.format {
+        Format::Text(options) => try_render_with_facts(
+            &records,
+            &request.selection,
+            options,
+            zone,
+            &facts_of_ended(reader, &records)?,
+            max_bytes,
+            cancelled,
+        )
+        .map_err(stopped),
+        Format::Json => try_json_lines(&records, &request.selection, max_bytes, cancelled).map_err(stopped),
+    }
 }
 
 /// The usage and the exit of every run of `records` that ended, each read in one call. A history without them has none.
