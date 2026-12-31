@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.427.0 — 01.01.2027 — PR #1337
+
+### Bug fixes
+- [agent-core] A `STATUS:` line that an agent only quotes inside a code block no longer counts as its status: an answer that showed another agent's `STATUS: SLEEPING` step and ended `STATUS: DONE` was taken as sleeping, and its investigation failed.
+
 ## agent 0.508.0 · agent-core 0.426.0 — 31.12.2026 — PR #1327
 
 ### New features
