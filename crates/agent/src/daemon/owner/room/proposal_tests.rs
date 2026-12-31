@@ -8,6 +8,22 @@ use agent_core::{
 use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
 use std::sync::Arc;
 
+use crate::daemon::owner::Owner;
+use crate::daemon::owner::fixture::pair_state;
+use crate::daemon::owner::teams::Served;
+use crate::fixtures::{at, repo, task, team_id};
+use agent_core::ids::RoundId;
+use agent_core::protocol::{
+    AcceptRequest, AddRequest, AgentList, ControlRequest, Event, Failure, FailureKind, RemoveRequest, RunRequest,
+    SayRequest, SwapRequest, Target,
+};
+use agent_core::state::{MergeMode, Proposal, ProposalId, RoomAuthor, RoomText, TaskListText, Vote};
+use agent_runtime::agentbus::RequestId;
+use agent_runtime::history::Started;
+use std::num::NonZeroU64;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
 #[tokio::test]
 async fn a_saved_proposal_publishes_a_vote_free_event() {
     let daemon = Daemon::new(&State::new(), None);
@@ -51,4 +67,304 @@ async fn a_saved_proposal_publishes_a_vote_free_event() {
         })
     );
     started.writer.close().unwrap();
+}
+
+/// The open round of the table's state, which `add` names.
+const OPEN_ROUND: &str = "round-20261231-040000-c3d4";
+
+/// An owner under test with everything its action checks need.
+struct Checked {
+    /// The owner, called one message at a time.
+    owner: Owner,
+    /// The started history of the home, closed at the end of the test.
+    started: Started,
+    /// The events published while the test runs.
+    events: broadcast::Receiver<Event>,
+    /// The home; kept alive so the owner's store keeps its files.
+    daemon: Daemon,
+}
+
+/// An owner of `state` with two supervisors, a started history and the receiver of its events.
+async fn checked_owner(state: &State) -> Checked {
+    let daemon = Daemon::new(state, None);
+    daemon.append_config(
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\n[supervisors.beta]\ncli = \"claude\"\n",
+    );
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let started = History::start(
+        HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    owner.history = started.history.clone();
+    let events = owner.parts.events.subscribe();
+    Checked {
+        owner,
+        started,
+        events,
+        daemon,
+    }
+}
+
+/// Offers `command` to the room as supervisor `by` and waits for the preflight's answer.
+async fn offer(owner: &mut Owner, by: &str, command: Command) -> Result<Option<ProposalId>, Failure> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    owner
+        .handle(Message::CheckAction {
+            by: by.parse().unwrap(),
+            command,
+            reply,
+        })
+        .await
+        .unwrap();
+    answer.await.unwrap()
+}
+
+/// The events published so far, draining the receiver.
+fn drained(events: &mut broadcast::Receiver<Event>) -> Vec<EventKind> {
+    let mut published = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) => published.push(event.event),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return published,
+            Err(error) => panic!("the event stream failed: {error}"),
+        }
+    }
+}
+
+/// One changing command per eligibility arm of the room, each with a target the state of [`pair_state`] knows.
+fn live_commands() -> Vec<Command> {
+    let member_task = task(2);
+    let target = Target::Task(member_task.clone());
+    vec![
+        Command::Stop(ControlRequest { target: target.clone() }),
+        Command::Pause(ControlRequest { target: target.clone() }),
+        Command::Unpause(ControlRequest { target: target.clone() }),
+        Command::Resume(ControlRequest { target: target.clone() }),
+        Command::Renew(ControlRequest { target }),
+        Command::Say(SayRequest {
+            target: Target::Task(member_task.clone()),
+            text: "please look".to_owned().try_into().unwrap(),
+        }),
+        Command::Swap(SwapRequest {
+            task: member_task,
+            agent: "claude-1".parse().unwrap(),
+        }),
+        Command::Remove(RemoveRequest {
+            team: team_id(0),
+            force: false,
+        }),
+        Command::Accept(AcceptRequest { team: team_id(0) }),
+        Command::Add(AddRequest {
+            round: OPEN_ROUND.parse().unwrap(),
+            agent: "claude-2".parse().unwrap(),
+        }),
+        Command::Run(RunRequest {
+            allow_unpushed_base: false,
+            repo: repo(),
+            checkout: "/tmp/agent-proposal-checkout".parse().unwrap(),
+            agents: AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
+            task_list: TaskListText::new("Fix the typo in the README.\n".to_owned()).unwrap(),
+            coordinator: None,
+            merge: MergeMode::Autopilot,
+        }),
+    ]
+}
+
+/// Every changing command with a target the state knows is kept for agreement, and no target changes.
+#[tokio::test]
+async fn a_change_with_a_known_target_is_a_proposal_and_leaves_its_target() {
+    let mut state = pair_state();
+    state
+        .open_round(&team_id(0), OPEN_ROUND.parse::<RoundId>().unwrap(), None, at(1))
+        .unwrap();
+    let mut checked = checked_owner(&state).await;
+    let before = checked.owner.parts.state.teams().to_vec();
+    let commands = live_commands();
+    let count = commands.len();
+    for (index, command) in commands.into_iter().enumerate() {
+        let expected: ProposalId = format!("P-{}", index + 1).parse().unwrap();
+        assert_eq!(
+            offer(&mut checked.owner, "alpha", command.clone()).await,
+            Ok(Some(expected)),
+            "the command {index} of the table is kept for agreement"
+        );
+        assert_eq!(
+            checked
+                .owner
+                .parts
+                .state
+                .proposals()
+                .last()
+                .map(|proposal| proposal.command.clone()),
+            Some(command),
+            "the proposal keeps the command that was offered"
+        );
+    }
+    assert_eq!(checked.owner.parts.state.proposals().len(), count);
+    assert_eq!(
+        checked.owner.parts.state.teams(),
+        before.as_slice(),
+        "no target of the table changed"
+    );
+    let published_ids: Vec<String> = drained(&mut checked.events)
+        .iter()
+        .map(|event| match event {
+            EventKind::Proposal { id, .. } => id.to_string(),
+            other => panic!("an unexpected event was published: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        published_ids,
+        (1..=count).map(|number| format!("P-{number}")).collect::<Vec<_>>()
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// The stop of a served pool worker's task is kept for agreement too: the state does not know the task, the serving does.
+#[tokio::test]
+async fn the_stop_of_a_served_pool_worker_is_a_proposal_and_keeps_its_run() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let worker_task = task(4);
+    let run = CancellationToken::new();
+    checked.owner.serving.insert(
+        worker_task.clone(),
+        Served {
+            request: RequestId::new(NonZeroU64::MIN),
+            requester: "claude-1".parse().unwrap(),
+            requester_task: task(1),
+            worker: "claude-2".parse().unwrap(),
+            started: at(0),
+            base: None,
+        },
+    );
+    checked.owner.cancels.insert(worker_task.clone(), run.clone());
+
+    let outcome = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(worker_task),
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        Ok(Some("P-1".parse().unwrap())),
+        "the stop of a served pool worker waits for agreement"
+    );
+    assert!(!run.is_cancelled(), "the preflight must not stop the worker's run");
+    assert_eq!(
+        drained(&mut checked.events),
+        vec![EventKind::Proposal {
+            id: "P-1".parse().unwrap(),
+            by: "alpha".parse().unwrap(),
+            command: "stop".to_owned(),
+        }]
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// A proposal that cannot be saved is answered as a daemon failure, and the proposals saved before stay as they were.
+#[tokio::test]
+async fn a_save_failure_answers_internal_and_keeps_the_saved_proposals() {
+    let mut checked = checked_owner(&pair_state()).await;
+    assert_eq!(
+        offer(
+            &mut checked.owner,
+            "alpha",
+            Command::Stop(ControlRequest {
+                target: Target::Task(task(2))
+            })
+        )
+        .await,
+        Ok(Some("P-1".parse().unwrap()))
+    );
+    assert_eq!(
+        drained(&mut checked.events).len(),
+        1,
+        "the saved proposal published its event"
+    );
+
+    // The store cannot save: its state file is a directory now.
+    let state_file = checked.daemon.home.state_file();
+    std::fs::remove_file(&state_file).unwrap();
+    std::fs::create_dir(&state_file).unwrap();
+
+    let saved_before = checked.owner.parts.state.proposals().to_vec();
+    let outcome = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(1)),
+        }),
+    )
+    .await;
+
+    assert!(
+        matches!(&outcome, Err(failure) if failure.kind == FailureKind::Internal),
+        "the failed save answered {outcome:?}"
+    );
+    let proposals = checked.owner.parts.state.proposals();
+    assert_eq!(proposals.len(), 1, "the unsaved proposal was rolled back");
+    assert_eq!(proposals[0].id, "P-1".parse().unwrap());
+    assert_eq!(proposals, saved_before);
+    assert_eq!(
+        drained(&mut checked.events),
+        Vec::<EventKind>::new(),
+        "a failed save publishes no proposal event"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// The last proposal identifier leaves no successor: the change is refused and nothing is kept or published.
+#[tokio::test]
+async fn the_last_proposal_id_refuses_the_next_change_without_keeping_it() {
+    let mut checked = checked_owner(&pair_state()).await;
+    let last: ProposalId = "P-18446744073709551615".parse().unwrap();
+    let reason = RoomText::try_from(String::new()).unwrap();
+    checked.owner.parts.state.set_proposals(vec![Proposal {
+        id: last.clone(),
+        by: "alpha".parse().unwrap(),
+        command: Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+        reason: reason.clone(),
+        at: at(0),
+        votes: vec![Vote {
+            by: RoomAuthor::Supervisor("alpha".parse().unwrap()),
+            yes: true,
+            reason,
+            at: at(0),
+        }],
+    }]);
+
+    let saved_before = checked.owner.parts.state.proposals().to_vec();
+    let outcome = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(1)),
+        }),
+    )
+    .await;
+
+    let Err(failure) = &outcome else {
+        panic!("the exhausted proposal sequence answered {outcome:?}")
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    let proposals = checked.owner.parts.state.proposals();
+    assert_eq!(proposals.len(), 1, "the refused change kept no proposal");
+    assert_eq!(proposals[0].id, last);
+    assert_eq!(proposals, saved_before);
+    assert_eq!(
+        drained(&mut checked.events),
+        Vec::<EventKind>::new(),
+        "a refused change publishes no proposal event"
+    );
+    checked.started.writer.close().unwrap();
 }
