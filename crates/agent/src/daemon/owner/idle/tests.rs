@@ -34,6 +34,31 @@ fn files(daemon: &Daemon) {
     }
 }
 
+/// A state with one finished solo team: its item is listed done and its task waits.
+fn finished_state() -> State {
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done already.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    sleeping(state)
+}
+
+/// Below the default `disk.low_free_gb` of 100 GB and above `disk.min_free_gb` of 20 GB.
+const LOW_FREE_BYTES: u64 = 50 * agent_runtime::disk::GIBIBYTE;
+
+/// Gives `owner` a fake disk measuring `LOW_FREE_BYTES` of free space.
+fn measure_low_free_space(owner: &mut super::super::Owner) {
+    owner.parts.free_space =
+        agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(LOW_FREE_BYTES));
+}
+
 /// Takes every pending disk job back through the owner, as its loop does when a job is ready. The sizes and the
 /// deletion of an idle removal run in a background job, so a test that looks at the files of a removed team or at
 /// its notice waits for that job here instead of sleeping.
@@ -1652,4 +1677,162 @@ async fn removing_a_squash_merged_team_bundles_nothing() {
         notices[0].contains("all work is merged into the base branch"),
         "{notices:?}"
     );
+}
+
+#[tokio::test]
+async fn a_finished_team_is_removed_at_once_below_the_low_limit() {
+    for idle_zero in [false, true] {
+        let daemon = Daemon::new(&finished_state(), None);
+        if idle_zero {
+            daemon.configure("[limits]\nidle_team_minutes = 0\n");
+        }
+        files(&daemon);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        measure_low_free_space(&mut owner);
+
+        owner.check_idle_teams().await.unwrap();
+        assert_eq!(
+            owner.parts.state.teams().len(),
+            0,
+            "finished team with idle_team_minutes = 0? {idle_zero}"
+        );
+        finish_disk_jobs(&mut owner).await;
+        assert_eq!(daemon.state().teams().len(), 0);
+        assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
+        let notices = daemon.notifications();
+        assert!(
+            notices
+                .iter()
+                .any(|text| text.contains("Team removed") && text.contains("Reason: low disk space")),
+            "expected a removal notice with reason low disk space, got {notices:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unfinished_team_is_kept_below_the_low_limit() {
+    let daemon = Daemon::new(&sleeping(crate::fixtures::solo_state()), None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    measure_low_free_space(&mut owner);
+
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+
+    assert_eq!(
+        owner.parts.state.teams().len(),
+        1,
+        "an unfinished team is never removed by low disk"
+    );
+    assert_eq!(daemon.state().teams().len(), 1);
+    assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert!(
+        !daemon.notifications().iter().any(|text| text.contains("Team removed")),
+        "no removal notice for an unfinished team: {:?}",
+        daemon.notifications()
+    );
+}
+
+#[tokio::test]
+async fn a_finished_team_waits_its_idle_minutes_with_reclaim_off() {
+    let daemon = Daemon::new(&finished_state(), None);
+    daemon.configure("[disk]\nreclaim = false\n");
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    measure_low_free_space(&mut owner);
+
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(
+        owner.parts.state.teams().len(),
+        1,
+        "reclaim off keeps a finished team until its idle limit"
+    );
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    let notices = daemon.notifications();
+    assert!(
+        notices.iter().any(|text| text.contains("Reason: idle since")),
+        "expected an idle reason, got {notices:?}"
+    );
+    assert!(
+        !notices.iter().any(|text| text.contains("Reason: low disk space")),
+        "unexpected low disk reason, got {notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_team_waits_its_idle_minutes_above_the_low_limit() {
+    let daemon = Daemon::new(&finished_state(), None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+        200 * agent_runtime::disk::GIBIBYTE,
+    ));
+
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(
+        owner.parts.state.teams().len(),
+        1,
+        "above the low limit a finished team waits its idle limit"
+    );
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    let notices = daemon.notifications();
+    assert!(
+        notices.iter().any(|text| text.contains("Reason: idle since")),
+        "expected an idle reason, got {notices:?}"
+    );
+    assert!(
+        !notices.iter().any(|text| text.contains("Reason: low disk space")),
+        "unexpected low disk reason, got {notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_team_waits_its_idle_minutes_at_the_low_limit() {
+    let daemon = Daemon::new(&finished_state(), None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.free_space = agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+        100 * agent_runtime::disk::GIBIBYTE,
+    ));
+
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(
+        owner.parts.state.teams().len(),
+        1,
+        "free space equal to the low limit is not below it"
+    );
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    let notices = daemon.notifications();
+    assert!(
+        notices.iter().any(|text| text.contains("Reason: idle since")),
+        "expected an idle reason at the exact low limit, got {notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_team_with_a_hold_is_kept_below_the_low_limit() {
+    let mut state = finished_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(agent_core::state::Acceptance::Pending);
+    let daemon = Daemon::new(&state, None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    measure_low_free_space(&mut owner);
+
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+
+    assert_eq!(owner.parts.state.teams().len(), 1, "a hold keeps the finished team");
+    assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
 }

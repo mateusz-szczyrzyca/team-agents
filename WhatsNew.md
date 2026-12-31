@@ -9,6 +9,20 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.496.0 · agent-web 0.161.0 — 31.12.2026 — PR #1312
+
+### Enhancements
+- [agent] A supervisor answering in the room is given only the room's history of the last 24 hours; older entries stay in the room and on the page.
+- [agent-web] The Supervisor page opens at the newest entry (the oldest are at the top), and every new entry brings the view down to it; a refresh with nothing new leaves the view where you scrolled.
+
+## agent 0.495.0 · agent-core 0.419.0 — 31.12.2026 — PR #1317
+
+### New features
+- [agent] [agent-core] Below `disk.low_free_gb` with `disk.reclaim` on, the idle scan removes a finished team at once with the reason `low disk space`, even when `idle_team_minutes` is `0`; unfinished or held teams stay, and `reclaim = false` keeps the old idle wait.
+
+### Configuration
+- [agent] [agent-core] changed: `[limits] idle_team_minutes` (default `120`) — setting it to `0` no longer retains finished teams indefinitely when `[disk] reclaim` is on and free space is below `disk.low_free_gb`; such a team without a hold is removed at once, so set `[disk] reclaim = false` as well to retain teams indefinitely.
+
 ## agent-core 0.418.0 — 30.12.2026 — PR #1316
 
 ### Configuration
@@ -32,7 +46,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-core 0.415.0 — 30.12.2026 — PR #1308
 
 ### Configuration
-- [agent-core] new: `[disk] reclaim` (default `true`) — below `low_free_gb` the daemon removes finished teams at once and the build directories of ended reviewers; `false` keeps the old behaviour.
+- [agent-core] new: `[disk] reclaim` (default `true`) — whether the daemon frees disk space itself below `low_free_gb`. This version adds only the key; it changes nothing yet.
 
 ## agent 0.492.0 · agent-web 0.160.0 — 30.12.2026 — PR #1303
 

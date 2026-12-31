@@ -178,3 +178,22 @@ document.addEventListener('htmx:beforeSwap', (event) => {
         event.detail.serverResponse = response.replace('hx-trigger="load, sse:state"', 'hx-trigger="sse:state"');
     }
 });
+// The Supervisor room reads from the oldest entry at the top to the newest at the bottom (owner 30.12): the page
+// opens at the newest entry, and every new entry brings the view down to it, with the write form under it. A reload
+// that changes nothing (the tick) leaves the view where the reader put it.
+(() => {
+    let newest = null;
+    const follow = () => {
+        const room = document.querySelector('#supervisor-room .room');
+        if (!room) return;
+        const last = room.lastElementChild;
+        const seen = `${room.childElementCount}|${last ? last.textContent : ''}`;
+        if (seen === newest) return;
+        newest = seen;
+        const form = document.getElementById('supervisor-say-form');
+        (form || last || room).scrollIntoView({ block: 'end' });
+    };
+    document.addEventListener('htmx:afterSettle', follow);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', follow);
+    else follow();
+})();

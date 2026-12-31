@@ -675,7 +675,8 @@ a present `NAME` is validated against the configured supervisors and recorded on
 which pages after `--since` and polls with `--follow`. Messages during an open turn join it. The current
 supervisor's room event waits behind its running work and shares its `runs_per_hour` budget.
 Its `wake.md` includes the initiating message, all entries through the snapshot and up to 50 preceding
-entries from history, even with `room_keep = 20`. Missing retained context or a supervisor no longer
+entries from history, even with `room_keep = 20` — only those of the last 24 hours: older entries stay in the room
+and on the page but are not given to the supervisor. Missing retained context or a supervisor no longer
 configured skips that part with a daemon `turn` entry.
 
 Agreement handling is configured globally in `[supervision]`: `agreement` selects the decision-making
@@ -1795,7 +1796,8 @@ The Supervisor page (`/supervisor`) shows the supervision room the human and the
 ([Supervisors](#supervisors)): the state's open turn, if one is open, shows under a `Turn` heading — the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
 entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
-oldest first. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
+oldest first, the newest at the bottom: the page opens at the newest entry with the write form under it, and every
+new entry brings the view down to it; a refresh that adds nothing leaves the view where the reader scrolled. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
 `human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
 where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
 its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
@@ -2568,7 +2570,7 @@ The briefing also has a section **The pull request and its review**, built from 
 
 The briefing opens, after its first paragraph, with **the last checkpoint** of the task's round, told as `agent checkpoints --show` tells it (what is to be done, what is done per requirement, what is left), and the line "This is where the work stands. Go on from it: do what is left, do not do again what is done." It is the task's own newest checkpoint of the round, or the round's newest when the task has none; a change of holder, and the end of a run that left the worktree as the checkpoint before it kept it, are skipped, because they tell the same work as the checkpoint before them. A round with no checkpoint says `No checkpoint yet.` The snapshot of the briefing is the snapshot of that checkpoint when the worktree is as the checkpoint kept it (the same head and the same tree): no new snapshot reference is made, and the briefing still names the checkpoint. A worktree changed since gets a new snapshot. Every new holder's first prompt is this briefing, from the last checkpoint: `agent renew`, an agent that was busy elsewhere and is replaced, a failed member, a round the round limit cut (`round_overdue`: the commits that were never pushed are under "What is done", and the plan's steps that are not done and the line `commit what is finished, run the gate and hand the round over` under "What is left"), a new session after the daemon or the machine went down, and a session that ended three times without a status. A lead that is given the work of a member is told the same checkpoint in a section of its own, "Where the member's work stands". A history that cannot be read fails the start of the new session, with the error of the runs, as before.
 
-Build directories (`target/` by default, or the relative directories named by `[repo] build_dirs` of the repository's rules file — each a relative path with no `..`, `[]` removes nothing) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only the configured build directories within harness worktrees are ever removed; symbolic links in their paths are refused. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored. The `disk.reclaim` key (default `true`) is accepted by the configuration as the switch for the daemon's own low-space reclamation; `false` preserves the existing behaviour described here. The key is configuration support only in this change; the daemon's own reclamation below `disk.low_free_gb` is added separately.
+Build directories (`target/` by default, or the relative directories named by `[repo] build_dirs` of the repository's rules file — each a relative path with no `..`, `[]` removes nothing) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only the configured build directories within harness worktrees are ever removed; symbolic links in their paths are refused. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored. The `disk.reclaim` key (default `true`) switches the daemon's own low-space reclamation: below `disk.low_free_gb` with the switch on, the idle scan removes a finished team at once instead of waiting for its idle limit — even when `[limits] idle_team_minutes = 0` has disabled the ordinary idle removal — while every hold still protects the team and an unfinished team is decided as before; `false` preserves the existing behaviour described here.
 
 `agent run` also refuses an agent named as the coordinator or a member (or the agent of a solo task) whose account is held by `hold_at` or paused after a provider's refusal until later than `[replacement] limit_wait_minutes` from now. The refusal names the agent, its account and the end of the hold; choose another agent. A shorter hold is accepted: the task waits for it.
 
@@ -2931,15 +2933,19 @@ The output reports known reservations with their paths and each removed task's p
 last until expiry or manual release. Releasing these bus records is a separate follow-up.
 
 **Automatic idle removal:** by default, the daemon checks at startup and once per minute and removes a team
-after two hours without a run or new commit. It uses the same bundle, cleanup and notification safeguards as
-`agent remove`, including for document and artwork teams. Running work and checks, a pause or stop by the human (a member the harness stopped protects the team only while one of its rounds is open), quota or
+after two hours without a run or new commit. Low disk space shortens this wait: below `disk.low_free_gb` with
+`[disk] reclaim` on, a finished team is due at once, even when `[limits] idle_team_minutes` has disabled the
+ordinary idle removal; every hold still protects it, and the switch off decides as ever. It uses the same bundle,
+cleanup and notification safeguards as `agent remove`, including for document and artwork teams. Running work and
+checks, a pause or stop by the human (a member the harness stopped protects the team only while one of its rounds is
+open), quota or
 rate-limit reset waits, and accepted claims waiting for another team's pull request to merge protect the team.
 Work queued for an agent, including provider retries and rounds awaiting a free investigator, also protects the team.
 An unanswered question does not protect it. Idle teams are removed **without starting replacements**;
 `[limits] idle_team_restarts = 1` is reserved and has no effect yet: the state already keeps what a replacement will
 need ([recovery state contract](docs/state.md#recovery-foundation)), but the daemon does not start one.
 
-Set `[limits] idle_team_minutes = 0` (in `agents.toml` or `rules/<repo>.toml`) to keep idle teams. Idle time counts from the later of the team's last run or
+Set `[limits] idle_team_minutes = 0` (in `agents.toml` or `rules/<repo>.toml`) to keep idle teams, except that with `[disk] reclaim` on (the default) and free disk space below `disk.low_free_gb`, a finished team without a hold is removed at the next scan at once with the reason `low disk space`; an unfinished or held team is kept. Idle time counts from the later of the team's last run or
 commit and the current daemon startup, so downtime never counts and an old team gets a full interval after a restart.
 Observations and a reported refusal survive restarts.
 
