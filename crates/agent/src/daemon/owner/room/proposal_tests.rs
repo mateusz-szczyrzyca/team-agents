@@ -372,12 +372,30 @@ async fn a_count_cap_128_refuses_at_128() {
     );
 
     // The 129th should be refused with unchanged state.
-    let state_before = checked.owner.parts.state.proposals().to_vec();
+    assert_eq!(
+        drained(&mut checked.events),
+        vec![EventKind::Proposal {
+            id: checked.owner.parts.state.proposals().last().unwrap().id.clone(),
+            by: "alpha".parse().unwrap(),
+            command: checked
+                .owner
+                .parts
+                .state
+                .proposals()
+                .last()
+                .unwrap()
+                .command
+                .name()
+                .into(),
+        }]
+    );
+    let state_before = checked.owner.parts.state.clone();
+    let bytes_before = std::fs::read(checked.daemon.home.state_file()).unwrap();
     let outcome = offer(
         &mut checked.owner,
         "alpha",
         Command::Stop(ControlRequest {
-            target: Target::Task(task(3)),
+            target: Target::Task(task(1)),
         }),
     )
     .await;
@@ -388,7 +406,9 @@ async fn a_count_cap_128_refuses_at_128() {
     assert_eq!(failure.kind, FailureKind::Refused, "the 129th is refused");
     let proposals = checked.owner.parts.state.proposals();
     assert_eq!(proposals.len(), 128, "the refused proposal kept the previous 128");
-    assert_eq!(proposals, state_before);
+    assert_eq!(checked.owner.parts.state, state_before);
+    assert_eq!(checked.owner.parts.store.load().await.unwrap(), state_before);
+    assert_eq!(std::fs::read(checked.daemon.home.state_file()).unwrap(), bytes_before);
     assert_eq!(
         drained(&mut checked.events),
         Vec::<EventKind>::new(),
@@ -435,7 +455,25 @@ async fn two_600k_run_payloads_overflow_the_aggregate_limit() {
         "the first oversized Run is accepted"
     );
 
-    let state_before = checked.owner.parts.state.proposals().to_vec();
+    assert_eq!(
+        drained(&mut checked.events),
+        vec![EventKind::Proposal {
+            id: checked.owner.parts.state.proposals().last().unwrap().id.clone(),
+            by: "alpha".parse().unwrap(),
+            command: checked
+                .owner
+                .parts
+                .state
+                .proposals()
+                .last()
+                .unwrap()
+                .command
+                .name()
+                .into(),
+        }]
+    );
+    let state_before = checked.owner.parts.state.clone();
+    let bytes_before = std::fs::read(checked.daemon.home.state_file()).unwrap();
     let outcome = offer(&mut checked.owner, "alpha", second).await;
 
     let Err(failure) = &outcome else {
@@ -444,7 +482,9 @@ async fn two_600k_run_payloads_overflow_the_aggregate_limit() {
     assert_eq!(failure.kind, FailureKind::Refused, "aggregate overflow is refused");
     let proposals = checked.owner.parts.state.proposals();
     assert_eq!(proposals.len(), 1, "the refused Run kept only the first");
-    assert_eq!(proposals, state_before);
+    assert_eq!(checked.owner.parts.state, state_before);
+    assert_eq!(checked.owner.parts.store.load().await.unwrap(), state_before);
+    assert_eq!(std::fs::read(checked.daemon.home.state_file()).unwrap(), bytes_before);
     assert_eq!(
         drained(&mut checked.events),
         Vec::<EventKind>::new(),
@@ -473,6 +513,9 @@ async fn a_single_1m_byte_run_is_refused() {
         merge: MergeMode::Autopilot,
     });
 
+    checked.owner.save().await.unwrap();
+    let state_before = checked.owner.parts.state.clone();
+    let bytes_before = std::fs::read(checked.daemon.home.state_file()).unwrap();
     let outcome = offer(&mut checked.owner, "alpha", huge).await;
 
     let Err(failure) = &outcome else {
@@ -481,6 +524,9 @@ async fn a_single_1m_byte_run_is_refused() {
     assert_eq!(failure.kind, FailureKind::Refused, "1 MiB Run is refused");
     let proposals = checked.owner.parts.state.proposals();
     assert!(proposals.is_empty(), "the refused Run kept no proposal");
+    assert_eq!(checked.owner.parts.state, state_before);
+    assert_eq!(checked.owner.parts.store.load().await.unwrap(), state_before);
+    assert_eq!(std::fs::read(checked.daemon.home.state_file()).unwrap(), bytes_before);
     assert_eq!(
         drained(&mut checked.events),
         Vec::<EventKind>::new(),
