@@ -1,12 +1,14 @@
 //! Unit tests of the single-flight slot of `agent hostctl serve`.
 
-use agent_core::hostctl::{HOUR, HostConfig, HostOutcome, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit};
+use agent_core::hostctl::{
+    HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit,
+};
 
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 
-use super::{Service, Slot, carry_out, clone_notice};
+use super::{Service, Slot, StatusSignature, carry_out, clone_notice};
 
 #[test]
 fn a_second_request_is_refused_with_the_verb_that_runs() {
@@ -110,4 +112,27 @@ async fn the_status_verb_answers_a_busy_daemon_as_done() {
         "{:?}",
         carried.reply.text
     );
+}
+
+#[test]
+fn a_status_signature_compares_the_outcome_and_only_the_first_text_line() {
+    let first = HostReply {
+        outcome: HostOutcome::Failed,
+        text: "first line\nsecond".to_owned(),
+    };
+    let same = HostReply {
+        outcome: HostOutcome::Failed,
+        text: "first line\nother".to_owned(),
+    };
+    let changed_line = HostReply {
+        outcome: HostOutcome::Failed,
+        text: "another line\nsecond".to_owned(),
+    };
+    let changed_outcome = HostReply {
+        outcome: HostOutcome::Done,
+        text: "first line\nsecond".to_owned(),
+    };
+    assert_eq!(StatusSignature::of(&first), StatusSignature::of(&same));
+    assert_ne!(StatusSignature::of(&first), StatusSignature::of(&changed_line));
+    assert_ne!(StatusSignature::of(&first), StatusSignature::of(&changed_outcome));
 }
