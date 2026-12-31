@@ -2,7 +2,7 @@
 use crate::daemon::owner::{Message, fixture::Daemon};
 use agent_core::{
     history::MaxTextBytes,
-    protocol::{Command, EventKind, NotifyRequest},
+    protocol::{Command, EventKind},
     state::State,
 };
 use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn a_saved_proposal_publishes_a_vote_free_event() {
-    let daemon = Daemon::new(&State::new(), None);
+    let daemon = Daemon::new(&pair_state(), None);
     daemon.append_config("\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervisors.alpha]\ncli = \"claude\"\n[supervisors.beta]\ncli = \"claude\"\n");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let started = History::start(
@@ -43,9 +43,8 @@ async fn a_saved_proposal_publishes_a_vote_free_event() {
     owner
         .handle(Message::CheckAction {
             by: "alpha".parse().unwrap(),
-            command: Command::Notify(NotifyRequest {
-                title: "private reason".into(),
-                text: "private text".into(),
+            command: Command::Stop(ControlRequest {
+                target: Target::Task(task(2)),
             }),
             reply,
         })
@@ -63,7 +62,7 @@ async fn a_saved_proposal_publishes_a_vote_free_event() {
         Some(EventKind::Proposal {
             id: "P-1".parse().unwrap(),
             by: "alpha".parse().unwrap(),
-            command: "notify".into(),
+            command: "stop".into(),
         })
     );
     started.writer.close().unwrap();
