@@ -57,6 +57,10 @@ mod log_task_prompts_tests;
 #[path = "tests/requests_source.rs"]
 mod requests_source_tests;
 #[cfg(test)]
+#[path = "tests/voting_commands.rs"]
+mod voting_command_tests;
+
+#[cfg(test)]
 #[path = "tests/room_commands.rs"]
 mod room_command_tests;
 #[cfg(test)]
