@@ -119,8 +119,7 @@ pub enum TeamPrompt {
     MemberNoStatus,
     /// The message to the coordinator that a member ended its turn without a status line while holding an item.
     MemberNoStatusItem,
-    /// The message to the coordinator that the human answered the questions of one of its members (`member`, `task`,
-    /// `number`, `answers`).
+    /// The message to the coordinator that the human answered its member's questions (`member`, `task`, `number`, `answers`).
     MemberAnswered,
     /// The message to the lead that the work of a member whose new session went bad too, and which no other agent can
     /// take over, is its own now.
