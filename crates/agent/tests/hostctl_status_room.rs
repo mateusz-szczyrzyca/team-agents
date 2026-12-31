@@ -689,7 +689,7 @@ async fn a_failed_status_audit_is_retried_and_written_when_the_room_recovers() -
 
     let first = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
     assert_eq!(first.outcome, HostOutcome::Done, "{}", first.text);
-    assert!(captured(&room.capture)?.is_empty());
+    assert_eq!(captured(&room.capture)?.len(), 0);
 
     write_token(&room.home.join("control.token"), OWNER_TOKEN)?;
     let second = ask_until_closed(&room.socket, &status_request("pilot", PILOT_TOKEN)).await?;
