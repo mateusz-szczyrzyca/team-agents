@@ -107,6 +107,84 @@ fn bounded_calls_of_tasks_refuse_an_oversized_payload_and_cancel_mid_decode() {
 }
 
 #[test]
+fn bounded_calls_refuse_an_oversized_invalid_utf8_payload_before_retrieval() {
+    use crate::history::{CallQuery, CallWindow, ReadError, Reader};
+    use agent_core::history::MaxTextBytes;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    drop(crate::history::HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let task: agent_core::ids::TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    connection
+        .execute(
+            "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+             stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-11T19:31:00Z','git','fetch','[\"fetch\"]',NULL,NULL,\
+             ?2,NULL,1,0,'ok',CAST(?1 AS TEXT),70000,'',0)",
+            rusqlite::params![vec![0xffu8; 70_000], task.as_str()],
+        )
+        .unwrap();
+    drop(connection);
+    let reader = Reader::open(&path).unwrap();
+    let query = CallQuery {
+        task: None,
+        run: None,
+        since: None,
+        until: None,
+        window: CallWindow::After { after: 0, limit: 500 },
+    };
+    let tasks = [task];
+
+    let error = reader
+        .outside_calls_of_tasks_within(&tasks, &query, 65_536, &|| false)
+        .expect_err("the oversized blob argument passes the budget");
+    assert!(matches!(error, ReadError::TooLarge { limit: 65_536 }), "{error:?}");
+}
+
+#[test]
+fn bounded_calls_refuse_an_oversized_payload_before_the_row_probe() {
+    use crate::history::{CallQuery, CallWindow, ReadError, Reader};
+    use agent_core::history::MaxTextBytes;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    drop(crate::history::HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let task: agent_core::ids::TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    connection
+        .execute(
+            "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+             stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-11T19:31:00Z','git','fetch',?1,NULL,NULL,?2,NULL,\
+             1,0,'ok','',0,'',0)",
+            rusqlite::params![serde_json::to_string(&vec!["x".repeat(70_000)]).unwrap(), task.as_str()],
+        )
+        .unwrap();
+    drop(connection);
+    let reader = Reader::open(&path).unwrap();
+    let query = CallQuery {
+        task: None,
+        run: None,
+        since: None,
+        until: None,
+        window: CallWindow::After { after: 0, limit: 500 },
+    };
+    let tasks = [task];
+    let calls = std::cell::Cell::new(0usize);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        false
+    };
+
+    let error = reader
+        .outside_calls_of_tasks_within(&tasks, &query, 65_536, &cancelled)
+        .expect_err("the oversized argument passes the budget");
+    assert!(matches!(error, ReadError::TooLarge { limit: 65_536 }), "{error:?}");
+    assert_eq!(
+        calls.get(),
+        1,
+        "the budget check refuses before the row loop probes cancellation"
+    );
+}
+
+#[test]
 fn reader_takes_the_rows_of_the_task_in_the_time_and_the_window_asked() {
     use crate::history::{CallQuery, CallWindow, Reader};
     use agent_core::history::MaxTextBytes;
