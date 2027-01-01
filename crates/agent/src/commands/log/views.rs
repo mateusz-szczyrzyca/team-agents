@@ -202,6 +202,7 @@ pub(crate) fn print_bounded(
     clippy::too_many_arguments,
     reason = "each argument is one scope or output choice of `agent log`; the caller passes them as parsed"
 )]
+#[expect(clippy::too_many_lines, reason = "the printer dispatches every view in one place")]
 pub(crate) fn print(
     reader: &Reader,
     round: Option<RoundId>,
