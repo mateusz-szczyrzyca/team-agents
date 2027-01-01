@@ -23,9 +23,18 @@ const MAX_REASON_BYTES: usize = 16 * 1024;
 /// What a shortened reason ends with: the full reasons are shown by `agent proposals`.
 const SHORTENED_NOTE: &str = " [shortened: agent proposals shows the whole reason]";
 
-/// The bytes one reason may take in the notice when `reasons` reasons share the body.
-fn reason_budget(reasons: usize) -> usize {
-    (NOTICE_REASON_BYTES / reasons.max(1)).min(MAX_REASON_BYTES)
+/// Bytes of one vote line besides its name and quoted reason: `- `, the space before the quote, the line break and the
+/// shortened note, which a cut reason adds after its quotes. The quotes are in the reason's own budget.
+const VOTE_LINE_FRAME_BYTES: usize = 4 + SHORTENED_NOTE.len();
+
+/// The bytes one reason may take in the notice when `reasons` reasons share what the vote lines leave of the body.
+/// `line_bytes` is what the vote lines take besides the reasons, so the whole body stays within its limit.
+fn reason_budget(line_bytes: usize, reasons: usize) -> usize {
+    NOTICE_REASON_BYTES
+        .saturating_sub(line_bytes)
+        .checked_div(reasons)
+        .unwrap_or(0)
+        .min(MAX_REASON_BYTES)
 }
 
 /// `reason` as a quoted text, in the form `Debug` gives it, cut so that the quoted text takes at most `limit` bytes.
@@ -153,8 +162,14 @@ impl Owner {
     /// The title and the body of the human's notice of an unresolved `proposal`: the first line of the rendered text is
     /// its title, and the body names every vote with its reason and the command to decide.
     fn unresolved_notice(&self, proposal: &Proposal) -> Result<(String, String), NoticeError> {
-        // Every reason counts once, with the proposal's own, so the body stays within its limit however many supervisors.
-        let limit = reason_budget(proposal.votes.len().saturating_add(1));
+        // Every reason counts once, with the proposal's own, and the vote lines take their own bytes first, so the body
+        // stays within its limit however many supervisors voted.
+        let line_bytes = proposal.votes.iter().fold(0_usize, |total, vote| {
+            total
+                .saturating_add(vote_prefix(vote).len())
+                .saturating_add(VOTE_LINE_FRAME_BYTES)
+        });
+        let limit = reason_budget(line_bytes, proposal.votes.len().saturating_add(1));
         let votes = if proposal.votes.is_empty() {
             "none".to_owned()
         } else {
