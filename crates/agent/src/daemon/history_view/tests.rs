@@ -624,7 +624,10 @@ async fn a_show_view_over_the_answer_budget_is_refused() {
 
         assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
         assert!(
-            error.message.contains("--round") && error.message.contains("--no-steps"),
+            error.message.contains("--round")
+                && error.message.contains("--task")
+                && error.message.contains("rows")
+                && !error.message.contains("--no-steps"),
             "{error:?}"
         );
     }
@@ -684,7 +687,13 @@ async fn a_show_json_view_whose_escaped_record_passes_the_budget_is_refused() {
         .expect_err("the escaped record passes the answer budget");
 
     assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
-    assert!(error.message.contains("--no-steps"), "{error:?}");
+    assert!(
+        error.message.contains("--round")
+            && error.message.contains("--task")
+            && error.message.contains("rows")
+            && !error.message.contains("--no-steps"),
+        "{error:?}"
+    );
 }
 
 #[test]
