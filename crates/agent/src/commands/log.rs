@@ -1,6 +1,6 @@
 //! `agent log`: tell the story of a round or a team from the history database, which is read directly: no daemon is asked.
 
-mod calls;
+pub(crate) mod calls;
 pub(crate) mod follow;
 pub(crate) mod models;
 pub(crate) mod reminders;

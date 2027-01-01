@@ -10,13 +10,17 @@ use std::path::Path;
 use agent_core::local_time::Zone;
 use agent_core::log::LogView;
 use agent_core::protocol::{Failure, FailureKind, HistoryView, HistoryViewRequest, Reply, ViewZone};
-use agent_runtime::history::Reader;
+use agent_core::state::Timestamp;
+use agent_runtime::clock::SystemClock;
+use agent_runtime::history::{CallQuery, CallWindow, Reader};
 use agent_runtime::process::error_chain;
 use time::UtcOffset;
 
 use super::history_query::{CONTINUATION_BYTES, HistoryWork, MAX_HISTORY_ANSWER_BYTES};
+use crate::commands::log::calls;
+use crate::commands::log::rows::CallFormat;
 use crate::commands::log::views::{self, RunSelection};
-use crate::commands::log::{LogError, LogRequest, log_from_reader_within, print_format};
+use crate::commands::log::{LogError, LogRequest, log_from_reader_within, models, print_format, reminders};
 use crate::environment::unknown_offset_at;
 
 /// The result of a history view, refused with a [`Failure`] the client can act on.
@@ -98,13 +102,14 @@ async fn answer_within(
             let reader = Reader::open(&path).map_err(|error| view_failure(&LogError::Read(error)))?;
             cancel.attach(reader.interrupt_handle());
             cancel.check()?;
-            let text = match view {
+            let (text, cursor) = match view {
                 HistoryView::Story { round, team, format } => {
                     let log_request =
                         LogRequest::new(round, team, print_format(format)).map_err(|error| view_failure(&error))?;
-                    log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
+                    let text = log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
                         .map_err(|error| view_failure(&error))?
-                        .into_bytes()
+                        .into_bytes();
+                    (text, None)
                 }
                 HistoryView::Show {
                     subject,
@@ -121,7 +126,7 @@ async fn answer_within(
                         agent: agent.as_ref(),
                     };
                     let cancelled = cancel.probe();
-                    views::print_bounded(
+                    let text = views::print_bounded(
                         &reader,
                         round,
                         team.as_ref(),
@@ -133,7 +138,8 @@ async fn answer_within(
                         &cancelled,
                     )
                     .map_err(|error| view_failure(&error))?
-                    .into_bytes()
+                    .into_bytes();
+                    (text, None)
                 }
                 HistoryView::Stats => {
                     let statistics = reader
@@ -142,10 +148,66 @@ async fn answer_within(
                     let mut text = Vec::new();
                     writeln!(text, "{statistics}")
                         .map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
-                    text
+                    (text, None)
                 }
-                HistoryView::Calls { .. } | HistoryView::Models { .. } | HistoryView::Reminders { .. } => {
-                    return Err(failure(FailureKind::Internal, "not implemented"));
+                HistoryView::Calls {
+                    task,
+                    run,
+                    since,
+                    until,
+                    limit,
+                    json,
+                    after,
+                } => {
+                    let format = if json { CallFormat::Json } else { CallFormat::Lines };
+                    let query = CallQuery {
+                        task,
+                        run,
+                        since,
+                        until,
+                        window: CallWindow::Newest(limit),
+                    };
+                    let mut text = Vec::new();
+                    let cursor = match after {
+                        None => {
+                            let rows = reader
+                                .outside_calls(&query)
+                                .map_err(|error| view_failure(&LogError::Read(error)))?;
+                            for row in &rows {
+                                calls::write_row(row, format, zone, &mut text)
+                                    .map_err(|error| view_failure(&error))?;
+                            }
+                            match rows.last() {
+                                Some(row) => row.id,
+                                None => calls::newest_id(&reader).map_err(|error| view_failure(&error))?,
+                            }
+                        }
+                        Some(mut cursor) => {
+                            let rows = calls::next_page(&reader, &query, &mut cursor, calls::FOLLOW_PAGE)
+                                .map_err(|error| view_failure(&error))?;
+                            for row in &rows {
+                                calls::write_row(row, format, zone, &mut text)
+                                    .map_err(|error| view_failure(&error))?;
+                            }
+                            cursor
+                        }
+                    };
+                    (text, Some(cursor))
+                }
+                HistoryView::Models { days, json } => {
+                    let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
+                    let format = if json { CallFormat::Json } else { CallFormat::Lines };
+                    let mut text = Vec::new();
+                    models::print(&path, days, now, zone, format, &mut text)
+                        .map_err(|error| view_failure(&error))?;
+                    (text, None)
+                }
+                HistoryView::Reminders { days } => {
+                    let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
+                    let mut text = Vec::new();
+                    reminders::print_reminders(&path, days, now, &mut text)
+                        .map_err(|error| view_failure(&error))?;
+                    (text, None)
                 }
             };
             cancel.check()?;
@@ -155,7 +217,7 @@ async fn answer_within(
             } else {
                 fit(text, max_bytes)?
             };
-            let reply = Reply::HistoryText { text, cursor: None };
+            let reply = Reply::HistoryText { text, cursor };
             let cancelled = cancel.probe();
             fit_encoded(
                 &reply,
