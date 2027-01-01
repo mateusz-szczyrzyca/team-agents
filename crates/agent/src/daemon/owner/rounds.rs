@@ -28,6 +28,7 @@ mod merges;
 mod opinions;
 mod produced_check;
 pub(super) use produced_check::ProducedSentBackError;
+mod produced_question;
 pub(in crate::daemon::owner) mod prompts;
 mod publish;
 pub(crate) use publish::PublishQuestionError;
@@ -1630,6 +1631,9 @@ mod per_item_checks_notice_tests;
 #[cfg(test)]
 #[path = "rounds/tests/produced_check.rs"]
 mod produced_check_tests;
+#[cfg(test)]
+#[path = "rounds/tests/produced_question.rs"]
+mod produced_question_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_checklist.rs"]
 mod worker_checklist_tests;
