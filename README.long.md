@@ -704,9 +704,10 @@ next vote; one whose proposer's permission or target is gone is dropped when a v
 A run at the close of a `lead` window is not made yet: the close only sends an unresolved proposal to the
 human, so a proposal the lead's window agrees on waits for a vote until the rest of item 3.1 lands.
 
-The state file gains the optional `supervision.escalations` list while a proposal waits for the human. An older
-daemon refuses a state that has it, because it does not know the field: downgrade only after those proposals are
-decided, as with the other state fields that an older daemon does not know.
+The state file gains the optional `supervision.escalations` list when the human is handed a proposal. The list only
+grows: it stays in `state.json` after the human decides the proposal. An older daemon refuses a state that has it,
+because it does not know the field, so a downgrade needs the `escalations` key removed from `state.json` by hand first,
+as with the other state fields that an older daemon does not know.
 
 The human votes with the same `agent vote` command through the owner socket, and a human vote decides
 at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
