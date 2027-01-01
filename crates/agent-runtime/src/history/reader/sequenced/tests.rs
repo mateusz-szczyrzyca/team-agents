@@ -155,6 +155,42 @@ fn an_over_budget_prompt_is_refused_before_its_text_is_decoded() {
 }
 
 #[test]
+fn an_over_budget_event_payload_is_refused_before_the_row_is_retrieved() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let records = vec![
+        team_start(Vec::new()),
+        Record::Event(Box::new(EventRecord {
+            at: at(),
+            team: team(),
+            rounds: Vec::new(),
+            event: HistoryEvent::QuestionAsked {
+                task: "task-20261121-132909-0001"
+                    .parse::<TaskId>()
+                    .expect("a literal id is valid"),
+                number: NonZeroU32::new(1).expect("a question number starts at one"),
+                text: "q".repeat(5_000),
+            },
+        })),
+    ];
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE history_records SET cut = CAST(zeroblob(4999) || X'80' AS TEXT) WHERE kind = 'question_asked'",
+        [],
+    )
+    .expect("the cut is not decodable as a string");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let error = reader
+        .records_within(&Selection::Team(team()), 2_000, &|| false)
+        .expect_err("the payload passes the budget");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
+#[test]
 fn every_duplicate_round_link_is_counted_in_the_raw_budget() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("history.db");
