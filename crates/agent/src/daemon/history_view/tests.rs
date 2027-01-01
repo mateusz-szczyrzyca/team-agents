@@ -316,3 +316,36 @@ fn a_view_over_the_record_budget_names_the_round_form() {
     assert!(error.message.contains("rows"), "{error:?}");
     assert!(!error.message.contains("--no-steps"), "{error:?}");
 }
+
+#[tokio::test]
+async fn a_view_over_the_record_budget_is_refused_before_rendering() {
+    use std::num::NonZeroU32;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{Record, Step};
+    use agent_core::ids::RunId;
+    use agent_runtime::history::Store;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Step(Box::new(Step {
+        run,
+        number: NonZeroU32::new(9).expect("a step number starts at one"),
+        at: at(),
+        event: ActivityEvent::Command("x".repeat(70_000)),
+    }))])
+    .expect("the large step is written");
+    drop(db);
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), team_request(&team), 64)
+        .await
+        .expect_err("the records pass the read budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+    assert!(!error.message.contains("--no-steps"), "{error:?}");
+}
