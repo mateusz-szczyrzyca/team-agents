@@ -5,7 +5,7 @@
 //! marker lines, never wrapped, indented or cut; a line of a story that summarizes a text (a step, the preview of a prompt)
 //! is the only place text is shortened, and the line says so.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::cli::{ActivityEvent, RunUsage};
 use crate::decide::checks::{Change, FileChange, Lines};
@@ -210,13 +210,12 @@ fn in_round<'a>(
 /// The rounds of the records, in the order they were opened in, and then the ones that have records but no opening.
 fn rounds_of(page: &mut Page, chosen: &[&SequencedRecord]) -> Vec<RoundId> {
     let mut rounds: Vec<RoundId> = Vec::new();
-    let mut seen: HashSet<RoundId> = HashSet::new();
     for record in chosen {
         if !page.room(0) {
             break;
         }
         if let Record::Round(opening) = &record.record
-            && seen.insert(opening.round.clone())
+            && !rounds.contains(&opening.round)
         {
             rounds.push(opening.round.clone());
         }
@@ -226,7 +225,7 @@ fn rounds_of(page: &mut Page, chosen: &[&SequencedRecord]) -> Vec<RoundId> {
             break;
         }
         for round in &record.rounds {
-            if seen.insert(round.clone()) {
+            if !rounds.contains(round) {
                 rounds.push(round.clone());
             }
         }
