@@ -1117,3 +1117,45 @@ async fn a_dropped_proposal_is_in_the_history() -> io::Result<()> {
     );
     f.stop().await.map_err(io::Error::other)
 }
+
+/// While a proposal is open, a supervisor's history does not show how another supervisor voted on it: the vote
+/// is recorded without its voter and side until the vote resolves the proposal.
+#[tokio::test]
+async fn a_history_of_an_open_proposal_hides_the_votes() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let no_beta = cast_vote(&mut participant, Some(&beta), "P-1", false, "beta objects").await?;
+    assert_eq!(no_beta["status"], "ok", "beta's no is recorded: {no_beta}");
+    wait_for_proposal_steps(&f, "P-1", 2).await?;
+
+    let mut reader = connect(&f.home.supervisor_socket_file()).await?;
+    let query = HistoryQuery {
+        event: Some(LogEvent::ProposalVoted),
+        ..HistoryQuery::newest(10)
+    };
+    let outcome = request(&mut reader, Some(&alpha), Command::History(HistoryRequest { query })).await?;
+    let Outcome::Ok {
+        reply: Reply::History { rows, .. },
+    } = outcome
+    else {
+        return Err(io::Error::other(format!("alpha's history is refused: {outcome:?}")));
+    };
+    assert_eq!(rows.len(), 1, "beta's vote is the one proposal_voted row: {rows:?}");
+    assert!(
+        !rows[0].fields.contains_key("by"),
+        "the voter of an open proposal is hidden: {:?}",
+        rows[0].fields
+    );
+    assert!(
+        !rows[0].fields.contains_key("yes"),
+        "the side of an open proposal is hidden: {:?}",
+        rows[0].fields
+    );
+    f.stop().await.map_err(io::Error::other)
+}
