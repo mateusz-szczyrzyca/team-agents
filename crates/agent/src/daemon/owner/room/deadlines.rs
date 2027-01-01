@@ -4,11 +4,65 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
 use agent_core::state::{Proposal, ProposalId, Timestamp};
 use agent_runtime::harness_prompts::RenderTextError;
+use agent_runtime::notify::MAX_BODY_BYTES;
 use agent_runtime::process::error_chain;
 
-use super::voting::vote_line;
+use super::voting::vote_prefix;
 use super::{Owner, OwnerError};
 use crate::daemon::owner::disk::NotDelivered;
+
+/// Bytes of the notice body kept for its text: the template, the names and the command.
+const NOTICE_TEXT_BYTES: usize = 8 * 1024;
+
+/// Bytes of the notice body that all the reasons may take together; the notification limit is [`MAX_BODY_BYTES`].
+const NOTICE_REASON_BYTES: usize = MAX_BODY_BYTES - NOTICE_TEXT_BYTES;
+
+/// Largest reason the room keeps, in bytes: a reason is never longer than the room's own limit.
+const MAX_REASON_BYTES: usize = 16 * 1024;
+
+/// What a shortened reason ends with: the full reasons are shown by `agent proposals`.
+const SHORTENED_NOTE: &str = " [shortened: agent proposals shows the whole reason]";
+
+/// The bytes one reason may take in the notice when `reasons` reasons share the body.
+fn reason_budget(reasons: usize) -> usize {
+    (NOTICE_REASON_BYTES / reasons.max(1)).min(MAX_REASON_BYTES)
+}
+
+/// `reason` as a quoted text, in the form `Debug` gives it, cut so that the quoted text takes at most `limit` bytes.
+fn quoted_within(reason: &str, limit: usize) -> String {
+    let mut quoted = String::from("\"");
+    let mut cut = false;
+    for ch in reason.chars() {
+        let escaped = match ch {
+            '\'' => "'".to_owned(),
+            _ => ch.escape_debug().to_string(),
+        };
+        // The closing quote takes a byte of the limit too.
+        if quoted.len().saturating_add(escaped.len()).saturating_add(1) > limit {
+            cut = true;
+            break;
+        }
+        quoted.push_str(&escaped);
+    }
+    quoted.push('"');
+    if cut {
+        quoted.push_str(SHORTENED_NOTE);
+    }
+    quoted
+}
+
+/// `text` cut to at most `limit` bytes on a character boundary, with the note when it is cut.
+fn shortened(text: &str, limit: usize) -> String {
+    let mut kept = String::new();
+    for ch in text.chars() {
+        if kept.len().saturating_add(ch.len_utf8()) > limit {
+            kept.push_str(SHORTENED_NOTE);
+            return kept;
+        }
+        kept.push(ch);
+    }
+    kept
+}
 
 /// Why the human's notice of an unresolved proposal cannot be written.
 #[derive(Debug, thiserror::Error)]
@@ -99,13 +153,15 @@ impl Owner {
     /// The title and the body of the human's notice of an unresolved `proposal`: the first line of the rendered text is
     /// its title, and the body names every vote with its reason and the command to decide.
     fn unresolved_notice(&self, proposal: &Proposal) -> Result<(String, String), NoticeError> {
+        // Every reason counts once, with the proposal's own, so the body stays within its limit however many supervisors.
+        let limit = reason_budget(proposal.votes.len().saturating_add(1));
         let votes = if proposal.votes.is_empty() {
             "none".to_owned()
         } else {
             proposal
                 .votes
                 .iter()
-                .map(|vote| format!("- {}", vote_line(vote)))
+                .map(|vote| format!("- {} {}", vote_prefix(vote), quoted_within(vote.reason.as_str(), limit)))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -113,7 +169,7 @@ impl Owner {
             ("proposal", proposal.id.to_string()),
             ("by", proposal.by.to_string()),
             ("command", proposal.command.name().to_owned()),
-            ("reason", proposal.reason.as_str().to_owned()),
+            ("reason", shortened(proposal.reason.as_str(), limit)),
             ("votes", votes),
         ]
         .into_iter()

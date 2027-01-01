@@ -12,8 +12,13 @@ const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
 
 /// Formats one vote as its author, side and debug-quoted reason so quotes and separators stay unambiguous.
 pub(super) fn vote_line(vote: &Vote) -> String {
+    format!("{} {:?}", vote_prefix(vote), vote.reason.as_str())
+}
+
+/// The author and the side of one vote: the start of its line, before the quoted reason.
+pub(super) fn vote_prefix(vote: &Vote) -> String {
     let side = if vote.yes { "yes" } else { "no" };
-    format!("{} {side} {:?}", String::from(vote.by.clone()), vote.reason.as_str())
+    format!("{} {side}", String::from(vote.by.clone()))
 }
 
 /// Splits resolution text into room-sized pieces on character boundaries without losing any character.
