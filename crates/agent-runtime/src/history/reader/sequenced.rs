@@ -15,8 +15,8 @@ use agent_core::state::{SessionId, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Limit, ReadError, Row_, Stored, count, query, read_changes, read_end, read_launch, read_round, read_run_start,
-    read_step, read_team, take,
+    Limit, ReadError, Row_, Stored, count, query, read_changes, read_end, read_end_at, read_launch, read_round,
+    read_run_start, read_step, read_team, take,
 };
 use crate::history::codec::parse_time;
 use crate::history::error::RecordKind;
@@ -113,7 +113,7 @@ const SELECT: &str = "SELECT h.sequence, h.kind, h.key, h.at, h.team, h.payload,
 pub(super) fn team_records(
     snapshot: &Transaction<'_>,
     team: &TeamId,
-    limit: Option<(usize, &dyn Fn() -> bool)>,
+    limit: Limit<'_>,
 ) -> Result<Vec<SequencedRecord>, ReadError> {
     let sql = format!("{SELECT} WHERE h.team = ?1 ORDER BY h.sequence, r.position");
     decode_all(snapshot, &sql, params![team.as_str()], limit)
@@ -157,7 +157,7 @@ pub(super) fn task_run_records(
 pub(super) fn round_records(
     snapshot: &Transaction<'_>,
     round: &RoundId,
-    limit: Option<(usize, &dyn Fn() -> bool)>,
+    limit: Limit<'_>,
 ) -> Result<Vec<SequencedRecord>, ReadError> {
     let sql = format!(
         "{SELECT} WHERE h.sequence IN (SELECT sequence FROM history_record_rounds WHERE round = ?1) \
@@ -183,22 +183,21 @@ fn decode_all(
     snapshot: &Transaction<'_>,
     sql: &str,
     arguments: impl rusqlite::Params,
-    limit: Option<(usize, &dyn Fn() -> bool)>,
+    limit: Limit<'_>,
 ) -> Result<Vec<SequencedRecord>, ReadError> {
     let table = "history_records";
     let mut statement = snapshot.prepare(sql).map_err(query(table))?;
     let mut rows = statement.query(arguments).map_err(query(table))?;
     let mut found: Vec<Raw> = Vec::new();
-    let mut raw_bytes = 0usize;
     while let Some(row) = rows.next().map_err(query(table))? {
-        if limit.is_some_and(|(_, cancelled)| cancelled()) {
+        if limit.is_some_and(|bound| (bound.probe)()) {
             return Err(ReadError::Cancelled);
         }
         let sequence: i64 = row.get(0).map_err(query(table))?;
         let round: Option<String> = row.get(7).map_err(query(table))?;
         if let Some(last) = found.last_mut().filter(|last| last.sequence == sequence) {
             let bytes = round.as_ref().map_or(0, String::len);
-            take(limit, &mut raw_bytes, bytes)?;
+            take(limit, bytes)?;
             last.rounds.extend(round);
             continue;
         }
@@ -212,20 +211,15 @@ fn decode_all(
             cut: row.get(6).map_err(query(table))?,
             rounds: round.into_iter().collect(),
         };
-        if let Some((limit, _)) = limit {
-            raw_bytes = raw_bytes.saturating_add(
-                64 + raw.kind.len()
-                    + raw.key.as_ref().map_or(0, String::len)
-                    + raw.at.len()
-                    + raw.team.len()
-                    + raw.payload.as_ref().map_or(0, String::len)
-                    + raw.cut.len()
-                    + raw.rounds.iter().map(String::len).sum::<usize>(),
-            );
-            if raw_bytes > limit {
-                return Err(ReadError::TooLarge { limit });
-            }
-        }
+        let bytes = 64
+            + raw.kind.len()
+            + raw.key.as_ref().map_or(0, String::len)
+            + raw.at.len()
+            + raw.team.len()
+            + raw.payload.as_ref().map_or(0, String::len)
+            + raw.cut.len()
+            + raw.rounds.iter().map(String::len).sum::<usize>();
+        take(limit, bytes)?;
         found.push(raw);
     }
     let mut caches = Caches {
@@ -233,19 +227,11 @@ fn decode_all(
         ..Caches::default()
     };
     let mut records = Vec::new();
-    let mut used = 0usize;
     for raw in &found {
-        if limit.is_some_and(|(_, cancelled)| cancelled()) {
+        if limit.is_some_and(|bound| (bound.probe)()) {
             return Err(ReadError::Cancelled);
         }
-        let record = decode(snapshot, raw, &mut caches)?;
-        if let Some((limit, _)) = limit {
-            used = used.saturating_add(agent_core::story::record_bytes(&record));
-            if used > limit {
-                return Err(ReadError::TooLarge { limit });
-            }
-        }
-        records.push(record);
+        records.push(decode(snapshot, raw, &mut caches)?);
     }
     Ok(records)
 }
@@ -318,7 +304,7 @@ fn check_round_owners(
     bound: Limit<'_>,
 ) -> Result<(), ReadError> {
     for round in rounds {
-        if bound.is_some_and(|(_, cancelled)| cancelled()) {
+        if bound.is_some_and(|bound| (bound.probe)()) {
             return Err(ReadError::Cancelled);
         }
         if !checked.insert((team.to_owned(), round.clone())) {
@@ -403,7 +389,7 @@ fn record_of(
     kind: RecordKind,
     caches: &mut Caches<'_>,
 ) -> Result<(Record, Cut), ReadError> {
-    if caches.bound.is_some_and(|(_, cancelled)| cancelled()) {
+    if caches.bound.is_some_and(|bound| (bound.probe)()) {
         return Err(ReadError::Cancelled);
     }
     let bound = caches.bound;
@@ -417,8 +403,8 @@ fn record_of(
             Ok((Record::Team(Box::new(value)), cut))
         }
         RecordKind::Round => {
-            let Stored { value, cut } =
-                read_round(snapshot, &here.value("key", RoundId::from_str(key))?)?.ok_or_else(|| missing(here))?;
+            let Stored { value, cut } = read_round(snapshot, &here.value("key", RoundId::from_str(key))?, bound)?
+                .ok_or_else(|| missing(here))?;
             check_envelope(
                 here,
                 envelope,
@@ -434,7 +420,7 @@ fn record_of(
         RecordKind::Launch => {
             let run = run_id()?;
             let start = cached_run(snapshot, here, &run, caches)?;
-            let Stored { value, cut } = read_launch(snapshot, &run)?.ok_or_else(|| missing(here))?;
+            let Stored { value, cut } = read_launch(snapshot, &run, bound)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Launch(Box::new(value)), cut))
         }
@@ -442,14 +428,17 @@ fn record_of(
             let run = run_id()?;
             let start = cached_run(snapshot, here, &run, caches)?;
             let cause = super::read_stop_cause(snapshot, &run)?.ok_or_else(|| missing(here))?;
-            let at = read_end(snapshot, &run)?.map_or(start.value.at, |end| end.value.at);
+            let at = match read_end_at(snapshot, &run)? {
+                Some(at) => at,
+                None => start.value.at,
+            };
             check_envelope(here, envelope, (at, &start.value.team, &start.value.rounds))?;
             Ok((Record::RunStopCause { run, cause }, Cut::default()))
         }
         RecordKind::RunEnd => {
             let run = run_id()?;
             let start = cached_run(snapshot, here, &run, caches)?;
-            let Stored { value, cut } = read_end(snapshot, &run)?.ok_or_else(|| missing(here))?;
+            let Stored { value, cut } = read_end(snapshot, &run, bound)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::RunEnd(Box::new(value)), cut))
         }
@@ -457,14 +446,17 @@ fn record_of(
             let run = run_id()?;
             let start = cached_run(snapshot, here, &run, caches)?;
             let Stored { value, cut } = read_changes(snapshot, &run, bound)?.ok_or_else(|| missing(here))?;
-            let at = read_end(snapshot, &run)?.map_or(start.value.at, |end| end.value.at);
+            let at = match read_end_at(snapshot, &run)? {
+                Some(at) => at,
+                None => start.value.at,
+            };
             check_envelope(here, envelope, (at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Changes(Box::new(value)), cut))
         }
         RecordKind::Step => {
             let (run, number) = numbered(here, key)?;
             let start = cached_run(snapshot, here, &run, caches)?;
-            let found = read_step(snapshot, &run, number)?.ok_or_else(|| missing(here))?;
+            let found = read_step(snapshot, &run, number, bound)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (found.value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Step(Box::new(found.value)), found.cut))
         }

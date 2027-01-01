@@ -5,6 +5,7 @@
 //! the row named, not half believed. Each answer is read in one transaction: it is a whole snapshot, never a record the
 //! writer was in the middle of.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::Path;
@@ -241,18 +242,63 @@ pub struct RunFactRow {
     pub fact: agent_core::model_profile::RunFact,
 }
 
-/// The byte budget and cancellation probe of a bounded history read.
-type Limit<'a> = Option<(usize, &'a dyn Fn() -> bool)>;
+/// The shared byte budget and cancellation probe of a bounded history read.
+#[derive(Clone, Copy)]
+struct Bound<'a> {
+    /// Bytes charged so far by every load of this read.
+    used: &'a Cell<usize>,
+    /// The most bytes the read may charge.
+    limit: usize,
+    /// Returns true when the caller cancelled the read.
+    probe: &'a dyn Fn() -> bool,
+}
 
-/// Accounts `bytes` more of a bounded auxiliary load, refusing cancellation or a pass of the budget.
-fn take(bound: Limit<'_>, used: &mut usize, bytes: usize) -> Result<(), ReadError> {
-    let Some((limit, cancelled)) = bound else { return Ok(()) };
-    if cancelled() {
+/// The byte budget and cancellation probe of a bounded history read; `None` when unbounded.
+type Limit<'a> = Option<Bound<'a>>;
+
+/// Refuses `bytes` more of a bounded read when it would pass the budget or the read is cancelled.
+fn check_fit(bound: Limit<'_>, bytes: usize) -> Result<(), ReadError> {
+    let Some(bound) = bound else { return Ok(()) };
+    if (bound.probe)() {
         return Err(ReadError::Cancelled);
     }
-    *used = used.saturating_add(bytes);
-    if *used > limit {
-        return Err(ReadError::TooLarge { limit });
+    if bound.used.get().saturating_add(bytes) > bound.limit {
+        return Err(ReadError::TooLarge { limit: bound.limit });
+    }
+    Ok(())
+}
+
+/// Charges `bytes` to the shared budget of a bounded read, refusing cancellation or a pass of the budget.
+fn take(bound: Limit<'_>, bytes: usize) -> Result<(), ReadError> {
+    check_fit(bound, bytes)?;
+    if let Some(bound) = bound {
+        bound.used.set(bound.used.get().saturating_add(bytes));
+    }
+    Ok(())
+}
+
+/// Refuses a bounded read before it retrieves the text fields `sql` measures for `arguments`.
+fn check_sql(
+    snapshot: &Transaction<'_>,
+    table: &'static str,
+    sql: &str,
+    arguments: impl rusqlite::Params,
+    bound: Limit<'_>,
+) -> Result<(), ReadError> {
+    let Some(bound) = bound else { return Ok(()) };
+    if (bound.probe)() {
+        return Err(ReadError::Cancelled);
+    }
+    let bytes: i64 = snapshot
+        .query_row(sql, arguments, |row| row.get(0))
+        .map_err(query(table))?;
+    let bytes = match usize::try_from(bytes) {
+        Ok(bytes) => bytes,
+        // A SQL length is not negative; one that does not fit a usize passes every budget.
+        Err(_) => usize::MAX,
+    };
+    if bound.used.get().saturating_add(bytes) > bound.limit {
+        return Err(ReadError::TooLarge { limit: bound.limit });
     }
     Ok(())
 }
@@ -665,7 +711,7 @@ impl Reader {
         for id in ids {
             let round = RoundId::from_str(&id)
                 .map_err(|source| Row_::of("rounds", id.clone()).problem("round", ValueProblem::from(source)))?;
-            rounds.extend(read_round(&snapshot, &round)?);
+            rounds.extend(read_round(&snapshot, &round, None)?);
         }
         Ok(rounds)
     }
@@ -676,7 +722,7 @@ impl Reader {
     /// [`ReadError`].
     pub fn round(&self, round: &RoundId) -> Result<Option<Stored<RoundOpening>>, ReadError> {
         let snapshot = self.snapshot("rounds")?;
-        read_round(&snapshot, round)
+        read_round(&snapshot, round, None)
     }
 
     /// When the round `round` was closed, or `None` while it is open: the time of its last `round_closed` record.
@@ -941,7 +987,7 @@ impl Reader {
         while let Some(row) = rows.next().map_err(query("steps"))? {
             let id: String = row.get(STEP_COLUMN_COUNT).map_err(query("steps"))?;
             let run = Row_::of("runs", &id).value("run", RunId::from_str(&id))?;
-            steps.push(decode_step(&run, row)?);
+            steps.push(decode_step(&run, row, None)?);
         }
         Ok(steps)
     }
@@ -1135,7 +1181,12 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<SequencedRecord>, ReadError> {
         let snapshot = self.snapshot("history_records")?;
-        let bound = Some((limit, cancelled));
+        let used = Cell::new(0usize);
+        let bound = Some(Bound {
+            used: &used,
+            limit,
+            probe: cancelled,
+        });
         match selection {
             agent_core::story::Selection::Round(round) => sequenced::round_records(&snapshot, round, bound),
             agent_core::story::Selection::Team(team) => sequenced::team_records(&snapshot, team, bound),
@@ -1493,7 +1544,7 @@ fn read_newest_tool_call(snapshot: &Transaction<'_>, run: &RunId) -> Result<Opti
         .query(params![run.as_str(), first, second, third, fourth])
         .map_err(query("steps"))?;
     match rows.next().map_err(query("steps"))? {
-        Some(row) => decode_step(run, row).map(Some),
+        Some(row) => decode_step(run, row, None).map(Some),
         None => Ok(None),
     }
 }
@@ -1509,7 +1560,7 @@ fn read_step_after(snapshot: &Transaction<'_>, run: &RunId, number: u32) -> Resu
         .map_err(query("steps"))?;
     let mut rows = statement.query(params![run.as_str(), number]).map_err(query("steps"))?;
     match rows.next().map_err(query("steps"))? {
-        Some(row) => decode_step(run, row).map(Some),
+        Some(row) => decode_step(run, row, None).map(Some),
         None => Ok(None),
     }
 }
@@ -1522,25 +1573,51 @@ fn read_steps(snapshot: &Transaction<'_>, run: &RunId) -> Result<Vec<Stored<Step
     let mut rows = statement.query(params![run.as_str()]).map_err(query("steps"))?;
     let mut steps = Vec::new();
     while let Some(row) = rows.next().map_err(query("steps"))? {
-        steps.push(decode_step(run, row)?);
+        steps.push(decode_step(run, row, None)?);
     }
     Ok(steps)
 }
 
-/// The step `number` of `run`, when the history has it.
-fn read_step(snapshot: &Transaction<'_>, run: &RunId, number: u32) -> Result<Option<Stored<Step>>, ReadError> {
+/// The step `number` of `run`, when the history has it, within the shared budget `b`.
+fn read_step(
+    snapshot: &Transaction<'_>,
+    run: &RunId,
+    number: u32,
+    b: Limit<'_>,
+) -> Result<Option<Stored<Step>>, ReadError> {
+    check_sql(
+        snapshot,
+        "steps",
+        "SELECT COALESCE((SELECT COALESCE(length(CAST(text AS BLOB)), 0) + COALESCE(length(CAST(path AS BLOB)), 0) \
+         + COALESCE(length(CAST(tool AS BLOB)), 0) + COALESCE(length(CAST(detail AS BLOB)), 0) \
+         + COALESCE(length(CAST(action AS BLOB)), 0) + COALESCE(length(CAST(client AS BLOB)), 0) \
+         + COALESCE(length(CAST(login AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0) \
+         FROM steps WHERE run = ?1 AND n = ?2), 0)",
+        params![run.as_str(), number],
+        b,
+    )?;
     let columns = step_columns(snapshot, "").map_err(query("steps"))?;
     let mut statement = snapshot
         .prepare(&format!("SELECT {columns} FROM steps WHERE run = ?1 AND n = ?2"))
         .map_err(query("steps"))?;
     let mut rows = statement.query(params![run.as_str(), number]).map_err(query("steps"))?;
     match rows.next().map_err(query("steps"))? {
-        Some(row) => decode_step(run, row).map(Some),
+        Some(row) => decode_step(run, row, b).map(Some),
         None => Ok(None),
     }
 }
 
 fn read_team(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<Option<Stored<TeamStart>>, ReadError> {
+    check_sql(
+        snapshot,
+        "teams",
+        "SELECT COALESCE((SELECT COALESCE(length(CAST(repo AS BLOB)), 0) \
+         + COALESCE(length(CAST(base_branch AS BLOB)), 0) + COALESCE(length(CAST(merge_mode AS BLOB)), 0) \
+         + COALESCE(length(CAST(task_list AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0) \
+         FROM teams WHERE team = ?1), 0)",
+        params![team.as_str()],
+        b,
+    )?;
     let here = Row_::of("teams", team.as_str());
     let found = snapshot
         .query_row(
@@ -1562,6 +1639,8 @@ fn read_team(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<
     let Some((at, repo, base, merge, task_list, cut)) = found else {
         return Ok(None);
     };
+    let bytes = 64 + at.len() + repo.len() + base.len() + merge.len() + task_list.len() + cut.len();
+    take(b, bytes)?;
     let plan = read_plan(snapshot, team, b)?;
     let value = TeamStart {
         team: team.clone(),
@@ -1579,12 +1658,20 @@ fn read_team(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<
 }
 
 fn read_plan(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<Vec<PlanEntry>, ReadError> {
+    check_sql(
+        snapshot,
+        "plan",
+        "SELECT COALESCE(SUM(COALESCE(length(CAST(agent AS BLOB)), 0) + COALESCE(length(CAST(role AS BLOB)), 0) \
+         + COALESCE(length(CAST(how AS BLOB)), 0) + COALESCE(length(CAST(drawn_among AS BLOB)), 0)), 0) \
+         FROM plan WHERE team = ?1",
+        params![team.as_str()],
+        b,
+    )?;
     let mut statement = snapshot
         .prepare("SELECT position, agent, role, how, drawn_among FROM plan WHERE team = ?1 ORDER BY position")
         .map_err(query("plan"))?;
     let mut rows = statement.query(params![team.as_str()]).map_err(query("plan"))?;
     let mut plan = Vec::new();
-    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("plan"))? {
         let number: i64 = row.get(0).map_err(query("plan"))?;
         let here = Row_::of("plan", format!("{team} {number}"));
@@ -1593,7 +1680,7 @@ fn read_plan(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<
         let how: String = row.get(3).map_err(query("plan"))?;
         let among: Option<String> = row.get(4).map_err(query("plan"))?;
         let bytes = 64 + agent.len() + role.len() + how.len() + among.as_ref().map_or(0, String::len);
-        take(b, &mut used, bytes)?;
+        take(b, bytes)?;
         let kind = here.value("how", agent_core::history::HowKind::from_str(&how))?;
         if kind != agent_core::history::HowKind::Drawn {
             here.absent("drawn_among", among.as_ref())?;
@@ -1639,7 +1726,22 @@ fn read_round_closed(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Opti
     at.map(|text| here.value("at", text.parse::<Timestamp>())).transpose()
 }
 
-fn read_round(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Option<Stored<RoundOpening>>, ReadError> {
+fn read_round(
+    snapshot: &Transaction<'_>,
+    round: &RoundId,
+    b: Limit<'_>,
+) -> Result<Option<Stored<RoundOpening>>, ReadError> {
+    check_sql(
+        snapshot,
+        "rounds",
+        "SELECT COALESCE((SELECT COALESCE(length(CAST(team AS BLOB)), 0) + COALESCE(length(CAST(at AS BLOB)), 0) \
+         + COALESCE(length(CAST(item AS BLOB)), 0) + COALESCE(length(CAST(title AS BLOB)), 0) \
+         + COALESCE(length(CAST(description AS BLOB)), 0) + COALESCE(length(CAST(expected_result AS BLOB)), 0) \
+         + COALESCE(length(CAST(checks AS BLOB)), 0) + COALESCE(length(CAST(brief AS BLOB)), 0) \
+         + COALESCE(length(CAST(cut AS BLOB)), 0) FROM rounds WHERE round = ?1), 0)",
+        params![round.as_str()],
+        b,
+    )?;
     let here = Row_::of("rounds", round.as_str());
     let found = snapshot
         .query_row(
@@ -1664,6 +1766,17 @@ fn read_round(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Option<Stor
     let Some((team, at, item, title, description, expected, checks, brief, cut)) = found else {
         return Ok(None);
     };
+    let bytes = 64
+        + team.len()
+        + at.len()
+        + item.as_ref().map_or(0, String::len)
+        + title.as_ref().map_or(0, String::len)
+        + description.as_ref().map_or(0, String::len)
+        + expected.as_ref().map_or(0, String::len)
+        + checks.as_ref().map_or(0, String::len)
+        + brief.as_ref().map_or(0, String::len)
+        + cut.len();
+    take(b, bytes)?;
     let subject = match (item, brief) {
         (Some(item), None) => RoundSubject::Item(ItemText {
             item: here.value("item", ItemId::from_str(&item))?,
@@ -1710,8 +1823,8 @@ fn read_run(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunRow>, R
     let Some(start) = read_run_start(snapshot, run, None)? else {
         return Ok(None);
     };
-    let launch = read_launch(snapshot, run)?;
-    let end = read_end(snapshot, run)?;
+    let launch = read_launch(snapshot, run, None)?;
+    let end = read_end(snapshot, run, None)?;
     if let Some(end) = &end
         && end.value.at < start.value.at
     {
@@ -1824,6 +1937,13 @@ fn read_run_start(
     run: &RunId,
     b: Limit<'_>,
 ) -> Result<Option<Stored<RunStart>>, ReadError> {
+    check_sql(
+        snapshot,
+        "runs",
+        "SELECT COALESCE((SELECT COALESCE(length(CAST(prompt AS BLOB)), 0) FROM runs WHERE run = ?1), 0)",
+        params![run.as_str()],
+        b,
+    )?;
     let here = Row_::of("runs", run.as_str());
     let found = snapshot
         .query_row(
@@ -1858,6 +1978,24 @@ fn read_run_start(
     let Some(columns) = found else {
         return Ok(None);
     };
+    let bytes = 64
+        + columns.team.len()
+        + columns.task.len()
+        + columns.at.len()
+        + columns.agent.len()
+        + columns.tier.len()
+        + columns.cli.len()
+        + columns.model.as_ref().map_or(0, String::len)
+        + columns.role.len()
+        + columns.why.len()
+        + columns.why_item.as_ref().map_or(0, String::len)
+        + columns.why_asked_by.as_ref().map_or(0, String::len)
+        + columns.prompt.len()
+        + columns.worktree.len()
+        + columns.branch.len()
+        + columns.session.as_ref().map_or(0, String::len)
+        + columns.cut.len();
+    take(b, bytes)?;
     let rounds = read_run_rounds(snapshot, run, b)?;
     let value = RunStart {
         run: run.clone(),
@@ -1922,15 +2060,21 @@ struct RunColumns {
 }
 
 fn read_run_rounds(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Vec<RoundId>, ReadError> {
+    check_sql(
+        snapshot,
+        "run_rounds",
+        "SELECT COALESCE(SUM(COALESCE(length(CAST(round AS BLOB)), 0)), 0) FROM run_rounds WHERE run = ?1",
+        params![run.as_str()],
+        b,
+    )?;
     let mut statement = snapshot
         .prepare("SELECT round FROM run_rounds WHERE run = ?1 ORDER BY position")
         .map_err(query("run_rounds"))?;
     let mut rows = statement.query(params![run.as_str()]).map_err(query("run_rounds"))?;
     let mut rounds = Vec::new();
-    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("run_rounds"))? {
         let round: String = row.get(0).map_err(query("run_rounds"))?;
-        take(b, &mut used, 64 + round.len())?;
+        take(b, 64 + round.len())?;
         rounds.push(round);
     }
     let here = Row_::of("run_rounds", run.as_str());
@@ -1940,7 +2084,17 @@ fn read_run_rounds(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Res
         .collect()
 }
 
-fn read_launch(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<Launch>>, ReadError> {
+fn read_launch(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Option<Stored<Launch>>, ReadError> {
+    check_sql(
+        snapshot,
+        "launches",
+        "SELECT COALESCE((SELECT COALESCE(length(CAST(at AS BLOB)), 0) + COALESCE(length(CAST(program AS BLOB)), 0) \
+         + COALESCE(length(CAST(args AS BLOB)), 0) + COALESCE(length(CAST(working_dir AS BLOB)), 0) \
+         + COALESCE(length(CAST(head AS BLOB)), 0) + COALESCE(length(CAST(env_names AS BLOB)), 0) \
+         + COALESCE(length(CAST(cut AS BLOB)), 0) FROM launches WHERE run = ?1), 0)",
+        params![run.as_str()],
+        b,
+    )?;
     let here = Row_::of("launches", run.as_str());
     let found = snapshot
         .query_row(
@@ -1964,6 +2118,15 @@ fn read_launch(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<
     let Some((at, program, args, working_dir, head, env_names, in_file, cut)) = found else {
         return Ok(None);
     };
+    let bytes = 64
+        + at.len()
+        + program.len()
+        + args.len()
+        + working_dir.len()
+        + head.as_ref().map_or(0, String::len)
+        + env_names.len()
+        + cut.len();
+    take(b, bytes)?;
     let env: Vec<String> = here.value("env_names", serde_json::from_str(&env_names))?;
     let value = Launch {
         run: run.clone(),
@@ -1987,7 +2150,17 @@ fn read_launch(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<
     }))
 }
 
-fn read_end(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<RunEndRecord>>, ReadError> {
+fn read_end(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Option<Stored<RunEndRecord>>, ReadError> {
+    check_sql(
+        snapshot,
+        "run_ends",
+        "SELECT COALESCE((SELECT COALESCE(length(CAST(at AS BLOB)), 0) + COALESCE(length(CAST(how AS BLOB)), 0) \
+         + COALESCE(length(CAST(outcome AS BLOB)), 0) + COALESCE(length(CAST(resets_at AS BLOB)), 0) \
+         + COALESCE(length(CAST(final_message AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0) \
+         FROM run_ends WHERE run = ?1), 0)",
+        params![run.as_str()],
+        b,
+    )?;
     let here = Row_::of("run_ends", run.as_str());
     let found = snapshot
         .query_row(
@@ -2010,6 +2183,14 @@ fn read_end(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<Run
     let Some((at, how, outcome, exit_code, resets_at, final_message, cut)) = found else {
         return Ok(None);
     };
+    let bytes = 64
+        + at.len()
+        + how.len()
+        + outcome.as_ref().map_or(0, String::len)
+        + resets_at.as_ref().map_or(0, String::len)
+        + final_message.as_ref().map_or(0, String::len)
+        + cut.len();
+    take(b, bytes)?;
     let end = match here.value("how", EndKind::from_str(&how))? {
         EndKind::Reported => {
             here.absent("exit_code", exit_code.as_ref())?;
@@ -2059,6 +2240,18 @@ fn read_end(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<Run
         },
         cut: here.cut(&cut, END_CUTS)?,
     }))
+}
+
+/// The time the run ended, when it has an end record, without reading its final message.
+fn read_end_at(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Timestamp>, ReadError> {
+    let here = Row_::of("run_ends", run.as_str());
+    let at = snapshot
+        .query_row("SELECT at FROM run_ends WHERE run = ?1", params![run.as_str()], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(query("run_ends"))?;
+    at.map(|text| here.value("at", parse_time(&text))).transpose()
 }
 
 fn all_absent(here: &Row_, fields: &[(&'static str, &Option<String>)]) -> Result<(), ReadError> {
@@ -2308,13 +2501,26 @@ fn decode_event(here: &Row_, kind: StepKind, columns: StepColumns) -> Result<Act
     Ok(event)
 }
 
-fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
+fn decode_step(run: &RunId, row: &Row<'_>, b: Limit<'_>) -> Result<Stored<Step>, ReadError> {
     let table = query("steps");
     let number: i64 = row.get(0).map_err(&table)?;
     let here = Row_::of("steps", format!("{run} {number}"));
     let at: String = row.get(1).map_err(&table)?;
     let kind: String = row.get(2).map_err(&table)?;
     let columns = read_step_columns(row)?;
+    let bytes = 64
+        + at.len()
+        + kind.len()
+        + columns.text.as_ref().map_or(0, String::len)
+        + columns.path.as_ref().map_or(0, String::len)
+        + columns.tool.as_ref().map_or(0, String::len)
+        + columns.detail.as_ref().map_or(0, String::len)
+        + columns.action.as_ref().map_or(0, String::len)
+        + columns.client.as_ref().map_or(0, String::len)
+        + columns.login.as_ref().map_or(0, String::len)
+        + columns.cut.len()
+        + columns.result.outcome.as_ref().map_or(0, String::len);
+    take(b, bytes)?;
     let cut = columns.cut.clone();
     let kind = here.value("kind", StepKind::from_str(&kind))?;
     let event = decode_event(&here, kind, columns)?;
@@ -2368,13 +2574,21 @@ fn read_changes(
 }
 
 fn read_commits(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<(Vec<CommitRecord>, Cut), ReadError> {
+    check_sql(
+        snapshot,
+        "commits",
+        "SELECT COALESCE(SUM(COALESCE(length(CAST(hash AS BLOB)), 0) + COALESCE(length(CAST(subject AS BLOB)), 0) \
+         + COALESCE(length(CAST(authored_at AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0)), 0) \
+         FROM commits WHERE run = ?1",
+        params![run.as_str()],
+        b,
+    )?;
     let mut statement = snapshot
         .prepare("SELECT n, hash, subject, authored_at, cut FROM commits WHERE run = ?1 ORDER BY n")
         .map_err(query("commits"))?;
     let mut rows = statement.query(params![run.as_str()]).map_err(query("commits"))?;
     let mut commits = Vec::new();
     let mut any_cut = false;
-    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("commits"))? {
         let number: i64 = row.get(0).map_err(query("commits"))?;
         let here = Row_::of("commits", format!("{run} {number}"));
@@ -2383,7 +2597,7 @@ fn read_commits(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result
         let authored: String = row.get(3).map_err(query("commits"))?;
         let cut: String = row.get(4).map_err(query("commits"))?;
         let bytes = 64 + hash.len() + subject.len() + authored.len() + cut.len();
-        take(b, &mut used, bytes)?;
+        take(b, bytes)?;
         any_cut |= here.cut(&cut, COMMIT_CUTS)?.has("subject");
         commits.push(CommitRecord {
             id: here.value("hash", CommitId::from_str(&hash))?,
@@ -2401,6 +2615,15 @@ fn read_files(
     run: &RunId,
     b: Limit<'_>,
 ) -> Result<(Vec<FileChange>, Vec<FileChange>), ReadError> {
+    check_sql(
+        snapshot,
+        "changed_files",
+        "SELECT COALESCE(SUM(COALESCE(length(CAST(scope AS BLOB)), 0) + COALESCE(length(CAST(path AS BLOB)), 0) \
+         + COALESCE(length(CAST(change AS BLOB)), 0) + COALESCE(length(CAST(renamed_from AS BLOB)), 0)), 0) \
+         FROM changed_files WHERE run = ?1",
+        params![run.as_str()],
+        b,
+    )?;
     let mut statement = snapshot
         .prepare(
             "SELECT scope, path, change, renamed_from, is_binary, lines_added, lines_removed FROM changed_files \
@@ -2409,7 +2632,6 @@ fn read_files(
         .map_err(query("changed_files"))?;
     let mut rows = statement.query(params![run.as_str()]).map_err(query("changed_files"))?;
     let (mut committed, mut uncommitted) = (Vec::new(), Vec::new());
-    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("changed_files"))? {
         let scope: String = row.get(0).map_err(query("changed_files"))?;
         let path: String = row.get(1).map_err(query("changed_files"))?;
@@ -2418,7 +2640,7 @@ fn read_files(
         let from: Option<String> = row.get(3).map_err(query("changed_files"))?;
         let binary: bool = row.get(4).map_err(query("changed_files"))?;
         let bytes = 64 + scope.len() + path.len() + change.len() + from.as_ref().map_or(0, String::len);
-        take(b, &mut used, bytes)?;
+        take(b, bytes)?;
         let added: Option<i64> = row.get(5).map_err(query("changed_files"))?;
         let removed: Option<i64> = row.get(6).map_err(query("changed_files"))?;
         let change = match here.value("change", ChangeKind::from_str(&change))? {

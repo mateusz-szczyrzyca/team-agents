@@ -189,12 +189,6 @@ pub enum StoryStop {
     Cancelled,
 }
 
-/// The JSON byte length of `record`.
-#[must_use]
-pub fn record_bytes(record: &SequencedRecord) -> usize {
-    json::record_json(record).to_string().len()
-}
-
 /// The story as [`render_with_facts`] writes it, within `max_bytes` and cancelled when `cancelled` returns true.
 ///
 /// # Errors
