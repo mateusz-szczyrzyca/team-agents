@@ -942,7 +942,7 @@ pub(super) struct Owner {
     room_token_factory: agent_runtime::control_tokens::TokenFactory,
     /// Successful outside-turn posts in the last hour; resets on restart.
     room_posts: HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>,
-    /// For each author the last [`ROOM_SEEN_KEEP`] request ids of its posts with the entry each first send wrote; an id
+    /// For each author the last 64 request ids of its posts with the entry each first send wrote; an id
     /// on the list answers the read instead of writing again. In memory only: an id from before a restart is simply
     /// unknown, and a repeat then writes a copy once.
     room_seen: HashMap<RoomAuthor, VecDeque<(RoomRequestId, RoomId)>>,
