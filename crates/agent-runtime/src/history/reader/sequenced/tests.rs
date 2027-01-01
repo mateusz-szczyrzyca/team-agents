@@ -303,5 +303,8 @@ fn the_byte_length_queries_use_octet_length_without_casting_columns() {
         !reader_source.contains("length(CAST(") && !sequenced_source.contains("length(CAST("),
         "a byte-length query casts its column to BLOB, which makes SQLite materialise the whole value"
     );
-    assert!(reader_source.contains("octet_length("), "the byte-length queries count octets");
+    assert!(
+        reader_source.contains("octet_length("),
+        "the byte-length queries count octets"
+    );
 }
