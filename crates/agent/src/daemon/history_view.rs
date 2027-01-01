@@ -16,7 +16,7 @@ use agent_runtime::history::{CallQuery, CallWindow, Reader};
 use agent_runtime::process::error_chain;
 use time::UtcOffset;
 
-use super::history_query::{CONTINUATION_BYTES, HistoryWork, MAX_HISTORY_ANSWER_BYTES};
+use super::history_query::{CONTINUATION_BYTES, Cancel, HistoryWork, MAX_HISTORY_ANSWER_BYTES};
 use crate::commands::log::calls;
 use crate::commands::log::rows::CallFormat;
 use crate::commands::log::views::{self, RunSelection};
@@ -141,15 +141,7 @@ async fn answer_within(
                     .into_bytes();
                     (text, None)
                 }
-                HistoryView::Stats => {
-                    let statistics = reader
-                        .statistics()
-                        .map_err(|error| view_failure(&LogError::Read(error)))?;
-                    let mut text = Vec::new();
-                    writeln!(text, "{statistics}")
-                        .map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
-                    (text, None)
-                }
+                HistoryView::Stats => (render_stats(&reader)?, None),
                 HistoryView::Calls {
                     task,
                     run,
@@ -159,7 +151,6 @@ async fn answer_within(
                     json,
                     after,
                 } => {
-                    let format = if json { CallFormat::Json } else { CallFormat::Lines };
                     let query = CallQuery {
                         task,
                         run,
@@ -167,69 +158,93 @@ async fn answer_within(
                         until,
                         window: CallWindow::Newest(limit),
                     };
-                    let mut text = Vec::new();
-                    let cursor = match after {
-                        None => {
-                            let rows = reader
-                                .outside_calls(&query)
-                                .map_err(|error| view_failure(&LogError::Read(error)))?;
-                            for row in &rows {
-                                calls::write_row(row, format, zone, &mut text)
-                                    .map_err(|error| view_failure(&error))?;
-                            }
-                            match rows.last() {
-                                Some(row) => row.id,
-                                None => calls::newest_id(&reader).map_err(|error| view_failure(&error))?,
-                            }
-                        }
-                        Some(mut cursor) => {
-                            let rows = calls::next_page(&reader, &query, &mut cursor, calls::FOLLOW_PAGE)
-                                .map_err(|error| view_failure(&error))?;
-                            for row in &rows {
-                                calls::write_row(row, format, zone, &mut text)
-                                    .map_err(|error| view_failure(&error))?;
-                            }
-                            cursor
-                        }
-                    };
+                    let (text, cursor) = render_calls(&reader, &query, json, after, zone)?;
                     (text, Some(cursor))
                 }
-                HistoryView::Models { days, json } => {
-                    let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
-                    let format = if json { CallFormat::Json } else { CallFormat::Lines };
-                    let mut text = Vec::new();
-                    models::print(&path, days, now, zone, format, &mut text)
-                        .map_err(|error| view_failure(&error))?;
-                    (text, None)
-                }
-                HistoryView::Reminders { days } => {
-                    let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
-                    let mut text = Vec::new();
-                    reminders::print_reminders(&path, days, now, &mut text)
-                        .map_err(|error| view_failure(&error))?;
-                    (text, None)
-                }
+                HistoryView::Models { days, json } => (render_models(&path, days, json, zone)?, None),
+                HistoryView::Reminders { days } => (render_reminders(&path, days)?, None),
             };
             cancel.check()?;
-            let refusal: fn() -> Failure = if show { show_too_large } else { too_large };
-            let text = if show {
-                fit_with(text, max_bytes, refusal)?
-            } else {
-                fit(text, max_bytes)?
-            };
-            let reply = Reply::HistoryText { text, cursor };
-            let cancelled = cancel.probe();
-            fit_encoded(
-                &reply,
-                MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES,
-                &cancelled,
-                refusal,
-            )?;
-            cancel.check()?;
-            Ok(reply)
+            finish_reply(text, cursor, show, max_bytes, cancel)
         })
         .await?;
     Ok(reply)
+}
+
+/// Fits the rendered text and cursor into a `HistoryText` reply within the answer budget.
+fn finish_reply(text: Vec<u8>, cursor: Option<i64>, show: bool, max_bytes: usize, cancel: &Cancel) -> Res<Reply> {
+    let refusal: fn() -> Failure = if show { show_too_large } else { too_large };
+    let text = if show {
+        fit_with(text, max_bytes, refusal)?
+    } else {
+        fit(text, max_bytes)?
+    };
+    let reply = Reply::HistoryText { text, cursor };
+    let cancelled = cancel.probe();
+    fit_encoded(
+        &reply,
+        MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES,
+        &cancelled,
+        refusal,
+    )?;
+    cancel.check()?;
+    Ok(reply)
+}
+
+/// Renders the database statistics of `reader`.
+fn render_stats(reader: &Reader) -> Res<Vec<u8>> {
+    let statistics = reader
+        .statistics()
+        .map_err(|error| view_failure(&LogError::Read(error)))?;
+    let mut text = Vec::new();
+    writeln!(text, "{statistics}").map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
+    Ok(text)
+}
+
+/// Renders the calls of `query` and returns the text and follow cursor.
+fn render_calls(reader: &Reader, query: &CallQuery, json: bool, after: Option<i64>, zone: Zone) -> Res<(Vec<u8>, i64)> {
+    let format = if json { CallFormat::Json } else { CallFormat::Lines };
+    let mut text = Vec::new();
+    let cursor = match after {
+        None => {
+            let rows = reader
+                .outside_calls(query)
+                .map_err(|error| view_failure(&LogError::Read(error)))?;
+            for row in &rows {
+                calls::write_row(row, format, zone, &mut text).map_err(|error| view_failure(&error))?;
+            }
+            match rows.last() {
+                Some(row) => row.id,
+                None => calls::newest_id(reader).map_err(|error| view_failure(&error))?,
+            }
+        }
+        Some(mut cursor) => {
+            let rows = calls::next_page(reader, query, &mut cursor, calls::FOLLOW_PAGE)
+                .map_err(|error| view_failure(&error))?;
+            for row in &rows {
+                calls::write_row(row, format, zone, &mut text).map_err(|error| view_failure(&error))?;
+            }
+            cursor
+        }
+    };
+    Ok((text, cursor))
+}
+
+/// Renders the model profiles of `path` with the daemon clock and `zone`.
+fn render_models(path: &Path, days: u32, json: bool, zone: Zone) -> Res<Vec<u8>> {
+    let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
+    let format = if json { CallFormat::Json } else { CallFormat::Lines };
+    let mut text = Vec::new();
+    models::print(path, days, now, zone, format, &mut text).map_err(|error| view_failure(&error))?;
+    Ok(text)
+}
+
+/// Renders the reminders of `path` with the daemon clock.
+fn render_reminders(path: &Path, days: u32) -> Res<Vec<u8>> {
+    let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
+    let mut text = Vec::new();
+    reminders::print_reminders(path, days, now, &mut text).map_err(|error| view_failure(&error))?;
+    Ok(text)
 }
 
 /// Checks that the encoded `HistoryText` reply and its response frame fit `max` bytes.
@@ -314,7 +329,6 @@ fn view_failure(error: &LogError) -> Failure {
         | LogError::InvalidHistory(_)
         | LogError::UnexpectedReply(_)
         | LogError::HistoryCut(_)
-        | LogError::NoLocalHistory(_)
         | LogError::Output(_)
         | LogError::Clock(_)
         | LogError::ModelsLocalTime(_) => FailureKind::Internal,

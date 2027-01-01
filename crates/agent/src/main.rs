@@ -1474,48 +1474,19 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
 
     let home = environment.home()?;
     let supervisor = RunEnvironment::from_process().supervisor;
-    let local_only = args.models || args.reminders || args.calls;
-    if supervisor.is_some() && !home.history_file().exists() && local_only {
-        return Err(LogError::missing_local_history(args.round.as_ref(), args.team.as_ref()).into());
-    }
+    let served_by_daemon = supervisor.is_some() && !home.history_file().exists();
     if args.models {
-        let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
-        let format = if args.json {
-            commands::log::rows::CallFormat::Json
-        } else {
-            commands::log::rows::CallFormat::Lines
-        };
-        commands::log::models::print(&home.history_file(), args.days, now, environment.zone(), format, out)?;
+        log_models(environment, &home, &args, served_by_daemon, out)?;
         return Ok(());
     }
     if args.reminders {
-        if args.rows.requested()
-            || args.round.is_some()
-            || args.team.is_some()
-            || args.json
-            || args.prompts
-            || args.no_steps
-            || args.full
-        {
-            return Err(LogError::RemindersAlone.into());
-        }
-        let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
-        crate::commands::log::reminders::print_reminders(&home.history_file(), args.days, now, out)?;
+        log_reminders(environment, &home, &args, served_by_daemon, out)?;
         return Ok(());
     }
     let local_zone = environment.zone();
     let zone = if args.utc { Zone::Utc } else { local_zone };
     if args.calls {
-        let zones = crate::commands::log::rows::LogZones {
-            input: local_zone,
-            output: zone,
-        };
-        let format = if args.json {
-            crate::commands::log::rows::CallFormat::Json
-        } else {
-            crate::commands::log::rows::CallFormat::Lines
-        };
-        args.rows.print_calls(&home.history_file(), format, zones, out)?;
+        log_calls(environment, &home, &args, served_by_daemon, out)?;
         return Ok(());
     }
     let format = if args.json {
@@ -1558,13 +1529,100 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
         )?;
         return Ok(());
     }
-    if supervisor.is_some() && !home.history_file().exists() {
+    if served_by_daemon {
         let (view, view_zone) = story_view(environment, &args, format);
         crate::commands::log::through::print(&home.socket_file(), view, view_zone, out)?;
         return Ok(());
     }
     let request = LogRequest::new(args.round, args.team, format)?;
     log_in(&home.history_file(), &request, zone, out)?;
+    Ok(())
+}
+
+/// Prints `agent log --models`, through the daemon when a supervisor has no local history.
+fn log_models(
+    environment: &Environment,
+    home: &Home,
+    args: &LogArgs,
+    served_by_daemon: bool,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    let format = if args.json {
+        commands::log::rows::CallFormat::Json
+    } else {
+        commands::log::rows::CallFormat::Lines
+    };
+    if served_by_daemon {
+        let view = HistoryView::Models {
+            days: args.days,
+            json: args.json,
+        };
+        crate::commands::log::through::print(&home.socket_file(), view, view_zone(environment, args.utc), out)?;
+        return Ok(());
+    }
+    let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
+    commands::log::models::print(&home.history_file(), args.days, now, environment.zone(), format, out)?;
+    Ok(())
+}
+
+/// Prints `agent log --reminders`, through the daemon when a supervisor has no local history.
+fn log_reminders(
+    environment: &Environment,
+    home: &Home,
+    args: &LogArgs,
+    served_by_daemon: bool,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    if args.rows.requested()
+        || args.round.is_some()
+        || args.team.is_some()
+        || args.json
+        || args.prompts
+        || args.no_steps
+        || args.full
+    {
+        return Err(LogError::RemindersAlone.into());
+    }
+    if served_by_daemon {
+        let view = HistoryView::Reminders { days: args.days };
+        crate::commands::log::through::print(&home.socket_file(), view, view_zone(environment, args.utc), out)?;
+        return Ok(());
+    }
+    let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
+    crate::commands::log::reminders::print_reminders(&home.history_file(), args.days, now, out)?;
+    Ok(())
+}
+
+/// Prints `agent log --calls`, through the daemon when a supervisor has no local history.
+fn log_calls(
+    environment: &Environment,
+    home: &Home,
+    args: &LogArgs,
+    served_by_daemon: bool,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    let local_zone = environment.zone();
+    let zone = if args.utc { Zone::Utc } else { local_zone };
+    let zones = commands::log::rows::LogZones {
+        input: local_zone,
+        output: zone,
+    };
+    let format = if args.json {
+        commands::log::rows::CallFormat::Json
+    } else {
+        commands::log::rows::CallFormat::Lines
+    };
+    if served_by_daemon {
+        args.rows.print_calls_daemon(
+            &home.socket_file(),
+            format,
+            zones,
+            view_zone(environment, args.utc),
+            out,
+        )?;
+    } else {
+        args.rows.print_calls(&home.history_file(), format, zones, out)?;
+    }
     Ok(())
 }
 
