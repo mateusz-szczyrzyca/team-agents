@@ -177,6 +177,7 @@ impl Owner {
             RoomRequest::Say {
                 supervisor,
                 text,
+                reply_to: _,
                 request,
             } if matches!(author, RoomAuthor::Human { .. }) => {
                 if let Some(name) = &supervisor {

@@ -127,6 +127,7 @@ pub(crate) fn human(parts: &[String]) -> Result<RoomRequest, RoomInputError> {
     Ok(RoomRequest::Say {
         supervisor,
         text: text.clone().try_into()?,
+        reply_to: None,
         request: None,
     })
 }

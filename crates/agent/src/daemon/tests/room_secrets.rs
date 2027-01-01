@@ -105,6 +105,7 @@ async fn check_masking(mut fixture: Fixture, text: &str, masked: &str) -> io::Re
     let say = RoomRequest::Say {
         supervisor: None,
         text: text.to_owned().try_into().map_err(io::Error::other)?,
+        reply_to: None,
         request: None,
     };
     let post = RoomRequest::Post {

@@ -9,6 +9,7 @@ fn operations() -> Result<Vec<RoomRequest>, InvalidRoomText> {
         RoomRequest::Say {
             supervisor: None,
             text: "hello supervisors".to_owned().try_into()?,
+            reply_to: None,
             request: None,
         },
         RoomRequest::Post {
@@ -54,6 +55,7 @@ fn an_old_say_request_without_the_field_still_parses() {
             RoomRequest::Say {
                 supervisor: None,
                 text: "hello".to_owned().try_into().unwrap(),
+                reply_to: None,
                 request: None,
             },
         ),
@@ -62,6 +64,7 @@ fn an_old_say_request_without_the_field_still_parses() {
             RoomRequest::Say {
                 supervisor: None,
                 text: "hello".to_owned().try_into().unwrap(),
+                reply_to: None,
                 request: None,
             },
         ),
@@ -198,6 +201,7 @@ fn room_messages_accept_16_kib_and_reject_one_more_byte_on_the_wire() {
             Command::Room(RoomRequest::Say {
                 supervisor: None,
                 text: text.clone().try_into().unwrap(),
+                reply_to: None,
                 request: None,
             }),
         );

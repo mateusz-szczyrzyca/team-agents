@@ -13,6 +13,7 @@ async fn issue(fixture: &Fixture) -> io::Result<ControlToken> {
             RoomRequest::Say {
                 supervisor: None,
                 text: "opening".to_owned().try_into().map_err(io::Error::other)?,
+                reply_to: None,
                 request: None,
             }
         )

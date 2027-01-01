@@ -75,6 +75,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Say {
                 supervisor: None,
                 text: text("世界"),
+                reply_to: None,
                 request: None,
             },
         ),
@@ -83,6 +84,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: text("hello"),
+                reply_to: None,
                 request: None,
             },
         ),

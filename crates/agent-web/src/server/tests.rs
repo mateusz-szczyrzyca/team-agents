@@ -1701,6 +1701,7 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
     let Command::Room(RoomRequest::Say {
         supervisor,
         text,
+        reply_to: _,
         request,
     }) = request.command
     else {
@@ -1792,6 +1793,7 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     let Command::Room(RoomRequest::Say {
         supervisor,
         text,
+        reply_to: _,
         request,
     }) = request.command
     else {

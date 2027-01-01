@@ -106,6 +106,7 @@ pub(crate) async fn send(
     let command = Command::Room(RoomRequest::Say {
         supervisor: say.supervisor,
         text: say.text.clone(),
+        reply_to: None,
         request: Some(request.clone()),
     });
     match answers::exchange(home, login, command, deadline).await {
