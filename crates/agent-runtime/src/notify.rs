@@ -257,6 +257,20 @@ impl Notifier {
         self.file(at, notification).await
     }
 
+    /// Writes `notification` like [`Notifier::notify`], and runs the command under `limit` instead of the configured
+    /// command timeout.
+    ///
+    /// # Errors
+    /// As [`Notifier::notify`].
+    pub async fn notify_within(
+        &self,
+        _at: Timestamp,
+        _notification: &Notification,
+        _limit: Duration,
+    ) -> Result<PathBuf, NotifyError> {
+        Ok(PathBuf::new())
+    }
+
     /// Writes `notification` to a new file of the notification directory, named by `at`, and returns its path.
     async fn file(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
         let directory = self.directory.clone();
@@ -718,6 +732,60 @@ mod tests {
             ),
             "{result:?}"
         );
+    }
+
+    // Rule: a command stopped by its limit leaves no process of its group running, and its file is written once.
+    #[tokio::test]
+    async fn a_command_bounded_by_a_limit_leaves_no_process_of_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let script = format!("sleep 300 & echo $! > {}; sleep 300", pid_file.display());
+        let notifier = notifier(dir.path(), Some(command(&["sh", "-c", &script])));
+
+        let result = notifier
+            .notify_within(at(), &notification("Slow", ""), Duration::from_millis(300))
+            .await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(NotifyError::Command {
+                    source: CaptureError::Timeout { .. },
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        let child: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        for _ in 0..500 {
+            if !process_is_running(child) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !process_is_running(child),
+            "the child {child} of the timed-out command is still running"
+        );
+        assert_eq!(
+            files_in(dir.path()).len(),
+            2,
+            "one notification file and the pid file, no second notice"
+        );
+    }
+
+    /// Whether the process `pid` runs: a zombie has ended, and a process that is gone has no stat file.
+    fn process_is_running(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.trim_start().chars().next());
+                !matches!(state, Some('Z' | 'X') | None)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => panic!("cannot read the state of process {pid}: {error}"),
+        }
     }
 
     #[tokio::test]
