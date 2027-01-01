@@ -157,46 +157,6 @@ fn team_of_task(reader: &Reader, task: &TaskId, bounds: Option<ViewBounds<'_>>) 
         .ok_or_else(|| LogError::UnknownTask { task: task.clone() })
 }
 
-/// One `--show` view to print, with its scope, selection, format and zone.
-#[derive(Clone)]
-pub(crate) struct ViewPrint<'a> {
-    /// The round to show, or none.
-    pub(crate) round: Option<RoundId>,
-    /// The team to show, or none.
-    pub(crate) team: Option<&'a TeamId>,
-    /// The runs the view keeps.
-    pub(crate) selection: RunSelection<'a>,
-    /// Which view.
-    pub(crate) view: LogView,
-    /// How to print it.
-    pub(crate) format: Format,
-    /// The zone in which the view writes its times.
-    pub(crate) zone: Zone,
-}
-
-/// Prints `request` within `max_bytes`, stopping when `cancelled` returns true.
-///
-/// # Errors
-/// As [`print`], and [`LogError::TooLarge`] or [`LogError::Cancelled`] when the view stops early.
-pub(crate) fn print_within(
-    reader: &Reader,
-    request: ViewPrint<'_>,
-    max_bytes: usize,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<String, LogError> {
-    print_bounded(
-        reader,
-        request.round,
-        request.team,
-        request.selection,
-        request.view,
-        request.format,
-        request.zone,
-        max_bytes,
-        cancelled,
-    )
-}
-
 /// Prints one view within `max_bytes`, stopping when `cancelled` returns true.
 ///
 /// # Errors

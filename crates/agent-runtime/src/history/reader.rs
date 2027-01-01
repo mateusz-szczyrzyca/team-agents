@@ -40,7 +40,7 @@ mod sequenced;
 mod stats;
 
 #[cfg(test)]
-mod runs_tests;
+mod tests;
 
 #[cfg(test)]
 mod span_tests;
