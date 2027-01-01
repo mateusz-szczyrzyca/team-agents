@@ -3295,19 +3295,38 @@ mod control_daemon_process {
         let (_task, _run) = seed_recorded_run(&home);
         let empty = tempfile::tempdir().expect("a temporary directory");
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
-        let direct = log_from_file(&home, &["--stats"]);
-        assert_eq!(
-            direct.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&direct.stderr)
-        );
         let through = log_as_supervisor(&home, "alpha", &empty_home, &["--stats"]);
         assert_eq!(
             through.status.code(),
             Some(0),
             "{}",
             String::from_utf8_lossy(&through.stderr)
+        );
+        let filter = agent_runtime::history::LogFilter {
+            event: Some(agent_core::log::LogEvent::SupervisorRequested),
+            ..agent_runtime::history::LogFilter::default()
+        };
+        eventually("the audited history_view request", || {
+            agent_runtime::history::Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| {
+                    reader
+                        .log_rows(&filter, agent_runtime::history::LogWindow::Newest(1000))
+                        .ok()
+                })
+                .unwrap_or_default()
+                .iter()
+                .any(|row| {
+                    row.fields().get("command").and_then(|value| value.as_str()) == Some("history_view")
+                        && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
+                })
+        });
+        let direct = log_from_file(&home, &["--stats"]);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
         );
         let direct: serde_json::Value = serde_json::from_slice(&direct.stdout).expect("the file's statistics are JSON");
         let through: serde_json::Value =
@@ -3330,8 +3349,8 @@ mod control_daemon_process {
         through_names.sort();
         assert_eq!(through_names, direct_names);
         for (table, count) in direct_tables {
-            // The daemon audits the request itself into daemon_logs, whose trigger also updates the FTS search tables.
-            if table == "daemon_logs" || table.starts_with("history_search") {
+            // The daemon audits the request itself into daemon_logs; every other table matches the file after that audit.
+            if table == "daemon_logs" {
                 continue;
             }
             assert_eq!(through_tables.get(table), Some(count), "table {table}");
