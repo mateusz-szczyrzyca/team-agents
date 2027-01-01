@@ -20,13 +20,36 @@ fn voter_label(author: &RoomAuthor) -> String {
     }
 }
 
-/// Logs the settlement of `id` as `proposal_resolved`; `outcome` is `run`, `rejected` or `dropped`. Called only after
-/// the outcome is recorded, so the event never names a run or a drop that was undone.
-fn log_resolved(id: &ProposalId, outcome: &str) {
+/// How a proposal was settled; the `outcome` field of `proposal_resolved` is its [`ResolvedOutcome::as_str`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolvedOutcome {
+    /// The proposal's command ran, as the proposer's request.
+    Run,
+    /// The human rejected the proposal.
+    Rejected,
+    /// The proposal did not run: its target, its proposer's permission, or its proposer or lead as a configured
+    /// supervisor was gone when it was to run.
+    Dropped,
+}
+
+impl ResolvedOutcome {
+    /// The value of the `outcome` field in the log and the history (`run`, `rejected` or `dropped`).
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Rejected => "rejected",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+/// Logs the settlement of `id` as `proposal_resolved`. Called only after the outcome is recorded, so the event never
+/// names a run or a drop that was undone.
+fn log_resolved(id: &ProposalId, outcome: ResolvedOutcome) {
     tracing::info!(
         event = LogEvent::ProposalResolved.as_str(),
         proposal = %id,
-        outcome,
+        outcome = outcome.as_str(),
         "a proposal was resolved"
     );
 }
@@ -478,19 +501,19 @@ impl Owner {
             Next::Record => {
                 self.record_proposal_resolution(id, &format!("proposal {id} rejected by the human"), votes)
                     .await;
-                log_resolved(id, "rejected");
+                log_resolved(id, ResolvedOutcome::Rejected);
                 Ok(Voted::Recorded)
             }
             Next::Run { command, proposer, how } => {
                 let outcome = format!("proposal {id} {how}; executing {} as {proposer}", command.name());
                 self.record_proposal_resolution(id, &outcome, votes).await;
-                log_resolved(id, "run");
+                log_resolved(id, ResolvedOutcome::Run);
                 Ok(Voted::Execute(command, Authority::Supervisor { name: proposer }))
             }
             Next::Drop { reason } => {
                 let outcome = format!("proposal {id} dropped: {reason}");
                 self.record_proposal_resolution(id, &outcome, votes).await;
-                log_resolved(id, "dropped");
+                log_resolved(id, ResolvedOutcome::Dropped);
                 Err(refused(format!("proposal dropped: {reason}")))
             }
         }
@@ -517,7 +540,7 @@ impl Owner {
                     .await;
                 match self.undone_unless_recorded(previous, recorded).await? {
                     Ok(_) => {
-                        log_resolved(id, "run");
+                        log_resolved(id, ResolvedOutcome::Run);
                         Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer })))
                     }
                     Err(failure) => Ok(Err(failure)),
@@ -529,7 +552,7 @@ impl Owner {
                     .await;
                 match self.undone_unless_recorded(previous, recorded).await? {
                     Ok(_) => {
-                        log_resolved(id, "dropped");
+                        log_resolved(id, ResolvedOutcome::Dropped);
                         Ok(Err(refused(format!("proposal dropped: {reason}"))))
                     }
                     Err(failure) => Ok(Err(failure)),
