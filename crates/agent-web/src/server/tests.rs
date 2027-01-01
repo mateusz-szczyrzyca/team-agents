@@ -1918,3 +1918,114 @@ async fn a_daemon_refusal_of_the_write_form_is_shown_with_its_reason() {
     assert!(body.contains("name=\"text\""), "{body}");
     assert_eq!(after, before, "a refused post writes no entry");
 }
+
+/// The request id the write form's hidden field carries on this answer, `None` without the field.
+fn hidden_request_id(body: &str) -> Option<String> {
+    let start = body.find("name=\"request\" value=\"")?;
+    let value = &body[start + "name=\"request\" value=\"".len()..];
+    let end = value.find('"')?;
+    Some(value[..end].to_owned())
+}
+
+#[tokio::test]
+async fn the_write_form_carries_a_hidden_fresh_request_id() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    // No daemon socket answers the rendered home: the outage section carries the write form too.
+    let first = reqwest::get(server.url("/fragment/supervisor-room")).await.unwrap();
+    let body = first.text().await.unwrap();
+    let first_id = hidden_request_id(&body);
+    let second = reqwest::get(server.url("/fragment/supervisor-room")).await.unwrap();
+    let second_body = second.text().await.unwrap();
+    let second_id = hidden_request_id(&second_body);
+    server.finish().await;
+    let Some(first_id) = first_id.clone() else {
+        panic!("the write form carries a hidden request field: {body}");
+    };
+    let Some(second_id) = second_id else {
+        panic!("the re-rendered write form carries a hidden request field: {second_body}");
+    };
+    let parsed = agent_core::ids::RoomRequestId::from_str(&first_id).expect("the form's request id follows its rules");
+    assert_eq!(parsed.as_str(), first_id);
+    assert_ne!(first_id, second_id, "each form render names a fresh request id");
+}
+
+#[tokio::test]
+async fn a_timed_out_form_keeps_its_text_and_id_and_says_not_confirmed() {
+    let server =
+        ServedAuth::start_answering_within(&["alice@example.com"], std::time::Duration::from_millis(300)).await;
+    say_fixture(&server);
+    // The daemon's socket takes the connection into its backlog and never answers it; the form's
+    // own short deadline of 300 ms runs out first.
+    let _silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        submit_say(
+            &server,
+            Some("alice@example.com"),
+            None,
+            "request=retry-me-1&text=review+ready",
+        ),
+    )
+    .await
+    .expect("the dashboard answers before 60 s");
+    server.finish().await;
+    let (status, body) = answered;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(
+            "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice."
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        hidden_request_id(&body),
+        Some("retry-me-1".to_owned()),
+        "the refill keeps the posted request id: {body}"
+    );
+    assert!(body.contains(">review ready</textarea>"), "{body}");
+}
+
+#[tokio::test]
+async fn a_confirmed_post_renders_a_new_request_id() {
+    use agent_core::ids::RoomRequestId;
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
+    });
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    request = request
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request
+        .body("request=confirmed-req-1&text=hello".to_owned())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say { text, request, .. }) = request.command else {
+        panic!("the form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(text.as_str(), "hello");
+    assert_eq!(request, Some(RoomRequestId::from_str("confirmed-req-1").unwrap()));
+    let id = hidden_request_id(&body).expect("a confirmed post's form carries a hidden request id");
+    assert_ne!(id, "confirmed-req-1", "a confirmed post's form gets a new id: {body}");
+    let parsed = RoomRequestId::from_str(&id).expect("the new id follows its rules");
+    assert_eq!(parsed.as_str(), id);
+}
