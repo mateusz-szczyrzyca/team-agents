@@ -1236,3 +1236,39 @@ async fn a_hanging_notification_command_holds_the_owner_for_the_budget_only() {
 
     assert_eq!(started.elapsed(), std::time::Duration::from_secs(5));
 }
+
+/// A notice whose delivery timed out is not tried again by the next judgements: a command that hangs does not hold the
+/// owner's loop at every tick. The retry comes again after the retry interval.
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_notice_waits_before_its_next_attempt() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[notifications]\ncommand = [\"sh\", \"-c\", \"sleep 600\", \"x\"]\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let id = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(notices_about(&checked.daemon, &id), 1, "the first attempt writes its notice");
+
+    let started = tokio::time::Instant::now();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(started.elapsed(), std::time::Duration::ZERO, "the next judgement does not run the command");
+    assert_eq!(notices_about(&checked.daemon, &id), 1, "the next judgement writes no notice");
+
+    for _ in 0..20 {
+        checked.owner.expire_proposals(at_deadline).await.unwrap();
+    }
+    assert_eq!(notices_about(&checked.daemon, &id), 2, "a later judgement tries the notice again");
+}
