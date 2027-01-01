@@ -115,10 +115,10 @@ fn an_over_budget_step_is_refused_before_its_text_is_decoded() {
     db.write(&records).expect("the records are written");
     let raw = rusqlite::Connection::open(&path).expect("the history opens");
     raw.execute(
-        "UPDATE steps SET at = 'not-a-time' WHERE run = ?1 AND n = 1",
+        "UPDATE steps SET text = CAST(zeroblob(4999) || X'80' AS TEXT) WHERE run = ?1 AND n = 1",
         rusqlite::params![run.as_str()],
     )
-    .expect("the step is corrupted");
+    .expect("the step text is not decodable as a string");
     let reader = Reader::open(&path).expect("the history opens");
 
     let error = reader
@@ -141,10 +141,10 @@ fn an_over_budget_prompt_is_refused_before_its_text_is_decoded() {
     db.write(&records).expect("the records are written");
     let raw = rusqlite::Connection::open(&path).expect("the history opens");
     raw.execute(
-        "UPDATE runs SET at = 'not-a-time' WHERE run = ?1",
+        "UPDATE runs SET prompt = CAST(zeroblob(4999) || X'80' AS TEXT) WHERE run = ?1",
         rusqlite::params![run.as_str()],
     )
-    .expect("the run is corrupted");
+    .expect("the prompt is not decodable as a string");
     let reader = Reader::open(&path).expect("the history opens");
 
     let error = reader
