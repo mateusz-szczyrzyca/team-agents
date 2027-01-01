@@ -1,5 +1,7 @@
 //! Bounded story rendering: the byte budget and cancellation stop the render early.
 
+use std::cell::Cell;
+
 use agent_core::history::{Cut, Record, SequencedRecord, TeamStart};
 use agent_core::ids::{InvalidId, TeamId};
 use agent_core::local_time::Zone;
@@ -102,6 +104,49 @@ fn json_lines_respect_the_budget_and_cancellation() -> Result<(), Box<dyn std::e
     assert_eq!(
         try_json_lines(&records, &selection, usize::MAX, || true).expect_err("cancelled"),
         StoryStop::Cancelled
+    );
+    Ok(())
+}
+
+#[test]
+fn a_json_line_stops_when_cancelled_during_its_serialization() -> Result<(), Box<dyn std::error::Error>> {
+    let mut stored = record()?;
+    if let Record::Team(team) = &mut stored.record {
+        team.task_list = "\u{1}".repeat(4_096);
+    }
+    let records = vec![stored];
+    let selection = Selection::Team(team()?);
+    let calls = Cell::new(0usize);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+
+    let error = try_json_lines(&records, &selection, usize::MAX, cancelled)
+        .expect_err("cancellation during serialization stops the line");
+
+    assert_eq!(error, StoryStop::Cancelled);
+    Ok(())
+}
+
+#[test]
+fn an_escaped_json_record_over_the_budget_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let mut stored = record()?;
+    if let Record::Team(team) = &mut stored.record {
+        team.task_list = "\u{1}".repeat(1_024);
+    }
+    let records = vec![stored];
+    let selection = Selection::Team(team()?);
+    let whole = json_lines(&records, &selection).join("\n") + "\n";
+    assert!(whole.len() > 1_024 * 5, "the escaped line is far larger than the text");
+
+    assert_eq!(
+        try_json_lines(&records, &selection, whole.len() - 1, || false).expect_err("one byte less"),
+        StoryStop::TooLarge
+    );
+    assert_eq!(
+        try_json_lines(&records, &selection, whole.len(), || false).expect("the exact budget fits"),
+        whole
     );
     Ok(())
 }
