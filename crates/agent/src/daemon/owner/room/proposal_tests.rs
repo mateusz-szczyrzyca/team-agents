@@ -1260,15 +1260,31 @@ async fn a_timed_out_notice_waits_before_its_next_attempt() {
     checked.daemon.clock.advance(time::Duration::minutes(16));
     let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
     checked.owner.expire_proposals(at_deadline).await.unwrap();
-    assert_eq!(notices_about(&checked.daemon, &id), 1, "the first attempt writes its notice");
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the first attempt writes its notice"
+    );
 
     let started = tokio::time::Instant::now();
     checked.owner.expire_proposals(at_deadline).await.unwrap();
-    assert_eq!(started.elapsed(), std::time::Duration::ZERO, "the next judgement does not run the command");
-    assert_eq!(notices_about(&checked.daemon, &id), 1, "the next judgement writes no notice");
+    assert_eq!(
+        started.elapsed(),
+        std::time::Duration::ZERO,
+        "the next judgement does not run the command"
+    );
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the next judgement writes no notice"
+    );
 
     for _ in 0..20 {
         checked.owner.expire_proposals(at_deadline).await.unwrap();
     }
-    assert_eq!(notices_about(&checked.daemon, &id), 2, "a later judgement tries the notice again");
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        2,
+        "a later judgement tries the notice again"
+    );
 }
