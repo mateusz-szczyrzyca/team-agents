@@ -1504,3 +1504,92 @@ async fn the_lead_of_the_time_of_the_vote_runs_the_proposal() {
     );
     checked.started.writer.close().unwrap();
 }
+
+/// The configuration of the lead rule with two supervisors, alpha the lead of the first hours.
+const LEAD_CONFIG: &str = "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"lead\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n";
+
+/// How many room entries of `owner` mention `needle`.
+fn room_mentions(owner: &Owner, needle: &str) -> usize {
+    owner
+        .parts
+        .state
+        .room()
+        .iter()
+        .filter(|entry| String::from(entry.text.clone()).contains(needle))
+        .count()
+}
+
+/// Under the lead rule the lead's own proposal runs at its deadline when no supervisor voted no: it is settled as agreed,
+/// recorded in the room once, and not announced to the human.
+#[tokio::test]
+async fn a_lead_proposal_runs_at_its_deadline_without_a_no() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "the lead's proposal is agreed at its deadline"
+    );
+    assert_eq!(room_mentions(&checked.owner, "executing"), 1, "the run is recorded once in the room");
+    assert_eq!(notices_about(&checked.daemon, &id), 0, "an agreed proposal is not announced to the human");
+    checked.started.writer.close().unwrap();
+}
+
+/// A proposal agreed at its deadline is settled in the saved state, so an owner started again from that state does not
+/// run it a second time.
+#[tokio::test]
+async fn a_lead_proposal_run_at_the_deadline_is_not_run_again_after_a_restart() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    checked.started.writer.close().unwrap();
+
+    let saved = checked.owner.parts.state.clone();
+    let mut restarted = checked_owner_with(&saved, LEAD_CONFIG).await;
+    restarted.daemon.clock.advance(time::Duration::minutes(16));
+    let later = Timestamp::now(&restarted.owner.parts.clock).unwrap();
+    restarted.owner.expire_proposals(later).await.unwrap();
+
+    assert_eq!(
+        restarted.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "the restarted owner keeps the settlement"
+    );
+    assert_eq!(room_mentions(&restarted.owner, "executing"), 0, "the restarted owner does not run it again");
+    restarted.started.writer.close().unwrap();
+}
+
+/// A lead's proposal whose target no longer exists at its deadline is dropped and logged, never run late.
+#[tokio::test]
+async fn a_lead_proposal_whose_target_is_gone_at_the_deadline_is_dropped() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(9)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Dropped),
+        "a proposal whose target is gone is dropped at its deadline"
+    );
+    assert_eq!(room_mentions(&checked.owner, "executing"), 0, "a dropped proposal runs nothing");
+    checked.started.writer.close().unwrap();
+}
