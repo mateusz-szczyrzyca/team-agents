@@ -177,17 +177,31 @@ impl Owner {
 
     /// Durably records `started` as `reserved_team` on the produced-list question identified by `origin` before
     /// `state.json` is saved, so restart recovery correlates the exact team across a crash.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when `produced-lists.json` cannot be saved.
     pub(in crate::daemon::owner) async fn reserve_produced_list_team(
         &mut self,
-        origin: &ProducedStartOrigin,
+        origin: Option<&ProducedStartOrigin>,
         started: &TeamId,
-    ) -> Result<(), OwnerError> {
+    ) -> Result<(), Failure> {
+        let Some(origin) = origin else {
+            return Ok(());
+        };
         if let Some(mut question) = self.find_produced_question(origin) {
             question.reserved_team = Some(started.clone());
-            self.replace_produced_list(&origin.task, question).await?;
+            if let Err(error) = self.replace_produced_list(&origin.task, question).await {
+                tracing::error!(
+                    event = LogEvent::StateSaveFailed.as_str(),
+                    team = %started,
+                    error = %error_chain(&error),
+                    "the produced-list correlation cannot be saved: the team is not started"
+                );
+                return Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!(
+                        "cannot save the produced-list start correlation: {}",
+                        error_chain(&error)
+                    ),
+                });
+            }
         }
         Ok(())
     }

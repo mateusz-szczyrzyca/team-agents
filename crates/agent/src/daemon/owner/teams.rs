@@ -1024,20 +1024,9 @@ impl Owner {
                 ))));
             }
         };
-        if let Some(origin) = produced_origin
-            && let Err(error) = self.reserve_produced_list_team(&origin, &id).await
-        {
-            tracing::error!(
-                event = LogEvent::StateSaveFailed.as_str(),
-                team = %id,
-                error = %error_chain(&error),
-                "the produced-list correlation cannot be saved: the team is not started"
-            );
+        if let Err(failure) = self.reserve_produced_list_team(produced_origin.as_ref(), &id).await {
             self.undo_start(request, &formed).instrument(team_span.clone()).await;
-            return Ok(Err(internal(&format!(
-                "cannot save the produced-list start correlation: {}",
-                error_chain(&error)
-            ))));
+            return Ok(Err(failure));
         }
         if let Err(error) = self.parts.store.save(&next).await {
             tracing::error!(
