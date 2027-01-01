@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.511.0 — 01.01.2027 — PR #1348
+
+### Bug fixes
+- [agent] A failed stage check's log is read back only when it is a regular file of its own: a link to another file or a named pipe in its place is refused, so a run can no longer make the daemon quote a file it may not read, or hang on the log.
+
 ## agent 0.510.0 · agent-core 0.429.0 · agent-runtime 0.324.0 — 01.01.2027 — PR #1341
 
 ### New features
