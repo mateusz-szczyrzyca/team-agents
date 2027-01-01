@@ -556,3 +556,62 @@ async fn a_show_view_of_an_unknown_task_is_not_found() {
 
     assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
 }
+
+#[tokio::test]
+async fn a_show_view_whose_records_pass_the_read_budget_is_refused() {
+    use agent_core::log::LogView;
+
+    const BUDGET: usize = 20 * 1024;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team_with_large_step(&path, 82_000);
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Runs,
+            round: None,
+            team: Some(team),
+            task: None,
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, BUDGET)
+        .await
+        .expect_err("the records pass four times the budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+}
+
+#[test]
+fn a_cancelled_show_stops_and_a_later_read_works() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, ViewPrint, print_within};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let request = ViewPrint {
+        round: None,
+        team: Some(&team),
+        selection: RunSelection::default(),
+        view: LogView::Runs,
+        format: crate::commands::log::Format::Json,
+        zone: Zone::Utc,
+    };
+
+    let error = print_within(&reader, request.clone(), 1_000_000, &|| true).expect_err("the show is cancelled");
+    assert!(matches!(error, LogError::Cancelled), "{error:?}");
+
+    let text = print_within(&reader, request, 1_000_000, &|| false).expect("a later read works");
+    assert!(text.contains("task-20261121-132909-0001"), "{text}");
+}

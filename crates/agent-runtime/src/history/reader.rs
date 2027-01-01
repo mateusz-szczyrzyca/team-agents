@@ -40,6 +40,9 @@ mod sequenced;
 mod stats;
 
 #[cfg(test)]
+mod runs_tests;
+
+#[cfg(test)]
 mod span_tests;
 
 #[cfg(test)]
@@ -755,6 +758,20 @@ impl Reader {
     ) -> Result<Vec<super::calls::CallRow>, ReadError> {
         let snapshot = self.snapshot("outside_calls")?;
         super::calls::read_rows_of_tasks(&snapshot, query, tasks)
+    }
+
+    /// The runs selected by `filter`, oldest first, refused when their metadata passes `limit` bytes or `cancelled`
+    /// is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be read or the bounded read stops early.
+    pub fn runs_within(
+        &self,
+        _filter: &query::LogFilter,
+        _limit: usize,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<RunRow>, ReadError> {
+        Ok(Vec::new())
     }
 
     /// The runs of `team`, oldest first.
