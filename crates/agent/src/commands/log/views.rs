@@ -56,7 +56,7 @@ fn team_of_task(reader: &Reader, task: &TaskId) -> Result<TeamId, LogError> {
     clippy::too_many_arguments,
     reason = "each argument is one scope or output choice of `agent log`; the caller passes them as parsed"
 )]
-pub(super) fn print(
+pub(crate) fn print(
     reader: &Reader,
     round: Option<RoundId>,
     team: Option<&TeamId>,

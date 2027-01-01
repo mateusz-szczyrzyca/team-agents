@@ -4,18 +4,19 @@
 //! `history.db` reads byte for byte what the file would give. The work runs on the shared bounded pool of history
 //! reads, and the text must fit the answer budget.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use agent_core::local_time::Zone;
-use agent_core::protocol::{Failure, FailureKind, HistoryView, HistoryViewRequest, Reply, ViewFormat, ViewZone};
-use agent_core::story::StoryOptions;
+use agent_core::log::LogView;
+use agent_core::protocol::{Failure, FailureKind, HistoryView, HistoryViewRequest, Reply, ViewZone};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use time::UtcOffset;
 
 use super::history_query::{CONTINUATION_BYTES, HistoryWork, MAX_HISTORY_ANSWER_BYTES};
-use crate::commands::log::{Format, LogError, LogRequest, log_from_reader_within};
+use crate::commands::log::views::{self, RunSelection};
+use crate::commands::log::{LogError, LogRequest, log_from_reader_within, print_format};
 use crate::environment::unknown_offset_at;
 
 /// The result of a history view, refused with a [`Failure`] the client can act on.
@@ -80,17 +81,70 @@ async fn answer_within(
         .ok_or_else(|| failure(FailureKind::Internal, "no history"))?
         .to_path_buf();
     let zone = zone_of(request.zone)?;
-    let log_request = log_request_of(request.view)?;
+    if matches!(
+        request.view,
+        HistoryView::Show {
+            subject: LogView::Log,
+            ..
+        }
+    ) {
+        return Err(failure(FailureKind::Invalid, "--show log is a row query"));
+    }
+    let view = request.view;
     let reply = work
         .run(move |cancel| {
             cancel.check()?;
             let reader = Reader::open(&path).map_err(|error| view_failure(&LogError::Read(error)))?;
             cancel.attach(reader.interrupt_handle());
             cancel.check()?;
-            let text = log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
-                .map_err(|error| view_failure(&error))?;
+            let text = match view {
+                HistoryView::Story { round, team, format } => {
+                    let log_request =
+                        LogRequest::new(round, team, print_format(format)).map_err(|error| view_failure(&error))?;
+                    log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
+                        .map_err(|error| view_failure(&error))?
+                        .into_bytes()
+                }
+                HistoryView::Show {
+                    subject,
+                    round,
+                    team,
+                    task,
+                    run,
+                    agent,
+                    format,
+                } => {
+                    let selection = RunSelection {
+                        task: task.as_ref(),
+                        run: run.as_ref(),
+                        agent: agent.as_ref(),
+                    };
+                    let mut text = Vec::new();
+                    views::print(
+                        &reader,
+                        round,
+                        team.as_ref(),
+                        selection,
+                        subject,
+                        print_format(format),
+                        zone,
+                        &mut text,
+                    )
+                    .map_err(|error| view_failure(&error))?;
+                    text
+                }
+                HistoryView::Stats => {
+                    let statistics = reader
+                        .statistics()
+                        .map_err(|error| view_failure(&LogError::Read(error)))?;
+                    let mut text = Vec::new();
+                    writeln!(text, "{statistics}")
+                        .map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
+                    text
+                }
+            };
             cancel.check()?;
-            let text = fit(text.into_bytes(), max_bytes)?;
+            let text = fit(text, max_bytes)?;
             let reply = Reply::HistoryText { text };
             let cancelled = cancel.probe();
             fit_encoded(&reply, MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES, &cancelled)?;
@@ -118,18 +172,6 @@ fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool) -> Res {
     }
     result.map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
     Ok(())
-}
-
-/// The `agent log` request of a view: its scope and how it prints.
-fn log_request_of(view: HistoryView) -> Res<LogRequest> {
-    let HistoryView::Story { round, team, format } = view else {
-        return Err(failure(FailureKind::Internal, "not implemented"));
-    };
-    let format = match format {
-        ViewFormat::Text { prompts, steps } => Format::Text(StoryOptions { prompts, steps }),
-        ViewFormat::Json => Format::Json,
-    };
-    LogRequest::new(round, team, format).map_err(|error| view_failure(&error))
 }
 
 /// The text of `text` when it fits `max` bytes, or a refusal naming narrower forms.

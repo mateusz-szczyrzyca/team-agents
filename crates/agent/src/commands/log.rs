@@ -11,7 +11,7 @@ pub(crate) mod through;
 #[cfg(test)]
 mod tests;
 mod timeline;
-mod views;
+pub(crate) mod views;
 mod wait;
 
 use std::collections::BTreeSet;
@@ -21,7 +21,7 @@ use std::path::Path;
 use agent_core::history::{Record, SequencedRecord};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTimeError, Zone};
-use agent_core::protocol::FailureKind;
+use agent_core::protocol::{FailureKind, ViewFormat};
 use agent_core::state::InvalidTimestamp;
 use agent_core::story::{
     RunExit, RunFacts, Selection, StoryOptions, StoryStop, json_lines, render_with_facts, try_json_lines,
@@ -47,6 +47,14 @@ pub(crate) enum Format {
     Text(StoryOptions),
     /// The records, one JSON object a line.
     Json,
+}
+
+/// How the daemon prints a view's format.
+pub(crate) fn print_format(format: ViewFormat) -> Format {
+    match format {
+        ViewFormat::Text { prompts, steps } => Format::Text(StoryOptions { prompts, steps }),
+        ViewFormat::Json => Format::Json,
+    }
 }
 
 /// What `agent log` is asked.
