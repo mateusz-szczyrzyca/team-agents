@@ -204,7 +204,10 @@ async fn a_merged_item_that_produces_a_list_asks_the_human() {
     assert_eq!(sidecar.len(), 1);
     assert_eq!(sidecar[0].item.to_string(), "1.1");
     assert_eq!(sidecar[0].pr.get().get(), 1);
-    assert_eq!(sidecar[0].path.as_str(), "tasks/follow-up.md");
+    assert_eq!(
+        sidecar[0].path.as_ref().map(agent_core::repo_path::RepoPath::as_str),
+        Some("tasks/follow-up.md")
+    );
     assert!(
         matches!(
             &sidecar[0].outcome,
@@ -725,8 +728,8 @@ fn sample_produced_question(team: &agent_core::ids::TeamId, state: ProducedListQ
         team: team.clone(),
         item: "1.1".parse::<ItemId>().unwrap(),
         pr: PrNumber::new(NonZeroU32::MIN),
-        commit: CommitId::try_from("b".repeat(40)).unwrap(),
-        path: RepoPath::try_from("tasks/follow-up.md".to_owned()).unwrap(),
+        commit: Some(CommitId::try_from("b".repeat(40)).unwrap()),
+        path: Some(RepoPath::try_from("tasks/follow-up.md".to_owned()).unwrap()),
         outcome: ProducedListOutcome::Valid {
             text: "Short description: Follow-up.\n\n1. Fix\n[ ] 1.1 Do it\n".to_owned(),
             recommended: agents,
