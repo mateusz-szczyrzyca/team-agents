@@ -20,6 +20,30 @@ fn voter_label(author: &RoomAuthor) -> String {
     }
 }
 
+/// Logs a saved vote on an open proposal without its voter and side: every supervisor reads the history, so they
+/// stay hidden until the proposal is resolved.
+fn log_open_vote(id: &ProposalId) {
+    tracing::info!(
+        event = LogEvent::ProposalVoted.as_str(),
+        proposal = %id,
+        "a vote on an open proposal was recorded; its voter and side stay hidden until it is resolved"
+    );
+}
+
+/// Logs a vote with its voter and side: the human's vote, or a vote that resolves the proposal.
+///
+/// The history cannot retract a row, so this is called only once the vote is kept: a resolving vote whose room entry
+/// fails is undone, and its voter and side must never reach the history.
+fn log_revealed_vote(id: &ProposalId, vote: &Vote) {
+    tracing::info!(
+        event = LogEvent::ProposalVoted.as_str(),
+        proposal = %id,
+        by = %voter_label(&vote.by),
+        yes = vote.yes,
+        "a vote on a proposal was recorded"
+    );
+}
+
 /// How a proposal was settled; the `outcome` field of `proposal_resolved` is its [`ResolvedOutcome::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedOutcome {
@@ -461,7 +485,7 @@ impl Owner {
         let Some(proposal) = proposals.iter_mut().find(|p| p.id == id) else {
             return Ok(Err(refused("unknown proposal")));
         };
-        let voter_name = voter_label(&vote.by);
+        let saved = vote.clone();
         proposal.votes.push(vote);
         let votes = proposal.votes.clone();
         self.parts.state.set_proposals(proposals);
@@ -478,28 +502,19 @@ impl Owner {
             self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
-        // A supervisor's vote on an open proposal is blind: the history keeps its voter and side only for the
-        // human's decision and for a vote that resolves the proposal, so an open proposal never shows them.
-        if human || !matches!(next, Next::Record) {
-            tracing::info!(
-                event = LogEvent::ProposalVoted.as_str(),
-                proposal = %id,
-                by = %voter_name,
-                yes = yes,
-                "a vote on a proposal was recorded"
-            );
-        } else {
-            tracing::info!(
-                event = LogEvent::ProposalVoted.as_str(),
-                proposal = %id,
-                "a vote on an open proposal was recorded; its voter and side stay hidden until it is resolved"
-            );
-        }
+        // A supervisor's vote on an open proposal is blind, so the history keeps its voter and side only for the human's
+        // decision and for a vote that resolves the proposal: see `finish_vote`, which logs those after their room entry.
         if human {
+            log_revealed_vote(&id, &saved);
             return Ok(self.finish_human_vote(&id, next, &votes).await);
         }
-        self.finish_vote(&id, next, Previous::new(id.clone(), previous, previous_settlements))
-            .await
+        self.finish_vote(
+            &id,
+            next,
+            Previous::new(id.clone(), previous, previous_settlements),
+            &saved,
+        )
+        .await
     }
 
     /// Records a human's decision in the room, best effort, and returns what the request answers or runs.
@@ -532,15 +547,20 @@ impl Owner {
     /// Records the room entry of a saved vote's outcome and returns what the request answers or runs.
     ///
     /// A run or a drop whose room entry is not written is undone before the failure is answered: nothing ran, so the
-    /// proposal must stay open for a later vote or the human's decision.
+    /// proposal must stay open for a later vote or the human's decision. The vote is logged with its voter and side
+    /// only once its room entry is written, before the outcome is logged.
     async fn finish_vote(
         &mut self,
         id: &ProposalId,
         next: Next,
         previous: Previous,
+        saved: &Vote,
     ) -> Result<Result<Voted, Failure>, OwnerError> {
         match next {
-            Next::Record => Ok(Ok(Voted::Recorded)),
+            Next::Record => {
+                log_open_vote(id);
+                Ok(Ok(Voted::Recorded))
+            }
             Next::Run { command, proposer, how } => {
                 let recorded = self
                     .record_room_action(&format!(
@@ -550,6 +570,7 @@ impl Owner {
                     .await;
                 match self.undone_unless_recorded(previous, recorded).await? {
                     Ok(_) => {
+                        log_revealed_vote(id, saved);
                         log_resolved(id, ResolvedOutcome::Run);
                         Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer })))
                     }
@@ -562,6 +583,7 @@ impl Owner {
                     .await;
                 match self.undone_unless_recorded(previous, recorded).await? {
                     Ok(_) => {
+                        log_revealed_vote(id, saved);
                         log_resolved(id, ResolvedOutcome::Dropped);
                         Ok(Err(refused(format!("proposal dropped: {reason}"))))
                     }
