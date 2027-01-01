@@ -719,7 +719,7 @@ permission and the target checked again — a yes that fails that check drops th
 after a daemon restart.
 
 The steps of a proposal are kept in the history and logged: `proposal_opened` when it is saved, `proposal_voted` for each
-recorded vote, and `proposal_resolved` with `outcome` `run`, `rejected` or `dropped` when it is settled (`dropped`: its
+recorded vote (while the proposal is open, a supervisor's vote carries no voter and no side, so the history does not reveal the blind votes; the human's vote and the vote that settles the proposal carry both), and `proposal_resolved` with `outcome` `run`, `rejected` or `dropped` when it is settled (`dropped`: its
 target or the proposer's permission was gone when it was to run). The history keeps them from schema 105 on, and an
 older daemon cannot read that history. See [the daemon log](docs/log.md).
 
