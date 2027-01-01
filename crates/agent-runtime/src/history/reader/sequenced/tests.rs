@@ -293,3 +293,15 @@ fn an_unknown_team_still_reads_as_empty() {
 
     assert_eq!(records, Vec::<SequencedRecord>::new());
 }
+
+#[test]
+fn the_byte_length_queries_use_octet_length_without_casting_columns() {
+    let reader_source = include_str!("../../reader.rs");
+    let sequenced_source = include_str!("../sequenced.rs");
+
+    assert!(
+        !reader_source.contains("length(CAST(") && !sequenced_source.contains("length(CAST("),
+        "a byte-length query casts its column to BLOB, which makes SQLite materialise the whole value"
+    );
+    assert!(reader_source.contains("octet_length("), "the byte-length queries count octets");
+}
