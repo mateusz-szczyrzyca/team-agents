@@ -416,7 +416,7 @@ impl Owner {
                             }
                             Ok(_) => {}
                             Err(e) => {
-                                tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), %task, error = %error_chain(&e), "produced-list file unreadable")
+                                tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), %task, error = %error_chain(&e), "produced-list file unreadable");
                             }
                         }
                     }
