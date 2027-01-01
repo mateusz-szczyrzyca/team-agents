@@ -2,6 +2,7 @@
 use super::actions::{BoundedCount, MAX_PROPOSAL_BYTES, RETAINED_BUDGET_BYTES};
 use super::{Client, Failure, FailureKind, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
 use agent_core::config::{Agreement as ConfiguredAgreement, SupervisorName};
+use agent_core::log::LogEvent;
 use agent_core::decide::agreement::{self, Ballot, Voter};
 use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::protocol::{Command, ProposalView};
@@ -9,6 +10,26 @@ use agent_core::state::{Proposal, ProposalId, ProposalSettlement, RoomText, Sett
 
 /// Largest unredacted byte length of one resolution room entry, leaving headroom below the 16 KiB room text limit.
 const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
+
+/// The name a vote is logged under: the supervisor's name, or `human` for the human's vote.
+fn voter_label(author: &RoomAuthor) -> String {
+    match author {
+        RoomAuthor::Supervisor(name) => name.to_string(),
+        RoomAuthor::Human { .. } => "human".to_owned(),
+        RoomAuthor::Daemon => "daemon".to_owned(),
+    }
+}
+
+/// Logs the settlement of `id` as `proposal_resolved`; `outcome` is `run`, `rejected` or `dropped`. Called only after
+/// the outcome is recorded, so the event never names a run or a drop that was undone.
+fn log_resolved(id: &ProposalId, outcome: &str) {
+    tracing::info!(
+        event = LogEvent::ProposalResolved.as_str(),
+        proposal = %id,
+        outcome,
+        "a proposal was resolved"
+    );
+}
 
 /// Formats one vote as its author, side and debug-quoted reason so quotes and separators stay unambiguous.
 pub(super) fn vote_line(vote: &Vote) -> String {
@@ -417,6 +438,7 @@ impl Owner {
         let Some(proposal) = proposals.iter_mut().find(|p| p.id == id) else {
             return Ok(Err(refused("unknown proposal")));
         };
+        let voter = voter_label(&vote.by);
         proposal.votes.push(vote);
         let votes = proposal.votes.clone();
         self.parts.state.set_proposals(proposals);
@@ -433,6 +455,13 @@ impl Owner {
             self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
+        tracing::info!(
+            event = LogEvent::ProposalVoted.as_str(),
+            proposal = %id,
+            by = %voter,
+            yes = yes,
+            "a vote on a proposal was recorded"
+        );
         if human {
             return Ok(self.finish_human_vote(&id, next, &votes).await);
         }
@@ -449,16 +478,19 @@ impl Owner {
             Next::Record => {
                 self.record_proposal_resolution(id, &format!("proposal {id} rejected by the human"), votes)
                     .await;
+                log_resolved(id, "rejected");
                 Ok(Voted::Recorded)
             }
             Next::Run { command, proposer, how } => {
                 let outcome = format!("proposal {id} {how}; executing {} as {proposer}", command.name());
                 self.record_proposal_resolution(id, &outcome, votes).await;
+                log_resolved(id, "run");
                 Ok(Voted::Execute(command, Authority::Supervisor { name: proposer }))
             }
             Next::Drop { reason } => {
                 let outcome = format!("proposal {id} dropped: {reason}");
                 self.record_proposal_resolution(id, &outcome, votes).await;
+                log_resolved(id, "dropped");
                 Err(refused(format!("proposal dropped: {reason}")))
             }
         }
@@ -484,7 +516,10 @@ impl Owner {
                     ))
                     .await;
                 match self.undone_unless_recorded(previous, recorded).await? {
-                    Ok(_) => Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer }))),
+                    Ok(_) => {
+                        log_resolved(id, "run");
+                        Ok(Ok(Voted::Execute(command, Authority::Supervisor { name: proposer })))
+                    }
                     Err(failure) => Ok(Err(failure)),
                 }
             }
@@ -493,7 +528,10 @@ impl Owner {
                     .record_room_action(&format!("proposal {id} dropped: {reason}"))
                     .await;
                 match self.undone_unless_recorded(previous, recorded).await? {
-                    Ok(_) => Ok(Err(refused(format!("proposal dropped: {reason}")))),
+                    Ok(_) => {
+                        log_resolved(id, "dropped");
+                        Ok(Err(refused(format!("proposal dropped: {reason}"))))
+                    }
                     Err(failure) => Ok(Err(failure)),
                 }
             }
