@@ -415,7 +415,8 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
 /* The write form while its post is in flight: htmx sets .htmx-request on the form until the answer
    arrives, the button is disabled by hx-disabled-elt and the word says why it waits. */
 .sending { display: none; }
-.answer.htmx-request .sending, .choice-form.htmx-request .sending { display: inline; }
+.answer.htmx-request .sending { display: inline; }
+.choice-form.htmx-request .sending { display: inline; }
 .choice-form { margin-block-start: .5rem; }
 .choice-form fieldset { border: 0; margin: 0 0 .4rem; padding: 0; display: grid; gap: .25rem; }
 .choice-option { display: flex; align-items: baseline; gap: .4rem; cursor: pointer; }
