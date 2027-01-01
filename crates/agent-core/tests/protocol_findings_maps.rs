@@ -274,6 +274,7 @@ mod protocol_findings_maps {
                 | Reply::Unheld { .. }
                 | Reply::Notified { .. }
                 | Reply::History { .. }
+                | Reply::HistoryText { .. }
                 | Reply::Room { .. }
                 | Reply::RoomTurn { .. }
                 | Reply::RoomTurnStarted { .. }

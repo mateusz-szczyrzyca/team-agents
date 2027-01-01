@@ -5095,7 +5095,7 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
-            Command::Subscribe(_) | Command::History(_) => Err(Failure {
+            Command::Subscribe(_) | Command::History(_) | Command::HistoryView(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a subscription is made by the connection, not asked of the owner".to_owned(),
             }),

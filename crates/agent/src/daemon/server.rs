@@ -659,6 +659,9 @@ async fn answer_gated(
             Command::History(request) => super::history_query::answer(&board.history, history_path, request)
                 .await
                 .map(|reply| (reply, None)),
+            Command::HistoryView(request) => super::history_view::answer(&board.history, history_path, request)
+                .await
+                .map(|reply| (reply, None)),
             command => match ask(inbox, client, command, authority).await {
                 Ok(Asked::Answered(answer)) => answer.map(|reply| (reply, None)),
                 Ok(Asked::Dropped) => return Ok(()),
