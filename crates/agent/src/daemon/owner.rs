@@ -1601,20 +1601,7 @@ impl Owner {
                     self.note_busy(OwnerStep::RequestCheck, started, ended);
                 }
                 _ = tick.tick() => {
-                    let started = Timestamp::now(&self.parts.clock)?;
-                    let now = Timestamp::now(&self.parts.clock)?;
-                    if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
-                        self.write_heartbeat(now, &mut alive_at).await;
-                    }
-                    self.wake_due().await?;
-                    self.look_at_every_team();
-                    self.retry_stage_observations().await?;
-                    self.judge_refused_saves().await?;
-                    self.check_lead_shifts().await?;
-                    self.expire_room_turn(now).await?;
-                    self.expire_proposals(now).await?;
-                    let ended = Timestamp::now(&self.parts.clock)?;
-                    self.note_busy(OwnerStep::Tick, started, ended);
+                    self.on_tick(&mut alive_at).await?;
                 }
             }
         }
@@ -5841,10 +5828,25 @@ impl Owner {
         Ok(())
     }
 
-    /// Runs the deadline judgements of one tick of the owner's loop.
+    /// Runs the work of one tick of the owner's loop: the heartbeat, the scans and the deadlines of the room.
     ///
-    /// Stub of the red commit: it runs nothing yet.
-    pub(super) async fn on_tick(&mut self, _alive_at: &mut Option<Timestamp>) -> Result<(), OwnerError> {
+    /// # Errors
+    /// [`OwnerError`] when the clock or a step that must succeed fails; the loop then ends with it.
+    pub(super) async fn on_tick(&mut self, alive_at: &mut Option<Timestamp>) -> Result<(), OwnerError> {
+        let started = Timestamp::now(&self.parts.clock)?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
+            self.write_heartbeat(now, alive_at).await;
+        }
+        self.wake_due().await?;
+        self.look_at_every_team();
+        self.retry_stage_observations().await?;
+        self.judge_refused_saves().await?;
+        self.check_lead_shifts().await?;
+        self.expire_room_turn(now).await?;
+        self.expire_proposals(now).await?;
+        let ended = Timestamp::now(&self.parts.clock)?;
+        self.note_busy(OwnerStep::Tick, started, ended);
         Ok(())
     }
 
