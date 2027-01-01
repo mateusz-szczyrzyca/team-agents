@@ -11,7 +11,7 @@ use crate::when;
 use agent_core::decide::turn::Phase;
 use agent_core::ids::{RoomRequestId, SupervisorName};
 use agent_core::local_time::Zone;
-use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
+use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, State, Timestamp};
 use agent_runtime::store::Home;
 
 mod room_questions;
@@ -93,6 +93,17 @@ pub(crate) fn page_markup(view: &View<'_>) -> Markup {
     html.finish()
 }
 
+/// The outcome of rendering an incremental room fragment after a given entry id.
+#[derive(Debug)]
+pub(crate) enum RoomDelta {
+    /// The cursor id was found and there are newer entries to append.
+    Append(Markup),
+    /// The cursor id is already the newest entry in the room: nothing to append.
+    UpToDate,
+    /// The cursor id is no longer retained in the room: send the whole room block to repair the page.
+    Resync(Markup),
+}
+
 /// The live block: the same content as the page, rendered by `turn_and_room`, which carries the
 /// write form inside its section — `hx-preserve` keeps the drafted text across the reloads.
 #[must_use]
@@ -102,12 +113,45 @@ pub(crate) fn fragment_markup(view: &View<'_>) -> Markup {
     html.finish()
 }
 
+/// The incremental room fragment after `after`: only the newer entries in order, [`RoomDelta::UpToDate`]
+/// when `after` is already the newest entry, or [`RoomDelta::Resync`] with the whole room when `after` is
+/// no longer retained.
+#[must_use]
+pub(crate) fn fragment_after(view: &View<'_>, after: &RoomId) -> RoomDelta {
+    let entries = view.entries();
+    let Some(index) = entries.iter().position(|entry| entry.id == *after) else {
+        return RoomDelta::Resync(fragment_markup(view));
+    };
+    let Some((_, newer)) = entries.split_at_checked(index.saturating_add(1)) else {
+        return RoomDelta::UpToDate;
+    };
+    if newer.is_empty() {
+        return RoomDelta::UpToDate;
+    }
+    let mut html = Html::new();
+    for entry in newer {
+        match room_questions::answer_action(entry) {
+            Some(action) => room_questions::render_answer(&mut html, view, entry, &action),
+            None => render_entry(&mut html, view, entry),
+        }
+    }
+    RoomDelta::Append(html.finish())
+}
+
+/// The open-turn live block alone, for `/fragment/supervisor-turn`.
+#[must_use]
+pub(crate) fn turn_fragment_markup(view: &View<'_>) -> Markup {
+    let mut html = Html::new();
+    turn_box(&mut html, view);
+    html.finish()
+}
+
 /// The outage answer: the outage wording and, when supervisors are configured, the form live inside
 /// the section that reloads itself, so the page is ready to write the moment the daemon is back.
 #[must_use]
 pub(crate) fn outage_section(configured: bool, supervisors: &[SupervisorName]) -> Markup {
     let mut html = Html::new();
-    live_section_open(&mut html);
+    outage_section_open(&mut html);
     html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
     html.raw("</p>");
@@ -124,7 +168,7 @@ pub(crate) fn outage_section(configured: bool, supervisors: &[SupervisorName]) -
 pub(crate) fn outage_page(configured: bool, supervisors: &[SupervisorName]) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Supervisor").raw("</h1>");
-    live_section_open(&mut html);
+    outage_section_open(&mut html);
     html.raw("<p class=\"empty\">");
     html.text(DAEMON_DOWN);
     html.raw("</p>");
@@ -135,25 +179,64 @@ pub(crate) fn outage_page(configured: bool, supervisors: &[SupervisorName]) -> M
     html.finish()
 }
 
-/// The open tag of the live block, which reloads itself with `hx-get` like the other live blocks.
-///
-/// Both the room and the outage wording answer inside this block, so a page keeps its automatic
-/// reload whatever the room looks like at the moment.
-fn live_section_open(html: &mut Html) {
+/// The open tag of the outage live block: reloads whole on `sse:state` and `sse:tick` so recovery
+/// over `agent.sock` does not wait for a `state.json` change.
+fn outage_section_open(html: &mut Html) {
     html.raw(
         "<section id=\"supervisor-room\" hx-get=\"/fragment/supervisor-room\" \
          hx-trigger=\"sse:state, sse:tick\" hx-swap=\"outerHTML\">",
     );
 }
 
+/// The open tag of the room's live block: carries the newest entry id in `data-newest`, reloads only on
+/// `sse:state` (never `sse:tick`), appends into `.room`, and disinherits `hx-target` and `hx-swap` so the
+/// turn box, the write form and any future entry forms target themselves.
+fn room_section_open(html: &mut Html, newest: Option<&RoomId>) {
+    html.raw("<section id=\"supervisor-room\"");
+    if let Some(id) = newest {
+        html.raw(" data-newest=\"").attr(&id.to_string()).raw("\"");
+    }
+    html.raw(
+        " hx-get=\"/fragment/supervisor-room\" hx-trigger=\"sse:state\" \
+         hx-target=\"#supervisor-room .room\" hx-swap=\"beforeend\" \
+         hx-disinherit=\"hx-target hx-swap\">",
+    );
+}
+
+/// Deterministic 64-bit FNV-1a signature of the questions rows' identities and open/answered state,
+/// rendered as 16 lowercase hex characters in `data-questions` on `.room`.
+#[must_use]
+pub(crate) fn questions_signature(view: &View<'_>) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(PRIME);
+    };
+    for row in &view.questions {
+        mix(row.task().as_str().as_bytes());
+        mix(&row.number().get().to_le_bytes());
+        mix(&[u8::from(row.answered())]);
+    }
+    format!("{hash:016x}")
+}
+
 /// The open turn of the state, if any, and every entry of the room.
 fn turn_and_room(html: &mut Html, view: &View<'_>) {
-    live_section_open(html);
+    let newest = view.entries().last().map(|entry| &entry.id);
+    room_section_open(html, newest);
     if !view.configured {
         html.raw("<p class=\"empty\">").text(NO_SUPERVISORS).raw("</p>");
     }
-    open_turn(html, view);
-    html.raw("<div class=\"room\">");
+    turn_box(html, view);
+    html.raw("<div class=\"room\" data-questions=\"")
+        .attr(&questions_signature(view))
+        .raw("\">");
     let mut questions = view.questions.iter().peekable();
     for entry in view.entries() {
         while let Some(row) = questions.next_if(|row| row.asked_at() <= entry.at) {
@@ -172,6 +255,16 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
         say_form_slot(html, &view.supervisors);
     }
     html.raw("</section>");
+}
+
+/// The separate live container for the open turn, which reloads whole on `sse:state` without redrawing `.room`.
+fn turn_box(html: &mut Html, view: &View<'_>) {
+    html.raw(
+        "<div id=\"supervisor-turn-box\" hx-get=\"/fragment/supervisor-turn\" \
+         hx-trigger=\"sse:state\" hx-target=\"this\" hx-swap=\"outerHTML\">",
+    );
+    open_turn(html, view);
+    html.raw("</div>");
 }
 
 /// The state's open turn, which names whose part it is; the newest human entry's id in a `data-*`
@@ -208,6 +301,8 @@ fn render_entry(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     attr_kind(html, entry.kind);
     html.raw("\" data-author=\"");
     attr_author(html, &entry.from);
+    html.raw("\" data-id=\"");
+    html.attr(&entry.id.to_string());
     html.raw("\"><p class=\"room-meta\"><span class=\"kind\">");
     text_kind(html, entry.kind);
     html.raw("</span> · <span class=\"from\">");
