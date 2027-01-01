@@ -695,7 +695,8 @@ under `majority`, when more than half of all supervisors, the proposer included,
 proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
 not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
 again, and a proposal that is still unresolved notifies the human once, with the proposal, every
-vote and reason, and the command to decide. A notice that cannot be written is sent at the next judgement.
+vote and reason, and the command to decide. A notice with so many votes that they do not fit its body lists the
+first ones and ends with a line giving the number of the votes not listed: `agent proposals` shows every vote. A notice that cannot be written is sent at the next judgement.
 Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
 also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
 the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
