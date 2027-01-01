@@ -15,8 +15,8 @@ use agent_core::state::{SessionId, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Limit, ReadError, Row_, Stored, count, query, read_changes, read_end, read_end_at, read_launch, read_round,
-    read_run_start, read_step, read_team, take,
+    Limit, ReadError, Row_, Stored, check_sql, count, query, read_changes, read_end, read_end_at, read_launch,
+    read_round, read_run_start, read_step, read_team, take,
 };
 use crate::history::codec::parse_time;
 use crate::history::error::RecordKind;
@@ -29,6 +29,10 @@ mod tests;
 const EVENT_CUTS: &[&str] = &[
     "issues", "title", "body", "report", "findings", "text", "detail", "why", "reason", "meant", "done", "left",
 ];
+
+/// SQL prefix that sums the payload bytes of the ledger rows a `WHERE` filter selects.
+const PAYLOAD_BYTES: &str =
+    "SELECT COALESCE(SUM(COALESCE(octet_length(h.payload), 0)), 0) FROM history_records AS h WHERE ";
 
 /// What a row of the ledger is of.
 enum LedgerKind {
@@ -116,6 +120,8 @@ pub(super) fn team_records(
     limit: Limit<'_>,
 ) -> Result<Vec<SequencedRecord>, ReadError> {
     let sql = format!("{SELECT} WHERE h.team = ?1 ORDER BY h.sequence, r.position");
+    let payload_sql = format!("{PAYLOAD_BYTES}h.team = ?1");
+    check_sql(snapshot, "history_records", &payload_sql, params![team.as_str()], limit)?;
     decode_all(snapshot, &sql, params![team.as_str()], limit)
 }
 
@@ -165,6 +171,12 @@ pub(super) fn round_records(
              JOIN history_record_rounds AS rr ON rr.sequence = hr.sequence WHERE rr.round = ?1 LIMIT 1)) \
          ORDER BY h.sequence, r.position"
     );
+    let filter = "h.sequence IN (SELECT sequence FROM history_record_rounds WHERE round = ?1) \
+         OR (h.kind = ?2 AND h.team = (SELECT hr.team FROM history_records AS hr \
+             JOIN history_record_rounds AS rr ON rr.sequence = hr.sequence WHERE rr.round = ?1 LIMIT 1))";
+    let payload_sql = format!("{PAYLOAD_BYTES}{filter}");
+    let arguments = params![round.as_str(), RecordKind::Team.to_string()];
+    check_sql(snapshot, "history_records", &payload_sql, arguments, limit)?;
     let found = decode_all(
         snapshot,
         &sql,

@@ -1,8 +1,4 @@
 //! Answers `Command::HistoryView` from the history file on the connection's task, outside the owner loop.
-//!
-//! The daemon renders the view with the printers the CLI uses for the file, so a supervisor without a local
-//! `history.db` reads byte for byte what the file would give. The work runs on the shared bounded pool of history
-//! reads, and the text must fit the answer budget.
 
 use std::path::Path;
 
