@@ -1016,6 +1016,22 @@ async fn an_agreed_proposal_stays_settled_when_the_supervisors_change() -> io::R
 }
 
 /// The proposal steps in the history for `id`: each event with the outcome a resolution carries.
+/// Waits until the history holds `count` steps of proposal `id`. The daemon writes its history on a writer thread, so the
+/// row of the last step may not be there yet when the request that caused it has been answered.
+async fn wait_for_proposal_steps(f: &Fixture, id: &str, count: usize) -> io::Result<()> {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if proposal_steps(f, id)?.len() >= count {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// The steps of proposal `id` in the history, in the order they were written.
 fn proposal_steps(f: &Fixture, id: &str) -> io::Result<Vec<(LogEvent, Option<String>)>> {
     Reader::open(&f.home.history_file())
         .map_err(io::Error::other)?
@@ -1088,6 +1104,7 @@ async fn a_dropped_proposal_is_in_the_history() -> io::Result<()> {
     let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
     assert_eq!(yes_beta["status"], "error", "the gone target is not run: {yes_beta}");
 
+    wait_for_proposal_steps(&f, "P-1", 3).await?;
     assert_eq!(
         proposal_steps(&f, "P-1")?,
         vec![
