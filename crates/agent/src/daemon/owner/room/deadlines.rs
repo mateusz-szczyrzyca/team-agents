@@ -11,7 +11,7 @@ use agent_runtime::process::error_chain;
 
 use super::voting::vote_prefix;
 use super::{Owner, OwnerError};
-use crate::daemon::owner::disk::NotDelivered;
+use crate::daemon::owner::disk::{Delivery, NotDelivered};
 
 /// Bytes of the notice body kept for its text: the template, the names and the command.
 const NOTICE_TEXT_BYTES: usize = 8 * 1024;
@@ -24,12 +24,12 @@ const NOTICE_REASON_BYTES: usize = MAX_BODY_BYTES - NOTICE_TEXT_BYTES;
 const NOTICES_PER_JUDGEMENT: usize = 1;
 
 /// How long one judgement waits for the notice it sends, the notification command included. The notifier bounds a command
-/// at 30 seconds, and the owner's loop must not wait that long: a delivery that takes longer is a failed one, the
-/// proposal stays open, and a later judgement sends the notice again.
+/// at 30 seconds, and the owner's loop must not wait that long: the command is stopped at this limit by the capture
+/// (its process group is killed and reaped), and the notice counts as sent because its file is written.
 const NOTICE_DELIVERY_BUDGET: Duration = Duration::from_secs(5);
 
-/// Judgements that skip the delivery after one missed its budget: about one minute at the daemon's five-second tick,
-/// so a hanging command holds the owner for one budget per minute instead of per tick.
+/// Judgements that skip the delivery after a command was stopped at its budget: about one minute at the daemon's
+/// five-second tick, so a hanging command holds the owner for one budget per minute instead of per tick.
 const NOTICE_RETRY_JUDGEMENTS: u32 = 12;
 
 /// Largest reason the room keeps, in bytes: a reason is never longer than the room's own limit.
@@ -181,21 +181,24 @@ impl Owner {
                 return Ok(());
             }
         };
-        let delivery = self.try_deliver(&title, &body, "proposal notice");
-        match tokio::time::timeout(NOTICE_DELIVERY_BUDGET, delivery).await {
-            Ok(Ok(())) => {}
-            // The cause was logged where it happened: the proposal stays open and is judged again at the next tick.
-            Ok(Err(NotDelivered)) => return Ok(()),
-            Err(elapsed) => {
+        let delivery = self
+            .try_deliver_within(&title, &body, "proposal notice", NOTICE_DELIVERY_BUDGET)
+            .await;
+        match delivery {
+            Ok(Delivery::Sent) => {}
+            // The file is written and the command was stopped at the budget: the notice counts as sent, so it is not
+            // written again. The judgements that follow wait before they try another notice, so that a hanging command
+            // holds the owner's loop for one budget per retry interval.
+            Ok(Delivery::TimedOut) => {
                 self.notice_retry_skips = NOTICE_RETRY_JUDGEMENTS;
                 tracing::warn!(
                     event = LogEvent::NotificationFailed.as_str(),
                     proposal = %proposal.id,
-                    error = %elapsed,
-                    "the notice of an unresolved proposal missed its delivery budget; the next judgement sends it again"
+                    "the notification command of an unresolved proposal was stopped at its budget; the notice counts as sent"
                 );
-                return Ok(());
             }
+            // The cause was logged where it happened: the proposal stays open and is judged again at the next tick.
+            Err(NotDelivered) => return Ok(()),
         }
         let mut announced = self.parts.state.proposal_escalations().to_vec();
         announced.push(proposal.id.clone());
