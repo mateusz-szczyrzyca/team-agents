@@ -1933,6 +1933,33 @@ fn hidden_request_id(body: &str) -> Option<String> {
 }
 
 #[tokio::test]
+async fn the_write_form_disables_its_button_and_names_sending_while_in_flight() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let first = reqwest::get(server.url("/fragment/supervisor-room")).await.unwrap();
+    let body = first.text().await.unwrap();
+    server.finish().await;
+    assert!(
+        body.contains(
+            "<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">"
+        ),
+        "{body}"
+    );
+    assert!(body.contains("<span class=\"sending\">Sending…</span>"), "{body}");
+}
+
+#[tokio::test]
+async fn the_css_shows_the_sending_indicator_while_the_post_is_in_flight() {
+    let (_, _, css) = get("/static/app.css").await;
+    let after = css
+        .split(".htmx-request .sending")
+        .nth(1)
+        .expect("the rule for the shown sending indicator exists");
+    let body = after.split('}').next().expect("the rule's body exists");
+    assert!(body.contains("display: inline"), "{body}");
+}
+
+#[tokio::test]
 async fn the_write_form_carries_a_hidden_fresh_request_id() {
     let server = ServedAuth::start(&["alice@example.com"]).await;
     say_fixture(&server);
