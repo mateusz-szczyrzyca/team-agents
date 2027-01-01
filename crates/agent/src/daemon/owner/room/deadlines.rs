@@ -139,9 +139,10 @@ enum NoticeError {
 impl Owner {
     /// Judges every open proposal at `now` and tells the human about the unresolved ones, once each.
     ///
-    /// A proposal is open until a human's decision or a recorded settlement ends it. Only an unresolved outcome is
-    /// acted on here: a run or a drop at the deadline is not made yet and comes with the rest of item 3.1.
-    /// At most [`NOTICES_PER_JUDGEMENT`] notices are sent per call; the rest are told at the next judgement.
+    /// A proposal is open until a human's decision or a recorded settlement ends it. At its deadline an agreed proposal
+    /// runs as its proposer's request (or is dropped when its permission or target is gone), and an unresolved one is
+    /// announced to the human once. A proposal handed to the human is never run here.
+    /// At most [`NOTICES_PER_JUDGEMENT`] proposals are acted on per call; the rest are judged at the next judgement.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the proposal is then judged again at the next tick.
@@ -151,20 +152,30 @@ impl Owner {
             return Ok(());
         }
         let announced = self.parts.state.proposal_escalations().to_vec();
-        let mut unresolved: Vec<Proposal> = Vec::new();
+        let mut judged: Vec<(Proposal, agreement::Outcome)> = Vec::new();
         for proposal in self.parts.state.proposals() {
-            if unresolved.len() >= NOTICES_PER_JUDGEMENT {
+            if judged.len() >= NOTICES_PER_JUDGEMENT {
                 break;
             }
             if self.settled(proposal) || announced.contains(&proposal.id) {
                 continue;
             }
-            if self.verdict(proposal, None, now, now)? == agreement::Outcome::Unresolved {
-                unresolved.push(proposal.clone());
+            match self.verdict(proposal, None, now, now)? {
+                outcome @ (agreement::Outcome::Unresolved | agreement::Outcome::Run | agreement::Outcome::Drop) => {
+                    judged.push((proposal.clone(), outcome));
+                }
+                // Still open: more time or votes are needed, so the proposal is left as it is.
+                agreement::Outcome::Wait => {}
             }
         }
-        for proposal in &unresolved {
-            self.announce_unresolved(proposal).await?;
+        for (proposal, outcome) in &judged {
+            match outcome {
+                agreement::Outcome::Unresolved => self.announce_unresolved(proposal).await?,
+                agreement::Outcome::Run => self.run_at_deadline(proposal).await?,
+                agreement::Outcome::Drop => self.drop_at_deadline(proposal).await?,
+                // Not pushed to `judged` above.
+                agreement::Outcome::Wait => {}
+            }
         }
         Ok(())
     }

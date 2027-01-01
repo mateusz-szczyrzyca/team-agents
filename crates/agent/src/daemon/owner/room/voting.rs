@@ -1,12 +1,14 @@
 //! Authenticated votes are saved before decisions execute; hidden votes never leave the owner.
 use super::actions::{BoundedCount, MAX_PROPOSAL_BYTES, RETAINED_BUDGET_BYTES};
 use super::{Client, Failure, FailureKind, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
+use crate::daemon::owner::Message;
 use agent_core::config::{Agreement as ConfiguredAgreement, SupervisorName};
 use agent_core::decide::agreement::{self, Ballot, Voter};
 use agent_core::decide::control::{Authority, supervisor_may};
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Command, ProposalView};
 use agent_core::state::{Proposal, ProposalId, ProposalSettlement, RoomText, Settlement, Vote};
+use tokio::sync::oneshot;
 
 /// Largest unredacted byte length of one resolution room entry, leaving headroom below the 16 KiB room text limit.
 const MAX_RESOLUTION_ENTRY_BYTES: usize = 16 * 1024 - 384;
@@ -589,6 +591,116 @@ impl Owner {
                     }
                     Err(failure) => Ok(Err(failure)),
                 }
+            }
+        }
+    }
+
+    /// Runs an agreed proposal at its deadline, as its proposer's request, or drops it when its permission or target is
+    /// gone. Called by the owner's deadline judgement when the rule agrees with no vote against it.
+    ///
+    /// The settlement is saved and recorded in the room before the command is dispatched, so a restart does not run the
+    /// proposal again. A room entry that cannot be written undoes the settlement; the next judgement tries again.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved or the dispatched request fails inside the owner.
+    pub(super) async fn run_at_deadline(&mut self, proposal: &Proposal) -> Result<(), OwnerError> {
+        if !self.proposal_may_run(proposal) {
+            return self
+                .settle_at_deadline(
+                    proposal,
+                    Settlement::Dropped,
+                    &format!(
+                        "proposal {} dropped: permission or target is no longer available",
+                        proposal.id
+                    ),
+                    ResolvedOutcome::Dropped,
+                )
+                .await
+                .map(|_settled| ());
+        }
+        let text = format!(
+            "proposal {} agreed at its deadline; executing {} as {}",
+            proposal.id,
+            proposal.command.name(),
+            proposal.by
+        );
+        if !self
+            .settle_at_deadline(proposal, Settlement::Agreed, &text, ResolvedOutcome::Run)
+            .await?
+        {
+            return Ok(());
+        }
+        // The request's answer has no client to reach: a refusal is logged by `deliver_answer`, as for any request.
+        let (reply, _answer) = oneshot::channel();
+        let message = Message::Request {
+            client: Client::Cli,
+            command: proposal.command.clone(),
+            authority: Authority::Supervisor {
+                name: proposal.by.clone(),
+            },
+            reply,
+        };
+        Box::pin(self.handle(message)).await
+    }
+
+    /// Drops a proposal whose rule verdict is a drop at its deadline: its proposer or the lead is no longer configured.
+    pub(super) async fn drop_at_deadline(&mut self, proposal: &Proposal) -> Result<(), OwnerError> {
+        self.settle_at_deadline(
+            proposal,
+            Settlement::Dropped,
+            &format!(
+                "proposal {} dropped: its proposer or the lead is no longer a configured supervisor",
+                proposal.id
+            ),
+            ResolvedOutcome::Dropped,
+        )
+        .await
+        .map(|_settled| ())
+    }
+
+    /// Saves the settlement of `proposal`, records `text` in the room and logs `outcome`.
+    ///
+    /// Returns whether the settlement stands. A room entry that cannot be written undoes the settlement and returns
+    /// `false`, so that the next judgement tries again; the failure is logged, not returned.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    async fn settle_at_deadline(
+        &mut self,
+        proposal: &Proposal,
+        settlement: Settlement,
+        text: &str,
+        outcome: ResolvedOutcome,
+    ) -> Result<bool, OwnerError> {
+        let id = proposal.id.clone();
+        let previous = Previous::new(
+            id.clone(),
+            self.parts.state.proposals().to_vec(),
+            self.parts.state.proposal_settlements().to_vec(),
+        );
+        let mut settlements = self.parts.state.proposal_settlements().to_vec();
+        settlements.push(ProposalSettlement {
+            id: id.clone(),
+            settlement,
+        });
+        self.parts.state.set_proposal_settlements(settlements);
+        if let Err(error) = self.save().await {
+            self.parts.state.set_proposal_settlements(previous.settlements.clone());
+            return Err(error);
+        }
+        let recorded = self.record_room_action(text).await;
+        match self.undone_unless_recorded(previous, recorded).await? {
+            Ok(_) => {
+                log_resolved(&id, outcome);
+                Ok(true)
+            }
+            Err(failure) => {
+                tracing::warn!(
+                    proposal = %id,
+                    message = %failure.message,
+                    "the deadline settlement of a proposal cannot be written to the room; it is tried again"
+                );
+                Ok(false)
             }
         }
     }
