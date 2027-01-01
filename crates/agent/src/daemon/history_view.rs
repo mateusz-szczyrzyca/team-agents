@@ -4,6 +4,7 @@
 //! `history.db` reads byte for byte what the file would give. The work runs on the shared bounded pool of history
 //! reads, and the text must fit the answer budget.
 
+use std::io;
 use std::path::Path;
 
 use agent_core::local_time::Zone;
@@ -19,6 +20,49 @@ use crate::environment::unknown_offset_at;
 
 /// The result of a history view, refused with a [`Failure`] the client can act on.
 type Res<T = ()> = Result<T, Failure>;
+
+/// The bytes a `Response` frame adds around an encoded `HistoryText` reply, with the largest request id.
+const HISTORY_TEXT_FRAME_OVERHEAD: usize = 128;
+
+/// Why counting an encoded view stopped.
+enum EncodedStop {
+    /// The encoded reply would pass its budget.
+    TooLarge,
+    /// The history read was cancelled.
+    Cancelled,
+}
+
+/// Counts the bytes of a JSON value up to a limit without keeping the text.
+struct EncodedCounter<'a> {
+    /// The bytes counted so far.
+    written: usize,
+    /// The most bytes the value may take.
+    max: usize,
+    /// Whether the history read was cancelled.
+    cancelled: &'a dyn Fn() -> bool,
+    /// Why counting stopped, if it did.
+    stopped: Option<EncodedStop>,
+}
+
+impl io::Write for EncodedCounter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.stopped.is_none() && (self.cancelled)() {
+            self.stopped = Some(EncodedStop::Cancelled);
+        }
+        if self.stopped.is_none() && self.written.saturating_add(bytes.len()) > self.max {
+            self.stopped = Some(EncodedStop::TooLarge);
+        }
+        if self.stopped.is_some() {
+            return Err(io::Error::other("the encoded view stopped"));
+        }
+        self.written = self.written.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Answers one `agent log` view read-only from `path`, rendered by the daemon.
 pub(super) async fn answer(work: &HistoryWork, path: Option<&Path>, request: HistoryViewRequest) -> Res<Reply> {
@@ -37,7 +81,7 @@ async fn answer_within(
         .to_path_buf();
     let zone = zone_of(request.zone)?;
     let log_request = log_request_of(request.view)?;
-    let text = work
+    let reply = work
         .run(move |cancel| {
             cancel.check()?;
             let reader = Reader::open(&path).map_err(|error| view_failure(&LogError::Read(error)))?;
@@ -46,12 +90,34 @@ async fn answer_within(
             let text = log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
                 .map_err(|error| view_failure(&error))?;
             cancel.check()?;
-            Ok(text)
+            let text = fit(text.into_bytes(), max_bytes)?;
+            let reply = Reply::HistoryText { text };
+            let cancelled = cancel.probe();
+            fit_encoded(&reply, MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES, &cancelled)?;
+            cancel.check()?;
+            Ok(reply)
         })
         .await?;
-    Ok(Reply::HistoryText {
-        text: fit(text.into_bytes(), max_bytes)?,
-    })
+    Ok(reply)
+}
+
+/// Checks that the encoded `HistoryText` reply and its response frame fit `max` bytes.
+fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool) -> Res {
+    let mut counter = EncodedCounter {
+        written: 0,
+        max: max.saturating_sub(HISTORY_TEXT_FRAME_OVERHEAD),
+        cancelled,
+        stopped: None,
+    };
+    let result = serde_json::to_writer(&mut counter, reply);
+    if let Some(stop) = counter.stopped {
+        return Err(match stop {
+            EncodedStop::TooLarge => too_large(),
+            EncodedStop::Cancelled => failure(FailureKind::Refused, "history read cancelled"),
+        });
+    }
+    result.map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
+    Ok(())
 }
 
 /// The `agent log` request of a view: its scope and how it prints.
@@ -67,13 +133,18 @@ fn log_request_of(view: HistoryView) -> Res<LogRequest> {
 /// The text of `text` when it fits `max` bytes, or a refusal naming narrower forms.
 fn fit(text: Vec<u8>, max: usize) -> Res<String> {
     if text.len() > max {
-        return Err(failure(
-            FailureKind::Invalid,
-            "the view is larger than 4 MiB; narrow it: a --round instead of a --team, --no-steps, or the rows \
-             (agent log --team T -n 50)",
-        ));
+        return Err(too_large());
     }
     String::from_utf8(text).map_err(|error| failure(FailureKind::Internal, format!("the view is not text: {error}")))
+}
+
+/// The refusal of a view larger than the answer budget, naming narrower forms.
+fn too_large() -> Failure {
+    failure(
+        FailureKind::Invalid,
+        "the view is larger than 4 MiB; narrow it: a --round instead of a --team, --no-steps, or the rows \
+         (agent log --team T -n 50)",
+    )
 }
 
 /// The zone in which `view` writes its times.
