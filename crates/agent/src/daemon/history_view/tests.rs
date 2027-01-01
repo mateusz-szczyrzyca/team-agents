@@ -1008,7 +1008,10 @@ async fn a_calls_answer_returns_its_cursor() {
         panic!("the calls answer is history text");
     };
     assert_eq!(text.lines().count(), 3, "{text}");
-    assert!(text.contains("first") && text.contains("second") && text.contains("third"), "{text}");
+    assert!(
+        text.contains("first") && text.contains("second") && text.contains("third"),
+        "{text}"
+    );
     assert_eq!(cursor, Some(third));
 
     let none = answer(&HistoryWork::shared(), Some(&path), request(0, None))
@@ -1027,7 +1030,10 @@ async fn a_calls_answer_returns_its_cursor() {
         panic!("the followed calls answer is history text");
     };
     assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(text.contains("third") && !text.contains("first") && !text.contains("second"), "{text}");
+    assert!(
+        text.contains("third") && !text.contains("first") && !text.contains("second"),
+        "{text}"
+    );
     assert_eq!(cursor, Some(third));
 
     let empty_dir = tempfile::tempdir().expect("a temporary directory");

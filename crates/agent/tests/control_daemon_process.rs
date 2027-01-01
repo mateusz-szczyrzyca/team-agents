@@ -3632,14 +3632,11 @@ mod control_daemon_process {
             let mut reader = BufReader::new(stdout);
             loop {
                 let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if sender.send(line).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
+                let Ok(read) = reader.read_line(&mut line) else {
+                    break;
+                };
+                if read == 0 || sender.send(line).is_err() {
+                    break;
                 }
             }
         });
@@ -3648,10 +3645,13 @@ mod control_daemon_process {
             let deadline = Instant::now() + PATIENCE;
             while !lines.iter().any(|line| line.contains(needle)) {
                 let remaining = deadline.checked_duration_since(Instant::now()).unwrap_or_default();
-                match receiver.recv_timeout(remaining) {
-                    Ok(line) => lines.push(line),
-                    Err(_) => panic!("timed out waiting for {needle:?} in the calls follow; got {lines:?}"),
-                }
+                let line = match receiver.recv_timeout(remaining) {
+                    Ok(line) => line,
+                    Err(
+                        std::sync::mpsc::RecvTimeoutError::Timeout | std::sync::mpsc::RecvTimeoutError::Disconnected,
+                    ) => panic!("timed out waiting for {needle:?} in the calls follow; got {lines:?}"),
+                };
+                lines.push(line);
             }
         };
         wait_for(&mut lines, "board add");
@@ -3785,7 +3785,10 @@ mod control_daemon_process {
         );
         let stderr = String::from_utf8_lossy(&through.stderr);
         assert_eq!(through.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("--reminders takes no round, team, row filter or format"), "{stderr}");
+        assert!(
+            stderr.contains("--reminders takes no round, team, row filter or format"),
+            "{stderr}"
+        );
         assert!(!stderr.contains("no local history.db"), "{stderr}");
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
