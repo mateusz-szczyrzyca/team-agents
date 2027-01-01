@@ -1500,7 +1500,7 @@ async fn an_interrupted_approved_start_is_held_open_and_recovered_on_restart() {
                 agents: recommended.clone(),
             };
         }
-        other => panic!("expected Valid outcome, got {other:?}"),
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
     }
     sidecar[0].started_team = None;
     let store = StateStore::open(rig.home.clone()).await.unwrap();
