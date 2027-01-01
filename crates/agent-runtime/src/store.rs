@@ -2399,6 +2399,183 @@ mod tests {
         assert_eq!(store.load_produced_list_questions(&task).await.unwrap(), Vec::new());
     }
 
+    #[tokio::test]
+    async fn produced_list_questions_roundtrip_all_valid_and_broken_states() {
+        use agent_core::protocol::AgentList;
+        use agent_core::state::{BrokenProducedListState, PrNumber, ProducedListOutcome, ProducedListQuestionState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let recommended = AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap();
+        let chosen = AgentList::try_from(vec!["codex-1".parse().unwrap(), "claude-1".parse().unwrap()]).unwrap();
+        let base = |num: u32, outcome: ProducedListOutcome| ProducedListQuestion {
+            number: std::num::NonZeroU32::new(num).unwrap(),
+            team: "team-20261111-193001-a1b2".parse().unwrap(),
+            item: "1.1".parse().unwrap(),
+            pr: PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
+            path: "tasks/next.md".parse().unwrap(),
+            outcome,
+        };
+        let questions = vec![
+            base(
+                1,
+                ProducedListOutcome::Valid {
+                    text: "# One\n".to_owned(),
+                    recommended: recommended.clone(),
+                    state: ProducedListQuestionState::Deferred,
+                },
+            ),
+            base(
+                2,
+                ProducedListOutcome::Valid {
+                    text: "# Two\n".to_owned(),
+                    recommended: recommended.clone(),
+                    state: ProducedListQuestionState::Waiting,
+                },
+            ),
+            base(
+                3,
+                ProducedListOutcome::Valid {
+                    text: "# Three\n".to_owned(),
+                    recommended: recommended.clone(),
+                    state: ProducedListQuestionState::Start { agents: chosen },
+                },
+            ),
+            base(
+                4,
+                ProducedListOutcome::Valid {
+                    text: "# Four\n".to_owned(),
+                    recommended,
+                    state: ProducedListQuestionState::Dismissed,
+                },
+            ),
+            base(
+                5,
+                ProducedListOutcome::Broken {
+                    error: "missing file".to_owned(),
+                    state: BrokenProducedListState::Deferred,
+                },
+            ),
+            base(
+                6,
+                ProducedListOutcome::Broken {
+                    error: "bad syntax".to_owned(),
+                    state: BrokenProducedListState::Waiting,
+                },
+            ),
+            base(
+                7,
+                ProducedListOutcome::Broken {
+                    error: "disallowed path".to_owned(),
+                    state: BrokenProducedListState::Dismissed,
+                },
+            ),
+        ];
+
+        store.save_produced_list_questions(&task, &questions).await.unwrap();
+        assert_eq!(store.load_produced_list_questions(&task).await.unwrap(), questions);
+    }
+
+    #[tokio::test]
+    async fn remove_produced_list_questions_succeeds_when_file_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+
+        assert!(!home.produced_list_file(&task).exists());
+        store.remove_produced_list_questions(&task).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn save_produced_list_questions_rejects_oversized_payload_and_keeps_previous_file() {
+        use agent_core::protocol::AgentList;
+        use agent_core::state::{PrNumber, ProducedListOutcome, ProducedListQuestionState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let recommended = AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap();
+        let first = vec![ProducedListQuestion {
+            number: std::num::NonZeroU32::MIN,
+            team: "team-20261111-193001-a1b2".parse().unwrap(),
+            item: "1.1".parse().unwrap(),
+            pr: PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
+            path: "tasks/next.md".parse().unwrap(),
+            outcome: ProducedListOutcome::Valid {
+                text: "# Kept\n".to_owned(),
+                recommended: recommended.clone(),
+                state: ProducedListQuestionState::Waiting,
+            },
+        }];
+        store.save_produced_list_questions(&task, &first).await.unwrap();
+
+        let oversized = vec![ProducedListQuestion {
+            outcome: ProducedListOutcome::Valid {
+                text: "x".repeat(MAX_TASK_FILE_BYTES + 1),
+                recommended,
+                state: ProducedListQuestionState::Waiting,
+            },
+            ..first[0].clone()
+        }];
+        let error = store.save_produced_list_questions(&task, &oversized).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                StoreError::ProducedListsTooLarge { path, bytes, limit }
+                    if *path == home.produced_list_file(&task)
+                        && *limit == MAX_TASK_FILE_BYTES
+                        && *bytes > *limit
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.load_produced_list_questions(&task).await.unwrap(), first);
+    }
+
+    #[tokio::test]
+    async fn load_produced_list_questions_rejects_malformed_and_contradictory_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let path = home.produced_list_file(&task);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        for bad in [
+            "not json",
+            r#"[{"number":1,"team":"team-20261111-193001-a1b2","item":"1.1","pr":7,"commit":"cccccccccccccccccccccccccccccccccccccccc","path":"tasks/next.md","state":"start"}]"#,
+            r#"[{"number":1,"team":"team-20261111-193001-a1b2","item":"1.1","pr":7,"commit":"cccccccccccccccccccccccccccccccccccccccc","path":"tasks/next.md","outcome":{"outcome":"valid","text":"ok","error":"bad","recommended":["claude-1"],"state":{"state":"waiting"}}}]"#,
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let error = store.load_produced_list_questions(&task).await.unwrap_err();
+            assert!(
+                matches!(&error, StoreError::ParseProducedLists { path: err_path, .. } if *err_path == path),
+                "{bad}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_produced_list_questions_reports_removal_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let path = home.produced_list_file(&task);
+        std::fs::create_dir_all(&path).unwrap();
+
+        let error = store.remove_produced_list_questions(&task).await.unwrap_err();
+        assert!(
+            matches!(&error, StoreError::RemoveProducedLists { path: err_path, .. } if *err_path == path),
+            "{error:?}"
+        );
+    }
+
     /// The after-merge questions file as one installation wrote it: one question in each state of the feature.
     const AFTER_MERGE_QUESTIONS_FIXTURE: &str =
         include_str!("../../agent-core/tests/fixtures/after-merge-questions.json");
