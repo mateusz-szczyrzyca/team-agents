@@ -63,6 +63,17 @@ pub(crate) struct LogZones {
     pub(crate) output: Zone,
 }
 
+/// How a print formats its output, reads times and asks the daemon to show them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PrintOptions {
+    /// The format of the printed output.
+    pub(crate) format: Format,
+    /// The zones used to read and print times.
+    pub(crate) zones: LogZones,
+    /// The zone sent to the daemon for a view.
+    pub(crate) view_zone: ViewZone,
+}
+
 /// Row arguments; their presence opts a scoped story into log queries.
 #[derive(Debug, Args)]
 pub(crate) struct RowArgs {
@@ -162,11 +173,14 @@ impl RowArgs {
         path: &Path,
         socket: &Path,
         scope: Scope,
-        format: Format,
-        zones: LogZones,
-        view_zone: ViewZone,
+        options: PrintOptions,
         out: &mut impl Write,
     ) -> Result<(), LogError> {
+        let PrintOptions {
+            format,
+            zones,
+            view_zone,
+        } = options;
         let supervisor = RunEnvironment::from_process().supervisor;
         if supervisor.is_some() && !path.exists() {
             if self.stats {

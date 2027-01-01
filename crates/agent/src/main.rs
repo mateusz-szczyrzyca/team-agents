@@ -1549,9 +1549,11 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             &home.history_file(),
             &home.socket_file(),
             scope,
-            format,
-            zones,
-            view_zone(environment, args.utc),
+            commands::log::rows::PrintOptions {
+                format,
+                zones,
+                view_zone: view_zone(environment, args.utc),
+            },
             out,
         )?;
         return Ok(());
