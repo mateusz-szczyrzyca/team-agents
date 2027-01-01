@@ -1925,10 +1925,11 @@ async fn a_daemon_refusal_of_the_write_form_is_shown_with_its_reason() {
 
 /// The request id the write form's hidden field carries on this answer, `None` without the field.
 fn hidden_request_id(body: &str) -> Option<String> {
-    let start = body.find("name=\"request\" value=\"")?;
-    let value = &body[start + "name=\"request\" value=\"".len()..];
-    let end = value.find('"')?;
-    Some(value[..end].to_owned())
+    let marker = "name=\"request\" value=\"";
+    let start = body.find(marker)? + marker.len();
+    let rest = body.split_at_checked(start)?.1;
+    let end = rest.find('"')?;
+    rest.split_at_checked(end).map(|(id, _)| id.to_owned())
 }
 
 #[tokio::test]
