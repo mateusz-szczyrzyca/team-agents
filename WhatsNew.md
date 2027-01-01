@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.516.0 · agent-core 0.434.0 · agent-runtime 0.329.0 · agent-web 0.164.0 — 01.01.2027 — PR #1353
-
-### Bug fixes
-- [agent] [agent-core] [agent-runtime] [agent-web] A message to the supervisors that the daemon is slow to take is no longer shown as failed, and sending it again does not write it twice.
-
 ## agent 0.515.0 · agent-core 0.433.0 · agent-runtime 0.328.0 — 01.01.2027 — PR #1351
 
 ### New features
