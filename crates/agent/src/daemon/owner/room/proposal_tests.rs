@@ -877,13 +877,16 @@ async fn an_unresolved_proposal_notifies_the_human_once() {
 
 /// The configuration of a `consensus_or_human` room with the supervisors `names`, each allowed to stop tasks.
 fn consensus_config(names: &[&str]) -> String {
+    use std::fmt::Write as _;
     let mut text = String::from(
         "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"consensus_or_human\"\n",
     );
     for name in names {
-        text.push_str(&format!(
+        write!(
+            text,
             "[supervisors.{name}]\ncli = \"claude\"\npermissions = [\"stop\"]\n"
-        ));
+        )
+        .unwrap();
     }
     text
 }
