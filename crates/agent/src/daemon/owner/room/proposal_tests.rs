@@ -1092,3 +1092,27 @@ async fn a_notice_with_long_reasons_from_every_supervisor_still_goes_out() {
         );
     }
 }
+
+/// Many supervisors who all vote with long reasons still get one notice: the vote lines take their own bytes from the body.
+#[tokio::test]
+async fn a_notice_from_a_hundred_supervisors_still_goes_out() {
+    let names: Vec<String> = std::iter::once("alpha".to_owned())
+        .chain((1..100).map(|index| format!("s{index:03}{}", "x".repeat(33))))
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&refs)).await;
+    let id = stop_proposal(&mut checked).await;
+    let long = "r".repeat(1000);
+    for by in &names[1..] {
+        vote_on(&mut checked.owner, by, &id, false, &long).await;
+    }
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the notice of a hundred supervisors is written within the body limit"
+    );
+}
