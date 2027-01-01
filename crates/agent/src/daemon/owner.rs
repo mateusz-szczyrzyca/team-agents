@@ -889,6 +889,9 @@ pub(super) struct Owner {
     pub(super) task_git: agent_runtime::git::task::TaskGit,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
+    /// Judgements still to skip before an unresolved notice is tried again, after a delivery missed its budget: a
+    /// command that hangs is not run at every tick. Zero when no delivery is held back.
+    notice_retry_skips: u32,
     /// The runs that are going.
     runs: JoinSet<Result<RunVerdict, EngineError>>,
     /// The task of each run that is going, by the run's task in the runtime.
@@ -1259,6 +1262,7 @@ impl Owner {
             bus_host_failures: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             task_git,
             idle_attempts: HashMap::new(),
+            notice_retry_skips: 0,
             parts: Box::new(parts),
             runs: JoinSet::new(),
             running: HashMap::new(),

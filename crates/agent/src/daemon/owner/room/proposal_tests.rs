@@ -1288,3 +1288,53 @@ async fn a_timed_out_notice_waits_before_its_next_attempt() {
         "a later judgement tries the notice again"
     );
 }
+
+/// With several unresolved proposals and a command that hangs, one judgement returns within the delivery budget, and
+/// the notices that are left go out on later judgements once the command answers.
+#[tokio::test(start_paused = true)]
+async fn the_notices_left_after_a_hanging_command_go_out_once_it_answers() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[notifications]\ncommand = [\"sh\", \"-c\", \"if [ -e answer ]; then exit 0; fi; sleep 600\", \"x\"]\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let mut ids = Vec::new();
+    for by in ["alpha", "beta", "gamma"] {
+        let id = offer(
+            &mut checked.owner,
+            by,
+            Command::Stop(ControlRequest {
+                target: Target::Task(task(2)),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        ids.push(id);
+    }
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    let started = tokio::time::Instant::now();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(
+        started.elapsed(),
+        std::time::Duration::from_secs(5),
+        "one judgement waits one budget"
+    );
+
+    // The command answers by a real process: the paused clock would run its timeout first, so real time resumes here.
+    tokio::time::resume();
+    let notices = checked.daemon.home.notifications_dir();
+    std::fs::create_dir_all(&notices).unwrap();
+    std::fs::write(notices.join("answer"), "").unwrap();
+    for _ in 0..40 {
+        checked.owner.expire_proposals(at_deadline).await.unwrap();
+    }
+    for id in &ids {
+        assert!(
+            checked.owner.parts.state.proposal_escalations().contains(id),
+            "{id} is handed to the human once the command answers"
+        );
+    }
+}

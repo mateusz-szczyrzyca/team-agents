@@ -28,6 +28,10 @@ const NOTICES_PER_JUDGEMENT: usize = 1;
 /// proposal stays open, and a later judgement sends the notice again.
 const NOTICE_DELIVERY_BUDGET: Duration = Duration::from_secs(5);
 
+/// Judgements that skip the delivery after one missed its budget: about one minute at the daemon's five-second tick,
+/// so a hanging command holds the owner for one budget per minute instead of per tick.
+const NOTICE_RETRY_JUDGEMENTS: u32 = 12;
+
 /// Largest reason the room keeps, in bytes: a reason is never longer than the room's own limit.
 const MAX_REASON_BYTES: usize = 16 * 1024;
 
@@ -138,6 +142,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the proposal is then judged again at the next tick.
     pub(in crate::daemon::owner) async fn expire_proposals(&mut self, now: Timestamp) -> Result<(), OwnerError> {
+        if self.notice_retry_skips > 0 {
+            self.notice_retry_skips = self.notice_retry_skips.saturating_sub(1);
+            return Ok(());
+        }
         let announced = self.parts.state.proposal_escalations().to_vec();
         let unresolved: Vec<Proposal> = self
             .parts
@@ -179,6 +187,7 @@ impl Owner {
             // The cause was logged where it happened: the proposal stays open and is judged again at the next tick.
             Ok(Err(NotDelivered)) => return Ok(()),
             Err(elapsed) => {
+                self.notice_retry_skips = NOTICE_RETRY_JUDGEMENTS;
                 tracing::warn!(
                     event = LogEvent::NotificationFailed.as_str(),
                     proposal = %proposal.id,
