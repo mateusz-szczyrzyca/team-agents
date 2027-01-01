@@ -1087,3 +1087,137 @@ async fn a_runs_own_answer_to_a_produced_list_question_is_refused() {
         sidecar[0].outcome
     );
 }
+
+#[tokio::test]
+async fn an_invalid_produces_declaration_records_a_broken_question() {
+    use agent_core::ids::{BranchName, ItemId};
+    use agent_core::state::{CommitId, MergeReceipt, PrNumber, PullRequest, Timestamp};
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.status_is(&lead, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    // Replace the stored task list's Produces: path with an invalid traversal path; TaskList::parse keeps it
+    // leniently while TaskList::produced(id) rejects it at merge time.
+    let saved = std::fs::read_to_string(rig.home.state_file()).unwrap();
+    let corrupted = saved.replace(
+        "Produces: task-list tasks/follow-up.md",
+        "Produces: task-list ../escape.md",
+    );
+    assert_ne!(corrupted, saved, "stored state must contain the Produces: line");
+    std::fs::write(rig.home.state_file(), corrupted).unwrap();
+
+    let (mut owner, clock) = owner_for_rig(&rig).await;
+    let item: ItemId = "1.1".parse().unwrap();
+    let pr = PrNumber::new(NonZeroU32::new(7).unwrap());
+    let head = CommitId::try_from("a".repeat(40)).unwrap();
+    let commit = CommitId::try_from("c".repeat(40)).unwrap();
+    let receipt = MergeReceipt {
+        pr: PullRequest {
+            number: pr,
+            branch: BranchName::try_from("agents/claude-1/task-1-1.1".to_owned()).unwrap(),
+            opened_at: Timestamp::now(&clock).unwrap(),
+        },
+        head,
+        commit: Some(commit.clone()),
+    };
+    owner
+        .record_produced_list_questions(&team_id, pr, &[item], Some(&receipt))
+        .await
+        .unwrap();
+
+    let sidecar = read_sidecar(&rig, &lead);
+    assert_eq!(
+        sidecar.len(),
+        1,
+        "an invalid Produces: declaration must record a broken produced-list question"
+    );
+    assert_eq!(sidecar[0].commit, Some(commit));
+    assert_eq!(sidecar[0].path, None);
+    assert!(
+        matches!(
+            &sidecar[0].outcome,
+            ProducedListOutcome::Broken {
+                state: BrokenProducedListState::Waiting,
+                error,
+            } if error.contains("invalid Produces:")
+        ),
+        "{:?}",
+        sidecar[0].outcome
+    );
+    let text = std::fs::read_to_string(rig.home.questions_file(&lead, NonZeroU32::MIN)).unwrap();
+    assert!(!text.contains("a) Start it with the recommended agents"), "{text}");
+    assert!(
+        text.contains("b) Do not start it; the list stays in the repository."),
+        "{text}"
+    );
+    assert!(text.contains("invalid Produces:"), "{text}");
+}
+
+#[tokio::test]
+async fn a_merge_without_commit_persists_none_commit_and_declared_path() {
+    use agent_core::ids::{BranchName, ItemId};
+    use agent_core::repo_path::RepoPath;
+    use agent_core::state::{CommitId, MergeReceipt, PrNumber, PullRequest, Timestamp};
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.status_is(&lead, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let (mut owner, clock) = owner_for_rig(&rig).await;
+    let item: ItemId = "1.1".parse().unwrap();
+    let pr = PrNumber::new(NonZeroU32::new(7).unwrap());
+    let head = CommitId::try_from("a".repeat(40)).unwrap();
+    let receipt = MergeReceipt {
+        pr: PullRequest {
+            number: pr,
+            branch: BranchName::try_from("agents/claude-1/task-1-1.1".to_owned()).unwrap(),
+            opened_at: Timestamp::now(&clock).unwrap(),
+        },
+        head,
+        commit: None,
+    };
+    owner
+        .record_produced_list_questions(&team_id, pr, &[item], Some(&receipt))
+        .await
+        .unwrap();
+
+    let sidecar = read_sidecar(&rig, &lead);
+    assert_eq!(sidecar.len(), 1);
+    assert_eq!(sidecar[0].commit, None);
+    assert_eq!(
+        sidecar[0].path.as_ref().map(RepoPath::as_str),
+        Some("tasks/follow-up.md")
+    );
+    assert!(
+        matches!(
+            &sidecar[0].outcome,
+            ProducedListOutcome::Broken {
+                state: BrokenProducedListState::Waiting,
+                error,
+            } if error.contains("commit")
+        ),
+        "{:?}",
+        sidecar[0].outcome
+    );
+}
