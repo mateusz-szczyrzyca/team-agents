@@ -1730,3 +1730,472 @@ async fn an_unrelated_matching_preexisting_team_is_not_claimed_on_restart() {
         "start must record the newly created team, not the unrelated preexisting one"
     );
 }
+
+#[test]
+fn docs_example_parses_with_investigator_tier() {
+    use std::path::Path;
+
+    use agent_core::ids::ItemId;
+    use agent_core::kinds::Tier;
+    use agent_core::task_list::check_like_run;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/task-list-produces.md");
+    let text = std::fs::read_to_string(&path).expect("read docs/examples/task-list-produces.md");
+    let list = check_like_run(&text).expect("example must pass check_like_run");
+    let item: ItemId = "1.1".parse().unwrap();
+    assert_eq!(
+        list.required_tier(item),
+        Some(Tier::Investigator),
+        "item 1.1 in docs/examples/task-list-produces.md must require Tier::Investigator"
+    );
+    assert!(
+        list.produced(item).unwrap().is_some(),
+        "item 1.1 must declare Produces: task-list"
+    );
+    assert_eq!(
+        list.items().count(),
+        1,
+        "example must not duplicate the produced list's work in a second stage of the same team"
+    );
+}
+
+#[tokio::test]
+async fn deferred_refusal_survives_restart_with_its_reason() {
+    use agent_core::config::AbsolutePath;
+    use agent_core::protocol::AgentList;
+    use agent_core::state::{AnsweredVia, Question};
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (_producing, lead) = start_and_merge_produced(&mut rig).await;
+    rig.stop().await.unwrap();
+
+    // Put an approved start for an unknown agent in the sidecar while question 2 blocks re-asking.
+    let mut sidecar = read_sidecar(&rig, &lead);
+    let bad_agents = AgentList::try_from(vec!["unknown-agent".parse::<AgentName>().unwrap()]).unwrap();
+    match &mut sidecar[0].outcome {
+        ProducedListOutcome::Valid { state, .. } => {
+            *state = ProducedListQuestionState::Start { agents: bad_agents };
+        }
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
+    }
+    sidecar[0].start = ProducedListStart::Idle;
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    let asked_at = member.open_question().expect("open question 1").asked_at();
+    member
+        .answer_question(NonZeroU32::MIN, asked_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    let q2_num = NonZeroU32::new(2).unwrap();
+    let q2_path = AbsolutePath::try_from(rig.home.questions_file(&lead, q2_num).to_str().unwrap().to_owned()).unwrap();
+    member.ask_question(Question::new(q2_num, q2_path, asked_at)).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    // Start the daemon: recovery tries unknown-agent, gets refused, resets to Deferred, and defers behind question 2.
+    rig.start().await;
+    let lead_for_wait = lead.clone();
+    let home_for_wait = rig.home.clone();
+    rig.state_where("unknown-agent refusal persisted as Deferred", move |_| {
+        let path = home_for_wait.produced_list_file(&lead_for_wait);
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let Ok(qs) = serde_json::from_str::<Vec<ProducedListQuestion>>(&raw) else {
+            return false;
+        };
+        matches!(
+            qs.first().map(|q| &q.outcome),
+            Some(ProducedListOutcome::Valid {
+                state: ProducedListQuestionState::Deferred,
+                ..
+            })
+        )
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    // Restart with question 2 answered so the deferred refusal is now asked as question 3.
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    member
+        .answer_question(q2_num, asked_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    rig.start().await;
+    let q3 = wait_for_produced_question(&rig, &lead, 3).await;
+    assert!(
+        q3.contains("unknown-agent"),
+        "deferred refusal must retain its reason across daemon restart: {q3}"
+    );
+    assert!(q3.contains("a) Start it with the recommended agents"), "{q3}");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn origin_ahead_of_merge_commit_starts_at_origin_tip() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    // Advance origin/main one commit beyond the merge commit using a temporary clone.
+    let origin_url = String::from_utf8(
+        Command::new("git")
+            .args(["-C", rig.repo.to_str().unwrap(), "remote", "get-url", "origin"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let origin_url = origin_url.trim().to_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["clone", &origin_url, tmp.path().to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(tmp.path().join("later.txt"), "after merge\n").unwrap();
+    for args in [
+        &["config", "user.name", "Tester"][..],
+        &["config", "user.email", "tester@example.com"][..],
+        &["add", "later.txt"][..],
+        &["commit", "-m", "advance origin main"][..],
+        &["push", "origin", "main"][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(["-C", tmp.path().to_str().unwrap()])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let origin_tip = String::from_utf8(
+        Command::new("git")
+            .args(["-C", tmp.path().to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let origin_tip = origin_tip.trim().to_owned();
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+
+    let state = rig.state();
+    let started = state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("new team started");
+    let new_lead = started.crew().roster()[0].1.task().clone();
+    let worktree = rig.home.worktree_dir(started.repo(), &new_lead);
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["-C", worktree.to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        head.trim(),
+        origin_tip,
+        "when origin/main is ahead of the merge commit, the new team must start at origin/main"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn origin_without_merge_commit_starts_at_merge_commit() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let initial_main = String::from_utf8(
+        Command::new("git")
+            .args(["-C", rig.repo.to_str().unwrap(), "rev-parse", "main"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let initial_main = initial_main.trim().to_owned();
+
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+    let sidecar = read_sidecar(&rig, &lead);
+    let merge_commit = sidecar[0]
+        .commit
+        .as_ref()
+        .expect("merge commit recorded")
+        .as_str()
+        .to_owned();
+
+    // Move origin's refs/heads/main back to the pre-merge commit so origin/main does not contain merge_commit.
+    let origin_url = String::from_utf8(
+        Command::new("git")
+            .args(["-C", rig.repo.to_str().unwrap(), "remote", "get-url", "origin"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let origin_url = origin_url.trim().to_owned();
+    assert!(
+        Command::new("git")
+            .args(["-C", &origin_url, "update-ref", "refs/heads/main", &initial_main,])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+
+    let state = rig.state();
+    let started = state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("new team started");
+    let new_lead = started.crew().roster()[0].1.task().clone();
+    let worktree = rig.home.worktree_dir(started.repo(), &new_lead);
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["-C", worktree.to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        head.trim(),
+        merge_commit,
+        "when origin/main does not contain the merge commit, the new team must start at the merge commit"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_reservation_absent_from_state_retries_start_on_restart() {
+    use agent_core::ids::TeamId;
+    use agent_core::state::AnsweredVia;
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+    rig.stop().await.unwrap();
+
+    let phantom: TeamId = "team-20261111-193001-dead".parse().unwrap();
+    let mut sidecar = read_sidecar(&rig, &lead);
+    match &mut sidecar[0].outcome {
+        ProducedListOutcome::Valid { recommended, state, .. } => {
+            *state = ProducedListQuestionState::Start {
+                agents: recommended.clone(),
+            };
+        }
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
+    }
+    sidecar[0].start = ProducedListStart::Reserved { team: phantom.clone() };
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    let answered_at = member.open_question().expect("open question 1").asked_at();
+    member
+        .answer_question(NonZeroU32::MIN, answered_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    rig.start().await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    let after = rig.state();
+    assert_eq!(
+        after.teams().len(),
+        2,
+        "a reservation naming a team absent from state.json must retry and start a new team"
+    );
+    let started = after
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("new team started");
+    assert_ne!(started.id(), &phantom);
+    let started_id = started.id().clone();
+    rig.stop().await.unwrap();
+
+    let settled = read_sidecar(&rig, &lead);
+    assert_eq!(settled[0].start, ProducedListStart::Started { team: started_id });
+}
+
+#[tokio::test]
+async fn pending_start_ignores_duplicate_request() {
+    use agent_core::state::AnsweredVia;
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+    rig.stop().await.unwrap();
+
+    let mut sidecar = read_sidecar(&rig, &lead);
+    match &mut sidecar[0].outcome {
+        ProducedListOutcome::Valid { recommended, state, .. } => {
+            *state = ProducedListQuestionState::Start {
+                agents: recommended.clone(),
+            };
+        }
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
+    }
+    sidecar[0].start = ProducedListStart::Idle;
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    let answered_at = member.open_question().expect("open question 1").asked_at();
+    member
+        .answer_question(NonZeroU32::MIN, answered_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    owner
+        .watch
+        .produced_list_starts
+        .pending
+        .insert((producing.clone(), sidecar[0].item, sidecar[0].pr));
+    owner.recover_produced_list_questions().await.unwrap();
+    assert!(
+        owner.watch.produced_list_starts.answers.is_empty(),
+        "a start already in flight in pending must not be started a second time"
+    );
+    assert_eq!(owner.parts.state.teams().len(), 1);
+}
+
+#[tokio::test]
+async fn crash_between_state_save_and_reply_settlement_does_not_duplicate() {
+    use agent_core::state::AnsweredVia;
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+    rig.stop().await.unwrap();
+
+    let mut sidecar = read_sidecar(&rig, &lead);
+    match &mut sidecar[0].outcome {
+        ProducedListOutcome::Valid { recommended, state, .. } => {
+            *state = ProducedListQuestionState::Start {
+                agents: recommended.clone(),
+            };
+        }
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
+    }
+    sidecar[0].start = ProducedListStart::Idle;
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    let answered_at = member.open_question().expect("open question 1").asked_at();
+    member
+        .answer_question(NonZeroU32::MIN, answered_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    // Run recovery on an Owner directly so start_formed_run reserves and saves state.json, then drop the Owner
+    // BEFORE produced_list_answer_done consumes the reply (real crash window).
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    owner.recover_produced_list_questions().await.unwrap();
+    let started_id = owner
+        .parts
+        .state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("start_formed_run must have saved the new team to state.json")
+        .id()
+        .clone();
+    drop(owner);
+
+    let after_crash = read_sidecar(&rig, &lead);
+    assert_eq!(
+        after_crash[0].start,
+        ProducedListStart::Reserved {
+            team: started_id.clone()
+        },
+        "pre-save reservation must already be persisted before reply settlement"
+    );
+
+    // Restarting must reconcile the Reserved team into Started without creating a duplicate team.
+    rig.start().await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    looked_again(&rig).await;
+    assert_eq!(
+        rig.state().teams().len(),
+        2,
+        "restart after pre-settlement crash must not duplicate the team"
+    );
+    rig.stop().await.unwrap();
+
+    let settled = read_sidecar(&rig, &lead);
+    assert_eq!(settled[0].start, ProducedListStart::Started { team: started_id });
+}
+
+#[tokio::test]
+async fn origin_url_discovery_failure_returns_error() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (_producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    // Corrupt remote.origin.url with non-UTF-8 bytes so `git remote get-url origin` exits 0 with invalid UTF-8
+    // (GitError::NotUtf8, not GitError::Failed for a missing remote).
+    let cfg_path = rig.repo.join(".git/config");
+    let mut cfg = std::fs::read(&cfg_path).unwrap();
+    let marker = b"url = ";
+    let pos = cfg
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .expect("origin url entry in .git/config");
+    let line_end = cfg[pos..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(cfg.len(), |i| pos + i);
+    cfg.splice(pos + marker.len()..line_end, b"/tmp/\xff\xfe".iter().copied());
+    std::fs::write(&cfg_path, &cfg).unwrap();
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    let lead_for_wait = lead.clone();
+    rig.state_where("origin_url failure re-asked as question 2 or lead closed", move |s| {
+        s.find_task(&lead_for_wait).is_some_and(|f| {
+            f.member.status() == TaskStatus::Done || f.member.open_question().map(|q| q.number().get()) == Some(2)
+        })
+    })
+    .await;
+
+    let after = rig.state();
+    assert_eq!(
+        after.teams().len(),
+        1,
+        "origin_url discovery failure must refuse the start rather than falling back to merge commit"
+    );
+    let found = after.find_task(&lead).expect("lead present");
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.open_question().map(|q| q.number().get()), Some(2));
+    let q2 = wait_for_produced_question(&rig, &lead, 2).await;
+    assert!(
+        q2.contains("cannot inspect origin remote"),
+        "question 2 must report the origin remote discovery error: {q2}"
+    );
+    rig.stop().await.unwrap();
+}
