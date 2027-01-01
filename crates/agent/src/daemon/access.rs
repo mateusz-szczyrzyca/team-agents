@@ -13,7 +13,7 @@ use agent_core::decide::control::{
 };
 use agent_core::ids::SupervisorName;
 use agent_core::log::LogEvent;
-use agent_core::protocol::{Client, ControlToken, Failure, FailureKind, Request};
+use agent_core::protocol::{Client, Command, ControlToken, Failure, FailureKind, Request};
 use agent_runtime::control_tokens::{RunCredential, RunTokens};
 
 /// The control gate of the daemon: it is made once at start and shared by every connection.
@@ -215,11 +215,18 @@ fn log_supervisor_request(
         Err(refusal) => refusal.supervisor_request_outcome(),
     }
     .as_str();
+    // A vote is audited without its voter's name: a supervisor reads the complete history, and a named vote row would
+    // link the voter to the proposal while it is open. The row keeps its command and outcome.
+    let name = if matches!(request.command, Command::Vote { .. }) {
+        None
+    } else {
+        carried_name
+    };
     tracing::info!(
         event = LogEvent::SupervisorRequested.as_str(),
         command = %request.command.name(),
         outcome = outcome,
-        name = carried_name.map(tracing::field::display),
+        name = name.map(tracing::field::display),
         "a supervisor's request reached the daemon"
     );
 }

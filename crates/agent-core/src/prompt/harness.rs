@@ -208,6 +208,8 @@ pub enum HarnessPrompt {
     NoticeSoloSplit,
     /// The notification that open rounds wait for disk space.
     NoticeDiskWait,
+    /// The notification that a supervisor's proposal stayed unresolved at its deadline: its votes and the command to decide.
+    NoticeProposalUnresolved,
     /// The line under the low-space notice that says what the reclaim of the crossing freed.
     NoticeLowDiskReclaimed,
     /// The line under the low-space notice when the reclaim of the crossing freed nothing.
@@ -371,6 +373,7 @@ impl HarnessPrompt {
         Self::NoticeIdleRefused,
         Self::NoticeSoloSplit,
         Self::NoticeDiskWait,
+        Self::NoticeProposalUnresolved,
         Self::NoticeLowDiskReclaimed,
         Self::NoticeLowDiskReclaimedNone,
         Self::NoticeMessageToHuman,
@@ -729,6 +732,11 @@ impl HarnessPrompt {
             Self::NoticeDiskWait => {
                 PromptSpec::new("harness/run/notice-disk-wait.md", Audience::Human, &["free", "min"])
             }
+            Self::NoticeProposalUnresolved => PromptSpec::new(
+                "harness/run/notice-proposal-unresolved.md",
+                Audience::Human,
+                &["proposal", "by", "command", "reason", "votes"],
+            ),
             Self::NoticeLowDiskReclaimed => PromptSpec::new(
                 "harness/run/notice-low-disk-reclaimed.md",
                 Audience::Human,
