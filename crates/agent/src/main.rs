@@ -425,11 +425,18 @@ where
 #[derive(Debug, Args)]
 struct RunArgs {
     /// The agents to run, then the task unless it is in a file: one agent is a task of its own, more are a team.
-    #[arg(required = true, value_name = "AGENTS... TASK")]
+    #[arg(required_unless_present = "check", value_name = "AGENTS... TASK")]
     words: Vec<String>,
     /// The file with the task list, instead of the last argument.
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     file: Option<PathBuf>,
+    /// Check the task list file and exit without starting a team or talking to the daemon.
+    #[arg(
+        long,
+        requires = "file",
+        conflicts_with_all = ["words", "coordinator", "short_desc", "no_merge", "allow_unpushed_base"]
+    )]
+    check: bool,
     /// The agent that coordinates the team; it wins over the `Coordinator:` line of the task list.
     #[arg(long, value_name = "NAME")]
     coordinator: Option<AgentName>,
@@ -1675,6 +1682,14 @@ async fn execute_resource(
 /// # Errors
 /// [`CommandError`].
 async fn execute_run(environment: &Environment, args: RunArgs, out: &mut impl Write) -> Result<(), CommandError> {
+    if args.check {
+        let path = args
+            .file
+            .as_deref()
+            .ok_or(RunError::Words(commands::run::WordsError::NoTask))?;
+        commands::run::check_file(path, out).await?;
+        return Ok(());
+    }
     let directory = environment.directory()?;
     let home = environment.home()?;
     let merge = if args.no_merge {

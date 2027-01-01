@@ -111,7 +111,7 @@ pub(super) struct Reviewing<'a> {
 }
 
 /// What the checks ask the owner to do about a round they hold back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Held {
     /// The round waits on a question that is open, and nothing is to be done.
     Waiting,
@@ -123,6 +123,22 @@ pub(super) enum Held {
     Checklist,
     /// The lead is woken: to be sent back with the reasons, or to put the question to the human.
     WakeLead,
+    /// An item's produced task list is missing or refused by `check_like_run`: send the lead back with `text` once per
+    /// `tip`.
+    ProducedList {
+        /// The branch tip whose produced task list failed.
+        tip: CommitId,
+        /// The error text appended verbatim to the lead's next run prompt.
+        text: String,
+    },
+    /// An item's produced task list failed again at a `tip` that was already sent back once: notify the human directly
+    /// and hold the round.
+    ProducedListRepeat {
+        /// The unchanged branch tip.
+        tip: CommitId,
+        /// The explanation sent to the human.
+        reason: String,
+    },
     /// The lead was woken to put the question and did not: the human is told so directly.
     Notify,
 }
@@ -867,11 +883,15 @@ impl Owner {
         pulls: &Pulls,
         team_id: &TeamId,
         lead: &Lead,
-        held: Held,
+        held: &Held,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         match held {
-            Held::Waiting | Held::Census | Held::Checklist => Ok(()),
+            Held::Waiting
+            | Held::Census
+            | Held::Checklist
+            | Held::ProducedList { .. }
+            | Held::ProducedListRepeat { .. } => Ok(()),
             Held::WakeLead => self.release(&lead.task, Why::Checks, look),
             Held::Notify => {
                 let announcement = Announcement::NotAsked {

@@ -261,3 +261,48 @@ fn run_accepts_the_explicit_unpushed_base_permission() {
             .allow_unpushed_base
     );
 }
+
+#[test]
+fn run_check_accepts_a_good_list_without_a_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let list_path = dir.path().join("list.md");
+    std::fs::write(
+        &list_path,
+        "1. Research\n\
+         [ ] 1.1 Investigate\n\
+         \x20   Produces: task-list tasks/follow.md\n\
+         2. Build\n\
+         Depends on: 1\n\
+         [ ] 2.1 First\n\
+         [ ] 2.2 Second\n",
+    )
+    .unwrap();
+    let path_str = list_path.to_str().unwrap();
+
+    let (code, out, err) = agent(&Environment::new(None), &["run", "--check", "-f", path_str]);
+
+    assert_eq!(code, ExitCode::SUCCESS, "stderr: {err}");
+    assert_eq!(out, "task list ok: 2 features, 3 items\n");
+    assert_eq!(err, "");
+}
+
+#[test]
+fn run_check_names_the_line_of_a_bad_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let list_path = dir.path().join("bad.md");
+    std::fs::write(
+        &list_path,
+        "1. Research\n\
+         [ ] 1.1 Investigate\n\
+         \x20   Produces: task-list ../escape.md\n",
+    )
+    .unwrap();
+    let path_str = list_path.to_str().unwrap();
+
+    let (code, out, err) = agent(&Environment::new(None), &["run", "--check", "-f", path_str]);
+
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(out, "");
+    assert!(err.contains("line 3"), "stderr: {err}");
+    assert!(!err.contains("daemon is not running"), "stderr: {err}");
+}

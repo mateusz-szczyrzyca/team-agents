@@ -768,3 +768,249 @@ async fn a_resolved_proposal_splits_an_escaped_reason_across_room_entries() -> i
     );
     f.stop().await.map_err(io::Error::other)
 }
+
+/// Alpha and beta, both with their configured permissions, for the agreement tests.
+const AGREEING_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Alpha without the `answer` permission, for the test that removes it before a run.
+const ALPHA_WITHOUT_ANSWER: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Stops the daemon of `f` and starts it again with `agreement` in `[supervision]` and the `supervisors` tables, so
+/// the next requests see them. The proposals saved so far stay in the state file.
+async fn restart_with(f: &mut Fixture, agreement: &str, supervisors: &str) -> io::Result<()> {
+    f.stop().await.map_err(io::Error::other)?;
+    fs::write(
+        f.home.config_file(),
+        format!(
+            "{}\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nroom_keep = 20\nagreement = \"{agreement}\"\n{supervisors}",
+            config(3)
+        ),
+    )?;
+    f.shutdown = CancellationToken::new();
+    f.start().await;
+    wait_for_supervisor_socket(f).await
+}
+
+/// Waits until the restarted daemon has bound its supervisors' socket: `Fixture::start` waits only for the control
+/// socket, which the daemon binds first, so a connection made at once can find no socket yet.
+async fn wait_for_supervisor_socket(f: &Fixture) -> io::Result<()> {
+    let socket = f.home.supervisor_socket_file();
+    tokio::time::timeout(PATIENCE, async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)
+}
+
+/// Under `consensus_or_human` the supervisor's yes that completes the agreement runs the proposal as its proposer:
+/// the question is answered at once and the room records the run under alpha's name.
+#[tokio::test]
+async fn an_agreed_proposal_runs_as_the_proposer() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
+    assert_eq!(
+        member_one(&f.state()).open_question(),
+        None,
+        "the agreed answer runs at once"
+    );
+    let entries = room(&f).await?;
+    assert!(
+        entries.iter().any(|entry| entry
+            .text
+            .as_str()
+            .contains("P-1 agreed by the supervisors; executing answer as alpha")),
+        "the run is recorded under the proposer's name"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A permission the proposer lost before the agreement completes refuses the run: the proposal is dropped, the
+/// question stays open and the room says so.
+#[tokio::test]
+async fn a_permission_removed_before_the_run_refuses_it() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    restart_with(&mut f, "consensus_or_human", ALPHA_WITHOUT_ANSWER).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the run is refused: {yes_beta}");
+    assert_eq!(yes_beta["error"]["kind"], "refused");
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "the question stays open when the permission is gone"
+    );
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the dropped proposal is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal whose question the human answered meanwhile is dropped when the agreement completes: the refusal is
+/// recorded and nothing runs.
+#[tokio::test]
+async fn a_proposal_for_an_answered_question_is_dropped() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let answered = request(&mut human, Some(&owner), answer()?).await?;
+    assert!(
+        matches!(answered, Outcome::Ok { .. }),
+        "the human answers the question directly: {answered:?}"
+    );
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the gone target is not run: {yes_beta}");
+    assert_eq!(yes_beta["error"]["kind"], "refused");
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the dropped proposal is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Beta is declared before alpha, so beta leads under `lead` although alpha sorts first.
+const BETA_DECLARED_FIRST: &str = "[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[accounts.example]\nowner = \"example\"\n";
+
+/// Three supervisors: a majority of all of them is two votes.
+const THREE_SUPERVISORS: &str = "[supervisors.alpha]\ncli = \"claude\"\naccount = \"example\"\npermissions = [\"answer\", \"stop\"]\n[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[supervisors.gamma]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Alpha is no longer configured: its proposal has no proposer left among the supervisors.
+const BETA_AND_GAMMA: &str = "[supervisors.beta]\ncli = \"claude\"\naccount = \"example\"\n[supervisors.gamma]\ncli = \"claude\"\naccount = \"example\"\n[accounts.example]\nowner = \"example\"\n";
+
+/// Under `lead` the first declared table leads, whatever its name: beta's yes runs alpha's proposal at once.
+#[tokio::test]
+async fn the_lead_is_the_first_declared_supervisor() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "lead", BETA_DECLARED_FIRST).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut lead = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut lead, Some(&beta), "P-1", true, "the lead agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "the lead's yes is recorded: {yes_beta}");
+    assert_eq!(
+        member_one(&f.state()).open_question(),
+        None,
+        "the lead's yes runs the other supervisor's answer at once"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Under `majority` with three supervisors, the proposer's yes and one more yes are more than half: it runs.
+#[tokio::test]
+async fn a_majority_of_all_supervisors_runs_the_proposal() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "majority", THREE_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
+    assert_eq!(
+        member_one(&f.state()).open_question(),
+        None,
+        "two of three supervisors are a majority: the answer runs"
+    );
+    let listed = list_proposals(&mut participant, Some(&beta)).await?;
+    assert_eq!(
+        proposal_entry(&listed, "P-1")?["resolved"],
+        true,
+        "the outcome is shown"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal whose proposer is no longer configured is dropped by the vote that would run it: no run, a room entry.
+#[tokio::test]
+async fn a_proposal_whose_proposer_left_the_configuration_is_dropped() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    restart_with(&mut f, "consensus_or_human", BETA_AND_GAMMA).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the proposal is not run: {yes_beta}");
+    assert_eq!(yes_beta["error"]["kind"], "refused");
+    assert!(
+        member_one(&f.state()).open_question().is_some(),
+        "the question stays open"
+    );
+    let entries = room(&f).await?;
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.as_str().contains("proposal P-1 dropped")),
+        "the drop is recorded in the room"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// An agreement that ran stays settled after the configuration changes: a later vote is refused, not run again.
+#[tokio::test]
+async fn an_agreed_proposal_stays_settled_when_the_supervisors_change() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes runs the proposal: {yes_beta}");
+
+    restart_with(&mut f, "consensus_or_human", THREE_SUPERVISORS).await?;
+    let gamma = token(&f, "supervisors/gamma/token")?;
+    let mut late = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_gamma = cast_vote(&mut late, Some(&gamma), "P-1", true, "gamma agrees too").await?;
+    assert_eq!(
+        yes_gamma["status"], "error",
+        "a settled proposal is not voted on: {yes_gamma}"
+    );
+    assert_eq!(yes_gamma["error"]["kind"], "refused");
+    assert!(
+        yes_gamma["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("already resolved")),
+        "the vote is refused as resolved, not run again: {yes_gamma}"
+    );
+    let listed = list_proposals(&mut late, Some(&gamma)).await?;
+    assert_eq!(proposal_entry(&listed, "P-1")?["resolved"], true, "the outcome is kept");
+    f.stop().await.map_err(io::Error::other)
+}

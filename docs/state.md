@@ -345,6 +345,8 @@ unchanged and schema 15 stays unchanged; fixture `crates/agent-core/tests/fixtur
 guards pre-field representation. Both reason fields use RoomText and accept at most 16,384 UTF-8 bytes,
 including an empty string.
 
+The optional `supervision.settlements` array is omitted when empty and records how the supervisors settled a proposal without the human's vote: each entry has `id` (the proposal's `P-N`) and `settlement`, `agreed` when the proposal ran as its proposer asked or `dropped` when it was discarded. A later vote on a settled proposal is refused, and a change of the configuration does not change the entry. States written before it load and save byte for byte; fixture `crates/agent-core/tests/fixtures/state-with-proposal-before-settlements.json`.
+
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
 `[supervision] room_keep`, so adding room activity does not change the representation of installations that have not

@@ -265,26 +265,49 @@ const MONTHS: [(&str, Month); 12] = [
 
 /// The status line of a final message: the first line that starts with `STATUS:` once the markup characters `*` and
 /// `` ` ``, the leading whitespace and the marks of a heading (`#`), a quotation (`>`) or a list item (`-`) are
-/// dropped, followed by a word of capital letters and `_`.
+/// dropped, followed by a word of capital letters and `_`. A line inside a fenced code block (```` ``` ```` or `~~~`)
+/// is a quotation and counts only when no line outside a fence is a status line.
 #[must_use]
 pub fn parse_status_line(message: &str) -> StatusLine {
-    message
-        .lines()
-        .find_map(|line| {
-            let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
-            let word: String = plain
-                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '>' | '-'))
-                .strip_prefix("STATUS:")?
-                .trim_start()
-                .chars()
-                .take_while(|c| c.is_ascii_uppercase() || *c == '_')
-                .collect();
-            (!word.is_empty()).then_some(word)
-        })
-        .map_or(StatusLine::Absent, |word| {
-            word.parse::<RunOutcome>()
-                .map_or_else(|unknown| StatusLine::Unknown(unknown.value), StatusLine::Reported)
-        })
+    let mut fenced = false;
+    let mut first_fenced = None;
+    let mut first_open = None;
+    for line in message.lines() {
+        let trimmed = line.trim_start();
+        // As in CommonMark, the info string of a backtick fence holds no backtick: "```STATUS: DONE```" is inline code.
+        let backtick_fence = trimmed
+            .strip_prefix("```")
+            .is_some_and(|rest| !rest.trim_start_matches('`').contains('`'));
+        if backtick_fence || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        let Some(word) = status_word(line) else {
+            continue;
+        };
+        if !fenced {
+            first_open = Some(word);
+            break;
+        }
+        first_fenced.get_or_insert(word);
+    }
+    first_open.or(first_fenced).map_or(StatusLine::Absent, |word| {
+        word.parse::<RunOutcome>()
+            .map_or_else(|unknown| StatusLine::Unknown(unknown.value), StatusLine::Reported)
+    })
+}
+
+/// The word after `STATUS:` when `line` is a status line, as [`parse_status_line`] describes it.
+fn status_word(line: &str) -> Option<String> {
+    let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
+    let word: String = plain
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '>' | '-'))
+        .strip_prefix("STATUS:")?
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+        .collect();
+    (!word.is_empty()).then_some(word)
 }
 
 /// Classifies a finished run.
@@ -1117,6 +1140,47 @@ mod tests {
         assert_eq!(
             parse_status_line("STATUS: QUESTIONS\n\nlater STATUS: DONE\nSTATUS: DONE"),
             StatusLine::Reported(RunOutcome::Questions)
+        );
+    }
+
+    /// Live 01.01.2027: two investigators quoted the coordinator's `SPLIT: 1.1` / `STATUS: SLEEPING` steps in a
+    /// fence and ended `STATUS: DONE`; both were failed as sleeping.
+    #[test]
+    fn a_status_quoted_in_a_code_block_is_not_the_runs_status() {
+        for message in [
+            "Then end that turn with:\n```text\nSPLIT: 1.1\nSTATUS: SLEEPING\n```\n\nSTATUS: DONE",
+            "   ```\n   STATUS: SLEEPING\n   ```\nSTATUS: DONE",
+            "~~~\nSTATUS: QUESTIONS\n~~~\nDone.\nSTATUS: DONE",
+            "```json\n{}\n```\n```text\nSTATUS: FAILED\n```\n**STATUS:** DONE",
+        ] {
+            assert_eq!(
+                parse_status_line(message),
+                StatusLine::Reported(RunOutcome::Done),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_only_inside_a_code_block_still_counts() {
+        for message in ["```\nSTATUS: DONE\n```", "Report.\n~~~text\nSTATUS: DONE\n~~~"] {
+            assert_eq!(
+                parse_status_line(message),
+                StatusLine::Reported(RunOutcome::Done),
+                "{message:?}"
+            );
+        }
+        assert_eq!(
+            parse_status_line("```\nSTATUS: QUESTIONS\n```\n```\nSTATUS: DONE\n```"),
+            StatusLine::Reported(RunOutcome::Questions)
+        );
+    }
+
+    #[test]
+    fn a_status_in_triple_backtick_inline_code_is_no_fence_and_counts() {
+        assert_eq!(
+            parse_status_line("```STATUS: DONE```"),
+            StatusLine::Reported(RunOutcome::Done)
         );
     }
 

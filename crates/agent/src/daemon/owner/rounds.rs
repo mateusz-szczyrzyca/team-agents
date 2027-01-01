@@ -26,6 +26,8 @@ mod follow_up;
 mod human;
 mod merges;
 mod opinions;
+mod produced_check;
+pub(super) use produced_check::ProducedSentBackError;
 pub(in crate::daemon::owner) mod prompts;
 mod publish;
 pub(crate) use publish::PublishQuestionError;
@@ -347,6 +349,15 @@ pub(super) enum Announcement {
         /// The item.
         item: String,
     },
+    /// A produced task list failed again at a tip that was already sent back once: the human is told directly.
+    ProducedListHeld {
+        /// The team.
+        team: TeamId,
+        /// The lead's task.
+        task: TaskId,
+        /// The unchanged commit tip.
+        tip: CommitId,
+    },
     /// The gate still does not pass at this tip after the lead was sent back as often as it is.
     GateNotPassed {
         /// The team.
@@ -411,6 +422,9 @@ pub(in crate::daemon::owner) enum PublishError {
         /// The read failure.
         source: agent_runtime::text_file::TextFileError,
     },
+    /// The durable produced-list send-back record could not be read or written.
+    #[error(transparent)]
+    ProducedSentBack(#[from] produced_check::ProducedSentBackError),
     /// The configured threat document could not be read.
     #[error("cannot read security document {path:?}")]
     SecurityDocument {
@@ -1613,6 +1627,9 @@ mod per_item_open_tip_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_checks_notice.rs"]
 mod per_item_checks_notice_tests;
+#[cfg(test)]
+#[path = "rounds/tests/produced_check.rs"]
+mod produced_check_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_checklist.rs"]
 mod worker_checklist_tests;

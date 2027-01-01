@@ -38,6 +38,7 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize, ParseIntError};
 
 use crate::decide::acceptance::{AcceptanceAnswer, acceptance_answer};
+use crate::decide::produced_list::{ProducedListAnswer, produced_list_answer};
 
 /// Largest questions file accepted, in bytes: a bound on untrusted input, far above any real file.
 pub const MAX_QUESTIONS_BYTES: usize = 1 << 20;
@@ -348,6 +349,10 @@ pub enum AnswerProblem {
     ChecksVerdict(checks::InvalidChecksVerdict),
     /// The acceptance question needs `a` or `b` as its verdict.
     AcceptanceAnswer,
+    /// The produced task list question needs `a`, `run: <agent> ...`, or `b` as its verdict.
+    ProducedListAnswer,
+    /// The broken produced task list question needs `b` as its verdict.
+    ProducedListBrokenAnswer,
 }
 
 /// The questions of a file that cannot be answered from their verdicts, each with its problem, in file order.
@@ -517,6 +522,33 @@ impl Entry {
             None => false,
         }
     }
+
+    /// Whether this is a post-merge produced task list question.
+    #[must_use]
+    pub fn is_produced_list_question(&self) -> bool {
+        self.title.starts_with("Item ")
+            && self.title.contains(" produced task list `")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "b) Do not start it; the list stays in the repository.")
+    }
+
+    /// Whether this produced task list question offers starting the list (`a)` and `run:`).
+    fn offers_start_produced_list(&self) -> bool {
+        self.body
+            .lines()
+            .any(|line| line.trim().starts_with("a) Start it with the recommended agents"))
+    }
+
+    /// Whether a produced task list question takes `text` as its answer.
+    fn takes_produced_list_answer(&self, text: &str) -> bool {
+        match produced_list_answer(text) {
+            Some(ProducedListAnswer::Dismiss) => true,
+            Some(ProducedListAnswer::Recommended | ProducedListAnswer::Run(_)) => self.offers_start_produced_list(),
+            None => false,
+        }
+    }
 }
 
 impl Entry {
@@ -539,6 +571,19 @@ impl Entry {
                     Ok(Choice::Own(own.as_str().to_owned()))
                 }
                 Some(_) => Err(AnswerProblem::AcceptanceAnswer),
+            };
+        }
+        if self.is_produced_list_question() {
+            return match self.verdict() {
+                None => Err(AnswerProblem::MissingVerdict),
+                Some(Verdict::Own(own)) if self.takes_produced_list_answer(own.as_str()) => {
+                    Ok(Choice::Own(own.as_str().to_owned()))
+                }
+                Some(_) => Err(if self.offers_start_produced_list() {
+                    AnswerProblem::ProducedListAnswer
+                } else {
+                    AnswerProblem::ProducedListBrokenAnswer
+                }),
             };
         }
         match (self.verdict(), self.recommendation()) {
@@ -781,8 +826,10 @@ impl QuestionsFile {
     /// What the human answered, question by question.
     ///
     /// # Errors
-    /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts and
-    /// acceptance answers that are neither `a`, `b` nor a comment `c <text>` on a question that offers `c)`.
+    /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts,
+    /// acceptance answers that are neither `a`, `b` nor a comment `c <text>` on a question that offers `c)`, and
+    /// produced-list question verdicts that are neither `a`, `run: <agent> ...` nor `b` (or anything other than `b`
+    /// on a broken produced-list question).
     pub fn answers(&self) -> Result<Vec<Answer>, AnswersError> {
         let mut answers = Vec::with_capacity(self.entries.len());
         let mut problems = Vec::new();
@@ -1085,6 +1132,12 @@ impl fmt::Display for AnswerProblem {
             Self::ChecksVerdict(_) => checks::INVALID_VERDICT,
             Self::AcceptanceAnswer => {
                 "Write `a` to run the failed checks again or `b` to accept the team as done, and complete the verdict before sending the file."
+            }
+            Self::ProducedListAnswer => {
+                "Write `a` to start with the recommended agents, `run: <agent> ...` to start with those agents, or `b` not to start it, and complete the verdict before sending the file."
+            }
+            Self::ProducedListBrokenAnswer => {
+                "Write `b` to dismiss this broken produced task list, and complete the verdict before sending the file."
             }
         })
     }
@@ -1880,6 +1933,124 @@ b) Do nothing.
             let error = parsed.answers().expect_err(answer);
             assert_eq!(error.problems[0].0, n(1), "{answer}");
         }
+    }
+
+    #[test]
+    fn produced_list_question_accepts_a_b_and_run_agents() {
+        let text = "# Questions — task-1\n\n## 1. Item 1.1 (pull request #7) of team team-1 produced task list `tasks/next.md`: start it as a new team?\nShort summary.\n\na) Start it with the recommended agents (`claude-1`).\nb) Do not start it; the list stays in the repository.\n`run: <agent> <agent> ...` — start it with those agents.\n\n**Recommended:** a)\n\n**Verdict:**\n";
+        for answer in ["a", "b", "run: claude-1 codex-1"] {
+            let mut file = QuestionsFile::parse(text).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let answers = parsed.answers().unwrap_or_else(|error| panic!("{answer}: {error}"));
+            assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
+        }
+        for refused in ["ok", "yes", "c foo", "run:", "run: bad/agent"] {
+            let mut file = QuestionsFile::parse(text).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(refused).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(refused);
+            assert_eq!(
+                error.problems[0],
+                (n(1), AnswerProblem::ProducedListAnswer),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_produced_list_question_accepts_only_b() {
+        let text = "# Questions — task-1\n\n## 1. Item 1.1 (pull request #7) of team team-1 produced task list `tasks/next.md`: start it as a new team?\nThe produced task list failed its check at the merge commit: missing file.\n\nb) Do not start it; the list stays in the repository.\n\n**Recommended:** b)\n\n**Verdict:**\n";
+        let mut file = QuestionsFile::parse(text).unwrap();
+        file.set_verdict(n(1), Verdict::from_text("b").unwrap()).unwrap();
+        let parsed = QuestionsFile::parse(&file.render()).unwrap();
+        assert_eq!(parsed.answers().unwrap()[0].choice, Choice::Own("b".to_owned()));
+
+        for refused in ["a", "run: claude-1", "ok", "yes"] {
+            let mut file = QuestionsFile::parse(text).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(refused).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(refused);
+            assert_eq!(
+                error.problems[0],
+                (n(1), AnswerProblem::ProducedListBrokenAnswer),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn rendered_produced_list_prompt_is_recognized_and_reports_missing_verdict() {
+        use std::path::Path;
+
+        use crate::prompt::{PROMPTS_DIR, TeamPrompt, Variables};
+
+        let spec = TeamPrompt::NoticeProducedListQuestion.spec();
+        let template = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../")
+                .join(PROMPTS_DIR)
+                .join(spec.path()),
+        )
+        .unwrap();
+
+        let valid_values = Variables::new()
+            .with("task", "task-1")
+            .unwrap()
+            .with("team", "team-1")
+            .unwrap()
+            .with("item", "1.1")
+            .unwrap()
+            .with("pr", "#7")
+            .unwrap()
+            .with("path", "tasks/next.md")
+            .unwrap()
+            .with("details", "Short summary.\n\n- 1.1 Do it")
+            .unwrap()
+            .with(
+                "options",
+                "a) Start it with the recommended agents (`claude-1`).\nb) Do not start it; the list stays in the repository.\n`run: <agent> <agent> ...` — start it with those agents.",
+            )
+            .unwrap()
+            .with("recommended", "a)")
+            .unwrap();
+        let valid_rendered = spec.render(&template, &valid_values).unwrap();
+        let valid_file = QuestionsFile::parse(&valid_rendered).unwrap();
+        assert!(valid_file.entries()[0].is_produced_list_question());
+        let missing = valid_file.answers().expect_err("empty verdict must fail");
+        assert_eq!(missing.problems, vec![(n(1), AnswerProblem::MissingVerdict)]);
+
+        let broken_values = Variables::new()
+            .with("task", "task-1")
+            .unwrap()
+            .with("team", "team-1")
+            .unwrap()
+            .with("item", "1.1")
+            .unwrap()
+            .with("pr", "#7")
+            .unwrap()
+            .with("path", "tasks/next.md")
+            .unwrap()
+            .with(
+                "details",
+                "The produced task list failed its check at the merge commit: missing file.",
+            )
+            .unwrap()
+            .with("options", "b) Do not start it; the list stays in the repository.")
+            .unwrap()
+            .with("recommended", "b)")
+            .unwrap();
+        let broken_rendered = spec.render(&template, &broken_values).unwrap();
+        let mut broken_file = QuestionsFile::parse(&broken_rendered).unwrap();
+        assert!(broken_file.entries()[0].is_produced_list_question());
+        let broken_missing = broken_file.answers().expect_err("empty verdict must fail");
+        assert_eq!(broken_missing.problems, vec![(n(1), AnswerProblem::MissingVerdict)]);
+        broken_file.set_verdict(n(1), Verdict::from_text("a").unwrap()).unwrap();
+        let refused = QuestionsFile::parse(&broken_file.render())
+            .unwrap()
+            .answers()
+            .unwrap_err();
+        assert_eq!(refused.problems, vec![(n(1), AnswerProblem::ProducedListBrokenAnswer)]);
     }
 
     /// The acceptance question of [`ACCEPTANCE_QUESTION`] with the `c)` option that a question written from this

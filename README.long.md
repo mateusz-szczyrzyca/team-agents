@@ -664,6 +664,44 @@ only the commands its `permissions` grant; what only the human may decide (a sec
 `[control] require_token = true` and `[sandbox] mode = "full"`.
 The declaration order of `[supervisors.NAME]` tables is retained, including when repository rules are applied. A human say opens a turn and its supervisors answer one after another in that order; under `agreement = "lead"` the current lead answers first and the others follow in table order. A say addressed with `--to-supervisor NAME` opens the turn for that supervisor alone.
 
+### Several supervisors
+
+With two or more configured supervisors, a changing request of one of them does not run at once: a
+permitted one on `supervisor.sock` is stored as a proposal, `P-N`, and the answer is
+`proposed P-N, waits for agreement`, with the proposer supplying the initial yes vote. Reads and room
+messages remain immediate, as do the changing requests of a single supervisor; notifications to the
+human remain immediate, because agreement must not delay a supervisor calling the human. Every other
+configured supervisor is woken with the proposal's ID and the command it holds, without its arguments,
+votes or reasons; the proposer is not woken for its own proposal. Proposals survive daemon restarts,
+and `agent proposals` shows the saved ones with the votes still missing.
+
+The agreement is configured in the shared `[supervision]` table, beside the room's keys: `agreement`
+selects the rule (`"lead"`, the default, `"consensus_or_human"` or `"majority"`), `objection_minutes`
+(1–240, default `15`) is the window the other supervisors have to vote, and `lead_hours` (1–168,
+default `24`) how often the lead role passes to the next supervisor in the declaration order of the
+`[supervisors.NAME]` tables, under `agreement = "lead"` only; the first table leads first. That
+declaration order is the table order: it names who leads, who answers a turn next, and what a majority
+counts over.
+
+The votes are blind. `agent vote P-N yes|no --reason "..."` records a vote, and until the outcome a
+supervisor sees only its own vote and reason; the owner sees all votes, and a resolved proposal shows
+every vote to everyone. Each supervisor can vote once on a proposal, and never on its own; a vote on an
+unknown or a resolved proposal is refused, and a reason is limited to 16 KiB.
+
+Under `agreement = "lead"`, the lead's own proposal runs when the window closes without a no vote;
+with one, the close sends it to the human instead. Another supervisor's proposal runs as soon as the
+lead votes yes. Under `consensus_or_human` a proposal runs when every other supervisor has voted yes;
+under `majority`, when more than half of all supervisors, the proposer included, have voted yes. A
+proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
+not run: it is sent to the human, who decides with a vote. A proposal is dropped when its proposer or
+the lead is no longer a configured supervisor, or when its target is gone.
+
+The human votes with the same `agent vote` command through the owner socket, and a human vote decides
+at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
+permission and the target checked again — a yes that fails that check drops the proposal instead — and
+`no` drops it without running it. The human's decision is recorded in the room and remains visible
+after a daemon restart.
+
 ### The supervisors' room
 
 The supervision room is a shared space where the human and supervisors exchange messages.
@@ -707,8 +745,9 @@ and reason until the outcome; the owner sees all votes. Resolved proposals show 
 Use `agent vote P-N yes|no --reason "..."` to vote. Reasons are bounded to 16 KiB. Each supervisor can vote once,
 and cannot vote on its own proposal. Votes on unknown or resolved proposals are refused.
 A human vote through the owner socket resolves immediately: `yes` executes as the proposer, with permission and
-target checked again; `no` drops the proposal without running it. Supervisor votes are saved without automatically
-executing the proposal. Human decisions remain visible after a daemon restart.
+target checked again; `no` drops the proposal without running it. A supervisor's vote runs the proposal only when it
+completes the agreement under the rule; any other supervisor vote is saved and the proposal stays open. A proposal
+that can no longer run is dropped and the room says so. Human decisions remain visible after a daemon restart.
 
 Every other subscribed supervisor receives a proposal wake containing its ID and command name. The event carries
 no command arguments, votes or reasons, and the proposer receives no wake for its own proposal.
@@ -1681,6 +1720,7 @@ agent daemon                          runs the daemon: the owner of the state an
 agent run <agent> "task"              a solo task on the repository the current directory is in
 agent run <agents...> -f tasks.md     a team: one agent is a task of its own, more are a team
           [--coordinator NAME] [--short-desc TEXT] [--no-merge] [--allow-unpushed-base]
+agent run --check -f tasks.md         checks a task list without starting a team or needing a daemon
 agent status [--running] [--task]     the teams, their rounds, their tasks and a count of their tasks;
                                       --running: teams with open rounds or tasks running or waiting for human answers, with their workers;
                                       --task: every task with its plan, the parts of a split and the shares of each item
@@ -1731,6 +1771,20 @@ agent hostctl rebuild --config FILE   the image of origin/main built and tagged,
 `agent <command> --help` has the options of each. Two commands are hidden, for the harness itself:
 `agent guard-commit` (the `commit-msg` hook of the runs) and `agent _delegation-check` (called by `agentbus` when an
 agent delegates a step). The next section describes what the daemon does, by topic.
+
+`agent run --check -f FILE` validates a task list file with the same rules `agent run` applies before starting a team
+(parsing, suspect item lines, `Worker steps:` blocks, and `Produces:` lines), without starting anything and without
+needing a running daemon. On success it prints `task list ok: N features, M items` and exits 0; on failure it prints
+the error and exits 1.
+
+When a task-list item declares `Produces: task-list PATH`, the daemon reads `PATH` from the round's tip commit before
+requesting a review — even when `[repo.checks]` is not configured — and checks it with the same `agent run` rules. If
+the file is missing or refused, the round is sent back to its lead with the missing path or refusal error (at most once
+per tip, persisted in `records/<task>/produced-sent-back.json` across daemon restarts and cleared on publication) and
+logged as `checks_decided` with outcome `sent_back` and reason `produced_list`. If the lead finishes again on the same
+broken tip, the daemon holds the round and notifies the human directly with the failure reason instead of sending the
+tip back a second time. Rounds without `Produces:` are not read and are unchanged.
+The sidecar file `records/<task>/produced-lists.json` (beside `after-merge-questions.json`) is persisted atomically by `StateStore::save_produced_list_questions`, `load_produced_list_questions`, and `remove_produced_list_questions` (removed when empty), storing `ProducedListQuestion` records (`number`, `team`, `item`, `pr`, `commit`, validated `RepoPath` `path`, and tagged `outcome`: `valid` with `text`, `AgentList` `recommended`, and `state` in `deferred`, `waiting`, `start` with `AgentList` `agents`, or `dismissed`; or `broken` with `error` and `state` in `deferred`, `waiting`, or `dismissed`). The catalogued prompt `prompts/harness/team/produced-list-question.md` (`TeamPrompt::NoticeProducedListQuestion`) and the verdict parser (`produced_list_answer` / `ProducedListAnswer`) and `QuestionsFile` validation accept `a` (recommended agents), `run: <agent> ...` (named agents), or `b` (do not start; list stays in the repository) for valid questions, while broken produced-list questions accept only `b`. These types, prompt, parser, and sidecar storage stand alone and are wired into the daemon's post-merge lifecycle in the next part.
 
 `agent run` starts a team even when one of its agents works in another open team, and after the tasks it prints a line
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its

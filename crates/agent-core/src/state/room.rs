@@ -257,6 +257,9 @@ pub(super) struct RoomState {
     /// Retained change proposals; absent in state written before agreement handling.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) proposals: Vec<super::proposal::Proposal>,
+    /// How the supervisors settled proposals; absent in state written before settlements were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) settlements: Vec<super::proposal::ProposalSettlement>,
 }
 #[cfg(test)]
 mod tests;

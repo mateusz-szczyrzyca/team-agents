@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.428.0 · agent-runtime 0.323.0 — 01.01.2027 — PR #1340
+
+### Enhancements
+- [agent-core] [agent-runtime] Add produced-list question types, verdict parser (`a`, `run: <agents>`, `b`), prompt template, and `produced-lists.json` sidecar storage.
+
+## agent 0.509.0 — 31.12.2026 — PR #1333
+
+### New features
+- [agent] A round whose item produces a task list goes back to its team when the list is missing or would be refused by `agent run`.
+
+## agent-core 0.427.0 — 01.01.2027 — PR #1337
+
+### Bug fixes
+- [agent-core] A `STATUS:` line that an agent only quotes inside a code block no longer counts as its status: an answer that showed another agent's `STATUS: SLEEPING` step and ended `STATUS: DONE` was taken as sleeping, and its investigation failed.
+
+## agent 0.508.0 · agent-core 0.426.0 — 31.12.2026 — PR #1327
+
+### New features
+- [agent] [agent-core] An agreed proposal runs as its proposer asked; one the supervisors cannot agree on is sent to you, and one whose target is gone is dropped.
+
+## agent 0.507.0 · agent-core 0.425.0 — 31.12.2026 — PR #1330
+
+### New features
+- [agent] [agent-core] An item can name the task list it produces (`Produces: task-list PATH`); `agent run --check -f FILE` checks a task list without starting it.
+
 ## agent 0.506.0 — 31.12.2026 — PR #1332
 
 ### Bug fixes

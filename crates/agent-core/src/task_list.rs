@@ -30,9 +30,13 @@ use crate::ids::{AgentName, InvalidItemId, InvalidName, ItemId};
 use crate::kinds::{Tier, UnknownKeyword};
 use crate::task_title::{MAX_SHORT_DESC_CHARS, derived_short_desc};
 
+mod produced;
 pub mod requirements;
 mod worker_steps;
 
+pub use produced::{
+    ListCheckError, MAX_PRODUCED_PATH_BYTES, ProducedError, ProducedList, check_like_run, suspect_rows,
+};
 pub use worker_steps::{WorkerStepSpec, WorkerStepsError, WorkerStepsProblem};
 
 /// Largest task list accepted, in bytes: a bound on untrusted input, far above any real list.
@@ -152,6 +156,8 @@ pub struct TaskList {
     shares: HashMap<ItemId, Vec<String>>,
     /// Physical item-body lines for worker blocks, retained without validating old lists.
     worker_step_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
+    /// Raw `Produces:` lines per item with their physical line numbers, validated on demand.
+    produced_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
     /// The checks of the `## Acceptance` section, in the order written; `None` when there is no section, `Some`
     /// empty when the section has no checks.
     acceptance: Option<Vec<StageCheck>>,
@@ -1000,6 +1006,8 @@ struct Parser<'a> {
     shares: HashMap<ItemId, Vec<String>>,
     /// Physical item-body lines for worker blocks, copied when an item closes.
     worker_step_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
+    /// Raw `Produces:` lines per item, collected when an item closes.
+    produced_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
     /// The lines of the features' headings, by number, to refuse a repeated number.
     feature_lines: HashMap<NonZeroU16, NonZeroUsize>,
     /// The lines of the item lines, by number, to refuse a repeated number.
@@ -1269,6 +1277,10 @@ impl<'a> Parser<'a> {
         if let Some(lines) = worker_steps::source_lines(&body) {
             self.worker_step_lines.insert(line.id, lines);
         }
+        let produced = produced::collect_lines(&body);
+        if !produced.is_empty() {
+            self.produced_lines.insert(line.id, produced);
+        }
         let ItemText {
             description,
             expected_result,
@@ -1306,6 +1318,7 @@ impl<'a> Parser<'a> {
             tiers: self.tiers,
             shares: self.shares,
             worker_step_lines: self.worker_step_lines,
+            produced_lines: self.produced_lines,
             acceptance: self.acceptance,
         })
     }

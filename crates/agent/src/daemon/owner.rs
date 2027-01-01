@@ -358,6 +358,9 @@ pub(crate) enum OwnerError {
     /// The permanent finding numbers have been used up.
     #[error("cannot number review findings")]
     FindingNumbers(#[from] agent_core::state::FindingNumbersExhausted),
+    /// The durable produced-list send-back record could not be read or written.
+    #[error(transparent)]
+    ProducedSentBack(#[from] rounds::ProducedSentBackError),
     /// A team notice of a busy hand-over cannot be constructed.
     #[error(transparent)]
     BusyNotice(#[from] takeover::BusyNoticeError),
