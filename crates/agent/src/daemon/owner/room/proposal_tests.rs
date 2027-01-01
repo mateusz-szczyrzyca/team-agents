@@ -1559,7 +1559,7 @@ async fn a_lead_proposal_run_at_the_deadline_is_not_run_again_after_a_restart() 
     checked.owner.expire_proposals(at_deadline).await.unwrap();
     checked.started.writer.close().unwrap();
 
-    let saved = checked.owner.parts.state.clone();
+    let saved = checked.owner.parts.store.load().await.unwrap();
     let mut restarted = checked_owner_with(&saved, LEAD_CONFIG).await;
     restarted.daemon.clock.advance(time::Duration::minutes(16));
     let later = Timestamp::now(&restarted.owner.parts.clock).unwrap();
