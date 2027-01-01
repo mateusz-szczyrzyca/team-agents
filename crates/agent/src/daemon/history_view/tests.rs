@@ -349,3 +349,85 @@ async fn a_view_over_the_record_budget_is_refused_before_rendering() {
     assert!(error.message.contains("rows"), "{error:?}");
     assert!(!error.message.contains("--no-steps"), "{error:?}");
 }
+
+/// The seeded team plus one step whose command adds `bytes` of record text.
+fn seeded_team_with_large_step(path: &std::path::Path, bytes: usize) -> agent_core::ids::TeamId {
+    use std::num::NonZeroU32;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{Record, Step};
+    use agent_core::ids::RunId;
+    use agent_runtime::history::Store;
+
+    let team = seeded_team(path);
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Step(Box::new(Step {
+        run,
+        number: NonZeroU32::new(9).expect("a step number starts at one"),
+        at: at(),
+        event: ActivityEvent::Command("x".repeat(bytes)),
+    }))])
+    .expect("the large step is written");
+    team
+}
+
+/// The story request of `team` without steps, so its text stays small while its records are large.
+fn no_steps_team_request(team: &agent_core::ids::TeamId) -> HistoryViewRequest {
+    HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some(team.clone()),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::LeftOut,
+            },
+        },
+        zone: ViewZone::Utc,
+    }
+}
+
+#[tokio::test]
+async fn a_team_story_whose_records_fit_four_times_the_answer_budget_is_served() {
+    const BUDGET: usize = 20 * 1024;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team_with_large_step(&path, 67_000);
+
+    let served = super::answer_within(
+        &HistoryWork::shared(),
+        Some(&path),
+        no_steps_team_request(&team),
+        BUDGET,
+    )
+    .await
+    .expect("the records fit four times the budget");
+    let agent_core::protocol::Reply::HistoryText { text } = served else {
+        panic!("expected history text");
+    };
+    assert!(text.contains("Team "), "{text}");
+}
+
+#[tokio::test]
+async fn a_team_story_whose_records_pass_four_times_the_answer_budget_is_refused_as_records_too_large() {
+    const BUDGET: usize = 20 * 1024;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team_with_large_step(&path, 82_000);
+
+    let error = super::answer_within(
+        &HistoryWork::shared(),
+        Some(&path),
+        no_steps_team_request(&team),
+        BUDGET,
+    )
+    .await
+    .expect_err("the records pass four times the budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+    assert!(!error.message.contains("--no-steps"), "{error:?}");
+}
