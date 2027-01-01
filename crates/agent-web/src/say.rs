@@ -8,6 +8,7 @@ use agent_core::config::TailscaleLogin;
 use agent_core::ids::{InvalidName, InvalidRoomRequestId, RoomRequestId, SupervisorName};
 use agent_core::protocol::{Command, Outcome, Reply, RoomRequest};
 use agent_core::state::{InvalidRoomText, RoomText};
+use agent_runtime::room_request_id;
 use agent_runtime::store::Home;
 
 use crate::answer_form::Fields;
@@ -101,7 +102,7 @@ pub(crate) async fn send(
     say: SupervisorSay,
     deadline: Duration,
 ) -> Result<Posting, answers::DaemonError> {
-    let request = say.request.unwrap_or_else(RoomRequestId::fresh);
+    let request = say.request.unwrap_or_else(room_request_id::fresh);
     let command = Command::Room(RoomRequest::Say {
         supervisor: say.supervisor,
         text: say.text.clone(),

@@ -4,6 +4,7 @@ use crate::client::Connection;
 use agent_core::ids::RoomRequestId;
 use agent_core::protocol::{Command, Reply, RoomRequest};
 use agent_core::state::{InvalidRoomText, RoomId, RoomKind};
+use agent_runtime::room_request_id;
 use clap::{Args, Subcommand};
 use std::io::Write;
 
@@ -105,7 +106,7 @@ impl RoomArgs {
             }) => Ok(RoomRequest::Post {
                 text: text.try_into()?,
                 reply_to,
-                request: Some(request.unwrap_or_else(RoomRequestId::fresh)),
+                request: Some(request.unwrap_or_else(room_request_id::fresh)),
             }),
             Some(RoomAction::Pass { reason }) => Ok(RoomRequest::Pass {
                 reason: reason.try_into()?,

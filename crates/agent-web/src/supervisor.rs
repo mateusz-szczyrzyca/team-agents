@@ -12,6 +12,7 @@ use agent_core::decide::turn::Phase;
 use agent_core::ids::{RoomRequestId, SupervisorName};
 use agent_core::local_time::Zone;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, State, Timestamp};
+use agent_runtime::room_request_id;
 use agent_runtime::store::Home;
 
 mod room_questions;
@@ -425,7 +426,7 @@ pub(crate) fn say_form_slot(html: &mut Html, supervisors: &[SupervisorName]) {
 /// supervisor receives it when one is configured, all of them when there are more); the line above
 /// the text names who that is now.
 pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
-    write_form_kept(html, supervisors, "", &RoomRequestId::fresh());
+    write_form_kept(html, supervisors, "", &room_request_id::fresh());
 }
 
 /// The write form again with the text and the request id of a send the daemon has not confirmed:

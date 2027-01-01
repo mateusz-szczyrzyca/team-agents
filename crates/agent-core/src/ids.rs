@@ -914,26 +914,12 @@ pub struct RoomRequestId(String);
 text_newtype!(RoomRequestId, InvalidRoomRequestId, check_room_request_id);
 
 impl RoomRequestId {
-    /// A fresh request id for one post of this process: a counter that rises with every fresh id,
-    /// the whole-second wall-clock time, the counter again folded modulo 16 and the process id,
-    /// all hexadecimal and concatenated. Only the format promise is binding: hexadecimal text
-    /// within the byte bound, never empty, and two fresh ids never equal.
+    /// A fresh request id for one post from the inputs of its caller: `clock` is the wall clock,
+    /// `count` a counter that rises with every fresh id and `pid` the process id. The stub of the
+    /// RED commit names the count alone; the GREEN commit builds the real id.
     #[must_use]
-    pub fn fresh() -> Self {
-        /// The count of fresh ids this process has named; only [`RoomRequestId::fresh`] touches it.
-        static FRESH_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        // Relaxed is enough: the counter only keeps two calls in one second apart; testing is with
-        // real time and the process id inside the id.
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let count = FRESH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let id = format!("{count:x}{seconds:x}{:x}{pid}", count % 16, pid = std::process::id());
-        debug_assert!(
-            check_room_request_id(&id).is_ok(),
-            "fresh id {id:?} breaks its own rules"
-        );
-        Self(id)
+    pub fn fresh(_clock: &impl Clock, count: u64, _pid: u32) -> Self {
+        Self(format!("{count:x}"))
     }
 }
 /// The rule of [`RoomRequestId`] that a text breaks.
@@ -1721,8 +1707,9 @@ mod tests {
     // whole second time, a per-process counter and the process id.
     #[test]
     fn a_fresh_request_id_is_hex_within_the_bound() {
-        let first = RoomRequestId::fresh();
-        let second = RoomRequestId::fresh();
+        let clock = FixedClock(at(2027, Month::January, 1, (12, 0, 0)));
+        let first = RoomRequestId::fresh(&clock, 0, 0x1a);
+        let second = RoomRequestId::fresh(&clock, 1, 0x1a);
         let text = first.to_string();
         assert!(
             !text.is_empty() && text.len() <= MAX_ROOM_REQUEST_ID_LEN,
@@ -1732,7 +1719,20 @@ mod tests {
             text.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "fresh id {first:?} is not hexadecimal"
         );
+        assert!(
+            text.ends_with("1a"),
+            "the process id is written in hexadecimal: {first:?}"
+        );
         // Two calls in a row differ: neither the time nor the counter alone names a fresh post.
         assert_ne!(first, second);
+    }
+
+    // Rule: a clock before the Unix epoch writes its signed seconds as two's-complement
+    // hexadecimal, with no error-to-zero fallback.
+    #[test]
+    fn a_fresh_request_id_before_the_epoch_uses_twos_complement_seconds() {
+        let clock = FixedClock(at(1969, Month::December, 31, (23, 59, 59)));
+        let id = RoomRequestId::fresh(&clock, 0, 0x1a);
+        assert_eq!(id.as_str(), "0ffffffffffffffff01a");
     }
 }
