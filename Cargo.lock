@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent"
-version = "0.512.0"
+version = "0.513.0"
 dependencies = [
  "agent-core",
  "agent-runtime",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "agent-core"
-version = "0.430.0"
+version = "0.431.0"
 dependencies = [
  "rand",
  "serde",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "agent-runtime"
-version = "0.325.0"
+version = "0.326.0"
 dependencies = [
  "agent-core",
  "landlock",

@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.513.0 · agent-core 0.431.0 · agent-runtime 0.326.0 — 01.01.2027 — PR #1347
+
+### New features
+- [agent] [agent-core] [agent-runtime] Answering `a` or `run: <agents>` on a post-merge produced-list question starts the produced task list as a new team at or after the merge commit, and re-asks with the reason if the start is refused.
+
 ## agent 0.512.0 · agent-core 0.430.0 · agent-runtime 0.325.0 · agent-web 0.162.0 — 01.01.2027 — PR #1331
 
 ### New features
