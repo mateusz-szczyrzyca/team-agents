@@ -11,7 +11,6 @@ mod json;
 mod text;
 
 use std::collections::BTreeMap;
-use std::io;
 
 use serde::{Deserialize, Serialize};
 
@@ -227,60 +226,12 @@ pub fn try_json_lines(
         if cancelled() {
             return Err(StoryStop::Cancelled);
         }
-        let remaining = max_bytes.saturating_sub(text.len()).saturating_sub(1);
-        let line = json_line_within(&json::record_json(record), remaining, &cancelled)?;
+        let line = json::record_json(record).to_string();
+        if text.len().saturating_add(line.len()).saturating_add(1) > max_bytes {
+            return Err(StoryStop::TooLarge);
+        }
         text.push_str(&line);
         text.push('\n');
     }
     Ok(text)
-}
-
-/// One record as JSON within `max` bytes, stopping during serialization when it would pass `max` or `cancelled` returns
-/// true.
-#[expect(
-    clippy::expect_used,
-    reason = "a serde_json Value always serializes to UTF-8; the bounded writer only fails after setting its stop"
-)]
-fn json_line_within(value: &serde_json::Value, max: usize, cancelled: &dyn Fn() -> bool) -> Result<String, StoryStop> {
-    /// Writes JSON into a buffer while it fits the budget and the render is not cancelled.
-    struct Limited<'a> {
-        /// The bytes written so far.
-        out: Vec<u8>,
-        /// The most bytes the line may take.
-        max: usize,
-        /// Whether the render was cancelled.
-        cancelled: &'a dyn Fn() -> bool,
-        /// Why writing stopped, if it did.
-        stopped: Option<StoryStop>,
-    }
-    impl io::Write for Limited<'_> {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if self.stopped.is_none() && (self.cancelled)() {
-                self.stopped = Some(StoryStop::Cancelled);
-            }
-            if self.stopped.is_none() && self.out.len().saturating_add(bytes.len()) > self.max {
-                self.stopped = Some(StoryStop::TooLarge);
-            }
-            if self.stopped.is_some() {
-                return Err(io::Error::other("the JSON line stopped"));
-            }
-            self.out.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = Limited {
-        out: Vec::new(),
-        max,
-        cancelled,
-        stopped: None,
-    };
-    let result = serde_json::to_writer(&mut writer, value);
-    if let Some(stop) = writer.stopped {
-        return Err(stop);
-    }
-    result.expect("a serde_json Value always serializes into the bounded writer");
-    Ok(String::from_utf8(writer.out).expect("serde_json writes UTF-8"))
 }
