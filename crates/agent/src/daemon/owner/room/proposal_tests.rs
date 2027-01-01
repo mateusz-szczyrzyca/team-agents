@@ -1168,7 +1168,7 @@ async fn a_notice_with_more_votes_than_the_body_holds_counts_the_rest() {
     assert!(counted > 0, "the votes past the budget are counted");
     assert_eq!(
         listed + counted,
-        names.len() - 1,
+        names.len(),
         "every vote is either listed or counted"
     );
 }
