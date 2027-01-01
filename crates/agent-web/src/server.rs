@@ -810,7 +810,7 @@ enum RoomAfter {
 }
 
 /// Returns the raw value of `key` in a `&`-delimited query string, if present.
-fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+pub(crate) fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     query.unwrap_or_default().split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
         (name == key).then_some(value)
@@ -904,7 +904,7 @@ async fn supervisor_turn_fragment_route(State(home): State<Home>) -> Response {
     let state = match read_state(&home).await {
         Ok(state) => state,
         Err(error) => {
-            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read state for supervisor room fragment");
+            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read state for supervisor turn fragment");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
