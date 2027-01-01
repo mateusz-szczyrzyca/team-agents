@@ -168,6 +168,13 @@ impl Owner {
                 .any(|(t, _, _)| t == team)
     }
 
+    /// Finds the produced-list question matching `origin` in memory.
+    fn find_produced_question(&self, origin: &ProducedStartOrigin) -> Option<ProducedListQuestion> {
+        self.produced_list_of(&origin.task)
+            .into_iter()
+            .find(|e| e.team == origin.team && e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit)
+    }
+
     /// Durably records `started` as `reserved_team` on the produced-list question identified by `origin` before
     /// `state.json` is saved, so restart recovery correlates the exact team across a crash.
     ///
@@ -178,11 +185,7 @@ impl Owner {
         origin: &ProducedStartOrigin,
         started: &TeamId,
     ) -> Result<(), OwnerError> {
-        if let Some(mut question) = self
-            .produced_list_of(&origin.task)
-            .into_iter()
-            .find(|e| e.team == origin.team && e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit)
-        {
+        if let Some(mut question) = self.find_produced_question(origin) {
             question.reserved_team = Some(started.clone());
             self.replace_produced_list(&origin.task, question).await?;
         }
@@ -499,20 +502,11 @@ impl Owner {
             .team_run_request(&question.team, path_name, text, agents, CoordinatorChoice::ListOrFirst)
             .await
         {
-            Ok(request) => match self
-                .resolve_produced_start_commit(&request, question.commit.as_ref())
+            Ok(req) => self
+                .resolve_produced_start_commit(&req, question.commit.as_ref())
                 .await
-            {
-                Ok(start) => Ok((request, start)),
-                Err(message) => Err(Failure {
-                    kind: FailureKind::Refused,
-                    message,
-                }),
-            },
-            Err(refusal) => Err(Failure {
-                kind: FailureKind::Refused,
-                message: refusal.to_string(),
-            }),
+                .map(|start| (req, start)),
+            Err(refusal) => Err(refusal.to_string()),
         };
         let origin = ProducedStartOrigin {
             task: task.clone(),
@@ -521,29 +515,28 @@ impl Owner {
             pr: question.pr,
             commit: question.commit.clone(),
         };
+        let (reply, answer) = oneshot::channel();
         match prepared {
             Ok((request, start)) => {
-                let (reply, answer) = oneshot::channel();
                 if let Err(error) = self.run_request_at(request, reply, start, Some(origin.clone())).await {
                     self.watch.produced_list_starts.pending.remove(&key);
                     return Err(error);
                 }
-                self.watch.produced_list_starts.answers.spawn(async move {
-                    ProducedListStartCompletion {
-                        origin,
-                        answer: answer.await,
-                    }
-                });
             }
-            Err(failure) => {
-                self.watch.produced_list_starts.answers.spawn(async move {
-                    ProducedListStartCompletion {
-                        origin,
-                        answer: Ok(Err(failure)),
-                    }
-                });
-            }
+            Err(message) => super::super::deliver_answer(
+                reply,
+                Err(Failure {
+                    kind: FailureKind::Refused,
+                    message,
+                }),
+            ),
         }
+        self.watch.produced_list_starts.answers.spawn(async move {
+            ProducedListStartCompletion {
+                origin,
+                answer: answer.await,
+            }
+        });
         Ok(())
     }
 
@@ -564,11 +557,7 @@ impl Owner {
             .remove(&(origin.team.clone(), origin.item, origin.pr));
         let refusal = match found.answer {
             Ok(Ok(Reply::Started { team, .. })) => {
-                if let Some(mut question) = self
-                    .produced_list_of(&origin.task)
-                    .into_iter()
-                    .find(|e| e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit)
-                {
+                if let Some(mut question) = self.find_produced_question(&origin) {
                     question.reserved_team = Some(team.clone());
                     question.started_team = Some(team);
                     self.replace_produced_list(&origin.task, question).await?;
@@ -584,11 +573,7 @@ impl Owner {
                 error_chain(&error)
             ),
         };
-        let existing = self
-            .produced_list_of(&origin.task)
-            .into_iter()
-            .find(|e| e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit);
-        if let Some(mut question) = existing
+        if let Some(mut question) = self.find_produced_question(&origin)
             && let Outcome::Valid { state, .. } = &mut question.outcome
             && matches!(state, Valid::Start { .. })
         {
