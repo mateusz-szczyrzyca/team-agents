@@ -1753,6 +1753,57 @@ async fn a_failed_notice_does_not_hold_back_an_agreed_run() {
     checked.started.writer.close().unwrap();
 }
 
+/// An unresolved proposal whose notice cannot be written stays open over several judgements, and a proposal agreed later
+/// still runs: the notice does not hold back the runs of the judgements that follow.
+#[tokio::test]
+async fn an_undeliverable_notice_does_not_hold_back_a_run_over_several_judgements() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let unresolved = offer(
+        &mut checked.owner,
+        "beta",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let first_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+
+    let dir = checked.daemon.home.notifications_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::write(&dir, "a file where the notifications directory belongs").unwrap();
+    for _ in 0..4 {
+        checked.owner.expire_proposals(first_deadline).await.unwrap();
+    }
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&unresolved),
+        None,
+        "the unresolved proposal stays open while its notice cannot be written"
+    );
+
+    let agreed = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let later = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(later).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&agreed),
+        Some(agent_core::state::Settlement::Agreed),
+        "the agreed proposal runs after four judgements with an undeliverable notice"
+    );
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&unresolved),
+        None,
+        "the unresolved proposal is still open: its notice still cannot be written"
+    );
+    std::fs::remove_file(&dir).unwrap();
+    checked.started.writer.close().unwrap();
+}
+
 /// The deadline's settlement records the votes with their reasons in the room, so the supervisors read them once the
 /// proposal is resolved.
 #[tokio::test]
