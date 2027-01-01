@@ -58,12 +58,12 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// SQL expression estimating the encoded metadata bytes of a run aliased `r`, with slack for fields counted separately.
 const RUN_METADATA_BYTES_SQL: &str = "\
-    length(CAST(json_quote(r.prompt) AS BLOB)) + length(CAST(r.worktree AS BLOB)) + length(CAST(r.branch AS BLOB)) \
-    + COALESCE(length(CAST(r.session AS BLOB)), 0) + length(CAST(r.cut AS BLOB)) \
-    + COALESCE((SELECT length(CAST(json_quote(l.args) AS BLOB)) + length(CAST(json_quote(l.env_names) AS BLOB)) \
-    + length(CAST(l.working_dir AS BLOB)) + length(CAST(l.program AS BLOB)) + length(CAST(l.cut AS BLOB)) \
-    FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT length(CAST(json_quote(e.final_message) AS BLOB)) \
-    + length(CAST(e.cut AS BLOB)) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
+    octet_length(json_quote(r.prompt)) + octet_length(r.worktree) + octet_length(r.branch) \
+    + COALESCE(octet_length(r.session), 0) + octet_length(r.cut) \
+    + COALESCE((SELECT octet_length(json_quote(l.args)) + octet_length(json_quote(l.env_names)) \
+    + octet_length(l.working_dir) + octet_length(l.program) + octet_length(l.cut) \
+    FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT octet_length(json_quote(e.final_message)) \
+    + octet_length(e.cut) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
 /// The least severe level a page of the daemon log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinLevel {
@@ -1588,10 +1588,10 @@ fn read_step(
     check_sql(
         snapshot,
         "steps",
-        "SELECT COALESCE((SELECT COALESCE(length(CAST(text AS BLOB)), 0) + COALESCE(length(CAST(path AS BLOB)), 0) \
-         + COALESCE(length(CAST(tool AS BLOB)), 0) + COALESCE(length(CAST(detail AS BLOB)), 0) \
-         + COALESCE(length(CAST(action AS BLOB)), 0) + COALESCE(length(CAST(client AS BLOB)), 0) \
-         + COALESCE(length(CAST(login AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0) \
+        "SELECT COALESCE((SELECT COALESCE(octet_length(text), 0) + COALESCE(octet_length(path), 0) \
+         + COALESCE(octet_length(tool), 0) + COALESCE(octet_length(detail), 0) \
+         + COALESCE(octet_length(action), 0) + COALESCE(octet_length(client), 0) \
+         + COALESCE(octet_length(login), 0) + COALESCE(octet_length(cut), 0) \
          FROM steps WHERE run = ?1 AND n = ?2), 0)",
         params![run.as_str(), number],
         b,
@@ -1611,9 +1611,9 @@ fn read_team(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<
     check_sql(
         snapshot,
         "teams",
-        "SELECT COALESCE((SELECT COALESCE(length(CAST(repo AS BLOB)), 0) \
-         + COALESCE(length(CAST(base_branch AS BLOB)), 0) + COALESCE(length(CAST(merge_mode AS BLOB)), 0) \
-         + COALESCE(length(CAST(task_list AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0) \
+        "SELECT COALESCE((SELECT COALESCE(octet_length(repo), 0) \
+         + COALESCE(octet_length(base_branch), 0) + COALESCE(octet_length(merge_mode), 0) \
+         + COALESCE(octet_length(task_list), 0) + COALESCE(octet_length(cut), 0) \
          FROM teams WHERE team = ?1), 0)",
         params![team.as_str()],
         b,
@@ -1661,8 +1661,8 @@ fn read_plan(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<
     check_sql(
         snapshot,
         "plan",
-        "SELECT COALESCE(SUM(COALESCE(length(CAST(agent AS BLOB)), 0) + COALESCE(length(CAST(role AS BLOB)), 0) \
-         + COALESCE(length(CAST(how AS BLOB)), 0) + COALESCE(length(CAST(drawn_among AS BLOB)), 0)), 0) \
+        "SELECT COALESCE(SUM(COALESCE(octet_length(agent), 0) + COALESCE(octet_length(role), 0) \
+         + COALESCE(octet_length(how), 0) + COALESCE(octet_length(drawn_among), 0)), 0) \
          FROM plan WHERE team = ?1",
         params![team.as_str()],
         b,
@@ -1734,11 +1734,11 @@ fn read_round(
     check_sql(
         snapshot,
         "rounds",
-        "SELECT COALESCE((SELECT COALESCE(length(CAST(team AS BLOB)), 0) + COALESCE(length(CAST(at AS BLOB)), 0) \
-         + COALESCE(length(CAST(item AS BLOB)), 0) + COALESCE(length(CAST(title AS BLOB)), 0) \
-         + COALESCE(length(CAST(description AS BLOB)), 0) + COALESCE(length(CAST(expected_result AS BLOB)), 0) \
-         + COALESCE(length(CAST(checks AS BLOB)), 0) + COALESCE(length(CAST(brief AS BLOB)), 0) \
-         + COALESCE(length(CAST(cut AS BLOB)), 0) FROM rounds WHERE round = ?1), 0)",
+        "SELECT COALESCE((SELECT COALESCE(octet_length(team), 0) + COALESCE(octet_length(at), 0) \
+         + COALESCE(octet_length(item), 0) + COALESCE(octet_length(title), 0) \
+         + COALESCE(octet_length(description), 0) + COALESCE(octet_length(expected_result), 0) \
+         + COALESCE(octet_length(checks), 0) + COALESCE(octet_length(brief), 0) \
+         + COALESCE(octet_length(cut), 0) FROM rounds WHERE round = ?1), 0)",
         params![round.as_str()],
         b,
     )?;
@@ -1940,7 +1940,7 @@ fn read_run_start(
     check_sql(
         snapshot,
         "runs",
-        "SELECT COALESCE((SELECT COALESCE(length(CAST(prompt AS BLOB)), 0) FROM runs WHERE run = ?1), 0)",
+        "SELECT COALESCE((SELECT COALESCE(octet_length(prompt), 0) FROM runs WHERE run = ?1), 0)",
         params![run.as_str()],
         b,
     )?;
@@ -2063,7 +2063,7 @@ fn read_run_rounds(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Res
     check_sql(
         snapshot,
         "run_rounds",
-        "SELECT COALESCE(SUM(COALESCE(length(CAST(round AS BLOB)), 0)), 0) FROM run_rounds WHERE run = ?1",
+        "SELECT COALESCE(SUM(COALESCE(octet_length(round), 0)), 0) FROM run_rounds WHERE run = ?1",
         params![run.as_str()],
         b,
     )?;
@@ -2088,10 +2088,10 @@ fn read_launch(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<
     check_sql(
         snapshot,
         "launches",
-        "SELECT COALESCE((SELECT COALESCE(length(CAST(at AS BLOB)), 0) + COALESCE(length(CAST(program AS BLOB)), 0) \
-         + COALESCE(length(CAST(args AS BLOB)), 0) + COALESCE(length(CAST(working_dir AS BLOB)), 0) \
-         + COALESCE(length(CAST(head AS BLOB)), 0) + COALESCE(length(CAST(env_names AS BLOB)), 0) \
-         + COALESCE(length(CAST(cut AS BLOB)), 0) FROM launches WHERE run = ?1), 0)",
+        "SELECT COALESCE((SELECT COALESCE(octet_length(at), 0) + COALESCE(octet_length(program), 0) \
+         + COALESCE(octet_length(args), 0) + COALESCE(octet_length(working_dir), 0) \
+         + COALESCE(octet_length(head), 0) + COALESCE(octet_length(env_names), 0) \
+         + COALESCE(octet_length(cut), 0) FROM launches WHERE run = ?1), 0)",
         params![run.as_str()],
         b,
     )?;
@@ -2154,9 +2154,9 @@ fn read_end(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Opt
     check_sql(
         snapshot,
         "run_ends",
-        "SELECT COALESCE((SELECT COALESCE(length(CAST(at AS BLOB)), 0) + COALESCE(length(CAST(how AS BLOB)), 0) \
-         + COALESCE(length(CAST(outcome AS BLOB)), 0) + COALESCE(length(CAST(resets_at AS BLOB)), 0) \
-         + COALESCE(length(CAST(final_message AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0) \
+        "SELECT COALESCE((SELECT COALESCE(octet_length(at), 0) + COALESCE(octet_length(how), 0) \
+         + COALESCE(octet_length(outcome), 0) + COALESCE(octet_length(resets_at), 0) \
+         + COALESCE(octet_length(final_message), 0) + COALESCE(octet_length(cut), 0) \
          FROM run_ends WHERE run = ?1), 0)",
         params![run.as_str()],
         b,
@@ -2577,8 +2577,8 @@ fn read_commits(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result
     check_sql(
         snapshot,
         "commits",
-        "SELECT COALESCE(SUM(COALESCE(length(CAST(hash AS BLOB)), 0) + COALESCE(length(CAST(subject AS BLOB)), 0) \
-         + COALESCE(length(CAST(authored_at AS BLOB)), 0) + COALESCE(length(CAST(cut AS BLOB)), 0)), 0) \
+        "SELECT COALESCE(SUM(COALESCE(octet_length(hash), 0) + COALESCE(octet_length(subject), 0) \
+         + COALESCE(octet_length(authored_at), 0) + COALESCE(octet_length(cut), 0)), 0) \
          FROM commits WHERE run = ?1",
         params![run.as_str()],
         b,
@@ -2618,8 +2618,8 @@ fn read_files(
     check_sql(
         snapshot,
         "changed_files",
-        "SELECT COALESCE(SUM(COALESCE(length(CAST(scope AS BLOB)), 0) + COALESCE(length(CAST(path AS BLOB)), 0) \
-         + COALESCE(length(CAST(change AS BLOB)), 0) + COALESCE(length(CAST(renamed_from AS BLOB)), 0)), 0) \
+        "SELECT COALESCE(SUM(COALESCE(octet_length(scope), 0) + COALESCE(octet_length(path), 0) \
+         + COALESCE(octet_length(change), 0) + COALESCE(octet_length(renamed_from), 0)), 0) \
          FROM changed_files WHERE run = ?1",
         params![run.as_str()],
         b,
