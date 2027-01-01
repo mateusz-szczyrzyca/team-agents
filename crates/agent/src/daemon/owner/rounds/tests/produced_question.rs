@@ -1220,3 +1220,263 @@ async fn a_merge_without_commit_persists_none_commit_and_declared_path() {
         sidecar[0].outcome
     );
 }
+
+/// Runs a team that merges item 1.1 producing `tasks/follow-up.md` and waits for question 1 on its lead.
+async fn start_and_merge_produced(rig: &mut Rig) -> (agent_core::ids::TeamId, TaskId) {
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "item 1.1 merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    drop(wait_for_produced_question(rig, &lead, 1).await);
+    (team, lead)
+}
+
+#[tokio::test]
+async fn answer_a_starts_the_produced_list_as_a_new_team() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+
+    let state = rig.state();
+    let started = state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("answering `a` must start the produced task list as a new team");
+    assert_eq!(started.follow_up_of(), None);
+    assert_eq!(started.merge(), MergeMode::Autopilot);
+    assert_eq!(started.crew().coordinator().map(|m| m.agent().name()), Some("inv-lead"));
+    let members: Vec<&str> = started
+        .crew()
+        .roster()
+        .into_iter()
+        .map(|(_, m)| m.agent().name())
+        .collect();
+    assert_eq!(members, vec!["inv-lead", "claude-1"]);
+    let items: Vec<String> = started.task_list().list().items().map(|i| i.id.to_string()).collect();
+    assert_eq!(items, vec!["1.1", "1.2", "2.1"]);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn answer_run_starts_it_with_the_named_agents() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    answer_produced(&rig, &lead, 1, "run: claude-1 inv-lead").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+
+    let state = rig.state();
+    let started = state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("answering `run:` must start the produced task list as a new team");
+    assert_eq!(started.follow_up_of(), None);
+    assert_eq!(started.crew().coordinator().map(|m| m.agent().name()), Some("claude-1"));
+    let members: Vec<&str> = started
+        .crew()
+        .roster()
+        .into_iter()
+        .map(|(_, m)| m.agent().name())
+        .collect();
+    assert_eq!(members, vec!["claude-1", "inv-lead"]);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn answer_b_starts_nothing() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (_producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    answer_produced(&rig, &lead, 1, "b").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    looked_again(&rig).await;
+
+    assert_eq!(rig.state().teams().len(), 1);
+    rig.stop().await.unwrap();
+    let settled = read_sidecar(&rig, &lead);
+    assert!(
+        matches!(
+            settled[0].outcome,
+            ProducedListOutcome::Valid {
+                state: ProducedListQuestionState::Dismissed,
+                ..
+            }
+        ),
+        "{:?}",
+        settled[0].outcome
+    );
+}
+
+#[tokio::test]
+async fn the_new_team_starts_at_the_merge_commit() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let initial_main = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["-C", rig.repo.to_str().unwrap(), "rev-parse", "main"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let initial_main = initial_main.trim().to_owned();
+
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+    let sidecar = read_sidecar(&rig, &lead);
+    let merge_commit = sidecar[0]
+        .commit
+        .as_ref()
+        .expect("merge commit recorded")
+        .as_str()
+        .to_owned();
+    assert_ne!(initial_main, merge_commit);
+
+    // Local checkout `main` is still at the pre-merge commit.
+    let checkout_main = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["-C", rig.repo.to_str().unwrap(), "rev-parse", "main"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(checkout_main.trim(), initial_main);
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+
+    let state = rig.state();
+    let started = state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("new team started");
+    let new_lead = started.crew().roster()[0].1.task().clone();
+    let worktree = rig.home.worktree_dir(started.repo(), &new_lead);
+    assert!(
+        worktree.join("tasks/follow-up.md").is_file(),
+        "new team worktree must contain the merged produced task list"
+    );
+    let is_ancestor = std::process::Command::new("git")
+        .args([
+            "-C",
+            worktree.to_str().unwrap(),
+            "merge-base",
+            "--is-ancestor",
+            &merge_commit,
+            "HEAD",
+        ])
+        .status()
+        .unwrap();
+    assert!(
+        is_ancestor.success(),
+        "new team worktree HEAD must be at or after merge commit {merge_commit}"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_start_is_asked_again_with_its_reason() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    // Answer with an unknown agent: start is refused and re-asked as question 2 with the reason.
+    answer_produced(&rig, &lead, 1, "run: unknown-agent").await;
+    let lead_for_wait = lead.clone();
+    rig.state_where("refusal re-asked as question 2 or lead closed", move |s| {
+        s.find_task(&lead_for_wait).is_some_and(|f| {
+            f.member.status() == TaskStatus::Done || f.member.open_question().map(|q| q.number().get()) == Some(2)
+        })
+    })
+    .await;
+
+    let after_refusal = rig.state();
+    assert_eq!(after_refusal.teams().len(), 1, "refused start must not create a team");
+    let found = after_refusal.find_task(&lead).expect("lead present");
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.open_question().map(|q| q.number().get()), Some(2));
+
+    let q2 = wait_for_produced_question(&rig, &lead, 2).await;
+    assert!(
+        q2.contains("unknown-agent"),
+        "question 2 must explain the refusal: {q2}"
+    );
+    assert!(q2.contains("a) Start it with the recommended agents"), "{q2}");
+    assert!(q2.contains("run: <agent>"), "{q2}");
+    assert!(q2.contains("b) Do not start it"), "{q2}");
+
+    // Answering question 2 with `a` starts the new team and closes the producing team.
+    answer_produced(&rig, &lead, 2, "a").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    assert!(
+        rig.state().teams().iter().any(|t| t.id() != &producing),
+        "answering the re-asked question with `a` must start the new team"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_base_is_asked_again_with_its_reason() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (_producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    // Make local `main` have an unpushed commit so preflight_base refuses the start.
+    let status = std::process::Command::new("git")
+        .args([
+            "-C",
+            rig.repo.to_str().unwrap(),
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "local unpushed",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    let lead_for_wait = lead.clone();
+    rig.state_where("refused base re-asked as question 2 or lead closed", move |s| {
+        s.find_task(&lead_for_wait).is_some_and(|f| {
+            f.member.status() == TaskStatus::Done || f.member.open_question().map(|q| q.number().get()) == Some(2)
+        })
+    })
+    .await;
+
+    let after = rig.state();
+    assert_eq!(after.teams().len(), 1);
+    let found = after.find_task(&lead).expect("lead present");
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.open_question().map(|q| q.number().get()), Some(2));
+    let q2 = wait_for_produced_question(&rig, &lead, 2).await;
+    assert!(
+        q2.contains("absent from origin/main"),
+        "question 2 must report the unpushed base refusal: {q2}"
+    );
+    assert!(q2.contains("a) Start it with the recommended agents"), "{q2}");
+
+    answer_produced(&rig, &lead, 2, "b").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    assert_eq!(rig.state().teams().len(), 1);
+    rig.stop().await.unwrap();
+}
