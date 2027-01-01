@@ -1168,3 +1168,43 @@ async fn a_notice_with_more_votes_than_the_body_holds_counts_the_rest() {
     assert!(counted > 0, "the votes past the budget are counted");
     assert_eq!(listed + counted, names.len(), "every vote is either listed or counted");
 }
+
+/// Each judgement of the deadlines tells the human about at most one unresolved proposal: a notification command that
+/// hangs then holds the owner's loop for one notice at a time, and the rest wait for the next tick.
+#[tokio::test]
+async fn a_tick_notifies_at_most_one_unresolved_proposal() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let mut ids = Vec::new();
+    for by in ["alpha", "beta", "gamma"] {
+        let id = offer(
+            &mut checked.owner,
+            by,
+            Command::Stop(ControlRequest {
+                target: Target::Task(task(2)),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        ids.push(id);
+    }
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    let notified = |daemon: &Daemon| ids.iter().map(|id| notices_about(daemon, id)).sum::<usize>();
+    for judgement in 1..=3 {
+        checked.owner.expire_proposals(at_deadline).await.unwrap();
+        assert_eq!(
+            notified(&checked.daemon),
+            judgement,
+            "judgement {judgement} notifies one more proposal, not all of them at once"
+        );
+    }
+    for id in &ids {
+        assert_eq!(notices_about(&checked.daemon, id), 1, "{id} is notified once");
+    }
+}
