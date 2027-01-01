@@ -70,6 +70,90 @@ fn run_start(run: RunId, rounds: Vec<RoundId>) -> Record {
     }))
 }
 
+fn run_start_with_prompt(run: RunId, prompt: String) -> Record {
+    Record::Run(Box::new(RunStart {
+        run,
+        team: team(),
+        task: "task-20261121-132909-0001"
+            .parse::<TaskId>()
+            .expect("a literal id is valid"),
+        at: at(),
+        agent: AgentIdentity {
+            name: "agent-one".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Claude,
+            model: None,
+        },
+        role: Role::Member,
+        rounds: Vec::new(),
+        why: RunWhy::FirstRun,
+        prompt,
+        worktree: "/home/example/worktrees/example/task"
+            .parse()
+            .expect("a literal path is valid"),
+        branch: "agents/example/task".parse().expect("a literal branch is valid"),
+        session: None,
+    }))
+}
+
+#[test]
+fn an_over_budget_step_is_refused_before_its_text_is_decoded() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let records = vec![
+        team_start(Vec::new()),
+        run_start(run.clone(), Vec::new()),
+        Record::Step(Box::new(Step {
+            run: run.clone(),
+            number: NonZeroU32::new(1).expect("a step number starts at one"),
+            at: at(),
+            event: agent_core::cli::ActivityEvent::Command("x".repeat(5_000)),
+        })),
+    ];
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE steps SET at = 'not-a-time' WHERE run = ?1 AND n = 1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the step is corrupted");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let error = reader
+        .records_within(&Selection::Team(team()), 2_000, &|| false)
+        .expect_err("the step text passes the budget");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
+#[test]
+fn an_over_budget_prompt_is_refused_before_its_text_is_decoded() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let records = vec![
+        team_start(Vec::new()),
+        run_start_with_prompt(run.clone(), "p".repeat(5_000)),
+    ];
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET at = 'not-a-time' WHERE run = ?1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the run is corrupted");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let error = reader
+        .records_within(&Selection::Team(team()), 2_000, &|| false)
+        .expect_err("the prompt passes the budget");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
 #[test]
 fn every_duplicate_round_link_is_counted_in_the_raw_budget() {
     let dir = tempfile::tempdir().expect("a temporary directory");
