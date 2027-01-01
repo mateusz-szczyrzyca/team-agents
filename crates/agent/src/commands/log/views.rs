@@ -160,7 +160,7 @@ fn team_of_task(reader: &Reader, task: &TaskId, bounds: Option<ViewBounds<'_>>) 
 /// Prints one view within `max_bytes`, stopping when `cancelled` returns true.
 ///
 /// # Errors
-/// As the file printer, and [`LogError::TooLarge`] or [`LogError::Cancelled`] when the view stops early.
+/// As the file printer, and [`LogError::ShowTooLarge`] or [`LogError::Cancelled`] when the view stops early.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one scope or output choice of `agent log`; the caller passes them as parsed"
@@ -186,7 +186,7 @@ pub(crate) fn print_bounded(
     let result = print(reader, round, team, selection, view, format, zone, bounds, &mut out);
     if let Some(stop) = out.stop {
         return Err(match stop {
-            ViewStop::TooLarge => LogError::TooLarge,
+            ViewStop::TooLarge => LogError::ShowTooLarge,
             ViewStop::Cancelled => LogError::Cancelled,
         });
     }
@@ -300,7 +300,7 @@ pub(crate) fn print(
                 None => &never,
             };
             let text = try_json_lines(&selected, &scope, max_bytes, cancelled).map_err(|stop| match stop {
-                StoryStop::TooLarge => LogError::TooLarge,
+                StoryStop::TooLarge => LogError::ShowTooLarge,
                 StoryStop::Cancelled => LogError::Cancelled,
             })?;
             out.write_all(text.as_bytes()).map_err(LogError::Output)?;
@@ -371,25 +371,32 @@ fn print_calls(
         Format::Text(_) => CallFormat::Lines,
     };
     let tasks: Vec<TaskId> = tasks.iter().map(|task| (*task).clone()).collect();
+    let limit = bounds.map_or(usize::MAX, |bounds| record_limit(bounds.max_bytes));
+    let never = || false;
+    let cancelled: &dyn Fn() -> bool = match bounds {
+        Some(bounds) => bounds.cancelled,
+        None => &never,
+    };
     // One query reads a page of the calls of all the tasks, oldest first; the next page starts after its last call.
     let mut after = 0;
     loop {
         check_cancel(bounds)?;
-        let page = reader
-            .outside_calls_of_tasks(
-                &tasks,
-                &CallQuery {
-                    task: None,
-                    run: None,
-                    since,
-                    until,
-                    window: CallWindow::After {
-                        after,
-                        limit: CALLS_PAGE,
-                    },
-                },
-            )
-            .map_err(read_within)?;
+        let query = CallQuery {
+            task: None,
+            run: None,
+            since,
+            until,
+            window: CallWindow::After {
+                after,
+                limit: CALLS_PAGE,
+            },
+        };
+        let page = match bounds {
+            Some(_) => reader
+                .outside_calls_of_tasks_within(&tasks, &query, limit, cancelled)
+                .map_err(read_within)?,
+            None => reader.outside_calls_of_tasks(&tasks, &query).map_err(read_within)?,
+        };
         let Some(last) = page.last() else {
             break;
         };

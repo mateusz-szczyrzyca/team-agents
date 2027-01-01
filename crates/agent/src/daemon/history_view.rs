@@ -91,6 +91,7 @@ async fn answer_within(
         return Err(failure(FailureKind::Invalid, "--show log is a row query"));
     }
     let view = request.view;
+    let show = matches!(view, HistoryView::Show { .. });
     let reply = work
         .run(move |cancel| {
             cancel.check()?;
@@ -145,10 +146,20 @@ async fn answer_within(
                 }
             };
             cancel.check()?;
-            let text = fit(text, max_bytes)?;
+            let refusal: fn() -> Failure = if show { show_too_large } else { too_large };
+            let text = if show {
+                fit_with(text, max_bytes, refusal)?
+            } else {
+                fit(text, max_bytes)?
+            };
             let reply = Reply::HistoryText { text };
             let cancelled = cancel.probe();
-            fit_encoded(&reply, MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES, &cancelled)?;
+            fit_encoded(
+                &reply,
+                MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES,
+                &cancelled,
+                refusal,
+            )?;
             cancel.check()?;
             Ok(reply)
         })
@@ -157,7 +168,7 @@ async fn answer_within(
 }
 
 /// Checks that the encoded `HistoryText` reply and its response frame fit `max` bytes.
-fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool) -> Res {
+fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool, refusal: fn() -> Failure) -> Res {
     let mut counter = EncodedCounter {
         written: 0,
         max: max.saturating_sub(HISTORY_TEXT_FRAME_OVERHEAD),
@@ -167,7 +178,7 @@ fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool) -> Res {
     let result = serde_json::to_writer(&mut counter, reply);
     if let Some(stop) = counter.stopped {
         return Err(match stop {
-            EncodedStop::TooLarge => too_large(),
+            EncodedStop::TooLarge => refusal(),
             EncodedStop::Cancelled => failure(FailureKind::Refused, "history read cancelled"),
         });
     }
@@ -177,8 +188,13 @@ fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool) -> Res {
 
 /// The text of `text` when it fits `max` bytes, or a refusal naming narrower forms.
 fn fit(text: Vec<u8>, max: usize) -> Res<String> {
+    fit_with(text, max, too_large)
+}
+
+/// The text of `text` when it fits `max` bytes, or `refusal` when it does not.
+fn fit_with(text: Vec<u8>, max: usize, refusal: fn() -> Failure) -> Res<String> {
     if text.len() > max {
-        return Err(too_large());
+        return Err(refusal());
     }
     String::from_utf8(text).map_err(|error| failure(FailureKind::Internal, format!("the view is not text: {error}")))
 }
@@ -188,6 +204,15 @@ fn too_large() -> Failure {
     failure(
         FailureKind::Invalid,
         "the view is larger than 4 MiB; narrow it: a --round instead of a --team, --no-steps, or the rows \
+         (agent log --team T -n 50)",
+    )
+}
+
+/// The refusal of a `--show` view larger than the answer budget, naming the forms that narrow it.
+fn show_too_large() -> Failure {
+    failure(
+        FailureKind::Invalid,
+        "the view is larger than 4 MiB; narrow it: a --round or --task instead of a --team, or the rows \
          (agent log --team T -n 50)",
     )
 }

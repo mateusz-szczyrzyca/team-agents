@@ -63,6 +63,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const RUN_METADATA_BYTES_SQL: &str = "\
     octet_length(json_quote(r.prompt)) + octet_length(r.worktree) + octet_length(r.branch) \
     + COALESCE(octet_length(r.session), 0) + octet_length(r.cut) \
+    + COALESCE((SELECT SUM(COALESCE(octet_length(round), 0) + 64) FROM run_rounds rr WHERE rr.run = r.run), 0) \
     + COALESCE((SELECT octet_length(json_quote(l.args)) + octet_length(json_quote(l.env_names)) \
     + octet_length(l.working_dir) + octet_length(l.program) + octet_length(l.cut) \
     FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT octet_length(json_quote(e.final_message)) \
@@ -771,12 +772,13 @@ impl Reader {
     /// cancelled.
     pub fn outside_calls_of_tasks_within(
         &self,
-        _tasks: &[TaskId],
-        _query: &super::calls::CallQuery,
-        _limit: usize,
-        _cancelled: &dyn Fn() -> bool,
+        tasks: &[TaskId],
+        query: &super::calls::CallQuery,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<super::calls::CallRow>, ReadError> {
-        Ok(Vec::new())
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows_of_tasks_within(&snapshot, query, tasks, limit, cancelled)
     }
 
     /// The runs selected by `filter`, oldest first, refused when their metadata passes `limit` bytes or `cancelled`
@@ -806,7 +808,7 @@ impl Reader {
         if next.is_some() {
             return Err(ReadError::TooLarge { limit });
         }
-        read_runs_within(&snapshot, &ids, Some(cancelled))
+        read_runs_within(&snapshot, &ids, limit, cancelled)
     }
 
     /// The runs of `team`, oldest first.
@@ -969,7 +971,7 @@ impl Reader {
     /// [`ReadError`].
     pub fn run(&self, run: &RunId) -> Result<Option<RunRow>, ReadError> {
         let snapshot = self.snapshot("runs")?;
-        read_run(&snapshot, run)
+        read_run(&snapshot, run, None)
     }
 
     /// The steps of `run`, in their order.
@@ -1892,32 +1894,44 @@ fn covered_rows(
 }
 
 fn read_runs(snapshot: &Transaction<'_>, ids: &[String]) -> Result<Vec<RunRow>, ReadError> {
-    read_runs_within(snapshot, ids, None)
-}
-
-/// Decodes the runs of `ids`, refusing cancellation when `cancelled` is given.
-fn read_runs_within(
-    snapshot: &Transaction<'_>,
-    ids: &[String],
-    cancelled: Option<&dyn Fn() -> bool>,
-) -> Result<Vec<RunRow>, ReadError> {
     let mut runs = Vec::with_capacity(ids.len());
     for id in ids {
-        if cancelled.is_some_and(|probe| probe()) {
-            return Err(ReadError::Cancelled);
-        }
         let run = RunId::from_str(id).map_err(|source| Row_::of("runs", id.clone()).problem("run", source.into()))?;
-        runs.extend(read_run(snapshot, &run)?);
+        runs.extend(read_run(snapshot, &run, None)?);
     }
     Ok(runs)
 }
 
-fn read_run(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunRow>, ReadError> {
-    let Some(start) = read_run_start(snapshot, run, None)? else {
+/// Decodes the runs of `ids` within `limit` bytes, refusing cancellation while decoding.
+fn read_runs_within(
+    snapshot: &Transaction<'_>,
+    ids: &[String],
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<RunRow>, ReadError> {
+    let used = Cell::new(0usize);
+    let bound = Some(Bound {
+        used: &used,
+        limit,
+        probe: cancelled,
+    });
+    let mut runs = Vec::with_capacity(ids.len());
+    for id in ids {
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let run = RunId::from_str(id).map_err(|source| Row_::of("runs", id.clone()).problem("run", source.into()))?;
+        runs.extend(read_run(snapshot, &run, bound)?);
+    }
+    Ok(runs)
+}
+
+fn read_run(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Option<RunRow>, ReadError> {
+    let Some(start) = read_run_start(snapshot, run, b)? else {
         return Ok(None);
     };
-    let launch = read_launch(snapshot, run, None)?;
-    let end = read_end(snapshot, run, None)?;
+    let launch = read_launch(snapshot, run, b)?;
+    let end = read_end(snapshot, run, b)?;
     if let Some(end) = &end
         && end.value.at < start.value.at
     {
