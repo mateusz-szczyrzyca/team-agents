@@ -1014,3 +1014,244 @@ async fn an_agreed_proposal_stays_settled_when_the_supervisors_change() -> io::R
     assert_eq!(proposal_entry(&listed, "P-1")?["resolved"], true, "the outcome is kept");
     f.stop().await.map_err(io::Error::other)
 }
+
+/// The proposal steps in the history for `id`: each event with the outcome a resolution carries.
+/// Waits until the history holds `count` steps of proposal `id`. The daemon writes its history on a writer thread, so the
+/// row of the last step may not be there yet when the request that caused it has been answered.
+async fn wait_for_proposal_steps(f: &Fixture, id: &str, count: usize) -> io::Result<()> {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if proposal_steps(f, id)?.len() >= count {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// The steps of proposal `id` in the history, in the order they were written.
+fn proposal_steps(f: &Fixture, id: &str) -> io::Result<Vec<(LogEvent, Option<String>)>> {
+    Reader::open(&f.home.history_file())
+        .map_err(io::Error::other)?
+        .daemon_logs()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.event(),
+                LogEvent::ProposalOpened | LogEvent::ProposalVoted | LogEvent::ProposalResolved
+            ) && row.fields().get("proposal").and_then(|value| value.as_str()) == Some(id)
+        })
+        .map(|row| {
+            let outcome = row
+                .fields()
+                .get("outcome")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
+            Ok((row.event(), outcome))
+        })
+        .collect()
+}
+
+/// Every step of an agreed proposal is in the history: it is opened, the agreeing vote is recorded, and it is
+/// resolved as run.
+#[tokio::test]
+async fn the_steps_of_a_proposal_are_in_the_history() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
+
+    wait_for_proposal_steps(&f, "P-1", 3).await?;
+    assert_eq!(
+        proposal_steps(&f, "P-1")?,
+        vec![
+            (LogEvent::ProposalOpened, None),
+            (LogEvent::ProposalVoted, None),
+            (LogEvent::ProposalResolved, Some("run".to_owned())),
+        ],
+        "the opening, the vote and the run are in the history in this order"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// A proposal whose question the human answered meanwhile is dropped, and its drop is in the history as a resolution
+/// with the outcome `dropped`: the steps are opened, the refused vote and the drop.
+#[tokio::test]
+async fn a_dropped_proposal_is_in_the_history() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let answered = request(&mut human, Some(&owner), answer()?).await?;
+    assert!(
+        matches!(answered, Outcome::Ok { .. }),
+        "the human answers the question directly: {answered:?}"
+    );
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the gone target is not run: {yes_beta}");
+
+    wait_for_proposal_steps(&f, "P-1", 3).await?;
+    assert_eq!(
+        proposal_steps(&f, "P-1")?,
+        vec![
+            (LogEvent::ProposalOpened, None),
+            (LogEvent::ProposalVoted, None),
+            (LogEvent::ProposalResolved, Some("dropped".to_owned())),
+        ],
+        "the drop is logged as a resolution with the outcome dropped"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// While a proposal is open, a supervisor's history does not show how another supervisor voted on it: the vote
+/// is recorded without its voter and side until the vote resolves the proposal.
+#[tokio::test]
+async fn a_history_of_an_open_proposal_hides_the_votes() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let no_beta = cast_vote(&mut participant, Some(&beta), "P-1", false, "beta objects").await?;
+    assert_eq!(no_beta["status"], "ok", "beta's no is recorded: {no_beta}");
+    wait_for_proposal_steps(&f, "P-1", 2).await?;
+
+    let mut reader = connect(&f.home.supervisor_socket_file()).await?;
+    let query = HistoryQuery {
+        event: Some(LogEvent::ProposalVoted),
+        ..HistoryQuery::newest(10)
+    };
+    let outcome = request(&mut reader, Some(&alpha), Command::History(HistoryRequest { query })).await?;
+    let Outcome::Ok {
+        reply: Reply::History { rows, .. },
+    } = outcome
+    else {
+        return Err(io::Error::other(format!("alpha's history is refused: {outcome:?}")));
+    };
+    assert_eq!(rows.len(), 1, "beta's vote is the one proposal_voted row: {rows:?}");
+    assert!(
+        !rows[0].fields.contains_key("by"),
+        "the voter of an open proposal is hidden: {:?}",
+        rows[0].fields
+    );
+    assert!(
+        !rows[0].fields.contains_key("yes"),
+        "the side of an open proposal is hidden: {:?}",
+        rows[0].fields
+    );
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// While a proposal is open, the complete history a supervisor reads names no voter of that vote: the request's own
+/// audit row is anonymous too, so another supervisor cannot link the voter to the open proposal.
+#[tokio::test]
+async fn a_history_of_an_open_proposal_names_no_voter_of_its_vote() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let no_beta = cast_vote(&mut participant, Some(&beta), "P-1", false, "beta objects").await?;
+    assert_eq!(no_beta["status"], "ok", "beta's no is recorded: {no_beta}");
+    wait_for_proposal_steps(&f, "P-1", 2).await?;
+
+    let mut reader = connect(&f.home.supervisor_socket_file()).await?;
+    let query = HistoryQuery::newest(100);
+    let outcome = request(&mut reader, Some(&alpha), Command::History(HistoryRequest { query })).await?;
+    let Outcome::Ok {
+        reply: Reply::History { rows, .. },
+    } = outcome
+    else {
+        return Err(io::Error::other(format!("alpha's history is refused: {outcome:?}")));
+    };
+    let vote_audit = rows
+        .iter()
+        .filter(|row| row.fields.get("command").and_then(|value| value.as_str()) == Some("vote"))
+        .count();
+    assert_eq!(vote_audit, 1, "beta's vote is audited once: {rows:?}");
+    for row in &rows {
+        assert_ne!(
+            row.fields.get("name").and_then(|value| value.as_str()),
+            Some("beta"),
+            "no row of the complete history names beta while P-1 is open: {:?}",
+            row.fields
+        );
+    }
+    f.stop().await.map_err(io::Error::other)
+}
+
+/// Makes the history refuse every room entry, so the room action of a vote fails after the vote is saved.
+fn refuse_room_entries(f: &Fixture) -> io::Result<()> {
+    rusqlite::Connection::open(f.home.history_file())
+        .and_then(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER refuse_room_posted BEFORE INSERT ON daemon_logs WHEN new.event = 'room_posted' \
+                 BEGIN SELECT RAISE(ABORT, 'room entries refused by the test'); END;",
+            )
+        })
+        .map_err(io::Error::other)
+}
+
+#[tokio::test]
+async fn a_vote_undone_after_a_failed_room_entry_does_not_show_its_voter() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    wait_for_proposal_steps(&f, "P-1", 1).await?;
+
+    refuse_room_entries(&f)?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_ne!(
+        yes_beta["status"], "ok",
+        "a vote whose room entry cannot be written is refused: {yes_beta}"
+    );
+    wait_for_proposal_steps(&f, "P-1", 1).await?;
+    // The history writer is drained when the daemon stops, so every row the vote wrote is in the file after it.
+    f.stop().await.map_err(io::Error::other)?;
+
+    let rows = Reader::open(&f.home.history_file())
+        .map_err(io::Error::other)?
+        .daemon_logs()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|row| matches!(row.event(), LogEvent::ProposalVoted))
+        .collect::<Vec<_>>();
+    for row in &rows {
+        assert!(
+            !row.fields().contains_key("by"),
+            "the voter of a vote that was undone is hidden: {:?}",
+            row.fields()
+        );
+        assert!(
+            !row.fields().contains_key("yes"),
+            "the side of a vote that was undone is hidden: {:?}",
+            row.fields()
+        );
+    }
+    Ok(())
+}

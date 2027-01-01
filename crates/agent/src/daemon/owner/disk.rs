@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use agent_core::config::default_build_dirs;
 use agent_core::ids::TaskId;
@@ -16,7 +17,7 @@ use agent_runtime::disk::{
 };
 use agent_runtime::harness_prompts::RenderTextError;
 use agent_runtime::notify::{Notification, NotifyError};
-use agent_runtime::process::error_chain;
+use agent_runtime::process::{CaptureError, error_chain};
 use tokio::task::{Id, JoinError};
 
 use super::Owner;
@@ -789,9 +790,22 @@ impl Owner {
     /// Sends a notification and says whether it can be sent again: the failure is logged, and a notice that no file
     /// of the notification directory holds is [`NotDelivered`]. A notice that cannot be built is dropped (the same
     /// text would fail again), and one whose file is written but whose command failed counts as delivered (sending it
-    /// again would put a second file in the directory).
+    /// again would put a second file in the directory). A command stopped at its time limit also counts as delivered.
     pub(super) async fn try_deliver(&mut self, title: &str, body: &str, what: &str) -> Result<(), NotDelivered> {
-        self.try_send(title, body, what, Call::Push).await
+        // Both outcomes mean the file is written: the command's own result is in the log, not in the delivery.
+        self.try_send(title, body, what, Call::Push).await.map(|_delivery| ())
+    }
+
+    /// Sends a notification like [`Owner::try_deliver`], with its command stopped at `limit`, and says how it ended. The
+    /// command is never cancelled from outside: its process group is stopped and reaped by the capture.
+    pub(super) async fn try_deliver_within(
+        &mut self,
+        title: &str,
+        body: &str,
+        what: &str,
+        limit: Duration,
+    ) -> Result<Delivery, NotDelivered> {
+        self.try_send(title, body, what, Call::PushWithin(limit)).await
     }
 
     /// Writes a notification to its file without running the notification command: a record of a normal event that
@@ -804,12 +818,12 @@ impl Owner {
     }
 
     /// Sends or files a notification, as [`Owner::try_deliver`] says.
-    async fn try_send(&mut self, title: &str, body: &str, what: &str, call: Call) -> Result<(), NotDelivered> {
+    async fn try_send(&mut self, title: &str, body: &str, what: &str, call: Call) -> Result<Delivery, NotDelivered> {
         let notification = match Notification::new(title, body) {
             Ok(notification) => notification,
             Err(error) => {
                 tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot build the {what}");
-                return Ok(());
+                return Ok(Delivery::Sent);
             }
         };
         let now = match agent_core::state::Timestamp::now(&self.parts.clock) {
@@ -821,14 +835,19 @@ impl Owner {
         };
         let sent = match call {
             Call::Push => self.parts.notifier.notify(now, &notification).await,
+            Call::PushWithin(limit) => self.parts.notifier.notify_within(now, &notification, limit).await,
             Call::FileOnly => self.parts.notifier.notify_filed_only(now, &notification).await,
         };
         let Err(error) = sent else {
-            return Ok(());
+            return Ok(Delivery::Sent);
         };
         tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot deliver the {what}");
         match error {
-            NotifyError::Command { .. } | NotifyError::CommandFailed { .. } => Ok(()),
+            NotifyError::Command {
+                source: CaptureError::Timeout { .. },
+                ..
+            } => Ok(Delivery::TimedOut),
+            NotifyError::Command { .. } | NotifyError::CommandFailed { .. } => Ok(Delivery::Sent),
             NotifyError::CreateDir { .. }
             | NotifyError::Write { .. }
             | NotifyError::TooManyInOneSecond { .. }
@@ -842,10 +861,21 @@ impl Owner {
 /// Whether a notification calls the human or is only written to its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Call {
-    /// The notification command is run: the human is called.
+    /// The notification command is run, with the configured time limit: the human is called.
     Push,
+    /// The notification command is run under this time limit: the human is called.
+    PushWithin(Duration),
     /// Only the file is written: a record of a normal event.
     FileOnly,
+}
+
+/// How a notice whose file is written ended. Both outcomes keep the file, so the notice is not written again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    /// The command ran to its end, or failed: the file stands as the delivery.
+    Sent,
+    /// The command was still running at its time limit and was stopped: the file stands as the delivery.
+    TimedOut,
 }
 
 /// A notification that no file holds: it can be sent again. What went wrong is in the log.

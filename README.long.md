@@ -508,7 +508,7 @@ supervisor's permissions do not grant is refused with the permission it lacks (`
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
 
-Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
+Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it, except for a `vote`: a vote's row has no `name`, so that a supervisor reading the complete history cannot link a voter to a proposal that is still open; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
 talks to `supervisor.sock` beside `<agents-home>/supervisors/<name>`; a process inside it is the supervisor, not a run.
 
 A supervisor cannot decide what only the human may decide. Its answer to a security question, the question that the
@@ -693,14 +693,35 @@ with one, the close sends it to the human instead. Another supervisor's proposal
 lead votes yes. Under `consensus_or_human` a proposal runs when every other supervisor has voted yes;
 under `majority`, when more than half of all supervisors, the proposer included, have voted yes. A
 proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
-not run: it is sent to the human, who decides with a vote. A proposal is dropped when its proposer or
-the lead is no longer a configured supervisor, or when its target is gone.
+not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
+again, and a proposal that is still unresolved notifies the human once, with the proposal, every
+vote and reason, and the command to decide. A notice with so many votes that they do not fit its body lists the
+first ones and ends with a line giving the number of the votes not listed: `agent proposals` shows every vote. A notice that cannot be written is sent at the next judgement. At most one notice is sent per judgement, and its delivery, notification command included, has a budget of five seconds:
+a command that hangs is stopped at five seconds, with its processes, and holds the owner for no longer. A notice whose command was stopped
+still has its file, so it counts as sent: it is not written again, and the handoff is recorded. The next notice waits about a minute (twelve judgements at the five-second tick) after such a stop, so a hanging command costs the owner one budget a minute and the other proposals' notices go out later. The same pause follows a notification command that succeeds only after more than half the budget (2.5 seconds), so a backlog of slow commands cannot hold the owner's loop at every tick either.
+Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
+also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
+the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
+next vote; one whose proposer's permission or target is gone is dropped when a vote would run it.
+
+A run at the close of a `lead` window is not made yet: the close only sends an unresolved proposal to the
+human, so a proposal the lead's window agrees on waits for a vote until the rest of item 3.1 lands.
+
+The state file gains the optional `supervision.escalations` list when the human is handed a proposal. The list only
+grows: it stays in `state.json` after the human decides the proposal. An older daemon refuses a state that has it,
+because it does not know the field, so a downgrade needs the `escalations` key removed from `state.json` by hand first,
+as with the other state fields that an older daemon does not know.
 
 The human votes with the same `agent vote` command through the owner socket, and a human vote decides
 at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
 permission and the target checked again — a yes that fails that check drops the proposal instead — and
 `no` drops it without running it. The human's decision is recorded in the room and remains visible
 after a daemon restart.
+
+The steps of a proposal are kept in the history and logged: `proposal_opened` when it is saved, `proposal_voted` for each
+recorded vote (while the proposal is open, a supervisor's vote carries no voter and no side, so the history does not reveal the blind votes; the human's vote and the vote that settles the proposal carry both), and `proposal_resolved` with `outcome` `run`, `rejected` or `dropped` when it is settled (`dropped`: its
+target or the proposer's permission was gone when it was to run). The history keeps them from schema 105 on, and an
+older daemon cannot read that history. See [the daemon log](docs/log.md).
 
 ### The supervisors' room
 
@@ -850,7 +871,7 @@ kept in the state volume); a file over 256 KiB is listed with a warning, and a m
 logged once without failing the run. Team runs cannot read or write `AGENTS_HOME/supervision/`.
 
 **Audit and stopping.** Every request on `supervisor.sock`, refused ones too, is recorded in the history as
-`supervisor_requested` with the command, outcome and supervisor name; `agent log --supervisor NAME` shows them, and
+`supervisor_requested` with the command, outcome and supervisor name (a `vote` has no name: see the blind votes of the proposals); `agent log --supervisor NAME` shows them, and
 `agent log --event supervisor_requested` prints the raw rows. Stop one supervisor with
 `systemctl --user stop team-agents-supervisor-NAME.service` (or `podman stop team-agents-supervisor-NAME`); its
 in-flight model run is stopped with its cgroup. Removing `[supervisors.NAME]` and restarting the daemon removes its
@@ -2890,7 +2911,7 @@ Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with 
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
-A supervisor may always ask `history` and `history_view`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; the story of a round or a team is answered through the daemon's read-only `history_view` command, rendered by the daemon, byte for byte the file's output for the same options and zone (the supervisor sends its current local UTC offset, so a time on the other side of a daylight-saving change is shown at today's offset; `--utc` is exact); the daemon reads at most four times the answer budget of records for one view, so a very large team must be read with `--round` or the rows; other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
+A supervisor may always ask `history` and `history_view`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused; the votes of a supervisor have no `name`, so they are not selected by it. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; the story of a round or a team is answered through the daemon's read-only `history_view` command, rendered by the daemon, byte for byte the file's output for the same options and zone (the supervisor sends its current local UTC offset, so a time on the other side of a daylight-saving change is shown at today's offset; `--utc` is exact); the daemon reads at most four times the answer budget of records for one view, so a very large team must be read with `--round` or the rows; other views and `--stats` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 
