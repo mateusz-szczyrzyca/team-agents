@@ -1777,6 +1777,16 @@ agent delegates a step). The next section describes what the daemon does, by top
 needing a running daemon. On success it prints `task list ok: N features, M items` and exits 0; on failure it prints
 the error and exits 1.
 
+### A task list produced by an item
+
+An item may declare that it writes a task list of its own: a line `Produces: task-list PATH` in its section of the
+team's task list names the file it produces. The daemon checks that produced list twice, both with the same rules as
+`agent run` — before a review, when it reads `PATH` from the round's tip commit, and again when the item's pull request
+is merged, when it reads the list at the merge commit. After the merge it asks the human of the producing team, in the
+questions file of its lead, whether to start the produced list as a new team; the verdicts are `a` (the recommended
+agents of the producing team), `run: <agent> ...` (other agents) or `b` (the list stays in the repository). Answering
+`a` or `run:` starts the produced list as a new team with those agents; `b` leaves the list in the repository.
+
 When a task-list item declares `Produces: task-list PATH`, the daemon reads `PATH` from the round's tip commit before
 requesting a review — even when `[repo.checks]` is not configured — and checks it with the same `agent run` rules. If
 the file is missing or refused, the round is sent back to its lead with the missing path or refusal error (at most once
