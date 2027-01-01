@@ -144,6 +144,9 @@ async fn answer_within(
                         .map_err(|error| failure(FailureKind::Internal, error.to_string()))?;
                     text
                 }
+                HistoryView::Calls { .. } | HistoryView::Models { .. } | HistoryView::Reminders { .. } => {
+                    return Err(failure(FailureKind::Internal, "not implemented"));
+                }
             };
             cancel.check()?;
             let refusal: fn() -> Failure = if show { show_too_large } else { too_large };
@@ -152,7 +155,7 @@ async fn answer_within(
             } else {
                 fit(text, max_bytes)?
             };
-            let reply = Reply::HistoryText { text };
+            let reply = Reply::HistoryText { text, cursor: None };
             let cancelled = cancel.probe();
             fit_encoded(
                 &reply,

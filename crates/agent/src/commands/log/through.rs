@@ -32,7 +32,7 @@ pub(crate) fn print(
     let mut connection = runtime.block_on(Connection::connect(socket))?;
     let request = Command::HistoryView(HistoryViewRequest { view, zone });
     let reply = runtime.block_on(connection.request(Client::Cli, request))?;
-    let Reply::HistoryText { text } = reply else {
+    let Reply::HistoryText { text, .. } = reply else {
         return Err(LogError::UnexpectedReply(kind_of(&reply)));
     };
     out.write_all(text.as_bytes()).map_err(LogError::Output)?;

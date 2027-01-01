@@ -206,7 +206,7 @@ async fn an_over_budget_team_story_is_refused_before_rendering() {
     let accepted = super::answer_within(&HistoryWork::shared(), Some(&path), team_request(&team), 1_000_000)
         .await
         .expect("the small story fits");
-    let agent_core::protocol::Reply::HistoryText { text } = accepted else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = accepted else {
         panic!("expected history text");
     };
     let mut direct = Vec::new();
@@ -290,7 +290,7 @@ async fn a_no_steps_story_whose_records_pass_the_answer_budget_is_served() {
     let whole = super::answer_within(&HistoryWork::shared(), Some(&path), request.clone(), 1_000_000)
         .await
         .expect("the small story fits");
-    let agent_core::protocol::Reply::HistoryText { text } = whole else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = whole else {
         panic!("expected history text");
     };
     let budget = text.len();
@@ -303,7 +303,7 @@ async fn a_no_steps_story_whose_records_pass_the_answer_budget_is_served() {
     let served = super::answer_within(&HistoryWork::shared(), Some(&path), request, budget)
         .await
         .expect("the story text fits the budget");
-    let agent_core::protocol::Reply::HistoryText { text: served_text } = served else {
+    let agent_core::protocol::Reply::HistoryText { text: served_text, .. } = served else {
         panic!("expected history text");
     };
     assert_eq!(served_text, text);
@@ -405,7 +405,7 @@ async fn a_team_story_whose_records_fit_four_times_the_answer_budget_is_served()
     )
     .await
     .expect("the records fit four times the budget");
-    let agent_core::protocol::Reply::HistoryText { text } = served else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = served else {
         panic!("expected history text");
     };
     assert!(text.contains("Team "), "{text}");
@@ -517,7 +517,7 @@ async fn a_stats_view_has_the_database_tables() {
     let reply = answer(&HistoryWork::shared(), Some(&path), request)
         .await
         .expect("the statistics are answered");
-    let agent_core::protocol::Reply::HistoryText { text } = reply else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = reply else {
         panic!("expected history text");
     };
     let value: serde_json::Value = serde_json::from_str(&text).expect("the statistics are JSON");
