@@ -29,7 +29,7 @@ pub(crate) fn print(
 /// Prints the model profiles read from `reader`, stopping when `cancelled` is true.
 ///
 /// # Errors
-/// As [`print`], and [`LogError::Cancelled`] when `cancelled` is true.
+/// As [`print()`], and [`LogError::Cancelled`] when `cancelled` is true.
 pub(crate) fn print_from_reader(
     reader: &Reader,
     days: u32,
