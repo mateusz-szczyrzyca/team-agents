@@ -890,6 +890,81 @@ fn check_branch(text: &str) -> Result<(), InvalidBranchName> {
     Ok(())
 }
 
+/// A post's retry identifier, written to a room request so a repeated send of the same post can
+/// answer what became of the first one instead of writing a second entry: 1 to
+/// [`MAX_ROOM_REQUEST_ID_LEN`] characters of `A-Z`, `a-z`, `0-9` and `-`.
+///
+/// [MAX_ROOM_REQUEST_ID_LEN]: crate::ids::MAX_ROOM_REQUEST_ID_LEN
+///
+/// ```
+/// # fn main() -> Result<(), agent_core::ids::InvalidRoomRequestId> {
+/// let id: agent_core::ids::RoomRequestId = "18f2a9".parse()?;
+/// assert_eq!(id.as_str(), "18f2a9");
+/// # Ok(())
+/// # }
+/// ```
+///
+/// ```compile_fail,E0603
+/// let id = agent_core::ids::RoomRequestId("bad/slash".to_owned());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RoomRequestId(String);
+
+text_newtype!(RoomRequestId, InvalidRoomRequestId, check_room_request_id);
+
+impl RoomRequestId {
+    /// A fresh request id for one post of this process: the whole-second wall-clock time, a
+    /// counter that rises with every fresh id and the process id, hexadecimal. Tests replace the
+    /// clock; the format promise is hexadecimal text within the byte bound, never empty.
+    #[must_use]
+    pub fn fresh() -> Self {
+        // Stub of the RED commit: an empty id. The GREEN commit builds the real one.
+        Self(String::new())
+    }
+}
+
+/// The rule of [`RoomRequestId`] that a text breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum RoomRequestIdRule {
+    /// The text is empty.
+    #[error("it is empty")]
+    Empty,
+    /// The text is longer than [`MAX_ROOM_REQUEST_ID_LEN`] bytes.
+    #[error("it is longer than {} bytes", MAX_ROOM_REQUEST_ID_LEN)]
+    TooLong,
+    /// This character is not `A-Z`, `a-z`, `0-9` or `-`.
+    #[error("{0:?} is not allowed: use A-Z, a-z, 0-9 and '-'")]
+    ForbiddenChar(char),
+}
+
+/// Why a text is not a [`RoomRequestId`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid room request id {value:?}: {rule}")]
+pub struct InvalidRoomRequestId {
+    /// The refused text.
+    pub value: String,
+    /// The rule the text breaks.
+    pub rule: RoomRequestIdRule,
+}
+
+/// Longest room post request identifier, in bytes: it is a form field, a quoted ID and a decimal
+/// one; 64 is enough for any generator and generous against untrusted input.
+pub const MAX_ROOM_REQUEST_ID_LEN: usize = 64;
+
+/// Checks `text` against the rules of a post's request identifier.
+fn check_room_request_id(text: &str) -> Result<(), InvalidRoomRequestId> {
+    let refuse = |rule| {
+        Err::<(), InvalidRoomRequestId>(InvalidRoomRequestId {
+            value: text.to_owned(),
+            rule,
+        })
+    };
+    // Stub of the RED commit: it accepts every text yet. The GREEN commit makes the rules real.
+    let _ = text;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1580,5 +1655,64 @@ mod tests {
             agent_message.contains(&format!("longer than {MAX_NAME_LEN} bytes")),
             "{agent_message}"
         );
+    }
+
+    // Rule: a request id is 1 to MAX_ROOM_REQUEST_ID_LEN characters of A-Z, a-z, 0-9 and '-'.
+    #[test]
+    fn a_request_id_within_its_rules_round_trips() {
+        let good: Vec<String> = [
+            "a".to_owned(),
+            "0".to_owned(),
+            "-".to_owned(),
+            "18f2a9".to_owned(),
+            "retry-1".to_owned(),
+            "AbC-09".to_owned(),
+            "a".repeat(MAX_ROOM_REQUEST_ID_LEN),
+        ]
+        .into_iter()
+        .collect();
+        for text in good {
+            assert_round_trip::<RoomRequestId>(&text);
+        }
+    }
+
+    #[test]
+    fn a_request_id_with_a_slash_is_refused() {
+        let error = "18f2/9".parse::<RoomRequestId>().unwrap_err();
+        assert_eq!(error.rule, RoomRequestIdRule::ForbiddenChar('/'));
+        assert_eq!(error.value, "18f2/9");
+        assert_eq!(RoomRequestId::try_from("18f2/9".to_owned()).unwrap_err(), error);
+    }
+
+    #[test]
+    fn an_empty_request_id_is_refused() {
+        assert_eq!("".parse::<RoomRequestId>().unwrap_err().rule, RoomRequestIdRule::Empty);
+    }
+
+    #[test]
+    fn a_too_long_request_id_is_refused() {
+        let too_long = "a".repeat(MAX_ROOM_REQUEST_ID_LEN + 1);
+        let error = too_long.parse::<RoomRequestId>().unwrap_err();
+        assert_eq!(error.rule, RoomRequestIdRule::TooLong);
+        assert_eq!(error.value, too_long);
+    }
+
+    // Rule: a fresh request id is non-empty hexadecimal within the byte bound, built from the
+    // whole second time, a per-process counter and the process id.
+    #[test]
+    fn a_fresh_request_id_is_hex_within_the_bound() {
+        let first = RoomRequestId::fresh();
+        let second = RoomRequestId::fresh();
+        let text = first.to_string();
+        assert!(
+            !text.is_empty() && text.len() <= MAX_ROOM_REQUEST_ID_LEN,
+            "fresh id {first:?} out of range"
+        );
+        assert!(
+            text.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "fresh id {first:?} is not hexadecimal"
+        );
+        // Two calls in a row differ: neither the time nor the counter alone names a fresh post.
+        assert_ne!(first, second);
     }
 }
