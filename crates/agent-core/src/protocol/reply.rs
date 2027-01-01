@@ -400,7 +400,7 @@ pub enum Reply {
         /// The rendered text: the story, or the records as JSON lines.
         text: String,
         /// The cursor of a followed view, absent when the view is not followed.
-        #[serde(skip)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<i64>,
     },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a

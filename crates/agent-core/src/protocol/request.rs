@@ -565,7 +565,6 @@ pub enum HistoryView {
     /// The history's database statistics, as JSON.
     Stats,
     /// The outside calls of the daemon, as lines or JSON, with the cursor for a follow.
-    #[serde(rename = "calls_stub")]
     Calls {
         /// Only the calls of this task.
         task: Option<TaskId>,
@@ -583,7 +582,6 @@ pub enum HistoryView {
         after: Option<i64>,
     },
     /// Delivery, time, tokens and problems per model and role.
-    #[serde(rename = "models_stub")]
     Models {
         /// How many days back to count.
         days: u32,
@@ -591,7 +589,6 @@ pub enum HistoryView {
         json: bool,
     },
     /// The reminders of the harness, agent by agent.
-    #[serde(rename = "reminders_stub")]
     Reminders {
         /// How many days back to count.
         days: u32,
