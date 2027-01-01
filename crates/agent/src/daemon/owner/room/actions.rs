@@ -274,7 +274,12 @@ impl Owner {
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let id = match self.check_room_action() {
             Ok(Some(id)) => id,
-            Ok(None) => return Ok(Ok(Reply::Applied { tasks: vec![] })),
+            Ok(None) => {
+                return Ok(Ok(Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }));
+            }
             Err(failure) => return Ok(Err(failure)),
         };
         let text = self
@@ -291,7 +296,12 @@ impl Owner {
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let id = match self.check_room_action() {
             Ok(Some(id)) => id,
-            Ok(None) => return Ok(Ok(Reply::Applied { tasks: vec![] })),
+            Ok(None) => {
+                return Ok(Ok(Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }));
+            }
             Err(failure) => return Ok(Err(failure)),
         };
         self.post_room_action(id, text).await

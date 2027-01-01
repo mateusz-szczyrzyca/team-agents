@@ -373,7 +373,8 @@ async fn stop_by_human(owner: &mut Owner, worker_task: &TaskId) {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![worker_task.clone()]
+            tasks: vec![worker_task.clone()],
+            entry: None,
         }
     );
     assert!(owner.cancels.get(worker_task).unwrap().is_cancelled());
@@ -407,7 +408,8 @@ async fn stop_of_a_worker_task_cancels_its_run_and_answers() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![worker_task.clone()]
+            tasks: vec![worker_task.clone()],
+            entry: None,
         }
     );
     assert_eq!(owner.stop_causes.get(&worker_task), Some(&StopCause::Human));
@@ -444,7 +446,8 @@ async fn stop_request_carries_the_worker_acknowledgement() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![worker_task.clone()]
+            tasks: vec![worker_task.clone()],
+            entry: None,
         }
     );
     assert_eq!(
@@ -591,7 +594,13 @@ async fn stop_of_a_crew_worker_with_a_request_waits_for_the_request() {
         .await
         .unwrap();
     let reply = answer.expect("the stop of a crew worker task answers successfully");
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(3)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(3)],
+            entry: None,
+        }
+    );
     let joined = owner.runs.join_next_with_id().await.unwrap();
     assert!(
         matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),

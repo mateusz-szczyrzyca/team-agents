@@ -39,7 +39,8 @@ async fn a_word_of_the_human_wakes_a_sleeping_solo_task() {
     assert_eq!(
         said,
         Reply::Applied {
-            tasks: vec![task.clone()]
+            tasks: vec![task.clone()],
+            entry: None,
         }
     );
 

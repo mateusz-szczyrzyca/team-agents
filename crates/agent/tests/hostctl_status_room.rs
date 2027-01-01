@@ -162,7 +162,10 @@ async fn serve_owner_connection(
             DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
             DaemonCommand::RestartCheck => match mode.load(Ordering::SeqCst) {
                 WRONG_TEAMS_REPLY => Reply::Teams { teams: vec![] },
-                WRONG_APPLIED_REPLY => Reply::Applied { tasks: vec![] },
+                WRONG_APPLIED_REPLY => Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
                 _ => Reply::RestartCheck { blockers: vec![] },
             },
             DaemonCommand::Room(RoomRequest::HostAction {
@@ -748,7 +751,10 @@ async fn serve_owner_connection_overlapping_failure(
             DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
             DaemonCommand::RestartCheck => match mode.load(Ordering::SeqCst) {
                 WRONG_TEAMS_REPLY => Reply::Teams { teams: vec![] },
-                WRONG_APPLIED_REPLY => Reply::Applied { tasks: vec![] },
+                WRONG_APPLIED_REPLY => Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
                 _ => Reply::RestartCheck { blockers: vec![] },
             },
             DaemonCommand::Room(RoomRequest::HostAction {
@@ -992,7 +998,10 @@ async fn serve_owner_connection_holding_audit_with_mode(
             DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
             DaemonCommand::RestartCheck => match mode.load(Ordering::SeqCst) {
                 WRONG_TEAMS_REPLY => Reply::Teams { teams: vec![] },
-                WRONG_APPLIED_REPLY => Reply::Applied { tasks: vec![] },
+                WRONG_APPLIED_REPLY => Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
                 _ => Reply::RestartCheck { blockers: vec![] },
             },
             DaemonCommand::Room(RoomRequest::HostAction {

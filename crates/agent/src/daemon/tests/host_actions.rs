@@ -269,6 +269,7 @@ async fn a_hostctl_keeps_the_open_turn_unchanged() -> io::Result<()> {
         Command::Room(RoomRequest::Say {
             supervisor: None,
             text: "please inspect".to_owned().try_into().map_err(io::Error::other)?,
+            request: None,
         }),
     )
     .await?;

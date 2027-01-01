@@ -336,6 +336,12 @@ pub enum Reply {
     Applied {
         /// The tasks that changed or received it.
         tasks: Vec<TaskId>,
+        /// A room post kept the entry of this identifier: the one just appended, or, when the
+        /// post carried a request id its author had already sent, the entry that first send
+        /// wrote. Absent from the other commands' acknowledgements (older daemons answer without
+        /// the field, so deserializing defaults to none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<crate::state::RoomId>,
     },
     /// `resume`, when a task it reached was stopped again because it has no open round to run for.
     /// Older negotiated formats project this result to [`Reply::Applied`].
@@ -1707,7 +1713,10 @@ mod tests {
                 json!({"kind": "task", "team": TEAM, "role": "member", "member": serde_json::to_value(found.member).unwrap()}),
             ),
             (
-                Reply::Applied { tasks: vec![task(2)] },
+                Reply::Applied {
+                    tasks: vec![task(2)],
+                    entry: None,
+                },
                 json!({"kind": "applied", "tasks": [TASK]}),
             ),
             (

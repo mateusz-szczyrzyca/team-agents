@@ -138,7 +138,10 @@ mod protocol_findings_maps {
                 member: Box::new(Member::new(task(1), Participant::Normal("claude-1".parse().unwrap()))),
             },
             Reply::Accepted { team: team_id.clone() },
-            Reply::Applied { tasks: vec![task(1)] },
+            Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            },
             Reply::Gate {
                 result: gate_res.clone(),
             },

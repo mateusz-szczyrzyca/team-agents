@@ -52,6 +52,7 @@ async fn dashboard_reads_the_current_owner_token_per_answer_and_omits_it_for_leg
                 request.id,
                 Reply::Applied {
                     tasks: vec![answer.task.clone()],
+                    entry: None,
                 },
             ))
             .to_line()?;
@@ -142,6 +143,7 @@ async fn dashboard_sends_the_full_token_at_the_exact_byte_limit() -> Result<(), 
             request.id,
             Reply::Applied {
                 tasks: vec![answer()?.task],
+                entry: None,
             },
         ))
         .to_line()?;

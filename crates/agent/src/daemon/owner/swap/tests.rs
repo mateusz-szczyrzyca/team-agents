@@ -23,7 +23,13 @@ async fn harness_takeover_follows_a_human_swap() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let result = owner.take_over(&task(1), Role::Solo, Trouble::NoStatus).unwrap();
     assert_ne!(result, Takeover::Nobody);
     let member = owner.parts.state.find_task(&task(1)).unwrap().member;
@@ -80,7 +86,13 @@ async fn swap_refuses_a_run_that_finishes_done_during_halt() {
 #[tokio::test]
 async fn swap_preserves_questions_from_a_run_finishing_during_halt() {
     let (owner, reply) = swap_after_run_finished("questions QUESTIONS_PATH").await;
-    assert_eq!(reply, Ok(Reply::Applied { tasks: vec![task(1)] }));
+    assert_eq!(
+        reply,
+        Ok(Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        })
+    );
     let member = owner.parts.state.find_task(&task(1)).unwrap().member;
     assert_eq!(member.status(), TaskStatus::Questions);
     assert_eq!(member.agent().name(), "claude-2");
@@ -123,7 +135,13 @@ async fn swap_records_who_stopped_the_old_run_in_steps_and_control_history() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+        assert_eq!(
+            reply,
+            Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            }
+        );
         opened.writer.unwrap().close().unwrap();
         let reader = Reader::open(&daemon.home.history_file()).unwrap();
         let controls: Vec<_> = reader
@@ -325,7 +343,13 @@ async fn swap_paused_task(owner: &mut Owner) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(
         owner.parts.state.find_task(&task(1)).unwrap().member.agent().name(),
         "claude-2"
@@ -401,7 +425,13 @@ async fn a_task_the_human_paused_stays_paused_after_a_swap() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
 
     swap_paused_task(&mut owner).await;
 

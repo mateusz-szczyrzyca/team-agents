@@ -147,7 +147,10 @@ pub(crate) async fn send(
     let task = answer.task.clone();
     match exchange(home, login, Command::Answer(answer), answer_timeout).await? {
         Outcome::Ok {
-            reply: Reply::Applied { tasks: applied },
+            reply: Reply::Applied {
+                tasks: applied,
+                entry: None,
+            },
         } if applied.contains(&task) => Ok(Submission::Accepted),
         Outcome::Ok { .. } => Err(DaemonError::Unexpected),
         Outcome::Error { error } => Ok(Submission::Refused(error.message)),

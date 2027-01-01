@@ -330,7 +330,10 @@ async fn a_target_is_sent_to_the_daemon() {
 async fn another_kind_of_reply_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&socket(&dir), |request| {
-        let reply = Reply::Applied { tasks: Vec::new() };
+        let reply = Reply::Applied {
+            tasks: Vec::new(),
+            entry: None,
+        };
         Answer::Lines(vec![
             Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
         ])
@@ -837,9 +840,15 @@ async fn another_kind_of_reply_to_the_status_of_a_round_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&socket(&dir), |request| {
         Answer::Lines(vec![
-            Frame::Response(Response::ok(request.id, Reply::Applied { tasks: Vec::new() }))
-                .to_line()
-                .unwrap(),
+            Frame::Response(Response::ok(
+                request.id,
+                Reply::Applied {
+                    tasks: Vec::new(),
+                    entry: None,
+                },
+            ))
+            .to_line()
+            .unwrap(),
         ])
     });
     let mut connection = Connection::connect(daemon.socket()).await.unwrap();

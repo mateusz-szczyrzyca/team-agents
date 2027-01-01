@@ -63,7 +63,8 @@ async fn a_task_that_waits_for_the_human_is_renewed_and_its_next_run_reads_what_
     assert_eq!(
         said,
         Reply::Applied {
-            tasks: vec![task.clone()]
+            tasks: vec![task.clone()],
+            entry: None,
         }
     );
 
@@ -78,7 +79,7 @@ async fn a_task_that_waits_for_the_human_is_renewed_and_its_next_run_reads_what_
     let renewed = ask(&rig, Command::Renew(ControlRequest { target: target.clone() })).await;
 
     assert!(
-        matches!(&renewed, Ok(Reply::Applied { tasks: reached }) if *reached == [task.clone()]),
+        matches!(&renewed, Ok(Reply::Applied{ tasks: reached, entry: None,}) if *reached == [task.clone()]),
         "{renewed:?}"
     );
     let next = runs_before + 1;

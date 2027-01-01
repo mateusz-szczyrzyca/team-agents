@@ -289,7 +289,7 @@ async fn resume_reopens_only_the_reached_tasks_item_and_persists_it() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(reply, Reply::Applied { tasks } if tasks == vec![task(2)]));
+    assert!(matches!(reply, Reply::Applied{ tasks, entry: None,} if tasks == vec![task(2)]));
     let state = owner.parts.store.load().await.unwrap();
     let team = state.team(&team_id(0)).unwrap();
     assert!(team.round_of("1.2".parse().unwrap()).unwrap().is_open());
@@ -351,7 +351,7 @@ async fn a_resume_whose_round_cannot_reopen_is_still_applied_and_the_round_stays
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(reply, Reply::Applied { tasks } if tasks == vec![task(2)]));
+    assert!(matches!(reply, Reply::Applied{ tasks, entry: None,} if tasks == vec![task(2)]));
     let state = owner.parts.store.load().await.unwrap();
     let team = state.team(&team_id(0)).unwrap();
     assert_eq!(
@@ -420,7 +420,7 @@ async fn a_resume_whose_round_cannot_reopen_logs_a_reopen_failed_warning_and_rep
         .unwrap()
         .unwrap();
     assert!(
-        matches!(&reply, Reply::Applied { tasks } if *tasks == vec![task(2)]),
+        matches!(&reply, Reply::Applied{ tasks, entry: None,} if *tasks == vec![task(2)]),
         "{reply:?}"
     );
     assert_eq!(*warnings.0.lock().unwrap(), vec!["reopen_failed".to_owned()]);

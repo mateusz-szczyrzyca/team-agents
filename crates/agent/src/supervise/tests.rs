@@ -2573,7 +2573,13 @@ async fn open_round_waits_refuses_an_unexpected_status_reply() {
             .expect("read")
             .expect("request line");
         let request: Request = serde_json::from_str(&line).expect("request");
-        let unexpected = Frame::Response(Response::ok(request.id, Reply::Applied { tasks: vec![] }));
+        let unexpected = Frame::Response(Response::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ));
         send_frame(&mut write, &unexpected).await;
     });
 
