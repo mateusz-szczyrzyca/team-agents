@@ -1,5 +1,8 @@
 //! Reading the last lines of a failed stage check's log, for the findings and refusals that quote them.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::Path;
 
 /// How many bytes from the end of a failed check's log its finding or refusal reads.
@@ -26,13 +29,37 @@ fn bounded_line(line: &str) -> String {
     kept
 }
 
+/// Opens the log at `path` for reading only when it is a regular file of its own. The log lies in the run's writable
+/// task directory, so the run could put in its place a symlink or a hard link to a file the daemon may read (its
+/// secrets) or a FIFO that would block the open (#1152): the open does not follow a symlink and does not wait, and
+/// anything but a regular file with one link is refused with `InvalidInput`.
+async fn open_own_log(path: &Path) -> std::io::Result<(tokio::fs::File, u64)> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::MetadataExt as _;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let flags = i32::try_from(flags.bits()).map_err(Error::other)?;
+    let file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .await?;
+    let meta = file.metadata().await?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "a stage log is not a regular file of its own",
+        ));
+    }
+    Ok((file, meta.len()))
+}
+
 /// Reads at most the last [`STAGE_LOG_TAIL_LINES`] lines of the log at `path`, from at most its last
-/// [`STAGE_LOG_TAIL_BYTES`] bytes; a cut start is marked.
+/// [`STAGE_LOG_TAIL_BYTES`] bytes; a cut start is marked. The log must be a regular file of its own
+/// ([`open_own_log`]).
 pub(in crate::daemon::owner) async fn read_log_tail(path: &Path) -> std::io::Result<String> {
     use std::io::{Error, SeekFrom};
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let mut file = tokio::fs::File::open(path).await?;
-    let len = file.metadata().await?.len();
+    let (mut file, len) = open_own_log(path).await?;
     let read_len = len.min(STAGE_LOG_TAIL_BYTES);
     let size = usize::try_from(read_len).map_err(Error::other)?;
     let offset = i64::try_from(read_len).map_err(Error::other)?;
