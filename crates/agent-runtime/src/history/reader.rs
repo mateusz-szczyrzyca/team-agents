@@ -40,6 +40,9 @@ mod sequenced;
 mod stats;
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod span_tests;
 
 #[cfg(test)]
@@ -60,10 +63,14 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const RUN_METADATA_BYTES_SQL: &str = "\
     octet_length(json_quote(r.prompt)) + octet_length(r.worktree) + octet_length(r.branch) \
     + COALESCE(octet_length(r.session), 0) + octet_length(r.cut) \
+    + COALESCE((SELECT SUM(COALESCE(octet_length(round), 0) + 64) FROM run_rounds rr WHERE rr.run = r.run), 0) \
     + COALESCE((SELECT octet_length(json_quote(l.args)) + octet_length(json_quote(l.env_names)) \
     + octet_length(l.working_dir) + octet_length(l.program) + octet_length(l.cut) \
     FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT octet_length(json_quote(e.final_message)) \
     + octet_length(e.cut) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
+/// The most runs one bounded runs read may load.
+const MAX_RUNS_READ: NonZeroUsize = NonZeroUsize::new(10_000).unwrap();
+
 /// The least severe level a page of the daemon log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinLevel {
@@ -757,6 +764,53 @@ impl Reader {
         super::calls::read_rows_of_tasks(&snapshot, query, tasks)
     }
 
+    /// The rows of `outside_calls` of `tasks` that `query` asks for, refused when their payload passes `limit` bytes or
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the query fails, a stored value does not parse, the payload passes the budget, or the read is
+    /// cancelled.
+    pub fn outside_calls_of_tasks_within(
+        &self,
+        tasks: &[TaskId],
+        query: &super::calls::CallQuery,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows_of_tasks_within(&snapshot, query, tasks, limit, cancelled)
+    }
+
+    /// The runs selected by `filter`, oldest first, refused when their metadata passes `limit` bytes or `cancelled`
+    /// is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be read or the bounded read stops early.
+    pub fn runs_within(
+        &self,
+        filter: &query::LogFilter,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<RunRow>, ReadError> {
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let snapshot = self.snapshot("runs")?;
+        let (ids, next) = covered_rows(
+            &snapshot,
+            filter,
+            None,
+            MAX_RUNS_READ,
+            limit,
+            FirstRun::Refused,
+            Some(cancelled),
+        )?;
+        if next.is_some() {
+            return Err(ReadError::TooLarge { limit });
+        }
+        read_runs_within(&snapshot, &ids, limit, cancelled)
+    }
+
     /// The runs of `team`, oldest first.
     ///
     /// # Errors
@@ -897,40 +951,7 @@ impl Reader {
         budget: usize,
     ) -> Result<(Vec<RunRow>, Option<RunId>), ReadError> {
         let snapshot = self.snapshot("runs")?;
-        let sql = format!(
-            "SELECT r.run, {RUN_METADATA_BYTES_SQL} FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
-             AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) AND (?3 IS NULL OR r.agent = ?3) \
-             AND (?5 IS NULL OR r.team = ?5) AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round=?4)) \
-             AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
-             ORDER BY r.at, r.rowid LIMIT ?7"
-        );
-        let mut statement = snapshot.prepare(&sql).map_err(query("runs"))?;
-        let rows: Vec<(String, i64)> = statement
-            .query_map(
-                params![
-                    filter.run.as_ref().map(ToString::to_string),
-                    filter.task.as_ref().map(ToString::to_string),
-                    filter.agent.as_ref().map(ToString::to_string),
-                    filter.round.as_ref().map(ToString::to_string),
-                    filter.team.as_ref().map(ToString::to_string),
-                    after.map(RunId::as_str),
-                    i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX),
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(query("runs"))?
-            .collect::<Result<_, _>>()
-            .map_err(query("runs"))?;
-        let (mut ids, mut next, mut total) = (Vec::new(), None, 0i64);
-        for (id, size) in &rows {
-            let exceeds = total.saturating_add(*size) > i64::try_from(budget).unwrap_or(i64::MAX);
-            if ids.len() == limit.get() || (exceeds && !ids.is_empty()) {
-                next = Some(Row_::of("runs", id).value("run", RunId::from_str(id))?);
-                break;
-            }
-            total = total.saturating_add(*size);
-            ids.push(id.clone());
-        }
+        let (ids, next) = covered_rows(&snapshot, filter, after, limit, budget, FirstRun::Admitted, None)?;
         Ok((read_runs(&snapshot, &ids)?, next))
     }
     /// The estimated encoded metadata bytes of `run` as [`Self::covered_page`] counts them; `None` without a start row.
@@ -950,7 +971,7 @@ impl Reader {
     /// [`ReadError`].
     pub fn run(&self, run: &RunId) -> Result<Option<RunRow>, ReadError> {
         let snapshot = self.snapshot("runs")?;
-        read_run(&snapshot, run)
+        read_run(&snapshot, run, None)
     }
 
     /// The steps of `run`, in their order.
@@ -1810,21 +1831,107 @@ fn read_round(
     }))
 }
 
+/// Whether a covered page admits a first run that alone passes its budget.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstRun {
+    /// Admit the first run so a caller paginating makes progress.
+    Admitted,
+    /// Refuse a run that passes the budget before it is decoded.
+    Refused,
+}
+
+/// The ids and next run of a covered page, by count and estimated metadata `budget`.
+fn covered_rows(
+    snapshot: &Transaction<'_>,
+    filter: &query::LogFilter,
+    after: Option<&RunId>,
+    limit: NonZeroUsize,
+    budget: usize,
+    first_run: FirstRun,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<(Vec<String>, Option<RunId>), ReadError> {
+    let sql = format!(
+        "SELECT r.run, {RUN_METADATA_BYTES_SQL} FROM runs r WHERE COALESCE(?1, ?2, ?3, ?4, ?5) IS NOT NULL \
+         AND (?1 IS NULL OR r.run = ?1) AND (?2 IS NULL OR r.task = ?2) AND (?3 IS NULL OR r.agent = ?3) \
+         AND (?5 IS NULL OR r.team = ?5) AND (?4 IS NULL OR r.run IN (SELECT run FROM run_rounds WHERE round=?4)) \
+         AND (?6 IS NULL OR (r.at, r.rowid) >= (SELECT at, rowid FROM runs WHERE run = ?6)) \
+         ORDER BY r.at, r.rowid LIMIT ?7"
+    );
+    let mut statement = snapshot.prepare(&sql).map_err(query("runs"))?;
+    let rows: Vec<(String, i64)> = statement
+        .query_map(
+            params![
+                filter.run.as_ref().map(ToString::to_string),
+                filter.task.as_ref().map(ToString::to_string),
+                filter.agent.as_ref().map(ToString::to_string),
+                filter.round.as_ref().map(ToString::to_string),
+                filter.team.as_ref().map(ToString::to_string),
+                after.map(RunId::as_str),
+                i64::try_from(limit.get().saturating_add(1)).unwrap_or(i64::MAX),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(query("runs"))?
+        .collect::<Result<_, _>>()
+        .map_err(query("runs"))?;
+    let (mut ids, mut next, mut total) = (Vec::new(), None, 0i64);
+    for (id, size) in &rows {
+        if cancelled.is_some_and(|probe| probe()) {
+            return Err(ReadError::Cancelled);
+        }
+        let exceeds = total.saturating_add(*size) > i64::try_from(budget).unwrap_or(i64::MAX);
+        if exceeds && first_run == FirstRun::Refused {
+            return Err(ReadError::TooLarge { limit: budget });
+        }
+        if ids.len() == limit.get() || (exceeds && !ids.is_empty()) {
+            next = Some(Row_::of("runs", id).value("run", RunId::from_str(id))?);
+            break;
+        }
+        total = total.saturating_add(*size);
+        ids.push(id.clone());
+    }
+    Ok((ids, next))
+}
+
 fn read_runs(snapshot: &Transaction<'_>, ids: &[String]) -> Result<Vec<RunRow>, ReadError> {
     let mut runs = Vec::with_capacity(ids.len());
     for id in ids {
         let run = RunId::from_str(id).map_err(|source| Row_::of("runs", id.clone()).problem("run", source.into()))?;
-        runs.extend(read_run(snapshot, &run)?);
+        runs.extend(read_run(snapshot, &run, None)?);
     }
     Ok(runs)
 }
 
-fn read_run(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunRow>, ReadError> {
-    let Some(start) = read_run_start(snapshot, run, None)? else {
+/// Decodes the runs of `ids` within `limit` bytes, refusing cancellation while decoding.
+fn read_runs_within(
+    snapshot: &Transaction<'_>,
+    ids: &[String],
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<RunRow>, ReadError> {
+    let used = Cell::new(0usize);
+    let bound = Some(Bound {
+        used: &used,
+        limit,
+        probe: cancelled,
+    });
+    let mut runs = Vec::with_capacity(ids.len());
+    for id in ids {
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let run = RunId::from_str(id).map_err(|source| Row_::of("runs", id.clone()).problem("run", source.into()))?;
+        runs.extend(read_run(snapshot, &run, bound)?);
+    }
+    Ok(runs)
+}
+
+fn read_run(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Option<RunRow>, ReadError> {
+    let Some(start) = read_run_start(snapshot, run, b)? else {
         return Ok(None);
     };
-    let launch = read_launch(snapshot, run, None)?;
-    let end = read_end(snapshot, run, None)?;
+    let launch = read_launch(snapshot, run, b)?;
+    let end = read_end(snapshot, run, b)?;
     if let Some(end) = &end
         && end.value.at < start.value.at
     {

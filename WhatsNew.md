@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.515.0 · agent-core 0.433.0 · agent-runtime 0.328.0 — 01.01.2027 — PR #1351
+
+### New features
+- [agent] [agent-core] [agent-runtime] A supervisor without a local history reads the --show views and --stats of agent log through the daemon.
+
 ## agent-web 0.163.0 — 01.01.2027 — PR #1352
 
 ### Enhancements

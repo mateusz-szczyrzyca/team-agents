@@ -11,6 +11,12 @@ use super::super::reader::Row_;
 /// The table the rows are read from; named in the errors of a read.
 const TABLE: &str = "outside_calls";
 
+/// The estimated stored bytes of one call row: its text columns plus slack for its numbers.
+const CALL_ROW_BYTES_SQL: &str = "256 + octet_length(at) + octet_length(tool) + octet_length(operation) \
+    + octet_length(args) + COALESCE(octet_length(dir), 0) + COALESCE(octet_length(team), 0) \
+    + COALESCE(octet_length(task), 0) + COALESCE(octet_length(run), 0) + octet_length(outcome) \
+    + octet_length(stdout) + octet_length(stderr)";
+
 /// Which part of the table a read takes, in the order of its ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallWindow {
@@ -150,7 +156,7 @@ pub(in super::super) fn read_rows(
     snapshot: &rusqlite::Transaction<'_>,
     query: &CallQuery,
 ) -> Result<Vec<CallRow>, ReadError> {
-    read_matching(snapshot, query, None)
+    read_matching(snapshot, query, None, None)
 }
 
 /// Reads the rows of `query` from `snapshot` whose task is one of `tasks`, in the order its window names. No task
@@ -163,17 +169,44 @@ pub(in super::super) fn read_rows_of_tasks(
     query: &CallQuery,
     tasks: &[TaskId],
 ) -> Result<Vec<CallRow>, ReadError> {
-    read_matching(snapshot, query, Some(tasks))
+    read_matching(snapshot, query, Some(tasks), None)
+}
+
+/// Reads the rows of `query` from `snapshot` whose task is one of `tasks`, within `limit` payload bytes and stopping
+/// when `cancelled` is true. The payload bytes of the rows are summed before they are retrieved.
+///
+/// # Errors
+/// [`ReadError`] when the query fails, a stored value does not parse, the payload passes the budget, or the read is
+/// cancelled.
+pub(in super::super) fn read_rows_of_tasks_within(
+    snapshot: &rusqlite::Transaction<'_>,
+    query: &CallQuery,
+    tasks: &[TaskId],
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<CallRow>, ReadError> {
+    read_matching(snapshot, query, Some(tasks), Some(CallBound { limit, cancelled }))
+}
+
+/// The payload byte budget and cancellation probe of a bounded calls read.
+#[derive(Clone, Copy)]
+struct CallBound<'a> {
+    /// The most payload bytes the read may load.
+    limit: usize,
+    /// Whether the read was cancelled.
+    cancelled: &'a dyn Fn() -> bool,
 }
 
 /// Reads the rows of `query` from `snapshot`, restricted to `tasks` when it is given, in the order its window names.
 ///
 /// # Errors
-/// [`ReadError`] when the query fails or a stored value does not parse as its type.
+/// [`ReadError`] when the query fails or a stored value does not parse as its type; for a bounded read, also when the
+/// payload passes the budget or the read is cancelled.
 fn read_matching(
     snapshot: &rusqlite::Transaction<'_>,
     query: &CallQuery,
     tasks: Option<&[TaskId]>,
+    bound: Option<CallBound<'_>>,
 ) -> Result<Vec<CallRow>, ReadError> {
     let (after, limit, newest_first) = match query.window {
         CallWindow::Newest(count) => (i64::MIN, i64::from(count), true),
@@ -190,19 +223,12 @@ fn read_matching(
             format!("AND task IN ({}) ", marks.join(","))
         }
     };
-    let sql = format!(
-        concat!(
-            "SELECT id, at, tool, operation, args, dir, team, task, run, duration_ms, code, outcome, stdout, ",
-            "stdout_bytes, stderr, stderr_bytes FROM outside_calls ",
-            "WHERE id > ?1 AND (?2 IS NULL OR task = ?2) AND (?3 IS NULL OR run = ?3) ",
-            "AND (?4 IS NULL OR (",
-            time_key_sql!("at"),
-            ") >= ?4) AND (?5 IS NULL OR (",
-            time_key_sql!("at"),
-            ") <= ?5) {task_clause}ORDER BY id {order} LIMIT ?6"
-        ),
-        task_clause = task_clause,
-        order = order
+    let filter = format!(
+        "WHERE id > ?1 AND (?2 IS NULL OR task = ?2) AND (?3 IS NULL OR run = ?3) \
+         AND (?4 IS NULL OR ({since}) >= ?4) AND (?5 IS NULL OR ({until}) <= ?5) {task_clause}",
+        since = time_key_sql!("at"),
+        until = time_key_sql!("at"),
+        task_clause = task_clause
     );
     let mut values: Vec<Box<dyn rusqlite::ToSql>> = vec![
         Box::new(after),
@@ -217,38 +243,92 @@ fn read_matching(
             values.push(Box::new(task.as_str().to_owned()));
         }
     }
+    if let Some(bound) = bound {
+        if (bound.cancelled)() {
+            return Err(ReadError::Cancelled);
+        }
+        let sum_sql = format!(
+            "SELECT COALESCE(SUM(bytes), 0) FROM (SELECT {CALL_ROW_BYTES_SQL} AS bytes FROM outside_calls {filter} \
+             ORDER BY id {order} LIMIT ?6)"
+        );
+        let bytes: i64 = snapshot
+            .query_row(&sum_sql, rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+            .map_err(|source| ReadError::Query { table: TABLE, source })?;
+        if usize::try_from(bytes).unwrap_or(usize::MAX) > bound.limit {
+            return Err(ReadError::TooLarge { limit: bound.limit });
+        }
+    }
+    let sql = format!(
+        "SELECT id, at, tool, operation, args, dir, team, task, run, duration_ms, code, outcome, stdout, \
+         stdout_bytes, stderr, stderr_bytes FROM outside_calls {filter}ORDER BY id {order} LIMIT ?6"
+    );
     let mut statement = snapshot
         .prepare(&sql)
         .map_err(|source| ReadError::Query { table: TABLE, source })?;
-    let raw = statement
-        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-            Ok(RawRow {
-                id: row.get(0)?,
-                at: row.get(1)?,
-                tool: row.get(2)?,
-                operation: row.get(3)?,
-                args: row.get(4)?,
-                dir: row.get(5)?,
-                team: row.get(6)?,
-                task: row.get(7)?,
-                run: row.get(8)?,
-                duration_ms: row.get(9)?,
-                code: row.get(10)?,
-                outcome: row.get(11)?,
-                stdout: row.get(12)?,
-                stdout_bytes: row.get(13)?,
-                stderr: row.get(14)?,
-                stderr_bytes: row.get(15)?,
-            })
-        })
-        .map_err(|source| ReadError::Query { table: TABLE, source })?
-        .collect::<Result<Vec<_>, _>>()
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values.iter()))
         .map_err(|source| ReadError::Query { table: TABLE, source })?;
-    let mut rows = raw.into_iter().map(parse_row).collect::<Result<Vec<_>, _>>()?;
-    if newest_first {
-        rows.reverse();
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    while let Some(row) = rows
+        .next()
+        .map_err(|source| ReadError::Query { table: TABLE, source })?
+    {
+        if let Some(bound) = bound
+            && (bound.cancelled)()
+        {
+            return Err(ReadError::Cancelled);
+        }
+        let raw = raw_row(row).map_err(|source| ReadError::Query { table: TABLE, source })?;
+        if let Some(bound) = bound {
+            used = used.saturating_add(row_bytes(&raw));
+            if used > bound.limit {
+                return Err(ReadError::TooLarge { limit: bound.limit });
+            }
+        }
+        out.push(parse_row(raw)?);
     }
-    Ok(rows)
+    if newest_first {
+        out.reverse();
+    }
+    Ok(out)
+}
+
+/// One raw row of the select of [`read_matching`].
+fn raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
+    Ok(RawRow {
+        id: row.get(0)?,
+        at: row.get(1)?,
+        tool: row.get(2)?,
+        operation: row.get(3)?,
+        args: row.get(4)?,
+        dir: row.get(5)?,
+        team: row.get(6)?,
+        task: row.get(7)?,
+        run: row.get(8)?,
+        duration_ms: row.get(9)?,
+        code: row.get(10)?,
+        outcome: row.get(11)?,
+        stdout: row.get(12)?,
+        stdout_bytes: row.get(13)?,
+        stderr: row.get(14)?,
+        stderr_bytes: row.get(15)?,
+    })
+}
+
+/// The estimated stored bytes of one raw call row, matching [`CALL_ROW_BYTES_SQL`].
+fn row_bytes(raw: &RawRow) -> usize {
+    256 + raw.at.len()
+        + raw.tool.len()
+        + raw.operation.len()
+        + raw.args.len()
+        + raw.dir.as_ref().map_or(0, String::len)
+        + raw.team.as_ref().map_or(0, String::len)
+        + raw.task.as_ref().map_or(0, String::len)
+        + raw.run.as_ref().map_or(0, String::len)
+        + raw.outcome.len()
+        + raw.stdout.len()
+        + raw.stderr.len()
 }
 
 /// Parses the typed columns of one stored row.
