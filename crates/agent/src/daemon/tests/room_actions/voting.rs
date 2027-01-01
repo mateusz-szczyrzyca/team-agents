@@ -1061,3 +1061,37 @@ async fn the_steps_of_a_proposal_are_in_the_history() -> io::Result<()> {
     );
     f.stop().await.map_err(io::Error::other)
 }
+
+/// A proposal whose question the human answered meanwhile is dropped, and its drop is in the history as a resolution
+/// with the outcome `dropped`: the steps are opened, the refused vote and the drop.
+#[tokio::test]
+async fn a_dropped_proposal_is_in_the_history() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    let owner = token(&f, "control.token")?;
+    let mut human = connect(&f.home.socket_file()).await?;
+    let answered = request(&mut human, Some(&owner), answer()?).await?;
+    assert!(
+        matches!(answered, Outcome::Ok { .. }),
+        "the human answers the question directly: {answered:?}"
+    );
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "error", "the gone target is not run: {yes_beta}");
+
+    assert_eq!(
+        proposal_steps(&f, "P-1")?,
+        vec![
+            (LogEvent::ProposalOpened, None),
+            (LogEvent::ProposalVoted, None),
+            (LogEvent::ProposalResolved, Some("dropped".to_owned())),
+        ],
+        "the drop is logged as a resolution with the outcome dropped"
+    );
+    f.stop().await.map_err(io::Error::other)
+}
