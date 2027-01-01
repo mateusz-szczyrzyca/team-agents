@@ -726,42 +726,77 @@ async fn supervisor_say_route(
         Ok(say) => say,
         Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
     };
+    let kind = say.kind;
+    let first_line = say.text.as_str().lines().next().unwrap_or_default().trim().to_owned();
+    let supervisor = say.supervisor.clone();
+    let reply_to = say.reply_to.clone();
     // Every post is an htmx swap of the form itself, so an answer comes as HTML with the form: a
     // refusal keeps the form with the daemon's reason, an outage with the daemon-down wording, and
     // a successful post with the note. As with the answers route, these are 200 responses; htmx
     // swaps no non-2xx answer, and a plain-text one would leave the form without a word on the page.
     match crate::say::send(&home, identity, say, say_timeout).await {
         Ok(crate::say::Posting::Posted) => {
-            let names = crate::supervisor::configured_names(&home).await;
             let mut html = Html::new();
-            html.raw("<p class=\"answered\">").text(&format!("Posted by {login}"));
-            if let Some(now) = page_clock() {
-                html.raw(" at ")
-                    .text(&crate::when::shown(machine_zone(), now, Some(now)));
+            match kind {
+                crate::say::FormKind::Choice => {
+                    crate::supervisor::choice_answered(&mut html, &first_line);
+                }
+                crate::say::FormKind::Write => {
+                    let names = crate::supervisor::configured_names(&home).await;
+                    html.raw("<p class=\"answered\">").text(&format!("Posted by {login}"));
+                    if let Some(now) = page_clock() {
+                        html.raw(" at ")
+                            .text(&crate::when::shown(machine_zone(), now, Some(now)));
+                    }
+                    html.raw(".</p>");
+                    crate::supervisor::write_form(&mut html, &names);
+                }
             }
-            html.raw(".</p>");
-            crate::supervisor::write_form(&mut html, &names);
             ResponseHtml(html.finish().into_string()).into_response()
         }
         Ok(crate::say::Posting::NotConfirmed { request, text }) => {
             tracing::warn!("the write form's post was not confirmed within the deadline");
-            let names = crate::supervisor::configured_names(&home).await;
             let mut html = Html::new();
             html.raw("<p class=\"error\">").text(
                 "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice.",
             );
             html.raw("</p>");
-            crate::supervisor::write_form_kept(&mut html, &names, text.as_str(), &request);
+            match kind {
+                crate::say::FormKind::Choice => {
+                    crate::supervisor::choice_retry_form(
+                        &mut html,
+                        supervisor.as_ref(),
+                        reply_to.as_ref(),
+                        text.as_str(),
+                        &request,
+                    );
+                }
+                crate::say::FormKind::Write => {
+                    let names = crate::supervisor::configured_names(&home).await;
+                    crate::supervisor::write_form_kept(&mut html, &names, text.as_str(), &request);
+                }
+            }
             ResponseHtml(html.finish().into_string()).into_response()
         }
-        Ok(crate::say::Posting::Refused(message)) => refused_form(&home, &message).await,
+        Ok(crate::say::Posting::Refused(message)) => match kind {
+            crate::say::FormKind::Choice => {
+                let mut html = Html::new();
+                html.raw("<p class=\"error\">").text(&message).raw("</p>");
+                ResponseHtml(html.finish().into_string()).into_response()
+            }
+            crate::say::FormKind::Write => refused_form(&home, &message).await,
+        },
         Err(error) => {
             tracing::warn!(%error, "the write form could not reach the daemon");
-            refused_form(
-                &home,
-                "the daemon does not answer: the room cannot be read or written now",
-            )
-            .await
+            let outage = "the daemon does not answer: the room cannot be read or written now";
+            match kind {
+                crate::say::FormKind::Choice => {
+                    let mut html = Html::new();
+                    html.raw("<p class=\"error\">").text(outage).raw("</p>");
+                    ResponseHtml(html.finish().into_string()).into_response()
+                }
+                crate::say::FormKind::Write => refused_form(&home, outage).await,
+            }
         }
     }
 }
