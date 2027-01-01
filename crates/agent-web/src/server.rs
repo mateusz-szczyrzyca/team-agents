@@ -348,6 +348,7 @@ fn router_with_logs(
         .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/supervisor", get(supervisor_route))
         .route("/fragment/supervisor-room", get(supervisor_fragment_route))
+        .route("/fragment/supervisor-turn", get(supervisor_turn_fragment_route))
         .route("/bus-logs", get(bus_logs_route))
         .route(
             "/demon-logs",
@@ -794,12 +795,51 @@ async fn supervisors_configured(home: &Home) -> bool {
     }
 }
 
-/// The room's live block alone, for the htmx reload of the page. The daemon is asked for itself like
-/// on the page, so the block never swaps the outage wording back out while the daemon is still away.
-/// A state that does not read with the daemon running answers 503 like the other error fragments do:
-/// htmx swaps nothing into `#supervisor-room` then, so the automatic reload lives on and the page
-/// recovers when the state reads again.
-async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
+/// The cursor of an incremental supervisor-room request from `after=<id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RoomAfter {
+    /// No `after` parameter was given: return the whole room block.
+    Absent,
+    /// A valid room entry id was given: return only newer entries, or the whole room if dropped.
+    Id(agent_core::state::RoomId),
+    /// An `after` parameter was given but could not be parsed as a room id: return the whole room to repair the page.
+    Invalid,
+}
+
+/// Parses the optional `after=<id>` cursor from a supervisor-room fragment query string.
+fn parse_room_after(query: Option<&str>) -> RoomAfter {
+    let Some(raw) = query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("after="))
+    else {
+        return RoomAfter::Absent;
+    };
+    match raw.parse() {
+        Ok(id) => RoomAfter::Id(id),
+        Err(agent_core::state::InvalidRoomId) => RoomAfter::Invalid,
+    }
+}
+
+/// Returns a whole `#supervisor-room` block with `HX-Retarget` and `HX-Reswap` so htmx replaces the entire
+/// section even when the triggering element normally appends into `.room`.
+fn whole_room_response(markup: crate::html::Markup) -> Response {
+    (
+        [
+            (header::HeaderName::from_static("hx-retarget"), "#supervisor-room"),
+            (header::HeaderName::from_static("hx-reswap"), "outerHTML"),
+        ],
+        ResponseHtml(markup.into_string()),
+    )
+        .into_response()
+}
+
+/// The room's live block alone, or only the entries after `?after=<id>`, for the htmx reload of the page.
+/// The daemon is asked for itself like on the page, so the block never swaps the outage wording back out
+/// while the daemon is still away. A state that does not read with the daemon running answers 503 like
+/// the other error fragments do: htmx swaps nothing into `#supervisor-room` then, so the automatic reload
+/// lives on and the page recovers when the state reads again.
+async fn supervisor_fragment_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
     let configured = supervisors_configured(&home).await;
     let names = if configured {
         crate::supervisor::configured_names(&home).await
@@ -807,17 +847,43 @@ async fn supervisor_fragment_route(State(home): State<Home>) -> Response {
         Vec::new()
     };
     if !daemon_available(&home).await {
-        return ResponseHtml(crate::supervisor::outage_section(configured, &names).into_string()).into_response();
+        return whole_room_response(crate::supervisor::outage_section(configured, &names));
     }
-    match read_state(&home).await {
-        Ok(state) => {
-            let view = crate::supervisor::View::new(&state, machine_zone(), page_clock(), configured, names)
-                .with_labels(crate::supervisor::labels(&home).await)
-                .with_questions(crate::questions::load(&state, page_clock()).await);
-            ResponseHtml(crate::supervisor::fragment_markup(&view).into_string()).into_response()
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read state for supervisor room fragment");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let view = crate::supervisor::View::new(&state, machine_zone(), page_clock(), configured, names)
+        .with_labels(crate::supervisor::labels(&home).await)
+        .with_questions(crate::questions::load(&state, page_clock()).await);
+    match parse_room_after(query.as_deref()) {
+        RoomAfter::Absent | RoomAfter::Invalid => whole_room_response(crate::supervisor::fragment_markup(&view)),
+        RoomAfter::Id(after) => match crate::supervisor::fragment_after(&view, &after) {
+            crate::supervisor::RoomDelta::Append(markup) => ResponseHtml(markup.into_string()).into_response(),
+            crate::supervisor::RoomDelta::UpToDate => StatusCode::NO_CONTENT.into_response(),
+            crate::supervisor::RoomDelta::Resync(markup) => whole_room_response(markup),
+        },
     }
+}
+
+/// The open-turn block alone, reloaded whole on `sse:state` without redrawing `.room`.
+async fn supervisor_turn_fragment_route(State(home): State<Home>) -> Response {
+    if !daemon_available(&home).await {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::debug!(error = %agent_runtime::process::error_chain(&error), "cannot read state for supervisor room fragment");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let view = crate::supervisor::View::new(&state, machine_zone(), page_clock(), false, Vec::new())
+        .with_labels(crate::supervisor::labels(&home).await);
+    ResponseHtml(crate::supervisor::turn_fragment_markup(&view).into_string()).into_response()
 }
 
 /// The tasks in state and history-backed pool workers of its teams.

@@ -116,6 +116,8 @@ pub(super) fn render_answer(html: &mut Html, view: &View<'_>, entry: &RoomEntry,
     let row = file_of(view, action.task, action.number);
     html.raw("<details class=\"room-entry room-answer\" data-kind=\"action\" data-author=\"supervisor:")
         .attr(action.supervisor.as_ref())
+        .raw("\" data-id=\"")
+        .attr(&entry.id.to_string())
         .raw("\"><summary class=\"room-meta\"><span class=\"kind\">answer</span> · <span class=\"from\">");
     super::supervisor_wording(html, view, &action.supervisor);
     html.text(&format!(" answered question {} of {}", action.number, action.task));
