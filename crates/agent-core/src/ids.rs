@@ -915,11 +915,21 @@ text_newtype!(RoomRequestId, InvalidRoomRequestId, check_room_request_id);
 
 impl RoomRequestId {
     /// A fresh request id for one post from the inputs of its caller: `clock` is the wall clock,
-    /// `count` a counter that rises with every fresh id and `pid` the process id. The stub of the
-    /// RED commit names the count alone; the GREEN commit builds the real id.
+    /// `count` a counter that rises with every fresh id and `pid` the process id. The id is the
+    /// count, the whole-second time since the Unix epoch (two's complement for a time before it),
+    /// the count folded modulo 16 and the process id, all hexadecimal and concatenated.
     #[must_use]
-    pub fn fresh(_clock: &impl Clock, count: u64, _pid: u32) -> Self {
-        Self(format!("{count:x}"))
+    pub fn fresh(clock: &impl Clock, count: u64, pid: u32) -> Self {
+        let seconds = clock.now().unix_timestamp();
+        // Reinterpret the signed seconds as their two's-complement bits, so a time before the
+        // epoch has a defined hexadecimal form instead of an error-to-zero fallback.
+        let seconds_bits = u64::from_ne_bytes(seconds.to_ne_bytes());
+        let id = format!("{count:x}{seconds_bits:x}{:x}{pid:x}", count % 16);
+        debug_assert!(
+            check_room_request_id(&id).is_ok(),
+            "fresh id {id:?} breaks its own rules"
+        );
+        Self(id)
     }
 }
 /// The rule of [`RoomRequestId`] that a text breaks.
