@@ -701,3 +701,449 @@ async fn a_merge_without_commit_records_a_broken_question() {
         "{text}"
     );
 }
+
+/// Builds an in-process [`crate::daemon::owner::Owner`] backed by `rig.home`.
+async fn owner_for_rig(rig: &Rig) -> (crate::daemon::owner::Owner, agent_runtime::clock::SharedClock) {
+    use std::path::Path;
+    use std::str::FromStr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::agentbus::AgentBus;
+    use agent_runtime::clock::{SharedClock, SystemClock};
+    use agent_runtime::harness_prompts::HarnessPrompts;
+    use agent_runtime::process::Supervisor;
+    use agent_runtime::prompts::PromptLoader;
+    use agent_runtime::questions_prompts::QuestionsPrompts;
+    use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+    use agent_runtime::settings::Settings;
+    use agent_runtime::store::StateStore;
+    use agent_runtime::team_prompts::TeamPrompts;
+    use rand::{SeedableRng, rngs::StdRng};
+    use tokio::sync::{broadcast, mpsc};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::daemon::owner::{Owner, OwnerParts};
+
+    let store = Arc::new(StateStore::open(rig.home.clone()).await.unwrap());
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language().clone();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, &language).await.unwrap());
+    let clock = SharedClock::new(SystemClock);
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(std::num::NonZeroUsize::new(4).unwrap()),
+        clock: clock.clone(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(1),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: AbsolutePath::from_str("/opt/bin").unwrap(),
+    });
+    let (notices, _deliveries) = mpsc::channel(16);
+    let (events, _kept) = broadcast::channel(16);
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, &language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, &language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, &language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: clock.clone(),
+        rng: StdRng::seed_from_u64(1),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: Duration::from_millis(20),
+        store,
+        settings: Arc::clone(&settings),
+        texts,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+            200 * 1024 * 1024 * 1024,
+        )),
+    };
+    (Owner::new(parts, CancellationToken::new()), clock)
+}
+
+/// Builds a valid [`ProducedListQuestion`] for `team` with `state`.
+fn sample_produced_question(team: &agent_core::ids::TeamId, state: ProducedListQuestionState) -> ProducedListQuestion {
+    use agent_core::ids::ItemId;
+    use agent_core::protocol::AgentList;
+    use agent_core::repo_path::RepoPath;
+    use agent_core::state::{CommitId, PrNumber};
+
+    let agents = AgentList::try_from(vec![
+        "inv-lead".parse::<AgentName>().unwrap(),
+        "claude-1".parse::<AgentName>().unwrap(),
+    ])
+    .unwrap();
+    ProducedListQuestion {
+        number: NonZeroU32::MIN,
+        team: team.clone(),
+        item: "1.1".parse::<ItemId>().unwrap(),
+        pr: PrNumber::new(NonZeroU32::MIN),
+        commit: CommitId::try_from("b".repeat(40)).unwrap(),
+        path: RepoPath::try_from("tasks/follow-up.md".to_owned()).unwrap(),
+        outcome: ProducedListOutcome::Valid {
+            text: "Short description: Follow-up.\n\n1. Fix\n[ ] 1.1 Do it\n".to_owned(),
+            recommended: agents,
+            state,
+        },
+    }
+}
+
+#[tokio::test]
+async fn the_team_stays_open_when_a_produced_list_question_is_deferred() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "item 1.1 merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    drop(wait_for_produced_question(&rig, &lead, 1).await);
+    rig.stop().await.unwrap();
+
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    // Move the lead out of Questions (to Waiting) while all items are Done, so only the deferred produced-list
+    // question holds the team open.
+    {
+        let mut member = owner.parts.state.find_task_mut(&lead).unwrap().1;
+        member.transition(TaskStatus::Queued).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let deferred = sample_produced_question(&team_id, ProducedListQuestionState::Deferred);
+    owner.watch.produced_list_questions.insert(lead.clone(), vec![deferred]);
+
+    let mut look = crate::daemon::owner::teams::Look::default();
+    owner.close_if_finished(&team_id, &mut look).await.unwrap();
+    assert!(
+        !owner.closed.contains(&team_id),
+        "team must not close while a deferred produced-list question is open"
+    );
+    assert_eq!(
+        owner.parts.state.find_task(&lead).unwrap().member.status(),
+        TaskStatus::Waiting
+    );
+
+    owner.watch.produced_list_questions.remove(&lead);
+    owner.close_if_finished(&team_id, &mut look).await.unwrap();
+    assert!(
+        owner.closed.contains(&team_id),
+        "team must close once no produced-list question remains open"
+    );
+}
+
+#[tokio::test]
+async fn a_produced_list_answer_is_not_sent_to_a_running_lead() {
+    use crate::daemon::questions::watch::Saved;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (_team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.status_is(&lead, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    {
+        let mut member = owner.parts.state.find_task_mut(&lead).unwrap().1;
+        member.transition(TaskStatus::Queued).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+
+    let q_path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    std::fs::create_dir_all(q_path.parent().unwrap()).unwrap();
+    let answered = format!(
+        "# Questions — {lead}\n\n\
+         ## 1. Item 1.1 (pull request 1) of team team-1 produced task list `tasks/follow-up.md`: start it as a new team?\n\
+         Follow-up list.\n\n\
+         a) Start it with the recommended agents (inv-lead claude-1).\n\
+         run: <agent> ... — Start it with these agents instead.\n\
+         b) Do not start it; the list stays in the repository.\n\n\
+         **Recommended:** a) — start it.\n\n\
+         **Verdict:** a\n\n\
+         **ANSWERED**\n"
+    );
+    std::fs::write(&q_path, answered).unwrap();
+
+    owner
+        .adopt_saved_file(Saved {
+            task: lead.clone(),
+            number: NonZeroU32::MIN,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !owner.sent_while_running.sent.contains(&(lead.clone(), NonZeroU32::MIN)),
+        "a produced-list answer must never be sent to a running lead on the bus"
+    );
+}
+
+#[tokio::test]
+async fn recovery_reasks_a_waiting_question_never_recorded_in_state() {
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.status_is(&lead, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    let waiting = sample_produced_question(&team_id, ProducedListQuestionState::Waiting);
+    owner
+        .parts
+        .store
+        .save_produced_list_questions(&lead, &[waiting])
+        .await
+        .unwrap();
+
+    owner.recover_produced_list_questions().await.unwrap();
+    assert!(
+        rig.home.questions_file(&lead, NonZeroU32::MIN).exists(),
+        "unrecorded waiting question must be deferred and asked again on recovery"
+    );
+    assert_eq!(
+        owner.parts.state.find_task(&lead).unwrap().member.status(),
+        TaskStatus::Questions
+    );
+    assert_eq!(
+        owner
+            .parts
+            .state
+            .find_task(&lead)
+            .unwrap()
+            .member
+            .open_question()
+            .map(agent_core::state::Question::number),
+        Some(NonZeroU32::MIN)
+    );
+}
+
+#[tokio::test]
+async fn recovery_settles_a_question_answered_while_the_daemon_was_down() {
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::{AnsweredVia, Question, Timestamp};
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.status_is(&lead, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let (mut owner, clock) = owner_for_rig(&rig).await;
+    let now = Timestamp::now(&clock).unwrap();
+    let q_path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    std::fs::create_dir_all(q_path.parent().unwrap()).unwrap();
+    let answered = format!(
+        "# Questions — {lead}\n\n\
+         ## 1. Item 1.1 (pull request 1) of team {team_id} produced task list `tasks/follow-up.md`: start it as a new team?\n\
+         Follow-up list.\n\n\
+         a) Start it with the recommended agents (inv-lead claude-1).\n\
+         run: <agent> ... — Start it with these agents instead.\n\
+         b) Do not start it; the list stays in the repository.\n\n\
+         **Recommended:** a) — start it.\n\n\
+         **Verdict:** a\n\n\
+         **ANSWERED**\n"
+    );
+    std::fs::write(&q_path, answered).unwrap();
+
+    let mut member = owner.parts.state.find_task_mut(&lead).unwrap().1;
+    let abs = AbsolutePath::try_from(q_path.to_string_lossy().into_owned()).unwrap();
+    member.ask_question(Question::new(NonZeroU32::MIN, abs, now)).unwrap();
+    member
+        .answer_question(NonZeroU32::MIN, now, AnsweredVia::SavedFile, None)
+        .unwrap();
+
+    let waiting = sample_produced_question(&team_id, ProducedListQuestionState::Waiting);
+    owner
+        .parts
+        .store
+        .save_produced_list_questions(&lead, &[waiting])
+        .await
+        .unwrap();
+
+    owner.recover_produced_list_questions().await.unwrap();
+    let settled = read_sidecar(&rig, &lead);
+    assert_eq!(settled.len(), 1);
+    assert!(
+        matches!(
+            &settled[0].outcome,
+            ProducedListOutcome::Valid {
+                state: ProducedListQuestionState::Start { agents },
+                ..
+            } if agents.as_slice().len() == 2
+        ),
+        "question answered while the daemon was down must settle on recovery, got {:?}",
+        settled[0].outcome
+    );
+}
+
+#[tokio::test]
+async fn a_runs_own_answer_to_a_produced_list_question_is_refused() {
+    use std::sync::Arc;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
+    use agent_core::ids::RunId;
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup};
+
+    #[derive(Debug)]
+    struct Reporter;
+    impl agent_runtime::history::Reporter for Reporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "item 1.1 merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    let text = wait_for_produced_question(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+    let q_path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let asked_copy = q_path.with_file_name("questions-1.asked.md");
+    assert!(asked_copy.exists(), "QuestionOrigin::Harness must keep an asked copy");
+
+    // Record an active run of the team writing to the produced-list questions file in history, then save an answer.
+    let run_id: RunId = "run-20270101-050000-self".parse().unwrap();
+    let asked_at = rig
+        .state()
+        .find_task(&lead)
+        .unwrap()
+        .member
+        .open_question()
+        .unwrap()
+        .asked_at();
+    let started = History::start(
+        HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(Reporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    started.history.record(Record::Run(Box::new(RunStart {
+        run: run_id.clone(),
+        team: team_id,
+        task: lead.clone(),
+        at: asked_at,
+        agent: AgentIdentity {
+            name: "inv-lead".to_owned(),
+            tier: Tier::Investigator,
+            cli: CliKind::Claude,
+            model: None,
+        },
+        role: Role::Coordinator,
+        rounds: Vec::new(),
+        why: RunWhy::Item {
+            item: "1.1".parse().unwrap(),
+        },
+        prompt: "Answer it.".to_owned(),
+        worktree: "/work/tree".parse().unwrap(),
+        branch: "agents/inv-lead/self".parse().unwrap(),
+        session: None,
+    })));
+    started.history.step(
+        &run_id,
+        asked_at,
+        ActivityEvent::FileEdit {
+            path: q_path.to_string_lossy().into_owned(),
+        },
+    );
+    drop(started.history);
+    started.writer.close().unwrap();
+
+    let self_answered = text.replace("**Verdict:**", "**Verdict:** a\n\n**ANSWERED**\n");
+    std::fs::write(&q_path, self_answered).unwrap();
+
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    owner
+        .adopt_saved_file(crate::daemon::questions::watch::Saved {
+            task: lead.clone(),
+            number: NonZeroU32::MIN,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        owner.parts.state.find_task(&lead).unwrap().member.status(),
+        TaskStatus::Questions,
+        "a run's own answer must be refused and leave the lead in Questions"
+    );
+    let restored = std::fs::read_to_string(&q_path).unwrap();
+    assert_eq!(restored, std::fs::read_to_string(&asked_copy).unwrap());
+    let sidecar = read_sidecar(&rig, &lead);
+    assert!(
+        matches!(
+            &sidecar[0].outcome,
+            ProducedListOutcome::Valid {
+                state: ProducedListQuestionState::Waiting,
+                ..
+            }
+        ),
+        "sidecar must stay Waiting after refused self_answer: {:?}",
+        sidecar[0].outcome
+    );
+}
