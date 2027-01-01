@@ -143,7 +143,7 @@ use agent_core::decide::slot::{Going, Queued, busy_run, limit_for, runs_going};
 use agent_core::decide::visible::RunPermit;
 use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
 use agent_core::hostctl::RateLimit;
-use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
+use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoomRequestId, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -157,7 +157,8 @@ use agent_core::protocol::{
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
     BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
-    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team, Timestamp,
+    QuestionError, RoomAuthor, RoomId, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team,
+    Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -941,6 +942,10 @@ pub(super) struct Owner {
     room_token_factory: agent_runtime::control_tokens::TokenFactory,
     /// Successful outside-turn posts in the last hour; resets on restart.
     room_posts: HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>,
+    /// For each author the last [`ROOM_SEEN_KEEP`] request ids of its posts with the entry each first send wrote; an id
+    /// on the list answers the read instead of writing again. In memory only: an id from before a restart is simply
+    /// unknown, and a repeat then writes a copy once.
+    room_seen: HashMap<RoomAuthor, VecDeque<(RoomRequestId, RoomId)>>,
     /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
     /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
     bus_notices_told: HashSet<TaskId>,
@@ -1282,6 +1287,7 @@ impl Owner {
             hangs: HashMap::new(),
             supervisor_notices: Box::default(),
             room_posts: HashMap::new(),
+            room_seen: HashMap::new(),
             room_secrets: agent_runtime::control_tokens::RuntimeSecrets::default(),
             room_token_factory: crate::control_tokens::generate,
             bus_notices_told: HashSet::new(),

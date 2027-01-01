@@ -59,7 +59,7 @@ impl From<RoomId> for String {
     }
 }
 /// Authenticated author; a quoted human instruction never changes this identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum RoomAuthor {
     /// A human, optionally identified by the dashboard login.

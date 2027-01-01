@@ -10,13 +10,18 @@ use agent_core::state::{RoomAuthor, RoomEntry, RoomId, RoomKind, Timestamp};
 use agent_runtime::history::{PersistLogError, RoomAppendError};
 use std::num::NonZeroUsize;
 
+use agent_core::ids::RoomRequestId;
+
 /// A page stays below the protocol frame limit even when every text byte needs JSON escaping.
 const PAGE: usize = 100;
 /// Nanoseconds in a minute, for rounding the rate-limit wait upward.
 const MINUTE_NANOS: i128 = 60_000_000_000;
+/// Request ids kept per author: an id older than the last 64 posts of its author is unknown, so a
+/// repeat after 64 further posts may write a copy once. Matches the 64 of the design decision.
+const ROOM_SEEN_KEEP: usize = 64;
 
 /// One post's content before it has an identifier: the author it is attributed to, its text,
-/// recipient and the entry it answers.
+/// recipient, the entry it answers and the request id a repeat can be recognised by.
 struct RoomPost {
     /// The author the entry carries.
     author: RoomAuthor,
@@ -26,6 +31,8 @@ struct RoomPost {
     to: Option<agent_core::state::RoomRecipient>,
     /// The entry being answered, absent for a fresh post.
     reply_to: Option<RoomId>,
+    /// The post's request id, sent by a client that may repeat its send after a lost answer.
+    request: Option<RoomRequestId>,
 }
 
 fn refused(message: impl Into<String>) -> Failure {
@@ -136,7 +143,7 @@ impl Owner {
             DecidedBy::Run { .. } => return Ok(Err(refused("team runs cannot reach the room"))),
         };
         let (request, credential) = split_credential(request);
-        let (text, to, reply_to) = match request {
+        let (text, to, reply_to, request) = match request {
             RoomRequest::PollTurn {
                 include_context,
                 after,
@@ -165,7 +172,7 @@ impl Owner {
             RoomRequest::Say {
                 supervisor,
                 text,
-                request: _ignored,
+                request,
             } if matches!(author, RoomAuthor::Human { .. }) => {
                 if let Some(name) = &supervisor {
                     let configured = self.parts.settings.config.supervisors();
@@ -180,13 +187,13 @@ impl Owner {
                         ))));
                     }
                 }
-                (text, supervisor.map(Into::into), None)
+                (text, supervisor.map(Into::into), None, request)
             }
             RoomRequest::Post {
                 text,
                 reply_to,
-                request: _ignored,
-            } if matches!(author, RoomAuthor::Supervisor(_)) => (text, None, reply_to),
+                request,
+            } if matches!(author, RoomAuthor::Supervisor(_)) => (text, None, reply_to, request),
             RoomRequest::Pass { reason } if matches!(author, RoomAuthor::Supervisor(_)) => {
                 return self.pass_room_turn(&author, &reason, credential.as_ref()).await;
             }
@@ -205,6 +212,7 @@ impl Owner {
                 text,
                 to,
                 reply_to,
+                request,
             },
             credential.as_ref(),
             since,
@@ -230,21 +238,46 @@ impl Owner {
             text,
             to,
             reply_to,
+            request,
         } = post;
+        if let Some(request) = &request
+            && let Some(seen) = self
+                .room_seen
+                .get(&author)
+                .and_then(|entries| entries.iter().rev().find(|(sent, _)| sent == request))
+        {
+            return Ok(Ok(Reply::Applied {
+                tasks: vec![],
+                entry: Some(seen.1.clone()),
+            }));
+        }
         let Ok(id) = RoomId::next(self.parts.state.room().iter().map(|entry| &entry.id).max()) else {
             return Ok(Err(refused("room identifiers are exhausted")));
         };
         let entry = RoomEntry {
-            id,
+            id: id.clone(),
             at: now,
-            from: author,
+            from: author.clone(),
             kind: RoomKind::Message,
             text,
             to,
             reply_to,
         };
         let next_turn = self.next_room_turn(&entry, credential, since, now);
-        self.post_room(entry, next_turn, credential).await
+        let mut reply = self.post_room(entry, next_turn, credential).await?;
+        if let Ok(Reply::Applied { entry, .. }) = &mut reply
+            && let Some(request) = &request
+        {
+            let seen = self.room_seen.entry(author).or_default();
+            while seen.len() >= ROOM_SEEN_KEEP {
+                seen.pop_front();
+            }
+            seen.push_back((request.clone(), id.clone()));
+            // A post sent with a request id answers with the entry its first send wrote, so
+            // a client whose answer was lost can wait instead of resending.
+            *entry = Some(id);
+        }
+        Ok(reply)
     }
 
     /// Selects the saved turn after a human message or authenticated completion.
