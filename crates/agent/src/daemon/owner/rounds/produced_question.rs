@@ -72,6 +72,18 @@ fn is_deferred(o: &Outcome) -> bool {
     }
 }
 
+/// Whether `q` is still unresolved (deferred, waiting, or approved to start without a settled team).
+fn is_unresolved(q: &ProducedListQuestion) -> bool {
+    match &q.outcome {
+        Outcome::Valid { state, .. } => match state {
+            Valid::Deferred | Valid::Waiting => true,
+            Valid::Start { .. } => q.started_team.is_none(),
+            Valid::Dismissed => false,
+        },
+        Outcome::Broken { state, .. } => matches!(state, Broken::Deferred | Broken::Waiting),
+    }
+}
+
 /// Builds a deferred broken outcome with `error`.
 fn broken(error: String) -> Outcome {
     Outcome::Broken {
@@ -139,7 +151,7 @@ impl Owner {
 
     /// Whether `team` must stay open for an open produced-list question (deferred, waiting, or starting).
     pub(in crate::daemon::owner) fn produced_list_question_open(&self, team: &TeamId) -> bool {
-        let open = |q: &ProducedListQuestion| q.team == *team && (is_deferred(&q.outcome) || is_waiting(&q.outcome));
+        let open = |q: &ProducedListQuestion| q.team == *team && is_unresolved(q);
         self.watch.produced_list_questions.values().flatten().any(open)
             || self
                 .watch
@@ -147,6 +159,41 @@ impl Owner {
                 .pending
                 .iter()
                 .any(|(t, _, _)| t == team)
+    }
+
+    /// Finds an already-created non-follow-up team matching an approved produced-list start `q`.
+    fn matching_produced_team(&self, q: &ProducedListQuestion, text: &str, agents: &AgentList) -> Option<TeamId> {
+        let producer = self.parts.state.team(&q.team)?;
+        let claimed: HashSet<&TeamId> = self
+            .watch
+            .produced_list_questions
+            .values()
+            .flatten()
+            .filter_map(|e| e.started_team.as_ref())
+            .collect();
+        let mut wanted: Vec<&str> = agents.as_slice().iter().map(AgentName::as_str).collect();
+        wanted.sort_unstable();
+        self.parts
+            .state
+            .teams()
+            .iter()
+            .find(|t| {
+                if t.id() == &q.team
+                    || claimed.contains(t.id())
+                    || t.follow_up_of().is_some()
+                    || t.repo() != producer.repo()
+                    || t.merge() != producer.merge()
+                    || t.created_at() < producer.created_at()
+                    || t.task_list().text() != text
+                {
+                    return false;
+                }
+                let mut actual: Vec<&str> = t.crew().roster().into_iter().map(|(_, m)| m.agent().name()).collect();
+                actual.sort_unstable();
+                actual.dedup();
+                actual == wanted
+            })
+            .map(|t| t.id().clone())
     }
 
     /// Reads and validates `p` at `commit`, returning the validated list text or a human-readable error.
@@ -434,14 +481,10 @@ impl Owner {
         {
             Ok(true) => Ok(Some(origin_tip)),
             Ok(false) => Ok(Some(commit.clone())),
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    error = %error_chain(&error),
-                    "cannot compare merge commit against origin base; starting from origin base"
-                );
-                Ok(Some(origin_tip))
-            }
+            Err(error) => Err(format!(
+                "cannot compare merge commit {commit} against origin/{base}: {}",
+                error_chain(&error)
+            )),
         }
     }
 
@@ -533,7 +576,15 @@ impl Owner {
             .pending
             .remove(&(found.team.clone(), found.item, found.pr));
         let refusal = match found.answer {
-            Ok(Ok(Reply::Started { .. })) => {
+            Ok(Ok(Reply::Started { team, .. })) => {
+                if let Some(mut question) = self
+                    .produced_list_of(&found.task)
+                    .into_iter()
+                    .find(|e| e.item == found.item && e.pr == found.pr && e.commit == found.commit)
+                {
+                    question.started_team = Some(team);
+                    self.replace_produced_list(&found.task, question).await?;
+                }
                 self.ask_deferred_produced_list(&found.task).await?;
                 self.look_at(&found.team);
                 return Ok(());
@@ -554,6 +605,7 @@ impl Owner {
             && matches!(state, Valid::Start { .. })
         {
             question.number = NonZeroU32::MIN;
+            question.started_team = None;
             *state = Valid::Deferred;
             self.watch
                 .produced_list_starts
@@ -606,7 +658,7 @@ impl Owner {
                 continue;
             }
             self.watch.produced_list_questions.insert(task.clone(), qs.clone());
-            for mut q in qs.into_iter().filter(|q| is_waiting(&q.outcome)) {
+            for mut q in qs.iter().filter(|q| is_waiting(&q.outcome)).cloned() {
                 let open = self
                     .parts
                     .state
@@ -634,6 +686,25 @@ impl Owner {
                                 tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), %task, error = %error_chain(&e), "produced-list file unreadable");
                             }
                         }
+                    }
+                }
+            }
+            for mut q in qs {
+                if q.started_team.is_none()
+                    && let Outcome::Valid {
+                        text,
+                        state: Valid::Start { agents },
+                        ..
+                    } = &q.outcome
+                {
+                    if let Some(existing) = self.matching_produced_team(&q, text, agents) {
+                        let team = q.team.clone();
+                        q.started_team = Some(existing);
+                        self.replace_produced_list(&task, q).await?;
+                        self.look_at(&team);
+                    } else {
+                        let (text, agents) = (text.clone(), agents.clone());
+                        Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
                     }
                 }
             }
