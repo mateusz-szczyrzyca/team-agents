@@ -594,24 +594,29 @@ fn a_cancelled_show_stops_and_a_later_read_works() {
     use agent_core::log::LogView;
 
     use crate::commands::log::LogError;
-    use crate::commands::log::views::{RunSelection, ViewPrint, print_within};
+    use crate::commands::log::views::{RunSelection, print_bounded};
 
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("history.db");
     let team = seeded_team(&path);
     let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
-    let request = ViewPrint {
-        round: None,
-        team: Some(&team),
-        selection: RunSelection::default(),
-        view: LogView::Runs,
-        format: crate::commands::log::Format::Json,
-        zone: Zone::Utc,
+    let print = |cancelled: &dyn Fn() -> bool| {
+        print_bounded(
+            &reader,
+            None,
+            Some(&team),
+            RunSelection::default(),
+            LogView::Runs,
+            crate::commands::log::Format::Json,
+            Zone::Utc,
+            1_000_000,
+            cancelled,
+        )
     };
 
-    let error = print_within(&reader, request.clone(), 1_000_000, &|| true).expect_err("the show is cancelled");
+    let error = print(&|| true).expect_err("the show is cancelled");
     assert!(matches!(error, LogError::Cancelled), "{error:?}");
 
-    let text = print_within(&reader, request, 1_000_000, &|| false).expect("a later read works");
+    let text = print(&|| false).expect("a later read works");
     assert!(text.contains("task-20261121-132909-0001"), "{text}");
 }
