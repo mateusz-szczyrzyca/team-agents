@@ -461,10 +461,7 @@ async fn agent_room_post_that_times_out_is_not_failed() {
     let error = result.expect_err("the answer did not come within the deadline");
     let mut err = Vec::new();
     let code = crate::finish(Err(error), &mut err).unwrap();
-    assert_eq!(
-        code,
-        ExitCode::from(crate::commands::room::RoomError::REFUSED_TEMPORARY)
-    );
+    assert_eq!(code, ExitCode::from(75));
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "agent: Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice. (retry-me-1)\n"
