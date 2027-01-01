@@ -1160,6 +1160,47 @@ async fn a_history_of_an_open_proposal_hides_the_votes() -> io::Result<()> {
     f.stop().await.map_err(io::Error::other)
 }
 
+/// While a proposal is open, the complete history a supervisor reads names no voter of that vote: the request's own
+/// audit row is anonymous too, so another supervisor cannot link the voter to the open proposal.
+#[tokio::test]
+async fn a_history_of_an_open_proposal_names_no_voter_of_its_vote() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let no_beta = cast_vote(&mut participant, Some(&beta), "P-1", false, "beta objects").await?;
+    assert_eq!(no_beta["status"], "ok", "beta's no is recorded: {no_beta}");
+    wait_for_proposal_steps(&f, "P-1", 2).await?;
+
+    let mut reader = connect(&f.home.supervisor_socket_file()).await?;
+    let query = HistoryQuery::newest(100);
+    let outcome = request(&mut reader, Some(&alpha), Command::History(HistoryRequest { query })).await?;
+    let Outcome::Ok {
+        reply: Reply::History { rows, .. },
+    } = outcome
+    else {
+        return Err(io::Error::other(format!("alpha's history is refused: {outcome:?}")));
+    };
+    let vote_audit = rows
+        .iter()
+        .filter(|row| row.fields.get("command").and_then(|value| value.as_str()) == Some("vote"))
+        .count();
+    assert_eq!(vote_audit, 1, "beta's vote is audited once: {rows:?}");
+    for row in &rows {
+        assert_ne!(
+            row.fields.get("name").and_then(|value| value.as_str()),
+            Some("beta"),
+            "no row of the complete history names beta while P-1 is open: {:?}",
+            row.fields
+        );
+    }
+    f.stop().await.map_err(io::Error::other)
+}
+
 /// Makes the history refuse every room entry, so the room action of a vote fails after the vote is saved.
 fn refuse_room_entries(f: &Fixture) -> io::Result<()> {
     rusqlite::Connection::open(f.home.history_file())
