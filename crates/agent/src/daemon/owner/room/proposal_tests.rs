@@ -1237,8 +1237,8 @@ async fn a_hanging_notification_command_holds_the_owner_for_the_budget_only() {
     assert_eq!(started.elapsed(), std::time::Duration::from_secs(5));
 }
 
-/// A notice whose delivery timed out is not tried again by the next judgements: a command that hangs does not hold the
-/// owner's loop at every tick. The retry comes again after the retry interval.
+/// A notice whose command timed out counts as sent, since its file exists: the next judgements neither run the command
+/// nor write a second file, and the owner's loop is held for one budget per retry interval, not at every tick.
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_notice_waits_before_its_next_attempt() {
     let mut checked = checked_owner_with(
@@ -1284,8 +1284,12 @@ async fn a_timed_out_notice_waits_before_its_next_attempt() {
     }
     assert_eq!(
         notices_about(&checked.daemon, &id),
-        2,
-        "a later judgement tries the notice again"
+        1,
+        "a timed-out notice has its file: a later judgement does not write a second one"
+    );
+    assert!(
+        checked.owner.parts.state.proposal_escalations().contains(&id),
+        "the timed-out notice counts as sent, so the proposal is handed to the human"
     );
 }
 
