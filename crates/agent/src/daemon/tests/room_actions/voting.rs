@@ -1014,3 +1014,47 @@ async fn an_agreed_proposal_stays_settled_when_the_supervisors_change() -> io::R
     assert_eq!(proposal_entry(&listed, "P-1")?["resolved"], true, "the outcome is kept");
     f.stop().await.map_err(io::Error::other)
 }
+
+/// The proposal steps in the history for `id`: each event with the outcome a resolution carries.
+fn proposal_steps(f: &Fixture, id: &str) -> io::Result<Vec<(LogEvent, Option<String>)>> {
+    Reader::open(&f.home.history_file())
+        .map_err(io::Error::other)?
+        .daemon_logs()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.event(),
+                LogEvent::ProposalOpened | LogEvent::ProposalVoted | LogEvent::ProposalResolved
+            ) && row.fields()["proposal"] == id
+        })
+        .map(|row| Ok((row.event(), row.fields()["outcome"].as_str().map(str::to_owned))))
+        .collect()
+}
+
+/// Every step of an agreed proposal is in the history: it is opened, the agreeing vote is recorded, and it is
+/// resolved as run.
+#[tokio::test]
+async fn the_steps_of_a_proposal_are_in_the_history() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
+
+    assert_eq!(
+        proposal_steps(&f, "P-1")?,
+        vec![
+            (LogEvent::ProposalOpened, None),
+            (LogEvent::ProposalVoted, None),
+            (LogEvent::ProposalResolved, Some("run".to_owned())),
+        ],
+        "the opening, the vote and the run are in the history in this order"
+    );
+    f.stop().await.map_err(io::Error::other)
+}

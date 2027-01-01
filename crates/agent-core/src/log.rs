@@ -464,6 +464,14 @@ pub enum LogEvent {
     SupervisorRequested,
     /// A redacted global room entry committed before its state copy. Field: `entry` (the complete `RoomEntry`).
     RoomPosted,
+    /// A supervisor's proposal was saved and its supervisors woken. Fields: `proposal` (its `P-N` id), `by` (the
+    /// proposer) and `command` (the command's name).
+    ProposalOpened,
+    /// A supervisor's vote on a saved proposal was recorded. Fields: `proposal`, `by` (the voter) and `yes`.
+    ProposalVoted,
+    /// A proposal was settled. Fields: `proposal` and `outcome`: `run`, `rejected`, or `dropped` when its target or
+    /// its proposer's permission was gone when it was to run.
+    ProposalResolved,
 }
 
 impl Keyword for LogEvent {
@@ -639,7 +647,10 @@ impl LogEvent {
             | Self::SandboxApplied
             | Self::RunLimitsApplied
             | Self::SupervisorRequested
-            | Self::RoomPosted => LogLevel::Info,
+            | Self::RoomPosted
+            | Self::ProposalOpened
+            | Self::ProposalVoted
+            | Self::ProposalResolved => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }
