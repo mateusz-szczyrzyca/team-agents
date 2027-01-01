@@ -10,7 +10,7 @@ use super::{EncodeError, MAX_REQUEST_BYTES, ProtocolError, ProtocolVersion, deco
 use crate::config::{AbsolutePath, CheckName, RepoName, TailscaleLogin};
 use crate::ids::{AgentName, RoundId, TaskId, TeamId};
 use crate::ids::{RunId, SupervisorName};
-use crate::log::{LogEvent, LogLevel};
+use crate::log::{LogEvent, LogLevel, LogView};
 use crate::questions::Verdict;
 use crate::state::{MergeMode, TaskListText};
 use crate::state::{RoomId, RoomText, Timestamp};
@@ -545,6 +545,25 @@ pub enum HistoryView {
         /// How the story is printed.
         format: ViewFormat,
     },
+    /// One single-subject view of a round or team.
+    Show {
+        /// Which single subject is printed.
+        subject: LogView,
+        /// The round, when the command names one.
+        round: Option<RoundId>,
+        /// The team, when the command names one.
+        team: Option<TeamId>,
+        /// The task whose runs a view selects.
+        task: Option<TaskId>,
+        /// The run a view selects.
+        run: Option<RunId>,
+        /// The agent whose runs a view selects.
+        agent: Option<AgentName>,
+        /// How the view is printed.
+        format: ViewFormat,
+    },
+    /// The history's database statistics, as JSON.
+    Stats,
 }
 /// Text with its options, or JSON lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

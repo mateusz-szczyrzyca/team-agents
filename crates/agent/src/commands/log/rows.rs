@@ -8,7 +8,9 @@ use std::path::Path;
 use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTime, Zone};
 use agent_core::log::{LogEvent, LogLevel, LogView};
-use agent_core::protocol::{Client, Command, HistoryQuery, HistoryRequest, HistoryWindow, Reply};
+use agent_core::protocol::{
+    Client, Command, HistoryQuery, HistoryRequest, HistoryView, HistoryWindow, Reply, ViewZone,
+};
 use agent_core::state::Timestamp;
 use agent_core::story::StepView;
 use agent_core::{ids::SupervisorName, log::LogEntry};
@@ -59,6 +61,17 @@ pub(crate) struct LogZones {
     pub(crate) input: Zone,
     /// The zone in which the output's times are written.
     pub(crate) output: Zone,
+}
+
+/// How a print formats its output, reads times and asks the daemon to show them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PrintOptions {
+    /// The format of the printed output.
+    pub(crate) format: Format,
+    /// The zones used to read and print times.
+    pub(crate) zones: LogZones,
+    /// The zone sent to the daemon for a view.
+    pub(crate) view_zone: ViewZone,
 }
 
 /// Row arguments; their presence opts a scoped story into log queries.
@@ -160,17 +173,34 @@ impl RowArgs {
         path: &Path,
         socket: &Path,
         scope: Scope,
-        format: Format,
-        zones: LogZones,
+        options: PrintOptions,
         out: &mut impl Write,
     ) -> Result<(), LogError> {
+        let PrintOptions {
+            format,
+            zones,
+            view_zone,
+        } = options;
         let supervisor = RunEnvironment::from_process().supervisor;
         if supervisor.is_some() && !path.exists() {
-            if self.show.is_none_or(|view| view == LogView::Log) && !self.stats {
-                return self.print_daemon(socket, scope, format, zones, out, supervisor.as_deref());
+            if self.stats {
+                super::through::print(socket, HistoryView::Stats, view_zone, out)?;
+                return Ok(());
             }
-            let (round, team) = (scope.round.as_ref(), scope.team.as_ref());
-            return Err(LogError::missing_local_history(round, team));
+            if let Some(subject) = self.show.filter(|view| *view != LogView::Log) {
+                let view = HistoryView::Show {
+                    subject,
+                    round: scope.round.clone(),
+                    team: scope.team.clone(),
+                    task: self.task.clone(),
+                    run: self.run.clone(),
+                    agent: self.agent.clone(),
+                    format: super::view_format(format),
+                };
+                super::through::print(socket, view, view_zone, out)?;
+                return Ok(());
+            }
+            return self.print_daemon(socket, scope, format, zones, out, supervisor.as_deref());
         }
         let Scope { round, team } = scope;
         let reader = Reader::open(path)?;
@@ -192,6 +222,7 @@ impl RowArgs {
                 view,
                 format,
                 zones.output,
+                None,
                 out,
             );
         }

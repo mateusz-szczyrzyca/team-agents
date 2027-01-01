@@ -3,6 +3,7 @@
 use agent_core::config::Permission;
 use agent_core::decide::control::{Authority, permit_supervisor};
 use agent_core::ids::{InvalidId, SupervisorName};
+use agent_core::log::LogView;
 use agent_core::protocol::{
     Client, Command, Frame, HistoryView, HistoryViewRequest, Reply, ReplyFormat, Request, RequestId, Response,
     ViewFormat, ViewZone,
@@ -100,5 +101,56 @@ fn a_supervisor_may_always_ask_history_view() -> Result<(), InvalidId> {
         Ok(authority),
         "a read is permitted with every permission too"
     );
+    Ok(())
+}
+
+#[test]
+fn the_show_and_stats_views_have_their_wire_form() -> Result<(), InvalidId> {
+    let show = HistoryView::Show {
+        subject: LogView::Reviews,
+        round: Some("round-20261121-132909-q1w2".parse()?),
+        team: Some("team-20261121-132909-4qem".parse()?),
+        task: Some("task-20261121-132909-0001".parse()?),
+        run: Some("run-20261121-132909-0001".parse()?),
+        agent: Some("codex-1".parse().expect("a literal name is valid")),
+        format: ViewFormat::Json,
+    };
+    let show_json = serde_json::to_string(&show).expect("the show view encodes");
+    assert_eq!(
+        show_json,
+        "{\"kind\":\"show\",\"subject\":\"reviews\",\"round\":\"round-20261121-132909-q1w2\",\"team\":\"team-20261121-132909-4qem\",\"task\":\"task-20261121-132909-0001\",\"run\":\"run-20261121-132909-0001\",\"agent\":\"codex-1\",\"format\":{\"kind\":\"json\"}}"
+    );
+    assert_eq!(
+        serde_json::from_str::<HistoryView>(&show_json).expect("the show view reads"),
+        show
+    );
+
+    let stats = HistoryView::Stats;
+    assert_eq!(
+        serde_json::to_string(&stats).expect("the stats view encodes"),
+        "{\"kind\":\"stats\"}"
+    );
+    assert_eq!(
+        serde_json::from_str::<HistoryView>("{\"kind\":\"stats\"}").expect("the stats view reads"),
+        stats
+    );
+
+    for (view, name) in [
+        (LogView::Tasks, "tasks"),
+        (LogView::Agents, "agents"),
+        (LogView::Worktrees, "worktrees"),
+        (LogView::Runs, "runs"),
+        (LogView::Prompts, "prompts"),
+        (LogView::Changes, "changes"),
+        (LogView::Reviews, "reviews"),
+        (LogView::Usage, "usage"),
+        (LogView::Calls, "calls"),
+        (LogView::Log, "log"),
+    ] {
+        let json = serde_json::to_string(&view).expect("the view encodes");
+        assert_eq!(json, format!("\"{name}\""), "{view:?}");
+        assert_eq!(serde_json::from_str::<LogView>(&json).expect("the view reads"), view);
+        assert_eq!(view.to_string(), name);
+    }
     Ok(())
 }

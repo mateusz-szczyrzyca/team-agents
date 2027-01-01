@@ -3139,6 +3139,36 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn show_and_stats_with_a_local_history_do_not_ask_the_daemon() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        for args in [
+            vec!["--utc", "--team", "team-20261121-132909-4qem", "--show", "runs"],
+            vec!["--stats"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", home.root(), &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_supervisor_follow_polls_slowly_and_hides_its_own_audit_rows() {
         let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
         let socket = supervisor_socket(&home);
@@ -3212,5 +3242,260 @@ mod control_daemon_process {
         let requests = own_requests();
         assert!(requests >= 2, "the follow polls again: {requests} history requests");
         assert!(requests <= 8, "the follow polls slowly: {requests} history requests");
+    }
+
+    #[test]
+    fn every_show_view_through_the_daemon_matches_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        for view in [
+            "tasks",
+            "agents",
+            "worktrees",
+            "runs",
+            "prompts",
+            "changes",
+            "reviews",
+            "usage",
+            "calls",
+        ] {
+            for args in [
+                vec!["--utc", "--round", "round-20261121-132909-q1w2", "--show", view],
+                vec!["--utc", "--json", "--team", "team-20261121-132909-4qem", "--show", view],
+            ] {
+                let direct = log_from_file(&home, &args);
+                assert_eq!(
+                    direct.status.code(),
+                    Some(0),
+                    "{args:?}: {}",
+                    String::from_utf8_lossy(&direct.stderr)
+                );
+                let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+                assert_eq!(
+                    through.status.code(),
+                    Some(0),
+                    "{args:?}: {}",
+                    String::from_utf8_lossy(&through.stderr)
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&through.stdout),
+                    String::from_utf8_lossy(&direct.stdout),
+                    "{args:?}"
+                );
+            }
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_show_view_of_a_task_alone_through_the_daemon_matches_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args = ["--task", task.as_str(), "--show", "runs", "--utc"];
+        let direct = log_from_file(&home, &args);
+        assert_eq!(
+            direct.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+        let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+        assert_eq!(
+            through.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&through.stdout),
+            String::from_utf8_lossy(&direct.stdout)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// Parses the JSON statistics of a `--stats` output, labelled `label` in failures.
+    fn stats_json(output: &Output, label: &str) -> serde_json::Value {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("the {label} statistics are JSON: {error}"))
+    }
+
+    /// The `tables` object of a `--stats` JSON document.
+    fn stats_tables<'a>(stats: &'a serde_json::Value, label: &str) -> &'a serde_json::Map<String, serde_json::Value> {
+        stats
+            .get("tables")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| panic!("the {label} statistics have table counts"))
+    }
+
+    /// One table count of a `--stats` JSON document.
+    fn stats_count(stats: &serde_json::Value, table: &str, label: &str) -> u64 {
+        stats_tables(stats, label)
+            .get(table)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_else(|| panic!("the {label} statistics have the {table} count"))
+    }
+
+    /// Whether the daemon's startup `daemon_started` row and startup outside call are committed.
+    fn startup_history_ready(home: &Home) -> bool {
+        let Ok(reader) = agent_runtime::history::Reader::open(&home.history_file()) else {
+            return false;
+        };
+        let Ok(logs) = reader.daemon_logs() else {
+            return false;
+        };
+        let started = logs
+            .iter()
+            .any(|row| row.event() == agent_core::log::LogEvent::DaemonStarted);
+        let calls = agent_runtime::history::CallQuery {
+            task: None,
+            run: None,
+            since: None,
+            until: None,
+            window: agent_runtime::history::CallWindow::Newest(1),
+        };
+        started && reader.outside_calls(&calls).is_ok_and(|rows| !rows.is_empty())
+    }
+
+    /// Waits for the daemon to audit and serve a `history_view` request.
+    fn wait_for_served_history_view(home: &Home) {
+        let filter = agent_runtime::history::LogFilter {
+            event: Some(agent_core::log::LogEvent::SupervisorRequested),
+            ..agent_runtime::history::LogFilter::default()
+        };
+        eventually("the audited history_view request", || {
+            agent_runtime::history::Reader::open(&home.history_file())
+                .ok()
+                .and_then(|reader| {
+                    reader
+                        .log_rows(&filter, agent_runtime::history::LogWindow::Newest(1000))
+                        .ok()
+                })
+                .unwrap_or_default()
+                .iter()
+                .any(|row| {
+                    row.fields().get("command").and_then(|value| value.as_str()) == Some("history_view")
+                        && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
+                })
+        });
+    }
+
+    #[test]
+    fn stats_through_the_daemon_has_the_file_tables() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        eventually("the daemon's startup rows", || startup_history_ready(&home));
+        let before = stats_json(&log_from_file(&home, &["--stats"]), "before");
+        let through = stats_json(&log_as_supervisor(&home, "alpha", &empty_home, &["--stats"]), "through");
+        wait_for_served_history_view(&home);
+        let after = stats_json(&log_from_file(&home, &["--stats"]), "after");
+        for (label, stats) in [("before", &before), ("through", &through), ("after", &after)] {
+            for key in ["bytes", "tables", "oldest"] {
+                assert!(stats.get(key).is_some(), "the {label} statistics have {key}: {stats}");
+            }
+        }
+        let before_tables = stats_tables(&before, "before");
+        let through_tables = stats_tables(&through, "through");
+        let after_tables = stats_tables(&after, "after");
+        let mut before_names: Vec<_> = before_tables.keys().collect();
+        let mut through_names: Vec<_> = through_tables.keys().collect();
+        let mut after_names: Vec<_> = after_tables.keys().collect();
+        before_names.sort();
+        through_names.sort();
+        after_names.sort();
+        assert_eq!(through_names, before_names, "the daemon and before table names");
+        assert_eq!(after_names, before_names, "the after and before table names");
+        let before_logs = stats_count(&before, "daemon_logs", "before");
+        let through_logs = stats_count(&through, "daemon_logs", "through");
+        let after_logs = stats_count(&after, "daemon_logs", "after");
+        assert_eq!(
+            after_logs,
+            before_logs.saturating_add(1),
+            "the served request adds exactly one daemon_logs row: {before_logs} -> {after_logs}"
+        );
+        let file = if through_logs == before_logs {
+            &before
+        } else {
+            assert_eq!(
+                through_logs, after_logs,
+                "the daemon's daemon_logs count matches neither the before nor the after snapshot"
+            );
+            &after
+        };
+        for (table, count) in stats_tables(file, "file") {
+            if table == "daemon_logs" {
+                continue;
+            }
+            assert_eq!(through_tables.get(table), Some(count), "table {table}");
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_show_of_an_unknown_team_exits_3() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let through = log_as_supervisor(
+            &home,
+            "alpha",
+            &empty_home,
+            &["--team", "team-20261121-132909-zzzz", "--show", "runs", "--utc"],
+        );
+        assert_eq!(
+            through.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&through.stderr).contains("the history has no team"),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_show_of_an_unknown_task_exits_3() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let through = log_as_supervisor(
+            &home,
+            "alpha",
+            &empty_home,
+            &["--task", "task-20261121-132909-zzzz", "--show", "runs", "--utc"],
+        );
+        assert_eq!(
+            through.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&through.stderr).contains("no run of task"),
+            "{}",
+            String::from_utf8_lossy(&through.stderr)
+        );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }
 }
