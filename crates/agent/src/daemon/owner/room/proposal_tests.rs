@@ -1535,8 +1535,16 @@ async fn a_lead_proposal_runs_at_its_deadline_without_a_no() {
         Some(agent_core::state::Settlement::Agreed),
         "the lead's proposal is agreed at its deadline"
     );
-    assert_eq!(room_mentions(&checked.owner, "executing"), 1, "the run is recorded once in the room");
-    assert_eq!(notices_about(&checked.daemon, &id), 0, "an agreed proposal is not announced to the human");
+    assert_eq!(
+        room_mentions(&checked.owner, "executing"),
+        1,
+        "the run is recorded once in the room"
+    );
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        0,
+        "an agreed proposal is not announced to the human"
+    );
     checked.started.writer.close().unwrap();
 }
 
@@ -1562,7 +1570,11 @@ async fn a_lead_proposal_run_at_the_deadline_is_not_run_again_after_a_restart() 
         Some(agent_core::state::Settlement::Agreed),
         "the restarted owner keeps the settlement"
     );
-    assert_eq!(room_mentions(&restarted.owner, "executing"), 0, "the restarted owner does not run it again");
+    assert_eq!(
+        room_mentions(&restarted.owner, "executing"),
+        1,
+        "the restarted owner does not run it again: the saved room keeps the one run of the first owner"
+    );
     restarted.started.writer.close().unwrap();
 }
 
@@ -1574,12 +1586,17 @@ async fn a_lead_proposal_whose_target_is_gone_at_the_deadline_is_dropped() {
         &mut checked.owner,
         "alpha",
         Command::Stop(ControlRequest {
-            target: Target::Task(task(9)),
+            target: Target::Task(task(2)),
         }),
     )
     .await
     .unwrap()
     .unwrap();
+    {
+        let (_, mut member) = checked.owner.parts.state.find_task_mut(&task(2)).unwrap();
+        member.transition(agent_core::status::TaskStatus::Running).unwrap();
+        member.transition(agent_core::status::TaskStatus::Done).unwrap();
+    }
 
     checked.daemon.clock.advance(time::Duration::minutes(16));
     let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
@@ -1590,6 +1607,10 @@ async fn a_lead_proposal_whose_target_is_gone_at_the_deadline_is_dropped() {
         Some(agent_core::state::Settlement::Dropped),
         "a proposal whose target is gone is dropped at its deadline"
     );
-    assert_eq!(room_mentions(&checked.owner, "executing"), 0, "a dropped proposal runs nothing");
+    assert_eq!(
+        room_mentions(&checked.owner, "executing"),
+        0,
+        "a dropped proposal runs nothing"
+    );
     checked.started.writer.close().unwrap();
 }
