@@ -1831,3 +1831,27 @@ async fn an_agreed_run_is_not_held_by_a_notice_backoff() {
     );
     checked.started.writer.close().unwrap();
 }
+
+/// A proposal dropped at its deadline when no supervisor is configured any more is saved: with no room to write, the
+/// settlement is the only record, and an owner started from the stored state does not judge it again.
+#[tokio::test]
+async fn a_drop_with_no_supervisor_left_is_saved_at_its_deadline() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    let saved = checked.owner.parts.state.clone();
+    checked.started.writer.close().unwrap();
+
+    let no_supervisors = "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n";
+    let mut restarted = checked_owner_with(&saved, no_supervisors).await;
+    restarted.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&restarted.owner.parts.clock).unwrap();
+    restarted.owner.expire_proposals(at_deadline).await.unwrap();
+
+    let stored = restarted.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Dropped),
+        "the drop is on disk"
+    );
+    restarted.started.writer.close().unwrap();
+}
