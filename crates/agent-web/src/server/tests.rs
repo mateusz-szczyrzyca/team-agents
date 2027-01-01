@@ -1701,13 +1701,15 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
     let Command::Room(RoomRequest::Say {
         supervisor,
         text,
-        request: None,
+        request,
     }) = request.command
     else {
         panic!("the form sends a room request: {:?}", request.command);
     };
     assert_eq!(supervisor, None, "the all-supervisors form has no name");
     assert_eq!(text.as_str(), "hello supervisors");
+    let sent = request.expect("the form's send carries a request id");
+    agent_core::ids::RoomRequestId::from_str(sent.as_str()).expect("the form's request id follows its rules");
 }
 
 #[tokio::test]
@@ -1790,7 +1792,7 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     let Command::Room(RoomRequest::Say {
         supervisor,
         text,
-        request: None,
+        request,
     }) = request.command
     else {
         panic!("the form sends a room request: {:?}", request.command);
@@ -1801,6 +1803,8 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
         "a supervisor named `all` is addressed, not broadcast to"
     );
     assert_eq!(text.as_str(), "private");
+    let sent = request.expect("the form's send carries a request id");
+    agent_core::ids::RoomRequestId::from_str(sent.as_str()).expect("the form's request id follows its rules");
 }
 
 #[tokio::test]
