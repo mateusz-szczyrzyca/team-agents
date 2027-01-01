@@ -676,3 +676,254 @@ async fn a_supervisors_markdown_post_keeps_its_formatting() -> Result<(), Box<dy
     );
     Ok(())
 }
+
+/// Fetches `path` and returns its status, headers and body so incremental and whole-room headers are checked too.
+async fn response_with_headers(
+    home: &Home,
+    path: &str,
+) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, String), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    let stopped = std::sync::Arc::clone(&stop);
+    let router = router_with_home(home.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move { stopped.notified().await })
+            .await
+    });
+    let response = reqwest::get(format!("http://{address}{path}")).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let text = response.text().await?;
+    stop.notify_one();
+    server.await??;
+    Ok((status, headers, text))
+}
+
+#[tokio::test]
+async fn the_fragment_after_an_id_holds_only_newer_entries() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry("M-1", RoomKind::Message, RoomAuthor::Human { login: None }, "First")?,
+        entry("M-2", RoomKind::Message, RoomAuthor::Human { login: None }, "Second")?,
+        entry("M-3", RoomKind::Message, RoomAuthor::Human { login: None }, "Third")?,
+        entry("M-4", RoomKind::Message, RoomAuthor::Human { login: None }, "Fourth")?,
+        entry("M-5", RoomKind::Message, RoomAuthor::Human { login: None }, "Fifth")?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, fragment) = body(&home, "/fragment/supervisor-room?after=M-3").await?;
+
+    assert_eq!(status, reqwest::StatusCode::OK, "{fragment}");
+    assert!(!fragment.contains("First"), "{fragment}");
+    assert!(!fragment.contains("Second"), "{fragment}");
+    assert!(!fragment.contains("Third"), "{fragment}");
+    assert!(!fragment.contains("id=\"supervisor-room\""), "{fragment}");
+    assert!(!fragment.contains("id=\"supervisor-say-form\""), "{fragment}");
+    let pos4 = fragment.find("data-id=\"M-4\"").ok_or("M-4 missing")?;
+    let pos5 = fragment.find("data-id=\"M-5\"").ok_or("M-5 missing")?;
+    assert!(pos4 < pos5, "M-4 must precede M-5: {fragment}");
+    assert!(fragment.contains("Fourth"), "{fragment}");
+    assert!(fragment.contains("Fifth"), "{fragment}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_fragment_after_the_newest_id_is_empty() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry("M-1", RoomKind::Message, RoomAuthor::Human { login: None }, "First")?,
+        entry("M-2", RoomKind::Message, RoomAuthor::Human { login: None }, "Second")?,
+        entry("M-3", RoomKind::Message, RoomAuthor::Human { login: None }, "Third")?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, fragment) = body(&home, "/fragment/supervisor-room?after=M-3").await?;
+
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT, "{fragment}");
+    assert!(fragment.is_empty(), "{fragment}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_after_id_no_longer_kept_gives_the_whole_room() -> Result<(), Box<dyn std::error::Error>> {
+    // M-0 cannot be parsed as a positive RoomId while the room starts at M-1.
+    let entries = [
+        entry("M-1", RoomKind::Message, RoomAuthor::Human { login: None }, "First")?,
+        entry("M-2", RoomKind::Message, RoomAuthor::Human { login: None }, "Second")?,
+        entry("M-3", RoomKind::Message, RoomAuthor::Human { login: None }, "Third")?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, headers, fragment) = response_with_headers(&home, "/fragment/supervisor-room?after=M-0").await?;
+
+    assert_eq!(status, reqwest::StatusCode::OK, "{fragment}");
+    assert_eq!(
+        headers.get("hx-retarget").and_then(|value| value.to_str().ok()),
+        Some("#supervisor-room")
+    );
+    assert_eq!(
+        headers.get("hx-reswap").and_then(|value| value.to_str().ok()),
+        Some("outerHTML")
+    );
+    assert!(fragment.contains("<section id=\"supervisor-room\""), "{fragment}");
+    assert!(fragment.contains("data-newest=\"M-3\""), "{fragment}");
+    assert!(fragment.contains("data-id=\"M-1\""), "{fragment}");
+    assert!(fragment.contains("data-id=\"M-2\""), "{fragment}");
+    assert!(fragment.contains("data-id=\"M-3\""), "{fragment}");
+    assert!(fragment.contains("hx-swap=\"beforeend\""), "{fragment}");
+
+    // A valid id dropped by room_keep (M-1 missing when room starts at M-2) also resyncs the whole room.
+    let trimmed = [
+        entry("M-2", RoomKind::Message, RoomAuthor::Human { login: None }, "Second")?,
+        entry("M-3", RoomKind::Message, RoomAuthor::Human { login: None }, "Third")?,
+        entry("M-4", RoomKind::Message, RoomAuthor::Human { login: None }, "Fourth")?,
+    ];
+    let (_dir2, home2) = home_with(&trimmed, true)?;
+    let _daemon2 = bind_daemon(&home2)?;
+
+    let (status2, headers2, fragment2) = response_with_headers(&home2, "/fragment/supervisor-room?after=M-1").await?;
+    assert_eq!(status2, reqwest::StatusCode::OK, "{fragment2}");
+    assert_eq!(
+        headers2.get("hx-retarget").and_then(|value| value.to_str().ok()),
+        Some("#supervisor-room")
+    );
+    assert_eq!(
+        headers2.get("hx-reswap").and_then(|value| value.to_str().ok()),
+        Some("outerHTML")
+    );
+    assert!(fragment2.contains("data-newest=\"M-4\""), "{fragment2}");
+    assert!(fragment2.contains("data-id=\"M-2\""), "{fragment2}");
+    assert!(fragment2.contains("data-id=\"M-4\""), "{fragment2}");
+
+    // An unparseable non-numeric cursor also resyncs the whole room.
+    let (status3, headers3, fragment3) =
+        response_with_headers(&home2, "/fragment/supervisor-room?after=not-an-id").await?;
+    assert_eq!(status3, reqwest::StatusCode::OK, "{fragment3}");
+    assert_eq!(
+        headers3.get("hx-reswap").and_then(|value| value.to_str().ok()),
+        Some("outerHTML")
+    );
+    assert!(fragment3.contains("<section id=\"supervisor-room\""), "{fragment3}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_room_block_reloads_on_state_changes_only() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry("M-1", RoomKind::Message, RoomAuthor::Human { login: None }, "First")?,
+        entry("M-2", RoomKind::Message, RoomAuthor::Human { login: None }, "Second")?,
+        entry("M-3", RoomKind::Message, RoomAuthor::Human { login: None }, "Third")?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+
+    assert_eq!(status, reqwest::StatusCode::OK, "{html}");
+    let start = html.find("<section id=\"supervisor-room\"").ok_or("no room section")?;
+    let rest = html.get(start..).ok_or("bad slice")?;
+    let tag_end = rest.find('>').ok_or("unclosed section tag")?;
+    let open_tag = rest.get(..=tag_end).ok_or("bad tag slice")?;
+    assert!(open_tag.contains("hx-trigger=\"sse:state\""), "{open_tag}");
+    assert!(!open_tag.contains("sse:tick"), "{open_tag}");
+    assert!(open_tag.contains("data-newest=\"M-3\""), "{open_tag}");
+    assert!(open_tag.contains("hx-swap=\"beforeend\""), "{open_tag}");
+    assert!(open_tag.contains("hx-target=\"#supervisor-room .room\""), "{open_tag}");
+    assert!(open_tag.contains("hx-disinherit=\"hx-target hx-swap\""), "{open_tag}");
+    assert!(html.contains("data-id=\"M-1\""), "{html}");
+    assert!(html.contains("data-id=\"M-2\""), "{html}");
+    assert!(html.contains("data-id=\"M-3\""), "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_open_turn_block_reloads_independently_on_state_changes() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry(
+        "M-1",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "First",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        let config = Config::from_toml_str(
+            "[control]\nrequire_token = true\n[sandbox]\nmode = 'full'\n[supervisors.rex]\ncli = 'claude'\n",
+        )?;
+        let turn = Turn::open(&config, "M-2".parse()?, None).ok_or("no supervisor for the turn")?;
+        state.set_room_turn(Some(turn));
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
+
+    let (_status, page) = body(&home, "/supervisor").await?;
+    assert!(page.contains("id=\"supervisor-turn-box\""), "{page}");
+    assert!(page.contains("hx-get=\"/fragment/supervisor-turn\""), "{page}");
+
+    let (status, turn_fragment) = body(&home, "/fragment/supervisor-turn").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{turn_fragment}");
+    assert!(turn_fragment.contains("id=\"supervisor-turn-box\""), "{turn_fragment}");
+    assert!(turn_fragment.contains("hx-trigger=\"sse:state\""), "{turn_fragment}");
+    assert!(!turn_fragment.contains("sse:tick"), "{turn_fragment}");
+    assert!(turn_fragment.contains("hx-target=\"this\""), "{turn_fragment}");
+    assert!(turn_fragment.contains("hx-swap=\"outerHTML\""), "{turn_fragment}");
+    assert!(turn_fragment.contains("id=\"supervisor-turn\""), "{turn_fragment}");
+    assert!(turn_fragment.contains("rex answers"), "{turn_fragment}");
+    assert!(!turn_fragment.contains("First"), "{turn_fragment}");
+    assert!(!turn_fragment.contains("id=\"supervisor-say-form\""), "{turn_fragment}");
+
+    // When the turn closes, the fragment stays mounted as an empty box without #supervisor-turn.
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        state.set_room_turn(None);
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
+    let (status2, empty_turn) = body(&home, "/fragment/supervisor-turn").await?;
+    assert_eq!(status2, reqwest::StatusCode::OK, "{empty_turn}");
+    assert!(empty_turn.contains("id=\"supervisor-turn-box\""), "{empty_turn}");
+    assert!(
+        empty_turn.contains("hx-get=\"/fragment/supervisor-turn\""),
+        "{empty_turn}"
+    );
+    assert!(!empty_turn.contains("id=\"supervisor-turn\""), "{empty_turn}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_entry_carries_its_data_id() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Before answer",
+        )?,
+        entry_at(
+            "M-2",
+            "2026-11-11T19:45:00Z",
+            RoomKind::Action,
+            RoomAuthor::Daemon,
+            &format!("supervisor:rex answer {ANSWERED_TASK} questions-1: accepted"),
+        )?,
+    ];
+    let (_directory, home, _daemon) = home_with_questions(
+        "## 1. Done?\n\n**Verdict:** a) Yes.\n\n**ANSWERED**\n",
+        "## 1. Split?\n",
+        &entries,
+    )?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+    let answer = details_with(&html, "answered question 1 of")?;
+    assert!(answer.contains("data-id=\"M-2\""), "{answer}");
+
+    let (status, fragment) = body(&home, "/fragment/supervisor-room?after=M-1").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{fragment}");
+    assert!(fragment.contains("data-id=\"M-2\""), "{fragment}");
+    assert!(fragment.contains("answered question 1 of"), "{fragment}");
+    assert!(!fragment.contains("Before answer"), "{fragment}");
+    Ok(())
+}
