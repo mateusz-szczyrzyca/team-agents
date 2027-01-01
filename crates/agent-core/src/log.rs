@@ -1018,7 +1018,9 @@ impl From<&LogEntry> for HistoryRow {
     }
 }
 /// The single subject printed by a scoped history query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString, strum::VariantNames)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display, strum::EnumString, strum::VariantNames,
+)]
 #[strum(parse_err_ty = UnknownKeyword, parse_err_fn = UnknownKeyword::of::<LogView>)]
 pub enum LogView {
     /// Tasks with the latest recorded run status.

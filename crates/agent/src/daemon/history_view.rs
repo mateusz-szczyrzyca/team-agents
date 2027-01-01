@@ -122,7 +122,9 @@ fn fit_encoded(reply: &Reply, max: usize, cancelled: &dyn Fn() -> bool) -> Res {
 
 /// The `agent log` request of a view: its scope and how it prints.
 fn log_request_of(view: HistoryView) -> Res<LogRequest> {
-    let HistoryView::Story { round, team, format } = view;
+    let HistoryView::Story { round, team, format } = view else {
+        return Err(failure(FailureKind::Internal, "not implemented"));
+    };
     let format = match format {
         ViewFormat::Text { prompts, steps } => Format::Text(StoryOptions { prompts, steps }),
         ViewFormat::Json => Format::Json,
