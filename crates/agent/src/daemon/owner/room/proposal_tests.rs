@@ -1617,14 +1617,7 @@ async fn a_lead_proposal_whose_target_is_gone_at_the_deadline_is_dropped() {
 
 /// The status of task 2 in `checked`'s state.
 fn task_two_status(checked: &Checked) -> agent_core::status::TaskStatus {
-    checked
-        .owner
-        .parts
-        .state
-        .find_task(&task(2))
-        .unwrap()
-        .member
-        .status()
+    checked.owner.parts.state.find_task(&task(2)).unwrap().member.status()
 }
 
 /// The lead's proposal to stop task 2 is applied at its deadline: the run is the proposer's request, not only a record.
