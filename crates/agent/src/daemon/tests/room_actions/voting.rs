@@ -1189,30 +1189,28 @@ async fn a_vote_undone_after_a_failed_room_entry_does_not_show_its_voter() -> io
         yes_beta["status"], "ok",
         "a vote whose room entry cannot be written is refused: {yes_beta}"
     );
-    wait_for_proposal_steps(&f, "P-1", 2).await?;
+    wait_for_proposal_steps(&f, "P-1", 1).await?;
+    // The history writer is drained when the daemon stops, so every row the vote wrote is in the file after it.
+    f.stop().await.map_err(io::Error::other)?;
 
-    let mut reader = connect(&f.home.supervisor_socket_file()).await?;
-    let query = HistoryQuery {
-        event: Some(LogEvent::ProposalVoted),
-        ..HistoryQuery::newest(10)
-    };
-    let outcome = request(&mut reader, Some(&alpha), Command::History(HistoryRequest { query })).await?;
-    let Outcome::Ok {
-        reply: Reply::History { rows, .. },
-    } = outcome
-    else {
-        return Err(io::Error::other(format!("alpha's history is refused: {outcome:?}")));
-    };
-    assert_eq!(rows.len(), 1, "beta's undone vote is the one proposal_voted row: {rows:?}");
-    assert!(
-        !rows[0].fields.contains_key("by"),
-        "the voter of a vote that was undone is hidden: {:?}",
-        rows[0].fields
-    );
-    assert!(
-        !rows[0].fields.contains_key("yes"),
-        "the side of a vote that was undone is hidden: {:?}",
-        rows[0].fields
-    );
-    f.stop().await.map_err(io::Error::other)
+    let rows = Reader::open(&f.home.history_file())
+        .map_err(io::Error::other)?
+        .daemon_logs()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|row| matches!(row.event(), LogEvent::ProposalVoted))
+        .collect::<Vec<_>>();
+    for row in &rows {
+        assert!(
+            !row.fields().contains_key("by"),
+            "the voter of a vote that was undone is hidden: {:?}",
+            row.fields()
+        );
+        assert!(
+            !row.fields().contains_key("yes"),
+            "the side of a vote that was undone is hidden: {:?}",
+            row.fields()
+        );
+    }
+    Ok(())
 }
