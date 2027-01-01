@@ -160,7 +160,7 @@ fn team_of_task(reader: &Reader, task: &TaskId, bounds: Option<ViewBounds<'_>>) 
 /// Prints one view within `max_bytes`, stopping when `cancelled` returns true.
 ///
 /// # Errors
-/// As [`print`], and [`LogError::TooLarge`] or [`LogError::Cancelled`] when the view stops early.
+/// As the file printer, and [`LogError::TooLarge`] or [`LogError::Cancelled`] when the view stops early.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one scope or output choice of `agent log`; the caller passes them as parsed"
