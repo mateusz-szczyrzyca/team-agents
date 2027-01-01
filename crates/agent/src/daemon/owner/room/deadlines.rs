@@ -151,16 +151,18 @@ impl Owner {
             return Ok(());
         }
         let announced = self.parts.state.proposal_escalations().to_vec();
-        let unresolved: Vec<Proposal> = self
-            .parts
-            .state
-            .proposals()
-            .iter()
-            .filter(|proposal| !self.settled(proposal) && !announced.contains(&proposal.id))
-            .filter(|proposal| self.verdict(proposal, None, now) == agreement::Outcome::Unresolved)
-            .take(NOTICES_PER_JUDGEMENT)
-            .cloned()
-            .collect();
+        let mut unresolved: Vec<Proposal> = Vec::new();
+        for proposal in self.parts.state.proposals() {
+            if unresolved.len() >= NOTICES_PER_JUDGEMENT {
+                break;
+            }
+            if self.settled(proposal) || announced.contains(&proposal.id) {
+                continue;
+            }
+            if self.verdict(proposal, None, now, now)? == agreement::Outcome::Unresolved {
+                unresolved.push(proposal.clone());
+            }
+        }
         for proposal in &unresolved {
             self.announce_unresolved(proposal).await?;
         }

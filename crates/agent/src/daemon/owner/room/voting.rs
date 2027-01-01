@@ -113,12 +113,32 @@ impl Owner {
     /// The verdict of the configured rule on `proposal` as its votes stand at `now`; `extra` is a vote being cast and
     /// not saved yet. A vote is judged at the opening of the proposal, where the deadline is still open, so only the
     /// votes count there; the owner's deadline judges at the current time, when the objection time may have passed.
-    pub(super) fn verdict(&self, proposal: &Proposal, extra: Option<&Vote>, now: Timestamp) -> agreement::Outcome {
+    /// `lead_at` is the time the lead is read at: the time of the vote or of the deadline judgement, not the opening,
+    /// so the lead that rotates with `lead_hours` is the one in charge when the decision is taken.
+    ///
+    /// # Errors
+    /// [`OwnerError::Clock`] when the daemon's start is outside the range of a timestamp.
+    pub(super) fn verdict(
+        &self,
+        proposal: &Proposal,
+        extra: Option<&Vote>,
+        now: Timestamp,
+        lead_at: Timestamp,
+    ) -> Result<agreement::Outcome, OwnerError> {
         let settings = self.parts.settings.config.supervision();
         let supervisors = self.parts.settings.config.supervisor_order();
-        // The lead is the first declared supervisor, as the README says. With none declared the proposer stands in as
-        // lead: it is not configured either, so `decide` drops the proposal.
-        let lead = supervisors.first().unwrap_or(&proposal.by);
+        // The lead rotates from the daemon's start, as the turn order does. With no supervisor configured the proposer
+        // stands in as lead: it is not configured either, so `decide` drops the proposal.
+        let since = Timestamp::from_utc(self.started_at)?;
+        let lead = if supervisors.is_empty() {
+            &proposal.by
+        } else {
+            match agreement::current_lead(supervisors, settings.lead_hours(), since, lead_at) {
+                Some(lead) => lead,
+                // The rotation count does not fit a usize: no lead can be named, so the proposal is left to the human.
+                None => return Ok(agreement::Outcome::Unresolved),
+            }
+        };
         let mut ballots = Vec::new();
         for vote in proposal.votes.iter().chain(extra) {
             let voter = match &vote.by {
@@ -143,7 +163,7 @@ impl Owner {
             objection_minutes: settings.objection_minutes(),
             now,
         };
-        agreement::decide(rule_of(settings.agreement()), &input)
+        Ok(agreement::decide(rule_of(settings.agreement()), &input))
     }
 
     /// Whether `proposal` may run now: its proposer still holds the permission and its target still exists.
@@ -277,14 +297,27 @@ impl Owner {
     ///
     /// A human's decision is not judged by the rule, and a run is refused when the proposer's permission or the target
     /// is gone: the proposal is then dropped, not left open.
-    fn outcome_of_vote(&self, saved: &Proposal, vote: &Vote, handed_off: bool) -> (Option<Settlement>, Next) {
+    ///
+    /// # Errors
+    /// [`OwnerError::Clock`] when the rule cannot read the lead of the daemon's start.
+    fn outcome_of_vote(
+        &self,
+        saved: &Proposal,
+        vote: &Vote,
+        handed_off: bool,
+    ) -> Result<(Option<Settlement>, Next), OwnerError> {
         let human = matches!(vote.by, RoomAuthor::Human { .. });
         // A proposal handed to the human is decided by the human alone: a supervisor's vote is recorded and runs nothing.
         if handed_off && !human {
-            return (None, Next::Record);
+            return Ok((None, Next::Record));
         }
-        // A supervisor's vote is judged by the rule at once; a human's vote is not judged by it.
-        let verdict = (!human).then(|| self.verdict(saved, Some(vote), saved.at));
+        // A supervisor's vote is judged by the rule at once, with the lead of the time it was cast; a human's vote is not
+        // judged by it.
+        let verdict = if human {
+            None
+        } else {
+            Some(self.verdict(saved, Some(vote), saved.at, vote.at)?)
+        };
         let rule_drops = verdict == Some(agreement::Outcome::Drop);
         let runs = (human && vote.yes) || verdict == Some(agreement::Outcome::Run);
         let may_run = runs && self.proposal_may_run(saved);
@@ -318,7 +351,7 @@ impl Owner {
         } else {
             Next::Record
         };
-        (settlement, next)
+        Ok((settlement, next))
     }
 
     /// Saves one bounded vote atomically, with the settlement it causes, before a command runs or is dropped.
@@ -371,7 +404,7 @@ impl Owner {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
         let handed_off = self.parts.state.proposal_escalations().contains(&id);
-        let (settlement, next) = self.outcome_of_vote(saved, &vote, handed_off);
+        let (settlement, next) = self.outcome_of_vote(saved, &vote, handed_off)?;
         // A human's decision, a run or a drop records its outcome in the room; a room that cannot take it refuses before the vote resolves.
         if (human || !matches!(next, Next::Record))
             && let Err(failure) = self.check_room_action()
