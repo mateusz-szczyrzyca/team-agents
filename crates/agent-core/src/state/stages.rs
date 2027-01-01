@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize, Serializer};
 use super::values::{CommitId, PrNumber, Timestamp};
 use crate::config::{AbsolutePath, CheckName, StageName};
 use crate::ids::{ItemId, TaskId, TeamId};
+use crate::protocol::AgentList;
+use crate::repo_path::RepoPath;
 use crate::review_findings::Report;
 
 /// How one stage check ended.
@@ -492,4 +494,235 @@ pub enum AfterMergeQuestionState {
     /// The follow-up team was started: the entry has no text and stays for good, so that a restart does not start the
     /// follow-up again, also after its team is removed.
     Started,
+}
+
+/// A post-merge question offering (or reporting as broken) a task list produced by a merged item, stored in
+/// `produced-lists.json` beside `after-merge-questions.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProducedListQuestion {
+    /// The question number in the lead's file: 1 while `deferred`, the real number once asked.
+    pub number: NonZeroU32,
+    /// The producing team.
+    pub team: TeamId,
+    /// The merged item that declared `Produces:`.
+    pub item: ItemId,
+    /// The merged pull request.
+    pub pr: PrNumber,
+    /// The merge commit where the produced list was read.
+    pub commit: CommitId,
+    /// Relative path of the produced task list file.
+    pub path: RepoPath,
+    /// Check outcome at the merge commit and lifecycle state of this question.
+    pub outcome: ProducedListOutcome,
+}
+
+/// Whether the produced task list passed or failed its check at the merge commit, and where its question stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProducedListOutcome {
+    /// The list passed its check at the merge commit and can be started as a new team.
+    Valid {
+        /// Validated task list text read at the merge commit.
+        text: String,
+        /// Recommended agents (producing team's roster, coordinator first).
+        recommended: AgentList,
+        /// Lifecycle state of this valid question.
+        state: ProducedListQuestionState,
+    },
+    /// The list failed its check at the merge commit; only `b` (dismiss) is offered.
+    Broken {
+        /// Why the check at the merge commit failed.
+        error: String,
+        /// Lifecycle state of this broken question (`deferred`, `waiting`, or `dismissed`).
+        state: BrokenProducedListState,
+    },
+}
+
+/// The lifecycle state of a valid [`ProducedListQuestion`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProducedListQuestionState {
+    /// Waiting for the lead to rest or finish another question.
+    Deferred,
+    /// Question file is written and waiting for the human's answer.
+    Waiting,
+    /// Answered `a` or `run: <agents...>`: chosen agents are recorded for starting the new team.
+    Start {
+        /// Agents chosen to start the new team.
+        agents: AgentList,
+    },
+    /// Answered `b`: do not start the list; stays so a restart does not ask again.
+    Dismissed,
+}
+
+/// The lifecycle state of a broken [`ProducedListQuestion`]: a broken list can never transition to `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrokenProducedListState {
+    /// Waiting for the lead to rest or finish another question.
+    Deferred,
+    /// Question file is written and waiting for the human's `b` answer.
+    Waiting,
+    /// Answered `b`: stays so a restart does not ask again.
+    Dismissed,
+}
+
+#[cfg(test)]
+mod produced_list_tests {
+    use std::num::NonZeroU32;
+
+    use crate::ids::AgentName;
+    use crate::protocol::AgentList;
+    use crate::state::PrNumber;
+
+    use super::{BrokenProducedListState, ProducedListOutcome, ProducedListQuestion, ProducedListQuestionState};
+
+    fn agent_list(names: &[&str]) -> AgentList {
+        let parsed: Vec<AgentName> = names.iter().map(|name| name.parse().expect("valid agent")).collect();
+        AgentList::try_from(parsed).expect("valid agent list")
+    }
+
+    #[test]
+    fn produced_list_question_rejects_contradictory_and_invalid_json_records() {
+        let cases = [
+            // Start without text, error, or chosen agents (flat legacy shape).
+            r#"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "tasks/next.md",
+                "state": "start"
+            }"#,
+            // Waiting record containing both text and error.
+            r##"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "tasks/next.md",
+                "outcome": {
+                    "outcome": "valid",
+                    "text": "# Next",
+                    "error": "broken",
+                    "recommended": ["claude-1"],
+                    "state": { "state": "waiting" }
+                }
+            }"##,
+            // Valid start without agents.
+            r##"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "tasks/next.md",
+                "outcome": {
+                    "outcome": "valid",
+                    "text": "# Next",
+                    "recommended": ["claude-1"],
+                    "state": { "state": "start" }
+                }
+            }"##,
+            // Valid start with empty agents.
+            r##"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "tasks/next.md",
+                "outcome": {
+                    "outcome": "valid",
+                    "text": "# Next",
+                    "recommended": ["claude-1"],
+                    "state": { "state": "start", "agents": [] }
+                }
+            }"##,
+            // Valid start with duplicate agents.
+            r##"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "tasks/next.md",
+                "outcome": {
+                    "outcome": "valid",
+                    "text": "# Next",
+                    "recommended": ["claude-1"],
+                    "state": { "state": "start", "agents": ["claude-1", "claude-1"] }
+                }
+            }"##,
+            // Broken outcome attempting start state.
+            r#"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "tasks/next.md",
+                "outcome": {
+                    "outcome": "broken",
+                    "error": "missing file",
+                    "state": "start"
+                }
+            }"#,
+            // Invalid RepoPath traversal.
+            r#"{
+                "number": 1,
+                "team": "team-20261111-193001-a1b2",
+                "item": "1.1",
+                "pr": 7,
+                "commit": "cccccccccccccccccccccccccccccccccccccccc",
+                "path": "../escape.md",
+                "outcome": {
+                    "outcome": "broken",
+                    "error": "missing file",
+                    "state": "waiting"
+                }
+            }"#,
+        ];
+
+        for (index, raw) in cases.iter().enumerate() {
+            let error = serde_json::from_str::<ProducedListQuestion>(raw)
+                .expect_err(&format!("case {index} must be rejected: {raw}"));
+            assert_ne!(error.to_string(), "");
+        }
+    }
+
+    #[test]
+    fn produced_list_question_roundtrips_valid_and_broken_variants() {
+        let valid_start = ProducedListQuestion {
+            number: NonZeroU32::MIN,
+            team: "team-20261111-193001-a1b2".parse().unwrap(),
+            item: "1.1".parse().unwrap(),
+            pr: PrNumber::new(NonZeroU32::new(7).unwrap()),
+            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
+            path: "tasks/next.md".parse().unwrap(),
+            outcome: ProducedListOutcome::Valid {
+                text: "# Next\n".to_owned(),
+                recommended: agent_list(&["claude-1"]),
+                state: ProducedListQuestionState::Start {
+                    agents: agent_list(&["codex-1", "claude-1"]),
+                },
+            },
+        };
+        let broken_waiting = ProducedListQuestion {
+            outcome: ProducedListOutcome::Broken {
+                error: "missing file".to_owned(),
+                state: BrokenProducedListState::Waiting,
+            },
+            ..valid_start.clone()
+        };
+
+        for question in [valid_start, broken_waiting] {
+            let json = serde_json::to_string(&question).unwrap();
+            let decoded: ProducedListQuestion = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, question);
+        }
+    }
 }
