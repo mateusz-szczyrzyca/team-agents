@@ -2390,6 +2390,8 @@ mod tests {
                 recommended: agent_core::protocol::AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
                 state: agent_core::state::ProducedListQuestionState::Waiting,
             },
+            start: agent_core::state::ProducedListStart::Idle,
+            refusal: None,
         }];
         store.save_produced_list_questions(&task, &questions).await.unwrap();
         assert!(home.produced_list_file(&task).exists());
@@ -2418,6 +2420,8 @@ mod tests {
             commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
             path: Some("tasks/next.md".parse().unwrap()),
             outcome,
+            start: agent_core::state::ProducedListStart::Idle,
+            refusal: None,
         };
         let questions = vec![
             base(
@@ -2512,6 +2516,8 @@ mod tests {
                 recommended: recommended.clone(),
                 state: ProducedListQuestionState::Waiting,
             },
+            start: agent_core::state::ProducedListStart::Idle,
+            refusal: None,
         }];
         store.save_produced_list_questions(&task, &first).await.unwrap();
 

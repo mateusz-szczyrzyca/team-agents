@@ -1554,6 +1554,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
+                Some(joined) = self.watch.produced_list_starts.answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    Box::pin(self.produced_list_answer_done(joined)).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
+                }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined).await?;
@@ -1629,6 +1635,8 @@ impl Owner {
         self.watch.follow_up_answers.abort_all();
         // An after-merge follow-up start still waiting for its answer is started again by the recovery after the restart.
         self.watch.after_merge_follow_ups_pending.clear();
+        self.watch.produced_list_starts.pending.clear();
+        self.watch.produced_list_starts.answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;

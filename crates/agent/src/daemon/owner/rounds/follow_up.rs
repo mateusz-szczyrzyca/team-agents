@@ -486,8 +486,6 @@ impl Owner {
         let found = self.parts.state.team(source);
         let found = found.ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
         let repo = found.repo().clone();
-        let checkout = self.checkout_of_repo(&repo).await;
-        let checkout = checkout.ok_or_else(|| FollowUpRefusal::NoCheckout(repo.clone()))?;
         let text = match &list {
             FollowUpList::File(file) => {
                 let rules = self.parts.store.home().rules_dir();
@@ -508,20 +506,59 @@ impl Owner {
         let merged = pr.map_or_else(String::new, |pr| format!(", after the merge of pull request {pr}"));
         let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}{merged}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
-        check_like_run(&task_list_text).map_err(|e| FollowUpRefusal::from_check(list.name(), e))?;
-        let task_list =
-            TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;
         let agents = team_roster_agents(found).map_err(|e| FollowUpRefusal::InvalidAgents(source.clone(), e))?;
+        let coordinator = CoordinatorChoice::Explicit(found.crew().coordinator().map(|m| m.agent().agent_name()));
+        self.team_run_request(source, &list.name(), task_list_text, agents, coordinator)
+            .await
+    }
+
+    /// Builds a [`RunRequest`] using `source`'s repository, checkout and merge mode, checking `text` with
+    /// [`check_like_run`] and choosing the coordinator according to `coordinator`.
+    ///
+    /// # Errors
+    /// A [`FollowUpRefusal`] when `source` or its checkout is gone or `text` fails `agent run` checks.
+    pub(super) async fn team_run_request(
+        &self,
+        source: &TeamId,
+        list_name: &str,
+        text: String,
+        agents: AgentList,
+        coordinator: CoordinatorChoice,
+    ) -> Result<RunRequest, FollowUpRefusal> {
+        let found = self.parts.state.team(source);
+        let found = found.ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
+        let (repo, merge) = (found.repo().clone(), found.merge());
+        let checkout = self.checkout_of_repo(&repo).await;
+        let checkout = checkout.ok_or_else(|| FollowUpRefusal::NoCheckout(repo.clone()))?;
+        let parsed = check_like_run(&text).map_err(|e| FollowUpRefusal::from_check(list_name.to_owned(), e))?;
+        let coordinator = match coordinator {
+            CoordinatorChoice::Explicit(chosen) => chosen,
+            CoordinatorChoice::ListOrFirst => parsed.coordinator().cloned().or_else(|| {
+                (agents.as_slice().len() > 1)
+                    .then(|| agents.as_slice().first().cloned())
+                    .flatten()
+            }),
+        };
+        let task_list =
+            TaskListText::new(text).map_err(|e| FollowUpRefusal::InvalidTaskList(list_name.to_owned(), e))?;
         Ok(RunRequest {
             allow_unpushed_base: false,
             repo,
             checkout,
             agents,
             task_list,
-            coordinator: found.crew().coordinator().map(|member| member.agent().agent_name()),
-            merge: found.merge(),
+            coordinator,
+            merge,
         })
     }
+}
+
+/// How [`Owner::team_run_request`] picks the `coordinator` field of the [`RunRequest`].
+pub(super) enum CoordinatorChoice {
+    /// Use the explicit coordinator (`None` for a solo team or automatic selection).
+    Explicit(Option<agent_core::ids::AgentName>),
+    /// Use the task list's `Coordinator:` line, or the first requested agent when starting a multi-agent team.
+    ListOrFirst,
 }
 
 /// The roster of `team`, coordinator first, deduplicated into an [`AgentList`].
