@@ -1029,7 +1029,11 @@ fn proposal_steps(f: &Fixture, id: &str) -> io::Result<Vec<(LogEvent, Option<Str
             ) && row.fields().get("proposal").and_then(|value| value.as_str()) == Some(id)
         })
         .map(|row| {
-            let outcome = row.fields().get("outcome").and_then(|value| value.as_str()).map(str::to_owned);
+            let outcome = row
+                .fields()
+                .get("outcome")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
             Ok((row.event(), outcome))
         })
         .collect()
