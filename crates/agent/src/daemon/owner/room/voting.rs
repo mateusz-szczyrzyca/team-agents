@@ -183,8 +183,8 @@ impl Owner {
     /// The verdict of the configured rule on `proposal` as its votes stand at `now`; `extra` is a vote being cast and
     /// not saved yet. A vote is judged at the opening of the proposal, where the deadline is still open, so only the
     /// votes count there; the owner's deadline judges at the current time, when the objection time may have passed.
-    /// `lead_at` is the time the lead is read at: the time of the vote or of the deadline judgement, not the opening,
-    /// so the lead that rotates with `lead_hours` is the one in charge when the decision is taken.
+    /// `lead_at` is the time the lead is read at: the time of the vote, or the opening of the proposal at its deadline,
+    /// so the lead that rotates with `lead_hours` is the one who was in charge when the proposal was made.
     ///
     /// # Errors
     /// [`OwnerError::Clock`] when the daemon's start is outside the range of a timestamp.
@@ -333,8 +333,14 @@ impl Owner {
         for vote in votes.iter().filter(|vote| !matches!(vote.by, RoomAuthor::Human { .. })) {
             lines.push(format!("proposal {id} vote {}", vote_line(vote)));
         }
+        self.record_lines(id, &lines).await;
+    }
+
+    /// Records each line in the room, cut into the chunks the room accepts. A line that cannot be written is logged and
+    /// the rest are still recorded: the decision they describe is already saved, so nothing here is returned.
+    async fn record_lines(&mut self, id: &ProposalId, lines: &[String]) {
         for line in lines {
-            let chunks = match room_chunks(&line) {
+            let chunks = match room_chunks(line) {
                 Ok(chunks) => chunks,
                 Err(error) => {
                     tracing::warn!(
@@ -691,6 +697,12 @@ impl Owner {
         let recorded = self.record_room_action(text).await;
         match self.undone_unless_recorded(previous, recorded).await? {
             Ok(_) => {
+                let lines: Vec<String> = proposal
+                    .votes
+                    .iter()
+                    .map(|vote| format!("proposal {id} vote {}", vote_line(vote)))
+                    .collect();
+                self.record_lines(&id, &lines).await;
                 log_resolved(&id, outcome);
                 Ok(true)
             }

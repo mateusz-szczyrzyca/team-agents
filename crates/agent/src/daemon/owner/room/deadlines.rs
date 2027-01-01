@@ -137,44 +137,55 @@ enum NoticeError {
 }
 
 impl Owner {
-    /// Judges every open proposal at `now` and tells the human about the unresolved ones, once each.
+    /// Judges every open proposal at `now` and acts on it: an agreed one runs, a dropped one is dropped, and an
+    /// unresolved one is told to the human once.
     ///
-    /// A proposal is open until a human's decision or a recorded settlement ends it. At its deadline an agreed proposal
-    /// runs as its proposer's request (or is dropped when its permission or target is gone), and an unresolved one is
-    /// announced to the human once. A proposal handed to the human is never run here.
-    /// At most [`NOTICES_PER_JUDGEMENT`] proposals are acted on per call; the rest are judged at the next judgement.
+    /// A proposal is open until a human's decision or a recorded settlement ends it. Runs and drops are not held back by
+    /// the notices: they are made in every judgement. The lead is read at each proposal's opening, the time its
+    /// objection period started. A proposal handed to the human is never run here.
+    /// At most [`NOTICES_PER_JUDGEMENT`] notices whose command ran are sent per call; a notice that could not be written
+    /// does not count, so the next unresolved proposal is tried. While the notices wait after a slow command, no notice
+    /// is sent, but the runs and drops still are.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the proposal is then judged again at the next tick.
     pub(in crate::daemon::owner) async fn expire_proposals(&mut self, now: Timestamp) -> Result<(), OwnerError> {
-        if self.notice_retry_skips > 0 {
+        let notices_wait = self.notice_retry_skips > 0;
+        if notices_wait {
             self.notice_retry_skips = self.notice_retry_skips.saturating_sub(1);
-            return Ok(());
         }
         let announced = self.parts.state.proposal_escalations().to_vec();
-        let mut judged: Vec<(Proposal, agreement::Outcome)> = Vec::new();
+        let mut runs: Vec<Proposal> = Vec::new();
+        let mut drops: Vec<Proposal> = Vec::new();
+        let mut unresolved: Vec<Proposal> = Vec::new();
         for proposal in self.parts.state.proposals() {
-            if judged.len() >= NOTICES_PER_JUDGEMENT {
-                break;
-            }
             if self.settled(proposal) || announced.contains(&proposal.id) {
                 continue;
             }
-            match self.verdict(proposal, None, now, now)? {
-                outcome @ (agreement::Outcome::Unresolved | agreement::Outcome::Run | agreement::Outcome::Drop) => {
-                    judged.push((proposal.clone(), outcome));
-                }
+            match self.verdict(proposal, None, now, proposal.at)? {
+                agreement::Outcome::Run => runs.push(proposal.clone()),
+                agreement::Outcome::Drop => drops.push(proposal.clone()),
+                agreement::Outcome::Unresolved => unresolved.push(proposal.clone()),
                 // Still open: more time or votes are needed, so the proposal is left as it is.
                 agreement::Outcome::Wait => {}
             }
         }
-        for (proposal, outcome) in &judged {
-            match outcome {
-                agreement::Outcome::Unresolved => self.announce_unresolved(proposal).await?,
-                agreement::Outcome::Run => self.run_at_deadline(proposal).await?,
-                agreement::Outcome::Drop => self.drop_at_deadline(proposal).await?,
-                // Not pushed to `judged` above.
-                agreement::Outcome::Wait => {}
+        for proposal in &runs {
+            self.run_at_deadline(proposal).await?;
+        }
+        for proposal in &drops {
+            self.drop_at_deadline(proposal).await?;
+        }
+        if notices_wait {
+            return Ok(());
+        }
+        let mut notices_sent = 0_usize;
+        for proposal in &unresolved {
+            if notices_sent >= NOTICES_PER_JUDGEMENT {
+                break;
+            }
+            if self.announce_unresolved(proposal).await? {
+                notices_sent = notices_sent.saturating_add(1);
             }
         }
         Ok(())
@@ -182,10 +193,12 @@ impl Owner {
 
     /// Sends the human the notice of `proposal`, then records that it was announced.
     ///
-    /// The notice goes first: a notice that cannot be written is not announced, so the next judgement sends it. The
-    /// announcement is saved right after, so a restart does not send it again. When that save fails the announcement
+    /// Returns whether the notice's command ran (the notice was sent, or its command was stopped at the budget), which
+    /// spends the judgement's notice budget. A notice that cannot be written or whose command failed without running
+    /// returns `false`, so the next unresolved proposal is tried at once; it is sent again at a later judgement.
+    /// The announcement is saved right after, so a restart does not send it again. When that save fails the announcement
     /// stays in memory, and the next save of the state writes it: this process does not send the notice twice.
-    async fn announce_unresolved(&mut self, proposal: &Proposal) -> Result<(), OwnerError> {
+    async fn announce_unresolved(&mut self, proposal: &Proposal) -> Result<bool, OwnerError> {
         let (title, body) = match self.unresolved_notice(proposal) {
             Ok(notice) => notice,
             Err(error) => {
@@ -195,7 +208,7 @@ impl Owner {
                     error = %error_chain(&error),
                     "the notice of an unresolved proposal cannot be written"
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
         let started = tokio::time::Instant::now();
@@ -205,8 +218,8 @@ impl Owner {
         if started.elapsed() > NOTICE_SLOW_DELIVERY {
             self.notice_retry_skips = NOTICE_RETRY_JUDGEMENTS;
         }
-        match delivery {
-            Ok(Delivery::Sent) => {}
+        let ran = match delivery {
+            Ok(Delivery::Sent) => true,
             // The file is written and the command was stopped at the budget: the notice counts as sent, so it is not
             // written again. The judgements that follow wait before they try another notice, so that a hanging command
             // holds the owner's loop for one budget per retry interval.
@@ -217,16 +230,17 @@ impl Owner {
                     proposal = %proposal.id,
                     "the notification command of an unresolved proposal was stopped at its budget; the notice counts as sent"
                 );
+                true
             }
             // The cause was logged where it happened: the proposal stays open and is judged again at the next tick.
-            Err(NotDelivered) => return Ok(()),
-        }
+            Err(NotDelivered) => return Ok(false),
+        };
         let mut announced = self.parts.state.proposal_escalations().to_vec();
         announced.push(proposal.id.clone());
         self.parts.state.set_proposal_escalations(announced);
         self.save().await?;
         self.record_handoff(&proposal.id).await;
-        Ok(())
+        Ok(ran)
     }
 
     /// Records in the room that `id` waits for the human. The entry names no vote: the votes of an open proposal are
