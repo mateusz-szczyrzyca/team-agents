@@ -103,6 +103,61 @@ fn seeded_run_with_rounds(path: &std::path::Path, count: usize) -> (TeamId, RunI
     (team, run)
 }
 
+/// Seeds a team with two runs, each linked to `count` rounds, and returns their IDs.
+fn seeded_two_runs_with_rounds(path: &std::path::Path, count: usize) -> (TeamId, RunId, RunId) {
+    let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let first: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let second: RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let at: Timestamp = "2026-11-21T12:50:00Z".parse().expect("a literal time is valid");
+    let rounds: Vec<RoundId> = (0..count)
+        .map(|index| {
+            format!("round-20261121-132909-{index:04x}")
+                .parse()
+                .expect("a literal id is valid")
+        })
+        .collect();
+    let run_start = |run: RunId| {
+        Record::Run(Box::new(RunStart {
+            run,
+            team: team.clone(),
+            task: task.clone(),
+            at,
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: rounds.clone(),
+            why: RunWhy::FirstRun,
+            prompt: "p".repeat(512),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        }))
+    };
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at,
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: MergeMode::NoMerge,
+            task_list: "1.1 Do the thing\n".to_owned(),
+            plan: Vec::new(),
+        })),
+        run_start(first.clone()),
+        run_start(second.clone()),
+    ];
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    (team, first, second)
+}
+
 /// Seeds a team with two runs, both with the given prompt, and returns their IDs.
 fn seeded_two_runs(path: &std::path::Path, prompt: String) -> (TeamId, RunId, RunId) {
     let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
@@ -269,6 +324,32 @@ fn runs_within_refuses_oversized_round_links_before_decoding_them() {
         .expect_err("the round links pass the budget");
 
     assert!(matches!(error, ReadError::TooLarge { limit: 65_536 }), "{error:?}");
+}
+
+#[test]
+fn runs_within_refuses_two_runs_whose_round_links_pass_the_budget_together_before_decoding() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let (team, first, _second) = seeded_two_runs_with_rounds(&path, 1_000);
+    let connection = rusqlite::Connection::open(&path).expect("the history opens");
+    connection
+        .execute(
+            "UPDATE runs SET prompt = CAST(?1 AS TEXT) WHERE run = ?2",
+            rusqlite::params![vec![0xffu8], first.as_str()],
+        )
+        .expect("the invalid UTF-8 prompt is stored");
+    drop(connection);
+    let reader = Reader::open(&path).expect("the history opens");
+    let filter = LogFilter {
+        team: Some(team),
+        ..LogFilter::default()
+    };
+
+    let error = reader
+        .runs_within(&filter, 100_000, &|| false)
+        .expect_err("the round links pass the budget together");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 100_000 }), "{error:?}");
 }
 
 #[test]
