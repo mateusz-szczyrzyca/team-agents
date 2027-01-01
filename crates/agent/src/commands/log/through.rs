@@ -1,4 +1,7 @@
 //! Reads one `agent log` view through the daemon, for a supervisor without a local history.
+//!
+//! The daemon renders the view with the printers the file path uses and sends the text back; this writes it to `out`
+//! unchanged, so the output through the daemon is byte for byte the output from the file.
 
 use std::io::Write;
 use std::path::Path;
