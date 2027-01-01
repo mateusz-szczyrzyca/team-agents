@@ -966,3 +966,117 @@ fn a_calls_view_whose_payload_passes_the_read_budget_is_refused() {
 
     assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
 }
+
+/// Inserts one call row into `path`'s history and returns its id.
+fn insert_call(path: &std::path::Path, operation: &str, at: &str) -> i64 {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    raw.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+         stdout_bytes,stderr,stderr_bytes) VALUES(?1,'git',?2,'[]',NULL,NULL,NULL,NULL,5,0,'ok','',0,'',0)",
+        rusqlite::params![at, operation],
+    )
+    .expect("the call is written");
+    raw.last_insert_rowid()
+}
+
+#[tokio::test]
+async fn a_calls_answer_returns_its_cursor() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let first = insert_call(&path, "first", "2026-11-21T12:50:00Z");
+    let second = insert_call(&path, "second", "2026-11-21T12:50:01Z");
+    let third = insert_call(&path, "third", "2026-11-21T12:50:02Z");
+    assert!(first < second && second < third);
+    let request = |limit, after| HistoryViewRequest {
+        view: HistoryView::Calls {
+            task: None,
+            run: None,
+            since: None,
+            until: None,
+            limit,
+            json: false,
+            after,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let all = answer(&HistoryWork::shared(), Some(&path), request(10, None))
+        .await
+        .expect("the calls answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = all else {
+        panic!("the calls answer is history text");
+    };
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(text.contains("first") && text.contains("second") && text.contains("third"), "{text}");
+    assert_eq!(cursor, Some(third));
+
+    let none = answer(&HistoryWork::shared(), Some(&path), request(0, None))
+        .await
+        .expect("the empty calls answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = none else {
+        panic!("the empty calls answer is history text");
+    };
+    assert_eq!(text, "");
+    assert_eq!(cursor, Some(third), "no rows falls back to the newest id");
+
+    let after = answer(&HistoryWork::shared(), Some(&path), request(10, Some(second)))
+        .await
+        .expect("the followed calls answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = after else {
+        panic!("the followed calls answer is history text");
+    };
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("third") && !text.contains("first") && !text.contains("second"), "{text}");
+    assert_eq!(cursor, Some(third));
+
+    let empty_dir = tempfile::tempdir().expect("a temporary directory");
+    let empty = empty_dir.path().join("history.db");
+    drop(HistoryDb::open(&empty, MaxTextBytes::default()).expect("the history opens"));
+    let none = answer(&HistoryWork::shared(), Some(&empty), request(10, None))
+        .await
+        .expect("the empty history answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = none else {
+        panic!("the empty history answer is history text");
+    };
+    assert_eq!(text, "");
+    assert_eq!(cursor, Some(0));
+}
+
+#[tokio::test]
+async fn models_and_reminders_answers_render_the_tables() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let models = answer(
+        &HistoryWork::shared(),
+        Some(&path),
+        HistoryViewRequest {
+            view: HistoryView::Models { days: 7, json: false },
+            zone: ViewZone::Utc,
+        },
+    )
+    .await
+    .expect("the models answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = models else {
+        panic!("the models answer is history text");
+    };
+    assert_eq!(text, "No runs in the last 7 days.\n");
+    assert_eq!(cursor, None);
+
+    let reminders = answer(
+        &HistoryWork::shared(),
+        Some(&path),
+        HistoryViewRequest {
+            view: HistoryView::Reminders { days: 7 },
+            zone: ViewZone::Utc,
+        },
+    )
+    .await
+    .expect("the reminders answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = reminders else {
+        panic!("the reminders answer is history text");
+    };
+    assert_eq!(text, "no reminders in the last 7 days\n");
+    assert_eq!(cursor, None);
+}
