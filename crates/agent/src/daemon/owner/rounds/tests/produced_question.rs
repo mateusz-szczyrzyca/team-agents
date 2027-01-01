@@ -11,7 +11,7 @@ use agent_core::protocol::{
 use agent_core::questions::Verdict;
 use agent_core::state::{
     BrokenProducedListState, ItemPhase, MergeMode, ProducedListOutcome, ProducedListQuestion,
-    ProducedListQuestionState, State,
+    ProducedListQuestionState, ProducedListStart, State,
 };
 use agent_core::status::TaskStatus;
 
@@ -734,8 +734,8 @@ fn sample_produced_question(team: &agent_core::ids::TeamId, state: ProducedListQ
             recommended: agents,
             state,
         },
-        reserved_team: None,
-        started_team: None,
+        start: ProducedListStart::Idle,
+        refusal: None,
     }
 }
 
@@ -1503,7 +1503,7 @@ async fn an_interrupted_approved_start_is_held_open_and_recovered_on_restart() {
         }
         other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
     }
-    sidecar[0].started_team = None;
+    sidecar[0].start = ProducedListStart::Idle;
     let store = StateStore::open(rig.home.clone()).await.unwrap();
     store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
 
@@ -1543,7 +1543,7 @@ async fn an_interrupted_approved_start_is_held_open_and_recovered_on_restart() {
     rig.stop().await.unwrap();
 
     let settled = read_sidecar(&rig, &lead);
-    assert_eq!(settled[0].started_team.as_ref(), Some(&started_id));
+    assert_eq!(settled[0].start, ProducedListStart::Started { team: started_id });
 }
 
 #[tokio::test]
@@ -1565,12 +1565,14 @@ async fn a_started_produced_list_is_not_duplicated_on_restart() {
         .clone();
     rig.stop().await.unwrap();
 
-    // Durable settlement records started_team in produced-lists.json.
+    // Durable settlement records ProducedListStart::Started in produced-lists.json.
     let settled = read_sidecar(&rig, &lead);
     assert_eq!(
-        settled[0].started_team.as_ref(),
-        Some(&started_id),
-        "successful start must durably record started_team"
+        settled[0].start,
+        ProducedListStart::Started {
+            team: started_id.clone()
+        },
+        "successful start must durably record started team"
     );
 
     // Restarting after durable settlement must not duplicate the team.
@@ -1579,9 +1581,11 @@ async fn a_started_produced_list_is_not_duplicated_on_restart() {
     assert_eq!(rig.state().teams().len(), 2);
     rig.stop().await.unwrap();
 
-    // Simulate a crash after the new team was saved to state.json, before started_team was persisted.
+    // Simulate a crash after the new team was saved to state.json with Reserved, before Started was persisted.
     let mut unsettled = read_sidecar(&rig, &lead);
-    unsettled[0].started_team = None;
+    unsettled[0].start = ProducedListStart::Reserved {
+        team: started_id.clone(),
+    };
     let store = StateStore::open(rig.home.clone()).await.unwrap();
     store.save_produced_list_questions(&lead, &unsettled).await.unwrap();
     drop(store);
@@ -1597,8 +1601,8 @@ async fn a_started_produced_list_is_not_duplicated_on_restart() {
 
     let reconciled = read_sidecar(&rig, &lead);
     assert_eq!(
-        reconciled[0].started_team.as_ref(),
-        Some(&started_id),
+        reconciled[0].start,
+        ProducedListStart::Started { team: started_id },
         "reconciliation must durably record the existing started team"
     );
 }
@@ -1687,8 +1691,7 @@ async fn an_unrelated_matching_preexisting_team_is_not_claimed_on_restart() {
         }
         other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
     }
-    sidecar[0].reserved_team = None;
-    sidecar[0].started_team = None;
+    sidecar[0].start = ProducedListStart::Idle;
     let store = StateStore::open(rig.home.clone()).await.unwrap();
     store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
 
@@ -1722,8 +1725,8 @@ async fn an_unrelated_matching_preexisting_team_is_not_claimed_on_restart() {
 
     let settled = read_sidecar(&rig, &lead);
     assert_eq!(
-        settled[0].started_team.as_ref(),
-        Some(&started_id),
-        "started_team must record the newly created team, not the unrelated preexisting one"
+        settled[0].start,
+        ProducedListStart::Started { team: started_id },
+        "start must record the newly created team, not the unrelated preexisting one"
     );
 }
