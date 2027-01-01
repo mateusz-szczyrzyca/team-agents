@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
     Limit, ReadError, Row_, Stored, count, query, read_changes, read_end, read_launch, read_round, read_run_start,
-    read_step, read_team,
+    read_step, read_team, take,
 };
 use crate::history::codec::parse_time;
 use crate::history::error::RecordKind;
@@ -197,12 +197,8 @@ fn decode_all(
         let sequence: i64 = row.get(0).map_err(query(table))?;
         let round: Option<String> = row.get(7).map_err(query(table))?;
         if let Some(last) = found.last_mut().filter(|last| last.sequence == sequence) {
-            if let Some((limit, _)) = limit {
-                raw_bytes = raw_bytes.saturating_add(round.as_ref().map_or(0, String::len));
-                if raw_bytes > limit {
-                    return Err(ReadError::TooLarge { limit });
-                }
-            }
+            let bytes = round.as_ref().map_or(0, String::len);
+            take(limit, &mut raw_bytes, bytes)?;
             last.rounds.extend(round);
             continue;
         }

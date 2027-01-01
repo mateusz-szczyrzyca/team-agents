@@ -225,6 +225,9 @@ fn rounds_of(page: &mut Page, chosen: &[&SequencedRecord]) -> Vec<RoundId> {
             break;
         }
         for round in &record.rounds {
+            if !page.room(0) {
+                break;
+            }
             if !rounds.contains(round) {
                 rounds.push(round.clone());
             }
