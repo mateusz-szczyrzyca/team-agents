@@ -177,7 +177,7 @@ impl Owner {
             RoomRequest::Say {
                 supervisor,
                 text,
-                reply_to: _,
+                reply_to,
                 request,
             } if matches!(author, RoomAuthor::Human { .. }) => {
                 if let Some(name) = &supervisor {
@@ -193,7 +193,7 @@ impl Owner {
                         ))));
                     }
                 }
-                (text, supervisor.map(Into::into), None, request)
+                (text, supervisor.map(Into::into), reply_to, request)
             }
             RoomRequest::Post {
                 text,
@@ -256,6 +256,12 @@ impl Owner {
                 tasks: vec![],
                 entry: Some(seen.1.clone()),
             }));
+        }
+        if matches!(author, RoomAuthor::Human { .. })
+            && let Some(target) = &reply_to
+            && !self.parts.state.room().iter().any(|entry| &entry.id == target)
+        {
+            return Ok(Err(refused(format!("unknown room entry {target}"))));
         }
         let Ok(id) = RoomId::next(self.parts.state.room().iter().map(|entry| &entry.id).max()) else {
             return Ok(Err(refused("room identifiers are exhausted")));
