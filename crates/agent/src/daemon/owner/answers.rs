@@ -22,6 +22,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
+use agent_core::questions::Entry;
 use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::Outgoing;
@@ -244,8 +245,11 @@ impl Owner {
             Ok(loaded) => loaded,
             Err(error) => return warn_answers_unreachable(task, number, "unreadable", &error),
         };
-        // A checks or an acceptance file is judged by the steps of the run, not answered to it on the bus.
-        if loaded.file.is_checks() || loaded.file.is_acceptance() {
+        // A checks, acceptance, or produced-list file is judged by the harness, not answered to the run on the bus.
+        if loaded.file.is_checks()
+            || loaded.file.is_acceptance()
+            || loaded.file.entries().iter().any(Entry::is_produced_list_question)
+        {
             return;
         }
         if questions::judge(&loaded.file) != Judgement::Answered {
@@ -1192,6 +1196,7 @@ impl Owner {
         if self.stage_question_waits(task, number)
             || self.acceptance_question_waits(task, number)
             || self.after_merge_question_waits(task, number)
+            || self.produced_list_question_waits(task, number)
         {
             AnswerNext::WaitForStage
         } else {
@@ -1392,6 +1397,7 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         self.settle_stage_answer(&open.located, task, open.number, file).await?;
         self.settle_after_merge_answer(task, open.number, file).await?;
+        self.settle_produced_list_answer(task, open.number, file).await?;
         if acceptance {
             self.settle_acceptance_answer(task, open.number, file).await?;
         }

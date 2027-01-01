@@ -26,6 +26,9 @@ mod follow_up;
 mod human;
 mod merges;
 mod opinions;
+mod produced_check;
+pub(super) use produced_check::ProducedSentBackError;
+mod produced_question;
 pub(in crate::daemon::owner) mod prompts;
 mod publish;
 pub(crate) use publish::PublishQuestionError;
@@ -214,6 +217,8 @@ pub(super) struct PullWatch {
     pub(super) acceptance_question_deferred: HashSet<TeamId>,
     /// The after-merge questions of each lead task, as kept in its `after-merge-questions.json`.
     pub(super) after_merge_questions: HashMap<TaskId, Vec<agent_core::state::AfterMergeQuestion>>,
+    /// The post-merge produced task list questions of each lead task, as kept in its `produced-lists.json`.
+    pub(super) produced_list_questions: HashMap<TaskId, Vec<agent_core::state::ProducedListQuestion>>,
     /// The team, check and commit of each acceptance failure the human was told about.
     pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
     /// When each pending acceptance may read origin's base tip again after a failed read, in memory.
@@ -347,6 +352,15 @@ pub(super) enum Announcement {
         /// The item.
         item: String,
     },
+    /// A produced task list failed again at a tip that was already sent back once: the human is told directly.
+    ProducedListHeld {
+        /// The team.
+        team: TeamId,
+        /// The lead's task.
+        task: TaskId,
+        /// The unchanged commit tip.
+        tip: CommitId,
+    },
     /// The gate still does not pass at this tip after the lead was sent back as often as it is.
     GateNotPassed {
         /// The team.
@@ -411,6 +425,9 @@ pub(in crate::daemon::owner) enum PublishError {
         /// The read failure.
         source: agent_runtime::text_file::TextFileError,
     },
+    /// The durable produced-list send-back record could not be read or written.
+    #[error(transparent)]
+    ProducedSentBack(#[from] produced_check::ProducedSentBackError),
     /// The configured threat document could not be read.
     #[error("cannot read security document {path:?}")]
     SecurityDocument {
@@ -1613,6 +1630,12 @@ mod per_item_open_tip_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_checks_notice.rs"]
 mod per_item_checks_notice_tests;
+#[cfg(test)]
+#[path = "rounds/tests/produced_check.rs"]
+mod produced_check_tests;
+#[cfg(test)]
+#[path = "rounds/tests/produced_question.rs"]
+mod produced_question_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_checklist.rs"]
 mod worker_checklist_tests;

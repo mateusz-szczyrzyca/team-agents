@@ -235,6 +235,7 @@ impl Owner {
             | Command::Show(_)
             | Command::Subscribe(_)
             | Command::History(_)
+            | Command::HistoryView(_)
             | Command::RestartCheck
             | Command::Room(_)
             | Command::Gate(_)

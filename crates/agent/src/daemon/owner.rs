@@ -358,6 +358,9 @@ pub(crate) enum OwnerError {
     /// The permanent finding numbers have been used up.
     #[error("cannot number review findings")]
     FindingNumbers(#[from] agent_core::state::FindingNumbersExhausted),
+    /// The durable produced-list send-back record could not be read or written.
+    #[error(transparent)]
+    ProducedSentBack(#[from] rounds::ProducedSentBackError),
     /// A team notice of a busy hand-over cannot be constructed.
     #[error(transparent)]
     BusyNotice(#[from] takeover::BusyNoticeError),
@@ -1783,6 +1786,7 @@ impl Owner {
         self.recover_stage_questions().await?;
         Box::pin(self.recover_acceptance_questions()).await?;
         Box::pin(self.recover_after_merge_questions()).await?;
+        Box::pin(self.recover_produced_list_questions()).await?;
         self.recover_after_pr_merged_stages().await?;
         Box::pin(self.recover_stage_observations()).await?;
         self.hold_restarted_opinions().await?;
@@ -5083,7 +5087,7 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
-            Command::Subscribe(_) | Command::History(_) => Err(Failure {
+            Command::Subscribe(_) | Command::History(_) | Command::HistoryView(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a subscription is made by the connection, not asked of the owner".to_owned(),
             }),

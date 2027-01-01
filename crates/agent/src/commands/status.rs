@@ -1239,6 +1239,7 @@ pub(super) const fn kind_of(reply: &Reply) -> &'static str {
         Reply::RestartCheck { .. } => "restart_check",
         Reply::Notified { .. } => "notified",
         Reply::History { .. } => "history",
+        Reply::HistoryText { .. } => "history_text",
         Reply::Room { .. } => "room",
         Reply::RoomTurn { .. } => "room_turn",
         Reply::RoomTurnStarted { .. } => "room_turn_started",

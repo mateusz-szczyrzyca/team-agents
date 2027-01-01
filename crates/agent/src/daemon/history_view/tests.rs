@@ -1,0 +1,475 @@
+//! The budget, the zones and the not-found answer of `history_view`.
+
+use agent_core::history::MaxTextBytes;
+use agent_core::protocol::{FailureKind, HistoryView, HistoryViewRequest, ViewFormat, ViewZone};
+use agent_core::state::Timestamp;
+use agent_core::story::{PromptView, StepView};
+use agent_runtime::history::HistoryDb;
+
+use super::view_failure;
+use super::{HistoryWork, answer, fit, zone_of};
+use crate::commands::log::LogError;
+
+/// The moment the zone tests show.
+fn at() -> Timestamp {
+    "2026-11-21T12:50:00Z".parse().expect("a literal time is valid")
+}
+
+#[test]
+fn a_text_over_the_budget_is_refused_naming_narrower_forms() {
+    let eight = b"12345678".to_vec();
+    assert_eq!(fit(eight, 8).expect("eight bytes fit eight"), "12345678");
+
+    let error = fit(b"123456789".to_vec(), 8).expect_err("nine bytes do not fit eight");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("--round") && error.message.contains("--no-steps"),
+        "the refusal names narrower forms: {error:?}"
+    );
+}
+
+#[test]
+fn an_invalid_argument_of_a_view_is_refused_as_invalid() {
+    let error = view_failure(&LogError::ModelsRange);
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+}
+
+#[test]
+fn the_zones_map_to_the_printed_forms() {
+    assert_eq!(
+        zone_of(ViewZone::Utc).expect("utc maps").stamp(at()),
+        "2026-11-21T12:50:00Z"
+    );
+    assert_eq!(
+        zone_of(ViewZone::Offset { seconds: 3600 })
+            .expect("an offset maps")
+            .stamp(at()),
+        "2026-11-21 13:50:00"
+    );
+    assert_eq!(
+        zone_of(ViewZone::Unknown).expect("unknown maps").stamp(at()),
+        "2026-11-21 12:50:00 UTC"
+    );
+
+    let error = zone_of(ViewZone::Offset { seconds: 999_999 }).expect_err("the offset is out of range");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_round_is_not_found() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: Some("round-20261121-132909-zzzz".parse().expect("a literal id is valid")),
+            team: None,
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the history has no such round");
+
+    assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_team_is_not_found() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some("team-20261121-132909-zzzz".parse().expect("a literal id is valid")),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the history has no such team");
+
+    assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
+}
+
+fn seeded_team(path: &std::path::Path) -> agent_core::ids::TeamId {
+    use std::num::NonZeroU32;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy, Step, TeamStart};
+    use agent_core::ids::{RoundId, RunId, TaskId};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::state::MergeMode;
+    use agent_runtime::history::Store;
+
+    let team: agent_core::ids::TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let at = at();
+    let mut records = vec![Record::Team(Box::new(TeamStart {
+        team: team.clone(),
+        at,
+        repo: "example".to_owned(),
+        base_branch: "main".parse().expect("a literal branch is valid"),
+        merge: MergeMode::NoMerge,
+        task_list: "1.1 Do the thing\n".to_owned(),
+        plan: Vec::new(),
+    }))];
+    records.push(Record::Run(Box::new(RunStart {
+        run: run.clone(),
+        team: team.clone(),
+        task,
+        at,
+        agent: AgentIdentity {
+            name: "claude-1".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Claude,
+            model: None,
+        },
+        role: Role::Solo,
+        rounds: vec![round],
+        why: RunWhy::FirstRun,
+        prompt: "p".repeat(512),
+        worktree: "/home/example/worktrees/example/task"
+            .parse()
+            .expect("a literal path is valid"),
+        branch: "agents/example/task".parse().expect("a literal branch is valid"),
+        session: None,
+    })));
+    for number in 1..=8 {
+        records.push(Record::Step(Box::new(Step {
+            run: run.clone(),
+            number: NonZeroU32::new(number).expect("a step number starts at one"),
+            at,
+            event: ActivityEvent::Command(format!("step {number} {}", "x".repeat(64))),
+        })));
+    }
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    team
+}
+
+fn team_request(team: &agent_core::ids::TeamId) -> HistoryViewRequest {
+    HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some(team.clone()),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    }
+}
+
+#[tokio::test]
+async fn an_over_budget_team_story_is_refused_before_rendering() {
+    use agent_core::story::Selection;
+    use agent_runtime::history::ReadError;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = team_request(&team);
+
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let error = reader
+        .records_within(&Selection::Team(team.clone()), 32, &|| false)
+        .expect_err("the records pass the small budget");
+    assert!(matches!(error, ReadError::TooLarge { limit: 32 }), "{error:?}");
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 64)
+        .await
+        .expect_err("the story passes the small budget");
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("--round") && error.message.contains("--no-steps"),
+        "{error:?}"
+    );
+
+    let accepted = super::answer_within(&HistoryWork::shared(), Some(&path), team_request(&team), 1_000_000)
+        .await
+        .expect("the small story fits");
+    let agent_core::protocol::Reply::HistoryText { text } = accepted else {
+        panic!("expected history text");
+    };
+    let mut direct = Vec::new();
+    crate::commands::log::log_in(
+        &path,
+        &crate::commands::log::LogRequest::new(
+            None,
+            Some(team),
+            crate::commands::log::Format::Text(agent_core::story::StoryOptions {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            }),
+        )
+        .expect("a team alone is a subject"),
+        agent_core::local_time::Zone::Utc,
+        &mut direct,
+    )
+    .expect("the file prints the story");
+    assert_eq!(text, String::from_utf8(direct).expect("the story is UTF-8"));
+}
+
+#[tokio::test]
+async fn a_cancelled_view_stops_and_a_later_read_works() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = team_request(&team);
+    let HistoryView::Story { round, team, format } = request.view;
+    let format = match format {
+        ViewFormat::Text { prompts, steps } => {
+            crate::commands::log::Format::Text(agent_core::story::StoryOptions { prompts, steps })
+        }
+        ViewFormat::Json => crate::commands::log::Format::Json,
+    };
+    let log_request = crate::commands::log::LogRequest::new(round, team, format).expect("a subject");
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+
+    let error = crate::commands::log::log_from_reader_within(
+        &reader,
+        &log_request,
+        agent_core::local_time::Zone::Utc,
+        1_000_000,
+        || true,
+    )
+    .expect_err("the read is cancelled");
+    assert!(matches!(error, crate::commands::log::LogError::Cancelled), "{error:?}");
+
+    let text = crate::commands::log::log_from_reader_within(
+        &reader,
+        &log_request,
+        agent_core::local_time::Zone::Utc,
+        1_000_000,
+        || false,
+    )
+    .expect("a later read works");
+    assert!(text.contains("Team "), "{text}");
+}
+
+#[tokio::test]
+async fn a_no_steps_story_whose_records_pass_the_answer_budget_is_served() {
+    use agent_core::story::Selection;
+    use agent_runtime::history::ReadError;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some(team.clone()),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::LeftOut,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let whole = super::answer_within(&HistoryWork::shared(), Some(&path), request.clone(), 1_000_000)
+        .await
+        .expect("the small story fits");
+    let agent_core::protocol::Reply::HistoryText { text } = whole else {
+        panic!("expected history text");
+    };
+    let budget = text.len();
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let error = reader
+        .records_within(&Selection::Team(team), budget, &|| false)
+        .expect_err("the records pass the answer budget");
+    assert!(matches!(error, ReadError::TooLarge { .. }), "{error:?}");
+
+    let served = super::answer_within(&HistoryWork::shared(), Some(&path), request, budget)
+        .await
+        .expect("the story text fits the budget");
+    let agent_core::protocol::Reply::HistoryText { text: served_text } = served else {
+        panic!("expected history text");
+    };
+    assert_eq!(served_text, text);
+}
+
+#[test]
+fn a_view_over_the_record_budget_names_the_round_form() {
+    let error = view_failure(&LogError::RecordsTooLarge);
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+    assert!(!error.message.contains("--no-steps"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_view_over_the_record_budget_is_refused_before_rendering() {
+    use std::num::NonZeroU32;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{Record, Step};
+    use agent_core::ids::RunId;
+    use agent_runtime::history::Store;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Step(Box::new(Step {
+        run,
+        number: NonZeroU32::new(9).expect("a step number starts at one"),
+        at: at(),
+        event: ActivityEvent::Command("x".repeat(70_000)),
+    }))])
+    .expect("the large step is written");
+    drop(db);
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), team_request(&team), 64)
+        .await
+        .expect_err("the records pass the read budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+    assert!(!error.message.contains("--no-steps"), "{error:?}");
+}
+
+/// The seeded team plus one step whose command adds `bytes` of record text.
+fn seeded_team_with_large_step(path: &std::path::Path, bytes: usize) -> agent_core::ids::TeamId {
+    use std::num::NonZeroU32;
+
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::{Record, Step};
+    use agent_core::ids::RunId;
+    use agent_runtime::history::Store;
+
+    let team = seeded_team(path);
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Step(Box::new(Step {
+        run,
+        number: NonZeroU32::new(9).expect("a step number starts at one"),
+        at: at(),
+        event: ActivityEvent::Command("x".repeat(bytes)),
+    }))])
+    .expect("the large step is written");
+    team
+}
+
+/// The story request of `team` without steps, so its text stays small while its records are large.
+fn no_steps_team_request(team: &agent_core::ids::TeamId) -> HistoryViewRequest {
+    HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some(team.clone()),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::LeftOut,
+            },
+        },
+        zone: ViewZone::Utc,
+    }
+}
+
+#[tokio::test]
+async fn a_team_story_whose_records_fit_four_times_the_answer_budget_is_served() {
+    const BUDGET: usize = 20 * 1024;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team_with_large_step(&path, 67_000);
+
+    let served = super::answer_within(
+        &HistoryWork::shared(),
+        Some(&path),
+        no_steps_team_request(&team),
+        BUDGET,
+    )
+    .await
+    .expect("the records fit four times the budget");
+    let agent_core::protocol::Reply::HistoryText { text } = served else {
+        panic!("expected history text");
+    };
+    assert!(text.contains("Team "), "{text}");
+}
+
+#[tokio::test]
+async fn a_team_story_whose_records_pass_four_times_the_answer_budget_is_refused_as_records_too_large() {
+    const BUDGET: usize = 20 * 1024;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team_with_large_step(&path, 82_000);
+
+    let error = super::answer_within(
+        &HistoryWork::shared(),
+        Some(&path),
+        no_steps_team_request(&team),
+        BUDGET,
+    )
+    .await
+    .expect_err("the records pass four times the budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+    assert!(!error.message.contains("--no-steps"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_control_character_story_over_the_encoded_budget_is_refused() {
+    use agent_core::history::{Record, RoundOpening, RoundSubject};
+    use agent_core::ids::RoundId;
+    use agent_runtime::history::Store;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Round(Box::new(RoundOpening {
+        round: round.clone(),
+        team,
+        at: at(),
+        subject: RoundSubject::Brief("\u{1}".repeat(1_048_742)),
+    }))])
+    .expect("the control-character brief is written");
+    drop(db);
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: Some(round),
+            team: None,
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the encoded answer passes the budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("--round") && error.message.contains("--no-steps"),
+        "{error:?}"
+    );
+}

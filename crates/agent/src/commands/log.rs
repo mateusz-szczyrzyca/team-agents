@@ -6,6 +6,7 @@ pub(crate) mod models;
 pub(crate) mod reminders;
 pub(crate) mod rows;
 pub(crate) mod steps;
+pub(crate) mod through;
 
 #[cfg(test)]
 mod tests;
@@ -20,12 +21,24 @@ use std::path::Path;
 use agent_core::history::{Record, SequencedRecord};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTimeError, Zone};
+use agent_core::protocol::FailureKind;
 use agent_core::state::InvalidTimestamp;
-use agent_core::story::{RunExit, RunFacts, Selection, StoryOptions, json_lines, render_with_facts};
+use agent_core::story::{
+    RunExit, RunFacts, Selection, StoryOptions, StoryStop, json_lines, render_with_facts, try_json_lines,
+    try_render_with_facts,
+};
 use agent_runtime::history::{ReadError, Reader};
+
+use crate::client::ClientError;
 
 /// The exit status of `agent log` when the round or team asked for is not in the history.
 pub(crate) const UNKNOWN_ID_EXIT: u8 = 3;
+
+/// How many bytes of history records one bounded view may read per byte of its answer budget.
+const RECORD_READ_FACTOR: usize = 4;
+
+/// The least number of bytes of history records one bounded view may read, so a small budget still reads a small history.
+const MIN_RECORD_READ_BYTES: usize = 64 << 10;
 
 /// How the records are printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +131,21 @@ pub(crate) enum LogError {
     /// The current local date could not be decoded.
     #[error("cannot read the local date for model profiles")]
     ModelsLocalTime(#[source] time::error::Parse),
+    /// The view would exceed the answer budget; the request must name a narrower form.
+    #[error(
+        "the view is larger than 4 MiB; narrow it: a --round instead of a --team, --no-steps, or the rows \
+         (agent log --team T -n 50)"
+    )]
+    TooLarge,
+    /// The history records of the view exceed the read budget; the request must name a narrower form.
+    #[error(
+        "the history records of this view are too large; narrow it: a --round instead of a --team, or the rows \
+         (agent log --team T -n 50)"
+    )]
+    RecordsTooLarge,
+    /// The caller cancelled the history read.
+    #[error("history read cancelled")]
+    Cancelled,
 }
 
 impl LogError {
@@ -134,6 +162,10 @@ impl LogError {
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::UnknownRound { .. } | Self::UnknownTeam { .. } | Self::UnknownTask { .. } => UNKNOWN_ID_EXIT,
+            // A view the daemon refused because the round or team is not in its history exits as the file would.
+            Self::Daemon(ClientError::Refused(failure)) if matches!(failure.kind, FailureKind::NotFound) => {
+                UNKNOWN_ID_EXIT
+            }
             Self::NoSubject
             | Self::TwoSubjects
             | Self::Read(_)
@@ -148,6 +180,9 @@ impl LogError {
             | Self::Clock(_)
             | Self::ModelsRange
             | Self::ModelsLocalTime(_)
+            | Self::TooLarge
+            | Self::RecordsTooLarge
+            | Self::Cancelled
             | Self::Time { .. } => 1,
         }
     }
@@ -185,6 +220,20 @@ pub(crate) fn log(history: &Path, request: &LogRequest, out: &mut impl Write) ->
 /// has no record of what is asked for, [`LogError::Output`] when `out` refuses the text.
 pub(crate) fn log_in(history: &Path, request: &LogRequest, zone: Zone, out: &mut impl Write) -> Result<(), LogError> {
     let reader = Reader::open(history)?;
+    log_from_reader(&reader, request, zone, out)
+}
+
+/// Prints what `request` asks of `reader`, with every time in `zone`.
+///
+/// # Errors
+/// [`LogError::Read`] when the history cannot be read, [`LogError::UnknownRound`] or [`LogError::UnknownTeam`] when it
+/// has no record of what is asked for, [`LogError::Output`] when `out` refuses the text.
+pub(crate) fn log_from_reader(
+    reader: &Reader,
+    request: &LogRequest,
+    zone: Zone,
+    out: &mut impl Write,
+) -> Result<(), LogError> {
     let records = match &request.selection {
         Selection::Round(round) => reader.round_records(round)?,
         Selection::Team(team) => reader.team_records(team)?,
@@ -197,7 +246,7 @@ pub(crate) fn log_in(history: &Path, request: &LogRequest, zone: Zone, out: &mut
     }
     let text = match request.format {
         Format::Text(options) => {
-            let facts = facts_of_ended(&reader, &records)?;
+            let facts = facts_of_ended(reader, &records)?;
             render_with_facts(&records, &request.selection, options, zone, &facts)
         }
         Format::Json => json_lines(&records, &request.selection)
@@ -210,6 +259,51 @@ pub(crate) fn log_in(history: &Path, request: &LogRequest, zone: Zone, out: &mut
     };
     out.write_all(text.as_bytes()).map_err(LogError::Output)?;
     out.flush().map_err(LogError::Output)
+}
+
+/// Prints what `request` asks of `reader` within `max_bytes`, stopping when `cancelled` returns true.
+///
+/// # Errors
+/// As [`log_from_reader`], and [`LogError::TooLarge`], [`LogError::RecordsTooLarge`] or [`LogError::Cancelled`] when
+/// the read stops early.
+pub(crate) fn log_from_reader_within(
+    reader: &Reader,
+    request: &LogRequest,
+    zone: Zone,
+    max_bytes: usize,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<String, LogError> {
+    let record_limit = max_bytes.saturating_mul(RECORD_READ_FACTOR).max(MIN_RECORD_READ_BYTES);
+    let records = reader
+        .records_within(&request.selection, record_limit, &cancelled)
+        .map_err(|error| match error {
+            ReadError::TooLarge { .. } => LogError::RecordsTooLarge,
+            ReadError::Cancelled => LogError::Cancelled,
+            error => LogError::Read(error),
+        })?;
+    if records.is_empty() {
+        return Err(match &request.selection {
+            Selection::Round(round) => LogError::UnknownRound { round: round.clone() },
+            Selection::Team(team) => LogError::UnknownTeam { team: team.clone() },
+        });
+    }
+    let stopped = |stop: StoryStop| match stop {
+        StoryStop::TooLarge => LogError::TooLarge,
+        StoryStop::Cancelled => LogError::Cancelled,
+    };
+    match request.format {
+        Format::Text(options) => try_render_with_facts(
+            &records,
+            &request.selection,
+            options,
+            zone,
+            &facts_of_ended(reader, &records)?,
+            max_bytes,
+            cancelled,
+        )
+        .map_err(stopped),
+        Format::Json => try_json_lines(&records, &request.selection, max_bytes, cancelled).map_err(stopped),
+    }
 }
 
 /// The usage and the exit of every run of `records` that ended, each read in one call. A history without them has none.

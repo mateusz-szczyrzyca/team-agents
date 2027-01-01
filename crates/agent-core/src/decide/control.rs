@@ -228,6 +228,7 @@ const fn supervisor_rule(command: &Command) -> SupervisorRule {
         | Command::Show(_)
         | Command::Subscribe(_)
         | Command::History(_)
+        | Command::HistoryView(_)
         | Command::Vote { .. }
         | Command::Proposals => SupervisorRule::Always,
         // Lifting a provider hold spends the account again: only the human decides that the provider accepts it.
@@ -425,6 +426,7 @@ fn asks_own_task_command(command: &Command, task: &TaskId) -> bool {
         | Command::Unhold(_)
         | Command::Notify(_)
         | Command::History(_)
+        | Command::HistoryView(_)
         | Command::Room(_)
         | Command::Vote { .. }
         | Command::Proposals => false,

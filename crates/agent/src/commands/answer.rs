@@ -15,7 +15,7 @@ use agent_core::ids::TaskId;
 use agent_core::protocol::{
     AnswerInput, AnswerList, AnswerListError, AnswerRequest, Client, Command, FailureKind, Reply, ShowRequest, Target,
 };
-use agent_core::questions::{MAX_QUESTIONS_BYTES, ParseError, QuestionsFile};
+use agent_core::questions::{Entry, MAX_QUESTIONS_BYTES, ParseError, QuestionsFile};
 use agent_core::state::Member;
 use agent_core::status::TaskStatus;
 use agent_runtime::text_file::{TextFileError, read_text_file};
@@ -84,7 +84,7 @@ pub(crate) enum AnswerError {
         /// Every question that needs correction.
         source: agent_core::questions::AnswersError,
     },
-    /// The acceptance question has an answer that is neither `a` nor `b`.
+    /// The acceptance or produced-list question has an invalid verdict.
     #[error("invalid answers in {path:?}: {}", checks_problems(source))]
     InvalidAcceptance {
         /// The questions file.
@@ -325,12 +325,13 @@ async fn answers_in(path: &Path, task: &TaskId) -> Result<AnswerList, AnswerErro
         path: path.to_path_buf(),
         source,
     })?;
+    let produced = parsed.entries().iter().any(Entry::is_produced_list_question);
     if parsed.is_checks() {
         parsed.answers().map_err(|source| AnswerError::InvalidChecks {
             path: path.to_path_buf(),
             source,
         })?;
-    } else if parsed.is_acceptance() {
+    } else if parsed.is_acceptance() || produced {
         parsed.answers().map_err(|source| AnswerError::InvalidAcceptance {
             path: path.to_path_buf(),
             source,

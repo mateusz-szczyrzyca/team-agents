@@ -9,6 +9,36 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.512.0 · agent-core 0.430.0 · agent-runtime 0.325.0 · agent-web 0.162.0 — 01.01.2027 — PR #1331
+
+### New features
+- [agent] [agent-core] [agent-runtime] [agent-web] A supervisor without a local history reads the story of a round or a team (agent log --round/--team) through the daemon.
+
+## agent 0.511.0 — 01.01.2027 — PR #1348
+
+### Bug fixes
+- [agent] A failed stage check's log is read back only when it is a regular file of its own: a link to another file or a named pipe in its place is refused, so a run can no longer make the daemon quote a file it may not read, or hang on the log.
+
+## agent 0.510.0 · agent-core 0.429.0 · agent-runtime 0.324.0 — 01.01.2027 — PR #1341
+
+### New features
+- [agent] [agent-core] [agent-runtime] When the PR of an item that produces a task list merges, you are asked whether to start that list as a new team (`a`, `run: <agents>`, `b`).
+
+## agent-core 0.428.0 · agent-runtime 0.323.0 — 01.01.2027 — PR #1340
+
+### Enhancements
+- [agent-core] [agent-runtime] Add produced-list question types, verdict parser (`a`, `run: <agents>`, `b`), prompt template, and `produced-lists.json` sidecar storage.
+
+## agent 0.509.0 — 31.12.2026 — PR #1333
+
+### New features
+- [agent] A round whose item produces a task list goes back to its team when the list is missing or would be refused by `agent run`.
+
+## agent-core 0.427.0 — 01.01.2027 — PR #1337
+
+### Bug fixes
+- [agent-core] A `STATUS:` line that an agent only quotes inside a code block no longer counts as its status: an answer that showed another agent's `STATUS: SLEEPING` step and ended `STATUS: DONE` was taken as sleeping, and its investigation failed.
+
 ## agent 0.508.0 · agent-core 0.426.0 — 31.12.2026 — PR #1327
 
 ### New features

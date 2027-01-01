@@ -349,7 +349,7 @@ impl Owner {
 
     /// Makes `commit` available in the repository checkout of `lead`, fetching it from origin when only the remote has
     /// the object.
-    async fn ensure_commit_available(&self, lead: &Lead, commit: &CommitId) -> bool {
+    pub(super) async fn ensure_commit_available(&self, lead: &Lead, commit: &CommitId) -> bool {
         let Some(source) = self.checkout_of_repo(&lead.repo).await else {
             tracing::warn!(event = LogEvent::GitCallFailed.as_str(), repo = %lead.repo, task = %lead.task, commit = %commit, "the merge commit of the pull request cannot be fetched: no repository checkout is known");
             return false;

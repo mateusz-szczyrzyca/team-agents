@@ -279,3 +279,200 @@ fn a_harness_stopped_story_keeps_process_exit_details() {
         );
     }
 }
+
+/// A page whose cancellation probe turns true at the `after`-th call.
+fn probing_page(after: usize) -> (Page, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&calls);
+    let cancelled = move || seen.fetch_add(1, Ordering::SeqCst) + 1 >= after;
+    let page = Page {
+        limit: Some((usize::MAX, Box::new(cancelled))),
+        ..Page::default()
+    };
+    (page, calls)
+}
+
+/// A record of a team event linked to `rounds`.
+fn event_record(sequence: u64, rounds: Vec<RoundId>) -> SequencedRecord {
+    let at = "2026-11-21T12:50:00Z".parse().expect("a literal time is valid");
+    let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    SequencedRecord {
+        sequence,
+        at,
+        team: team.clone(),
+        rounds: rounds.clone(),
+        record: Record::Event(Box::new(EventRecord {
+            at,
+            team,
+            rounds,
+            event: HistoryEvent::TeamEnded {},
+        })),
+        cut: crate::history::Cut::default(),
+    }
+}
+
+/// A record of a reviewer run for pull request 1, pass 0.
+fn reviewer_record(sequence: u64, task: &TaskId) -> SequencedRecord {
+    let at = "2026-11-21T12:50:00Z".parse().expect("a literal time is valid");
+    let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    let run: RunId = format!("run-20261121-132909-{sequence:04}")
+        .parse()
+        .expect("a literal id is valid");
+    SequencedRecord {
+        sequence,
+        at,
+        team: team.clone(),
+        rounds: Vec::new(),
+        record: Record::Run(Box::new(RunStart {
+            run,
+            team,
+            task: task.clone(),
+            at,
+            agent: crate::history::AgentIdentity {
+                name: "reviewer-one".to_owned(),
+                tier: crate::kinds::Tier::Normal,
+                cli: crate::kinds::CliKind::Claude,
+                model: None,
+            },
+            role: Role::Reviewer,
+            rounds: Vec::new(),
+            why: RunWhy::Review {
+                pr: crate::state::PrNumber::new(std::num::NonZeroU32::MIN),
+                pass: 0,
+            },
+            prompt: String::new(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+        cut: crate::history::Cut::default(),
+    }
+}
+
+/// A review request event for pull request 1, pass 0, `task`, recorded at `sequence`.
+fn review_asked_record(sequence: u64, task: &TaskId) -> SequencedRecord {
+    let at = "2026-11-21T12:50:00Z".parse().expect("a literal time is valid");
+    let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    SequencedRecord {
+        sequence,
+        at,
+        team: team.clone(),
+        rounds: Vec::new(),
+        record: Record::Event(Box::new(EventRecord {
+            at,
+            team,
+            rounds: Vec::new(),
+            event: HistoryEvent::ReviewAsked {
+                pr: crate::state::PrNumber::new(std::num::NonZeroU32::MIN),
+                pass: 0,
+                head: "a".repeat(40).parse().expect("a literal commit is valid"),
+                reviewer: "inv-one".parse().expect("a literal name is valid"),
+                task: task.clone(),
+                among: Vec::new(),
+            },
+        })),
+        cut: crate::history::Cut::default(),
+    }
+}
+
+#[test]
+fn a_cancelled_round_scan_stops_at_once() {
+    let round_one: RoundId = "round-20261121-132909-0001".parse().expect("a literal id is valid");
+    let round_two: RoundId = "round-20261121-132909-0002".parse().expect("a literal id is valid");
+    let records = [event_record(1, vec![round_one]), event_record(2, vec![round_two])];
+    let chosen: Vec<&SequencedRecord> = records.iter().collect();
+    let (mut page, _) = probing_page(1);
+
+    assert_eq!(rounds_of(&mut page, &chosen), Vec::<RoundId>::new());
+    assert_eq!(page.stopped, Some(StoryStop::Cancelled));
+}
+
+#[test]
+fn a_cancelled_round_filter_stops_at_once() {
+    let round: RoundId = "round-20261121-132909-0001".parse().expect("a literal id is valid");
+    let records = [
+        event_record(1, vec![round.clone()]),
+        event_record(2, vec![round.clone()]),
+    ];
+    let chosen: Vec<&SequencedRecord> = records.iter().collect();
+    let (mut page, _) = probing_page(1);
+
+    assert_eq!(
+        in_round(&mut page, &chosen, &round, false),
+        Vec::<&SequencedRecord>::new()
+    );
+    assert_eq!(page.stopped, Some(StoryStop::Cancelled));
+}
+
+#[test]
+fn a_cancelled_pull_request_search_stops_and_writes_nothing() {
+    let records = [
+        event_record(1, vec![]),
+        event_record(2, vec![]),
+        event_record(3, vec![]),
+    ];
+    let chosen: Vec<&SequencedRecord> = records.iter().collect();
+    let (mut page, _) = probing_page(2);
+
+    no_pull_request(&mut page, &chosen);
+
+    assert!(page.text.is_empty(), "{:?}", page.text);
+    assert_eq!(page.stopped, Some(StoryStop::Cancelled));
+}
+
+#[test]
+fn a_cancelled_review_order_leaves_the_items_alone() {
+    let task_one: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let task_two: TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+    let records = [
+        reviewer_record(1, &task_one),
+        reviewer_record(2, &task_two),
+        review_asked_record(3, &task_two),
+        review_asked_record(4, &task_one),
+    ];
+    let starts: Vec<(&SequencedRecord, &RunStart)> = records
+        .iter()
+        .take(2)
+        .filter_map(|record| match &record.record {
+            Record::Run(start) => Some((record, start.as_ref())),
+            _ => None,
+        })
+        .collect();
+    let runs: Vec<RunBlock<'_>> = starts
+        .iter()
+        .map(|(stored, start)| RunBlock {
+            start: Some((*stored, *start)),
+            ..RunBlock::default()
+        })
+        .collect();
+    let mut items = vec![Item::Run(0), Item::Run(1)];
+    let chosen: Vec<&SequencedRecord> = records.iter().collect();
+    let (mut page, _) = probing_page(1);
+
+    order_review_runs(&mut page, &mut items, &runs, &chosen);
+
+    assert!(matches!(items.first(), Some(Item::Run(0))), "{items:?}");
+    assert_eq!(page.stopped, Some(StoryStop::Cancelled));
+}
+
+#[test]
+fn a_cancelled_round_link_scan_stops_at_once() {
+    let rounds: Vec<RoundId> = (1..=4096)
+        .map(|n| {
+            format!("round-20261121-132909-{n:04x}")
+                .parse()
+                .expect("a literal id is valid")
+        })
+        .collect();
+    let first = rounds.first().cloned().expect("the fixture has round links");
+    let records = [event_record(1, rounds)];
+    let chosen: Vec<&SequencedRecord> = records.iter().collect();
+    let (mut page, _) = probing_page(3);
+
+    assert_eq!(rounds_of(&mut page, &chosen), vec![first]);
+    assert_eq!(page.stopped, Some(StoryStop::Cancelled));
+}
