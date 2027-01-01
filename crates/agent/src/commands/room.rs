@@ -184,7 +184,15 @@ pub(crate) fn post_request_id(request: &RoomRequest) -> Option<&RoomRequestId> {
         | RoomRequest::CarriedPost {
             request: Some(request), ..
         } => Some(request),
-        _ => None,
+        RoomRequest::Post { request: None, .. }
+        | RoomRequest::CarriedPost { request: None, .. }
+        | RoomRequest::HostAction { .. }
+        | RoomRequest::PollTurn { .. }
+        | RoomRequest::StartTurn { .. }
+        | RoomRequest::Read { .. }
+        | RoomRequest::Say { .. }
+        | RoomRequest::Pass { .. }
+        | RoomRequest::CarriedPass { .. } => None,
     }
 }
 
