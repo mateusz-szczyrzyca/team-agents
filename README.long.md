@@ -816,8 +816,15 @@ for the wire format and compatibility rules.
 
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
 human and the supervisors share, as the CLI's `agent room` does — the same entries, oldest first. The
-room list keeps itself current: it reloads whenever the state changes and on the dashboard's slow tick,
-and it answers 503 when its data cannot be read so the outage wording stays until the data is right.
+room list keeps itself current on state changes (`sse:state`, not the 2 s tick): `#supervisor-room`
+carries the newest entry's ID in `data-newest` and each entry carries `data-id`, and `app.js` requests
+`/fragment/supervisor-room?after=<newest>&questions=<sig>` to append only newer entries into `.room`
+(`204 No Content` when nothing changed), leaving existing entries and opened `<details>` untouched.
+When `after` is missing, cannot be parsed, or was dropped by `room_keep`, or when `.room`'s
+`data-questions` signature changes (a question opened or answered), the fragment resyncs the whole
+room block; the open turn (`#supervisor-turn-box`) reloads independently on `sse:state` via
+`/fragment/supervisor-turn`. When its data cannot be read, the fragment answers 503 so the outage
+wording stays until the data is right; without JavaScript, the page still works as before.
 
 The page offers the write form when supervisors are configured: the message field, under a line that
 names its recipients (`To: all supervisors (pilot)`). A post always goes to every configured supervisor —
@@ -1911,9 +1918,12 @@ still counted. The Questions badge stays red.
 The Supervisor page (`/supervisor`) shows the supervision room the human and the supervisors share
 ([Supervisors](#supervisors)): the state's open turn, if one is open, shows under a `Turn` heading — the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
-entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
-oldest first, the newest at the bottom: the page opens at the newest entry with the write form under it, and every
-new entry brings the view down to it; a refresh that adds nothing leaves the view where the reader scrolled. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
+entry in the block's `data-id`, and no room entry stands in for a finished turn; the turn block reloads
+independently on `sse:state` (`/fragment/supervisor-turn`). Then every entry of the room,
+oldest first, the newest at the bottom: the page opens at the newest entry with the write form under it,
+appends only new entries on `sse:state` (by `after=<newest>` cursor, leaving opened entries open) with a
+whole-room resync if the cursor is stale or a question's state changes, and brings the view down only when
+new entries are appended; a refresh that adds nothing leaves the view where the reader scrolled. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
 `human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
 where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
 its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
