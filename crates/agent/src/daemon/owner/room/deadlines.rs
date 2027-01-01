@@ -8,6 +8,7 @@ use agent_runtime::process::error_chain;
 
 use super::voting::vote_line;
 use super::{Owner, OwnerError};
+use crate::daemon::owner::disk::NotDelivered;
 
 /// Why the human's notice of an unresolved proposal cannot be written.
 #[derive(Debug, thiserror::Error)]
@@ -45,10 +46,11 @@ impl Owner {
         Ok(())
     }
 
-    /// Saves that `proposal` was announced, then sends the human its notice.
+    /// Sends the human the notice of `proposal`, then records that it was announced.
     ///
-    /// The announcement is saved before the notice is sent, so a restart does not send it again; a notice that cannot be
-    /// written leaves the proposal open, and it is judged again at the next tick.
+    /// The notice goes first: a notice that cannot be written is not announced, so the next judgement sends it. The
+    /// announcement is saved right after, so a restart does not send it again. When that save fails the announcement
+    /// stays in memory, and the next save of the state writes it: this process does not send the notice twice.
     async fn announce_unresolved(&mut self, proposal: &Proposal) -> Result<(), OwnerError> {
         let (title, body) = match self.unresolved_notice(proposal) {
             Ok(notice) => notice,
@@ -62,16 +64,15 @@ impl Owner {
                 return Ok(());
             }
         };
-        let previous = self.parts.state.proposal_escalations().to_vec();
-        let mut announced = previous.clone();
+        match self.try_deliver(&title, &body, "proposal notice").await {
+            Ok(()) => {}
+            // The cause was logged where it happened: the proposal stays open and is judged again at the next tick.
+            Err(NotDelivered) => return Ok(()),
+        }
+        let mut announced = self.parts.state.proposal_escalations().to_vec();
         announced.push(proposal.id.clone());
         self.parts.state.set_proposal_escalations(announced);
-        if let Err(error) = self.save().await {
-            self.parts.state.set_proposal_escalations(previous);
-            return Err(error);
-        }
-        self.deliver(&title, &body, "proposal notice").await;
-        Ok(())
+        self.save().await
     }
 
     /// The title and the body of the human's notice of an unresolved `proposal`: the first line of the rendered text is
