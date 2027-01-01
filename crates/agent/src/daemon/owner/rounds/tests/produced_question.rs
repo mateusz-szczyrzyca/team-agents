@@ -648,7 +648,6 @@ async fn owner_for_rig(rig: &Rig) -> (crate::daemon::owner::Owner, agent_runtime
     use agent_runtime::questions_prompts::QuestionsPrompts;
     use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
     use agent_runtime::settings::Settings;
-    use agent_runtime::store::StateStore;
     use agent_runtime::team_prompts::TeamPrompts;
     use rand::{SeedableRng, rngs::StdRng};
     use tokio::sync::{broadcast, mpsc};
@@ -656,7 +655,7 @@ async fn owner_for_rig(rig: &Rig) -> (crate::daemon::owner::Owner, agent_runtime
 
     use crate::daemon::owner::{Owner, OwnerParts};
 
-    let store = Arc::new(StateStore::open(rig.home.clone()).await.unwrap());
+    let store = super::rig::open_store(rig).await;
     let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
     let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
     let language = settings.config.language().clone();
