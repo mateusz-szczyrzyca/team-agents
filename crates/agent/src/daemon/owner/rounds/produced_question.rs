@@ -39,19 +39,26 @@ pub(in crate::daemon::owner) struct ProducedListStarts {
     pub(in crate::daemon::owner) refusals: HashMap<(TaskId, ItemId, PrNumber), String>,
 }
 
+/// Identifies the produced-list question whose approved start is running.
+#[derive(Debug, Clone)]
+pub(in crate::daemon::owner) struct ProducedStartOrigin {
+    /// Producing team's lead task (owns the sidecar and questions file).
+    pub(in crate::daemon::owner) task: TaskId,
+    /// Producing team.
+    pub(in crate::daemon::owner) team: TeamId,
+    /// Producing item.
+    pub(in crate::daemon::owner) item: ItemId,
+    /// Merged pull request.
+    pub(in crate::daemon::owner) pr: PrNumber,
+    /// Merge commit (part of the sidecar key).
+    pub(in crate::daemon::owner) commit: Option<CommitId>,
+}
+
 /// Outcome of starting a new team for an approved produced task list.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct ProducedListStartCompletion {
-    /// Producing team's lead task (owns the sidecar and questions file).
-    task: TaskId,
-    /// Producing team.
-    team: TeamId,
-    /// Producing item.
-    item: ItemId,
-    /// Merged pull request.
-    pr: PrNumber,
-    /// Merge commit (part of the sidecar key).
-    commit: Option<CommitId>,
+    /// Producing question this start belongs to.
+    origin: ProducedStartOrigin,
     /// Reply from [`Owner::run_request_at`], or a local refusal before the request ran.
     answer: Result<Result<Reply, Failure>, oneshot::error::RecvError>,
 }
@@ -161,39 +168,25 @@ impl Owner {
                 .any(|(t, _, _)| t == team)
     }
 
-    /// Finds an already-created non-follow-up team matching an approved produced-list start `q`.
-    fn matching_produced_team(&self, q: &ProducedListQuestion, text: &str, agents: &AgentList) -> Option<TeamId> {
-        let producer = self.parts.state.team(&q.team)?;
-        let claimed: HashSet<&TeamId> = self
-            .watch
-            .produced_list_questions
-            .values()
-            .flatten()
-            .filter_map(|e| e.started_team.as_ref())
-            .collect();
-        let mut wanted: Vec<&str> = agents.as_slice().iter().map(AgentName::as_str).collect();
-        wanted.sort_unstable();
-        self.parts
-            .state
-            .teams()
-            .iter()
-            .find(|t| {
-                if t.id() == &q.team
-                    || claimed.contains(t.id())
-                    || t.follow_up_of().is_some()
-                    || t.repo() != producer.repo()
-                    || t.merge() != producer.merge()
-                    || t.created_at() < producer.created_at()
-                    || t.task_list().text() != text
-                {
-                    return false;
-                }
-                let mut actual: Vec<&str> = t.crew().roster().into_iter().map(|(_, m)| m.agent().name()).collect();
-                actual.sort_unstable();
-                actual.dedup();
-                actual == wanted
-            })
-            .map(|t| t.id().clone())
+    /// Durably records `started` as `reserved_team` on the produced-list question identified by `origin` before
+    /// `state.json` is saved, so restart recovery correlates the exact team across a crash.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when `produced-lists.json` cannot be saved.
+    pub(in crate::daemon::owner) async fn reserve_produced_list_team(
+        &mut self,
+        origin: &ProducedStartOrigin,
+        started: &TeamId,
+    ) -> Result<(), OwnerError> {
+        if let Some(mut question) = self
+            .produced_list_of(&origin.task)
+            .into_iter()
+            .find(|e| e.team == origin.team && e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit)
+        {
+            question.reserved_team = Some(started.clone());
+            self.replace_produced_list(&origin.task, question).await?;
+        }
+        Ok(())
     }
 
     /// Reads and validates `p` at `commit`, returning the validated list text or a human-readable error.
@@ -521,27 +514,23 @@ impl Owner {
                 message: refusal.to_string(),
             }),
         };
-        let (task, team, item, pr, commit) = (
-            task.clone(),
-            question.team.clone(),
-            question.item,
-            question.pr,
-            question.commit.clone(),
-        );
+        let origin = ProducedStartOrigin {
+            task: task.clone(),
+            team: question.team.clone(),
+            item: question.item,
+            pr: question.pr,
+            commit: question.commit.clone(),
+        };
         match prepared {
             Ok((request, start)) => {
                 let (reply, answer) = oneshot::channel();
-                if let Err(error) = self.run_request_at(request, reply, start).await {
+                if let Err(error) = self.run_request_at(request, reply, start, Some(origin.clone())).await {
                     self.watch.produced_list_starts.pending.remove(&key);
                     return Err(error);
                 }
                 self.watch.produced_list_starts.answers.spawn(async move {
                     ProducedListStartCompletion {
-                        task,
-                        team,
-                        item,
-                        pr,
-                        commit,
+                        origin,
                         answer: answer.await,
                     }
                 });
@@ -549,11 +538,7 @@ impl Owner {
             Err(failure) => {
                 self.watch.produced_list_starts.answers.spawn(async move {
                     ProducedListStartCompletion {
-                        task,
-                        team,
-                        item,
-                        pr,
-                        commit,
+                        origin,
                         answer: Ok(Err(failure)),
                     }
                 });
@@ -572,22 +557,24 @@ impl Owner {
         joined: Result<(tokio::task::Id, ProducedListStartCompletion), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
+        let origin = found.origin;
         self.watch
             .produced_list_starts
             .pending
-            .remove(&(found.team.clone(), found.item, found.pr));
+            .remove(&(origin.team.clone(), origin.item, origin.pr));
         let refusal = match found.answer {
             Ok(Ok(Reply::Started { team, .. })) => {
                 if let Some(mut question) = self
-                    .produced_list_of(&found.task)
+                    .produced_list_of(&origin.task)
                     .into_iter()
-                    .find(|e| e.item == found.item && e.pr == found.pr && e.commit == found.commit)
+                    .find(|e| e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit)
                 {
+                    question.reserved_team = Some(team.clone());
                     question.started_team = Some(team);
-                    self.replace_produced_list(&found.task, question).await?;
+                    self.replace_produced_list(&origin.task, question).await?;
                 }
-                self.ask_deferred_produced_list(&found.task).await?;
-                self.look_at(&found.team);
+                self.ask_deferred_produced_list(&origin.task).await?;
+                self.look_at(&origin.team);
                 return Ok(());
             }
             Ok(Ok(other)) => format!("the produced task list team was not started: the daemon replied {other:?}"),
@@ -598,24 +585,25 @@ impl Owner {
             ),
         };
         let existing = self
-            .produced_list_of(&found.task)
+            .produced_list_of(&origin.task)
             .into_iter()
-            .find(|e| e.item == found.item && e.pr == found.pr && e.commit == found.commit);
+            .find(|e| e.item == origin.item && e.pr == origin.pr && e.commit == origin.commit);
         if let Some(mut question) = existing
             && let Outcome::Valid { state, .. } = &mut question.outcome
             && matches!(state, Valid::Start { .. })
         {
             question.number = NonZeroU32::MIN;
+            question.reserved_team = None;
             question.started_team = None;
             *state = Valid::Deferred;
             self.watch
                 .produced_list_starts
                 .refusals
-                .insert((found.task.clone(), found.item, found.pr), refusal);
-            self.replace_produced_list(&found.task, question).await?;
-            self.ask_deferred_produced_list(&found.task).await?;
+                .insert((origin.task.clone(), origin.item, origin.pr), refusal);
+            self.replace_produced_list(&origin.task, question).await?;
+            self.ask_deferred_produced_list(&origin.task).await?;
         }
-        self.look_at(&found.team);
+        self.look_at(&origin.team);
         Ok(())
     }
 
@@ -698,12 +686,21 @@ impl Owner {
                         ..
                     } = &q.outcome
                 {
-                    if let Some(existing) = self.matching_produced_team(&q, text, agents) {
+                    if let Some(existing) = q
+                        .reserved_team
+                        .as_ref()
+                        .filter(|id| self.parts.state.team(id).is_some())
+                        .cloned()
+                    {
                         let team = q.team.clone();
                         q.started_team = Some(existing);
                         self.replace_produced_list(&task, q).await?;
                         self.look_at(&team);
                     } else {
+                        if q.reserved_team.is_some() {
+                            q.reserved_team = None;
+                            self.replace_produced_list(&task, q.clone()).await?;
+                        }
                         let (text, agents) = (text.clone(), agents.clone());
                         Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
                     }

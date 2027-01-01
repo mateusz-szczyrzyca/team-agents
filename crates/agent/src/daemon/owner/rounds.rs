@@ -29,6 +29,7 @@ mod opinions;
 mod produced_check;
 pub(super) use produced_check::ProducedSentBackError;
 mod produced_question;
+pub(super) use produced_question::ProducedStartOrigin;
 pub(in crate::daemon::owner) mod prompts;
 mod publish;
 pub(crate) use publish::PublishQuestionError;

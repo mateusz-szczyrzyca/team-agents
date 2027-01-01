@@ -153,6 +153,8 @@ pub(in crate::daemon::owner) struct PendingRun {
     formed: Formed,
     /// The commit of the base tip the checks judge; the team starts its worktrees from it.
     commit: CommitId,
+    /// Producing question to correlate with the new team ID before `state.json` is saved, if any.
+    produced_origin: Option<super::rounds::ProducedStartOrigin>,
     /// Where the client's answer goes when the checks end.
     reply: oneshot::Sender<Result<Reply, Failure>>,
 }
@@ -374,7 +376,7 @@ impl Owner {
         reply: oneshot::Sender<Result<Reply, Failure>>,
         follow_up_of: Option<FollowUpOf>,
     ) -> Result<(), OwnerError> {
-        self.run_request_inner(request, reply, follow_up_of, None).await
+        self.run_request_inner(request, reply, follow_up_of, None, None).await
     }
 
     /// [`Owner::run_request`] starting every worktree at `start` (when `Some`) without recording a follow-up key.
@@ -386,8 +388,10 @@ impl Owner {
         request: RunRequest,
         reply: oneshot::Sender<Result<Reply, Failure>>,
         start: Option<CommitId>,
+        produced_origin: Option<super::rounds::ProducedStartOrigin>,
     ) -> Result<(), OwnerError> {
-        self.run_request_inner(request, reply, None, start).await
+        self.run_request_inner(request, reply, None, start, produced_origin)
+            .await
     }
 
     /// Shared implementation of [`Self::run_request_of`] and [`Self::run_request_at`].
@@ -397,6 +401,7 @@ impl Owner {
         reply: oneshot::Sender<Result<Reply, Failure>>,
         follow_up_of: Option<FollowUpOf>,
         start: Option<CommitId>,
+        produced_origin: Option<super::rounds::ProducedStartOrigin>,
     ) -> Result<(), OwnerError> {
         if let Err(refusal) = self.check_disk_for_run() {
             super::deliver_answer(reply, Err(refusal));
@@ -432,11 +437,12 @@ impl Owner {
             None => Vec::new(),
         };
         if checks.is_empty() {
-            let answer = self.start_formed_run(&request, formed, start).await?;
+            let answer = self.start_formed_run(&request, formed, start, produced_origin).await?;
             super::deliver_answer(reply, answer);
             return Ok(());
         }
-        self.start_checked_run(request, formed, &checks, start, reply).await
+        self.start_checked_run(request, formed, &checks, start, produced_origin, reply)
+            .await
     }
 
     /// Enqueues the `before_task_starts` stage job for `formed` on `start`, or on the checkout's base tip when it is
@@ -447,6 +453,7 @@ impl Owner {
         formed: Formed,
         checks: &[StageCheck],
         start: Option<CommitId>,
+        produced_origin: Option<super::rounds::ProducedStartOrigin>,
         reply: oneshot::Sender<Result<Reply, Failure>>,
     ) -> Result<(), OwnerError> {
         let Some(lead) = formed.workspaces.first() else {
@@ -515,6 +522,7 @@ impl Owner {
                 request,
                 formed,
                 commit,
+                produced_origin,
                 reply,
             },
         );
@@ -614,7 +622,12 @@ impl Owner {
             None
         };
         let answer = self
-            .start_formed_run(&pending.request, pending.formed, Some(pending.commit))
+            .start_formed_run(
+                &pending.request,
+                pending.formed,
+                Some(pending.commit),
+                pending.produced_origin,
+            )
             .await?;
         if let Ok(Reply::Started { team, .. }) = &answer
             && let Some((record, retry, now)) = hold
@@ -943,6 +956,7 @@ impl Owner {
         request: &RunRequest,
         formed: Formed,
         start: Option<CommitId>,
+        produced_origin: Option<super::rounds::ProducedStartOrigin>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let shared = shared_agents(&formed.team, self.parts.state.teams());
         let team_span = tracing::debug_span!("team", team = %formed.team.id());
@@ -1010,6 +1024,21 @@ impl Owner {
                 ))));
             }
         };
+        if let Some(origin) = produced_origin
+            && let Err(error) = self.reserve_produced_list_team(&origin, &id).await
+        {
+            tracing::error!(
+                event = LogEvent::StateSaveFailed.as_str(),
+                team = %id,
+                error = %error_chain(&error),
+                "the produced-list correlation cannot be saved: the team is not started"
+            );
+            self.undo_start(request, &formed).instrument(team_span.clone()).await;
+            return Ok(Err(internal(&format!(
+                "cannot save the produced-list start correlation: {}",
+                error_chain(&error)
+            ))));
+        }
         if let Err(error) = self.parts.store.save(&next).await {
             tracing::error!(
                 event = LogEvent::StateSaveFailed.as_str(),
