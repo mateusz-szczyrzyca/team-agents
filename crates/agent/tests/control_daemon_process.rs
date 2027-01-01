@@ -3325,6 +3325,34 @@ mod control_daemon_process {
         let (_task, _run) = seed_recorded_run(&home);
         let empty = tempfile::tempdir().expect("a temporary directory");
         let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let startup_rows = || {
+            let Ok(reader) = agent_runtime::history::Reader::open(&home.history_file()) else {
+                return false;
+            };
+            let Ok(logs) = reader.daemon_logs() else {
+                return false;
+            };
+            let started = logs
+                .iter()
+                .any(|row| row.event() == agent_core::log::LogEvent::DaemonStarted);
+            let calls = agent_runtime::history::CallQuery {
+                task: None,
+                run: None,
+                since: None,
+                until: None,
+                window: agent_runtime::history::CallWindow::Newest(1),
+            };
+            started && reader.outside_calls(&calls).is_ok_and(|rows| !rows.is_empty())
+        };
+        eventually("the daemon's startup rows", startup_rows);
+        let before = log_from_file(&home, &["--stats"]);
+        assert_eq!(
+            before.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&before.stderr)
+        );
+        let before: serde_json::Value = serde_json::from_slice(&before.stdout).expect("the file's statistics are JSON");
         let through = log_as_supervisor(&home, "alpha", &empty_home, &["--stats"]);
         assert_eq!(
             through.status.code(),
@@ -3332,6 +3360,8 @@ mod control_daemon_process {
             "{}",
             String::from_utf8_lossy(&through.stderr)
         );
+        let through: serde_json::Value =
+            serde_json::from_slice(&through.stdout).expect("the daemon's statistics are JSON");
         let filter = agent_runtime::history::LogFilter {
             event: Some(agent_core::log::LogEvent::SupervisorRequested),
             ..agent_runtime::history::LogFilter::default()
@@ -3351,67 +3381,64 @@ mod control_daemon_process {
                         && row.fields().get("outcome").and_then(|value| value.as_str()) == Some("served")
                 })
         });
-        let direct = log_from_file(&home, &["--stats"]);
+        let after = log_from_file(&home, &["--stats"]);
         assert_eq!(
-            direct.status.code(),
+            after.status.code(),
             Some(0),
             "{}",
-            String::from_utf8_lossy(&direct.stderr)
+            String::from_utf8_lossy(&after.stderr)
         );
-        let direct: serde_json::Value = serde_json::from_slice(&direct.stdout).expect("the file's statistics are JSON");
-        let through: serde_json::Value =
-            serde_json::from_slice(&through.stdout).expect("the daemon's statistics are JSON");
-        for key in ["bytes", "tables", "oldest"] {
-            assert!(direct.get(key).is_some(), "the file has {key}: {direct}");
-            assert!(through.get(key).is_some(), "the daemon has {key}: {through}");
+        let after: serde_json::Value = serde_json::from_slice(&after.stdout).expect("the file's statistics are JSON");
+        for (label, stats) in [("before", &before), ("through", &through), ("after", &after)] {
+            for key in ["bytes", "tables", "oldest"] {
+                assert!(stats.get(key).is_some(), "the {label} statistics have {key}: {stats}");
+            }
         }
-        let direct_tables = direct
-            .get("tables")
-            .and_then(serde_json::Value::as_object)
-            .expect("the file's table counts");
-        let through_tables = through
-            .get("tables")
-            .and_then(serde_json::Value::as_object)
-            .expect("the daemon's table counts");
-        let mut direct_names: Vec<_> = direct_tables.keys().collect();
+        fn tables<'a>(stats: &'a serde_json::Value, label: &str) -> &'a serde_json::Map<String, serde_json::Value> {
+            stats
+                .get("tables")
+                .and_then(serde_json::Value::as_object)
+                .unwrap_or_else(|| panic!("the {label} statistics have table counts"))
+        }
+        let before_tables = tables(&before, "before");
+        let through_tables = tables(&through, "through");
+        let after_tables = tables(&after, "after");
+        let mut before_names: Vec<_> = before_tables.keys().collect();
         let mut through_names: Vec<_> = through_tables.keys().collect();
-        direct_names.sort();
+        let mut after_names: Vec<_> = after_tables.keys().collect();
+        before_names.sort();
         through_names.sort();
-        assert_eq!(through_names, direct_names);
-        let direct_logs = direct_tables
-            .get("daemon_logs")
-            .and_then(serde_json::Value::as_u64)
-            .expect("the file's daemon_logs count");
-        let through_logs = through_tables
-            .get("daemon_logs")
-            .and_then(serde_json::Value::as_u64)
-            .expect("the daemon's daemon_logs count");
-        assert!(
-            through_logs == direct_logs || through_logs.saturating_add(1) == direct_logs,
-            "the daemon's snapshot is before or after its own audit row: {through_logs} vs {direct_logs}"
+        after_names.sort();
+        assert_eq!(through_names, before_names, "the daemon and before table names");
+        assert_eq!(after_names, before_names, "the after and before table names");
+        let count = |stats: &serde_json::Value, table: &str, label: &str| {
+            stats
+                .get("tables")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|tables| tables.get(table))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_else(|| panic!("the {label} statistics have the {table} count"))
+        };
+        let before_logs = count(&before, "daemon_logs", "before");
+        let through_logs = count(&through, "daemon_logs", "through");
+        let after_logs = count(&after, "daemon_logs", "after");
+        assert_eq!(
+            after_logs,
+            before_logs.saturating_add(1),
+            "the served request adds exactly one daemon_logs row: {before_logs} -> {after_logs}"
         );
-        let audit_rows = direct_logs.saturating_sub(through_logs);
-        for (table, count) in direct_tables {
+        let file = if through_logs == before_logs {
+            &before
+        } else {
+            assert_eq!(
+                through_logs, after_logs,
+                "the daemon's daemon_logs count matches neither the before nor the after snapshot"
+            );
+            &after
+        };
+        let file_tables = tables(file, "file");
+        for (table, count) in file_tables {
             if table == "daemon_logs" {
-                continue;
-            }
-            if table == "history_search" {
-                // The audit row's trigger inserts one FTS row; the daemon's snapshot may be taken before or after it.
-                let expected = count.as_u64().map(|count| count.saturating_sub(audit_rows));
-                assert_eq!(
-                    through_tables.get(table).and_then(serde_json::Value::as_u64),
-                    expected,
-                    "table {table}"
-                );
-                continue;
-            }
-            if table.starts_with("history_search_") {
-                // FTS5 shadow tables are internal storage of history_search, updated by its triggers.
-                if audit_rows == 0 {
-                    assert_eq!(through_tables.get(table), Some(count), "table {table}");
-                } else {
-                    assert!(through_tables.contains_key(table), "table {table}");
-                }
                 continue;
             }
             assert_eq!(through_tables.get(table), Some(count), "table {table}");
