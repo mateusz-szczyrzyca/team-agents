@@ -380,6 +380,11 @@ independent of `room_keep`. Opening history for writing migrates it forward, and
 history schema. See [history events](history.md#events) and
 [compatibility and upgrades](../README.long.md#compatibility-and-upgrades).
 
+History migration 105 admits `proposal_opened`, `proposal_voted` and `proposal_resolved` in `history.db` while preserving
+existing rows and search entries. They record the steps of a supervisors' proposal: its opening, each vote and its
+settlement (`outcome`: `run`, `rejected` or `dropped`). An older daemon cannot read a history written with this schema,
+as for migration 103.
+
 **Refusals (optional, absent in a state written before the refusal rule).** `limit_refusals` maps a task to the number of
 provider refusals in a row (rate limit, overload or quota) that ended its runs paused; a run that ends any other way
 removes its task from the map. `refused_agents` maps an agent to the time its provider refusal lasts until; the agent is

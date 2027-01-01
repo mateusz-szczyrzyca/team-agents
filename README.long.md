@@ -718,6 +718,11 @@ permission and the target checked again — a yes that fails that check drops th
 `no` drops it without running it. The human's decision is recorded in the room and remains visible
 after a daemon restart.
 
+The steps of a proposal are kept in the history and logged: `proposal_opened` when it is saved, `proposal_voted` for each
+recorded vote, and `proposal_resolved` with `outcome` `run`, `rejected` or `dropped` when it is settled (`dropped`: its
+target or the proposer's permission was gone when it was to run). The history keeps them from schema 105 on, and an
+older daemon cannot read that history. See [the daemon log](docs/log.md).
+
 ### The supervisors' room
 
 The supervision room is a shared space where the human and supervisors exchange messages.
