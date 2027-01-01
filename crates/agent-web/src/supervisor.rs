@@ -336,7 +336,9 @@ pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
 /// The write form again with the text and the request id of a send the daemon has not confirmed:
 /// the post may still be taken, so a repeat answers the same order and cannot write it twice.
 pub(crate) fn write_form_kept(html: &mut Html, supervisors: &[SupervisorName], text: &str, request: &RoomRequestId) {
-    html.raw("<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\">");
+    html.raw(
+        "<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
+    );
     html.raw("<p class=\"to\">To: all supervisors");
     let names: Vec<&str> = supervisors.iter().map(SupervisorName::as_str).collect();
     if !names.is_empty() {
@@ -351,7 +353,8 @@ pub(crate) fn write_form_kept(html: &mut Html, supervisors: &[SupervisorName], t
     html.raw("<input type=\"hidden\" name=\"request\" value=\"");
     html.text(request.as_str());
     html.raw("\">");
-    html.raw("<button type=\"submit\">Post to the room</button></form>");
+    html.raw("<button type=\"submit\">Post to the room</button>");
+    html.raw("<span class=\"sending\">Sending…</span></form>");
 }
 
 /// The configured supervisors, sorted, for the write form's recipients line. An unreadable home
