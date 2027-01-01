@@ -697,8 +697,8 @@ not run: it is sent to the human, who decides with a vote. At the close the owne
 again, and a proposal that is still unresolved notifies the human once, with the proposal, every
 vote and reason, and the command to decide. A notice with so many votes that they do not fit its body lists the
 first ones and ends with a line giving the number of the votes not listed: `agent proposals` shows every vote. A notice that cannot be written is sent at the next judgement. At most one notice is sent per judgement, and its delivery, notification command included, has a budget of five seconds:
-a command that hangs holds the owner for at most five seconds per tick. A notice that misses the budget is sent again at a later
-judgement, so after a timeout the human may find a second notice file for the same proposal; the others wait for their turn.
+a command that hangs holds the owner for at most five seconds, and after such a timeout the notice is tried again only
+about a minute later (twelve judgements at the five-second tick), so after a timeout the human may find a second notice file for the same proposal; the others wait for their turn.
 Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
 also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
 the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
