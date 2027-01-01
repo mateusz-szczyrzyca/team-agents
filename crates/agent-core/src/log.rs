@@ -467,10 +467,12 @@ pub enum LogEvent {
     /// A supervisor's proposal was saved and its supervisors woken. Fields: `proposal` (its `P-N` id), `by` (the
     /// proposer) and `command` (the command's name).
     ProposalOpened,
-    /// A supervisor's vote on a saved proposal was recorded. Fields: `proposal`, `by` (the voter) and `yes`.
+    /// A vote on a saved proposal was recorded, by a supervisor or by the human (`by` is then `human`). Fields:
+    /// `proposal`, `by` (the voter) and `yes`.
     ProposalVoted,
-    /// A proposal was settled. Fields: `proposal` and `outcome`: `run`, `rejected`, or `dropped` when its target or
-    /// its proposer's permission was gone when it was to run.
+    /// A proposal was settled. Fields: `proposal` and `outcome`: `run`, `rejected` (by the human), or `dropped` when
+    /// its target or its proposer's permission was gone when it was to run, or when its proposer or the lead is no
+    /// longer a configured supervisor.
     ProposalResolved,
 }
 
