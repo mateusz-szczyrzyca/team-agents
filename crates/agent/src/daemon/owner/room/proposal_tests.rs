@@ -1208,3 +1208,31 @@ async fn a_tick_notifies_at_most_one_unresolved_proposal() {
         assert_eq!(notices_about(&checked.daemon, id), 1, "{id} is notified once");
     }
 }
+
+/// A notification command that does not finish holds the owner's loop for one delivery budget, not for the command's
+/// own timeout: the owner keeps answering requests, and a later judgement sends the notice again.
+#[tokio::test(start_paused = true)]
+async fn a_hanging_notification_command_holds_the_owner_for_the_budget_only() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[notifications]\ncommand = [\"sh\", \"-c\", \"sleep 600\", \"x\"]\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    let started = tokio::time::Instant::now();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(5));
+}
