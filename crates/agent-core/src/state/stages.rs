@@ -690,7 +690,7 @@ mod produced_list_tests {
         for (index, raw) in cases.iter().enumerate() {
             let error = serde_json::from_str::<ProducedListQuestion>(raw)
                 .expect_err(&format!("case {index} must be rejected: {raw}"));
-            assert!(!error.to_string().is_empty());
+            assert_ne!(error.to_string(), "");
         }
     }
 
