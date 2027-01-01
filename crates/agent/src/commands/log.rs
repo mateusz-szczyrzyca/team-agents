@@ -153,6 +153,12 @@ pub(crate) enum LogError {
          (agent log --team T -n 50)"
     )]
     TooLarge,
+    /// A `--show` view would exceed the answer budget; the request must name a narrower form.
+    #[error(
+        "the view is larger than 4 MiB; narrow it: a --round or --task instead of a --team, or the rows \
+         (agent log --team T -n 50)"
+    )]
+    ShowTooLarge,
     /// The history records of the view exceed the read budget; the request must name a narrower form.
     #[error(
         "the history records of this view are too large; narrow it: a --round instead of a --team, or the rows \
@@ -197,6 +203,7 @@ impl LogError {
             | Self::ModelsRange
             | Self::ModelsLocalTime(_)
             | Self::TooLarge
+            | Self::ShowTooLarge
             | Self::RecordsTooLarge
             | Self::Cancelled
             | Self::Time { .. } => 1,

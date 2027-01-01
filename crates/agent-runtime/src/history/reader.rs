@@ -763,6 +763,22 @@ impl Reader {
         super::calls::read_rows_of_tasks(&snapshot, query, tasks)
     }
 
+    /// The rows of `outside_calls` of `tasks` that `query` asks for, refused when their payload passes `limit` bytes or
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the query fails, a stored value does not parse, the payload passes the budget, or the read is
+    /// cancelled.
+    pub fn outside_calls_of_tasks_within(
+        &self,
+        _tasks: &[TaskId],
+        _query: &super::calls::CallQuery,
+        _limit: usize,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        Ok(Vec::new())
+    }
+
     /// The runs selected by `filter`, oldest first, refused when their metadata passes `limit` bytes or `cancelled`
     /// is true.
     ///

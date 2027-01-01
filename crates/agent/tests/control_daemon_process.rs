@@ -3139,6 +3139,36 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn show_and_stats_with_a_local_history_do_not_ask_the_daemon() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        for args in [
+            vec!["--utc", "--team", "team-20261121-132909-4qem", "--show", "runs"],
+            vec!["--stats"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", home.root(), &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_supervisor_follow_polls_slowly_and_hides_its_own_audit_rows() {
         let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
         let socket = supervisor_socket(&home);

@@ -877,3 +877,83 @@ fn a_show_view_of_a_task_with_oversized_invalid_utf8_metadata_is_refused_before_
 
     assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
 }
+
+#[test]
+fn a_bounded_show_stops_at_the_size_limit_before_finishing_the_text() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+    use agent_core::story::StoryOptions;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let never = || false;
+
+    let error = print_bounded(
+        &reader,
+        None,
+        Some(&team),
+        RunSelection::default(),
+        LogView::Prompts,
+        crate::commands::log::Format::Text(StoryOptions {
+            prompts: PromptView::Whole,
+            steps: StepView::Listed,
+        }),
+        Zone::Utc,
+        32,
+        &never,
+    )
+    .expect_err("the prompts view passes the small answer budget");
+
+    assert!(matches!(error, LogError::ShowTooLarge), "{error:?}");
+}
+
+#[test]
+fn a_calls_view_whose_payload_passes_the_read_budget_is_refused() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+    use agent_core::story::StoryOptions;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    const MAX_BYTES: usize = 16_384;
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let args = serde_json::to_string(&vec!["--argument".to_owned(), "x".repeat(70_000)]).expect("the args encode");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+         stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:00Z','git','fetch',?1,NULL,NULL,?2,NULL,1,0,\
+         'ok','',0,'',0)",
+        rusqlite::params![args, task.as_str()],
+    )
+    .expect("the call is written");
+    drop(raw);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let never = || false;
+
+    let error = print_bounded(
+        &reader,
+        None,
+        Some(&team),
+        RunSelection::default(),
+        LogView::Calls,
+        crate::commands::log::Format::Text(StoryOptions {
+            prompts: PromptView::Preview,
+            steps: StepView::Listed,
+        }),
+        Zone::Utc,
+        MAX_BYTES,
+        &never,
+    )
+    .expect_err("the call's arguments pass the read budget");
+
+    assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
+}

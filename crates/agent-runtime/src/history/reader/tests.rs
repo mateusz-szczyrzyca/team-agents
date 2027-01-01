@@ -53,6 +53,56 @@ fn seeded_run(path: &std::path::Path) -> (TeamId, RoundId, TaskId, RunId) {
     (team, round, task, run)
 }
 
+/// Seeds a team with one run linked to `count` rounds, and returns the team and run.
+fn seeded_run_with_rounds(path: &std::path::Path, count: usize) -> (TeamId, RunId) {
+    let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let at: Timestamp = "2026-11-21T12:50:00Z".parse().expect("a literal time is valid");
+    let rounds: Vec<RoundId> = (0..count)
+        .map(|index| {
+            format!("round-20261121-132909-{index:04x}")
+                .parse()
+                .expect("a literal id is valid")
+        })
+        .collect();
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at,
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: MergeMode::NoMerge,
+            task_list: "1.1 Do the thing\n".to_owned(),
+            plan: Vec::new(),
+        })),
+        Record::Run(Box::new(RunStart {
+            run: run.clone(),
+            team: team.clone(),
+            task,
+            at,
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds,
+            why: RunWhy::FirstRun,
+            prompt: "p".repeat(512),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+    ];
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    (team, run)
+}
+
 /// Seeds a team with two runs, both with the given prompt, and returns their IDs.
 fn seeded_two_runs(path: &std::path::Path, prompt: String) -> (TeamId, RunId, RunId) {
     let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
@@ -201,6 +251,47 @@ fn runs_within_refuses_an_oversized_first_run_before_decoding_it_with_a_later_ru
         .expect_err("the first run passes the budget");
 
     assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
+#[test]
+fn runs_within_refuses_oversized_round_links_before_decoding_them() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let (team, _run) = seeded_run_with_rounds(&path, 3_001);
+    let reader = Reader::open(&path).expect("the history opens");
+    let filter = LogFilter {
+        team: Some(team),
+        ..LogFilter::default()
+    };
+
+    let error = reader
+        .runs_within(&filter, 65_536, &|| false)
+        .expect_err("the round links pass the budget");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 65_536 }), "{error:?}");
+}
+
+#[test]
+fn runs_within_cancels_while_decoding_round_links() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let (team, _run) = seeded_run_with_rounds(&path, 3_001);
+    let reader = Reader::open(&path).expect("the history opens");
+    let filter = LogFilter {
+        team: Some(team),
+        ..LogFilter::default()
+    };
+    let calls = Cell::new(0usize);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 10
+    };
+
+    let error = reader
+        .runs_within(&filter, 1_000_000, &cancelled)
+        .expect_err("the read is cancelled while decoding the rounds");
+
+    assert!(matches!(error, ReadError::Cancelled), "{error:?}");
 }
 
 #[test]
