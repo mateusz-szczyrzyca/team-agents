@@ -184,6 +184,8 @@ pub enum TeamPrompt {
     /// The question to the lead's human about failed `after_pr_merged` checks of a merged pull request: run them again,
     /// do nothing, or start a follow-up team with the text written after `c)`.
     NoticeAfterMergeQuestion,
+    /// The question to the lead's human when a merged item's `Produces:` task list is offered to start as a new team.
+    NoticeProducedListQuestion,
     /// The notification that a failed `after_pr_merged` check with `on_fail = "follow_up_task"` started a follow-up team
     /// for a merged pull request; the source team is not changed.
     NoticeAfterMergeFollowUpStarted,
@@ -316,6 +318,7 @@ impl TeamPrompt {
         Self::NoticeAcceptanceQuestion,
         Self::NoticeSupervisorAllowed,
         Self::NoticeAfterMergeQuestion,
+        Self::NoticeProducedListQuestion,
         Self::NoticeAfterMergeFollowUpStarted,
         Self::NoticeAfterMergeFollowUpRefused,
         Self::NoticeAfterMergeFollowUpRefusedSettled,
@@ -605,6 +608,20 @@ impl TeamPrompt {
                 "harness/team/after-merge-question.md",
                 Audience::Human,
                 &["task", "team", "pr", "commit", "checks"],
+            ),
+            Self::NoticeProducedListQuestion => PromptSpec::new(
+                "harness/team/produced-list-question.md",
+                Audience::Human,
+                &[
+                    "task",
+                    "team",
+                    "item",
+                    "pr",
+                    "path",
+                    "details",
+                    "options",
+                    "recommended",
+                ],
             ),
             Self::NoticeAfterMergeFollowUpStarted => PromptSpec::new(
                 "harness/team/notice-after-merge-follow-up-started.md",

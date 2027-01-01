@@ -48,6 +48,7 @@ pub mod outcome;
 pub mod part;
 pub mod plan;
 pub mod pool;
+pub mod produced_list;
 pub mod publish;
 pub mod refusal;
 pub mod rejection;

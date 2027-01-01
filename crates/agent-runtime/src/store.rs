@@ -14,8 +14,8 @@ use std::string::FromUtf8Error;
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
-    AcceptanceQuestion, AfterMergeQuestion, ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError,
-    StageCheckRecord, StageObservation, StageQuestion, State, StateError, Timestamp,
+    AcceptanceQuestion, AfterMergeQuestion, ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, ProducedListQuestion,
+    RenderError, StageCheckRecord, StageObservation, StageQuestion, State, StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
@@ -104,6 +104,9 @@ const ACCEPTANCE_QUESTION_FILE: &str = "acceptance-questions.json";
 
 /// The file of the after-merge questions of a task, beside the acceptance question; absent when there are none.
 const AFTER_MERGE_QUESTION_FILE: &str = "after-merge-questions.json";
+
+/// The file of the produced-list questions of a task, beside the after-merge questions; absent when there are none.
+const PRODUCED_LIST_FILE: &str = "produced-lists.json";
 
 /// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
 const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
@@ -430,6 +433,12 @@ impl Home {
     #[must_use]
     pub fn after_merge_question_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(AFTER_MERGE_QUESTION_FILE)
+    }
+
+    /// The file of the produced-list questions of `task`, in its protected records directory.
+    #[must_use]
+    pub fn produced_list_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join(PRODUCED_LIST_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -891,6 +900,38 @@ pub enum StoreError {
     /// The after-merge questions of a task cannot be removed.
     #[error("cannot remove the after-merge questions {path:?}")]
     RemoveAfterMergeQuestions {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+    /// The produced-list questions of a task cannot be written as JSON.
+    #[error("the produced-list questions cannot be rendered")]
+    RenderProducedLists {
+        /// What the serializer said.
+        source: serde_json::Error,
+    },
+    /// The produced-list questions of a task cannot be parsed.
+    #[error("the produced-list questions {path:?} cannot be used")]
+    ParseProducedLists {
+        /// The file.
+        path: PathBuf,
+        /// What the parser said.
+        source: serde_json::Error,
+    },
+    /// The produced-list questions of a task exceed the task file size limit.
+    #[error("the produced-list questions {path:?} are {bytes} bytes, above the limit of {limit}")]
+    ProducedListsTooLarge {
+        /// The file.
+        path: PathBuf,
+        /// Rendered length in bytes.
+        bytes: usize,
+        /// Read limit in bytes.
+        limit: usize,
+    },
+    /// The produced-list questions of a task cannot be removed.
+    #[error("cannot remove the produced-list questions {path:?}")]
+    RemoveProducedLists {
         /// The file.
         path: PathBuf,
         /// What the operating system said.
@@ -1610,6 +1651,36 @@ impl StateStore {
         serde_json::from_str(&file).map_err(|source| StoreError::ParseAfterMergeQuestions { path, source })
     }
 
+    /// Saves `questions` to `produced-lists.json` of `task`; an empty slice removes the file.
+    ///
+    /// # Errors
+    /// [`StoreError::RenderProducedLists`], [`StoreError::ProducedListsTooLarge`],
+    /// [`StoreError::RemoveProducedLists`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
+    /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
+    pub async fn save_produced_list_questions(
+        &self,
+        _task: &TaskId,
+        _questions: &[ProducedListQuestion],
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Removes `produced-lists.json` of `task`, if present.
+    ///
+    /// # Errors
+    /// [`StoreError::RemoveProducedLists`] when the file exists and cannot be removed.
+    pub async fn remove_produced_list_questions(&self, _task: &TaskId) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Loads the produced-list questions of `task`; empty when absent.
+    ///
+    /// # Errors
+    /// [`StoreError::ReadTaskFile`] or [`StoreError::ParseProducedLists`].
+    pub async fn load_produced_list_questions(&self, _task: &TaskId) -> Result<Vec<ProducedListQuestion>, StoreError> {
+        Ok(Vec::new())
+    }
+
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
     /// directory of `task` ([`Home::records_dir`]), replacing the one before: written to a temporary file and renamed, so that a reader sees a whole report
     /// or none.
@@ -2271,6 +2342,33 @@ mod tests {
         store.save_after_merge_questions(&task, &[]).await.unwrap();
         assert!(!home.after_merge_question_file(&task).exists());
         assert_eq!(store.load_after_merge_questions(&task).await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn produced_list_questions_roundtrip_through_their_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let questions = vec![ProducedListQuestion {
+            number: std::num::NonZeroU32::MIN,
+            team: "team-20261111-193001-a1b2".parse().unwrap(),
+            item: "1.1".parse().unwrap(),
+            pr: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
+            path: "tasks/next.md".to_owned(),
+            state: agent_core::state::ProducedListQuestionState::Waiting,
+            text: Some("# Next\n\n## Features\n\n### 1. First\n- [ ] 1.1 Do it\n".to_owned()),
+            error: None,
+            recommended: vec!["claude-1".parse().unwrap()],
+            chosen_agents: None,
+        }];
+        store.save_produced_list_questions(&task, &questions).await.unwrap();
+        assert!(home.produced_list_file(&task).exists());
+        assert_eq!(store.load_produced_list_questions(&task).await.unwrap(), questions);
+        store.save_produced_list_questions(&task, &[]).await.unwrap();
+        assert!(!home.produced_list_file(&task).exists());
+        assert_eq!(store.load_produced_list_questions(&task).await.unwrap(), Vec::new());
     }
 
     /// The after-merge questions file as one installation wrote it: one question in each state of the feature.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::values::{CommitId, PrNumber, Timestamp};
 use crate::config::{AbsolutePath, CheckName, StageName};
-use crate::ids::{ItemId, TaskId, TeamId};
+use crate::ids::{AgentName, ItemId, TaskId, TeamId};
 use crate::review_findings::Report;
 
 /// How one stage check ended.
@@ -492,4 +492,51 @@ pub enum AfterMergeQuestionState {
     /// The follow-up team was started: the entry has no text and stays for good, so that a restart does not start the
     /// follow-up again, also after its team is removed.
     Started,
+}
+
+/// A post-merge question offering (or reporting as broken) a task list produced by a merged item, stored in
+/// `produced-lists.json` beside `after-merge-questions.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProducedListQuestion {
+    /// The question number in the lead's file: 1 while `deferred`, the real number once asked.
+    pub number: NonZeroU32,
+    /// The producing team.
+    pub team: TeamId,
+    /// The merged item that declared `Produces:`.
+    pub item: ItemId,
+    /// The merged pull request.
+    pub pr: PrNumber,
+    /// The merge commit where the produced list was read.
+    pub commit: CommitId,
+    /// Relative path of the produced task list file.
+    pub path: String,
+    /// Lifecycle state of this question.
+    pub state: ProducedListQuestionState,
+    /// Validated task list text when the check at the merge commit passed; absent when broken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Why the check at the merge commit failed; absent when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Recommended agents (producing team's roster, coordinator first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended: Vec<AgentName>,
+    /// Agents chosen by `a` or `run: <agents...>`; absent until answered to start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_agents: Option<Vec<AgentName>>,
+}
+
+/// The state of a [`ProducedListQuestion`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProducedListQuestionState {
+    /// Waiting for the lead to rest or finish another question.
+    Deferred,
+    /// Question file is written and waiting for the human's answer.
+    Waiting,
+    /// Answered `a` or `run: <agents...>`: chosen agents are recorded for starting the new team.
+    Start,
+    /// Answered `b`: do not start the list; stays so a restart does not ask again.
+    Dismissed,
 }
