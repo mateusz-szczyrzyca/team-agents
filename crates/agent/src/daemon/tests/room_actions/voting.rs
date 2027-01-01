@@ -1070,6 +1070,7 @@ async fn the_steps_of_a_proposal_are_in_the_history() -> io::Result<()> {
     let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
     assert_eq!(yes_beta["status"], "ok", "beta's yes is recorded: {yes_beta}");
 
+    wait_for_proposal_steps(&f, "P-1", 3).await?;
     assert_eq!(
         proposal_steps(&f, "P-1")?,
         vec![
