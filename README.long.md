@@ -696,16 +696,18 @@ proposal the supervisors cannot agree on — the window closing without the vote
 not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
 again, and a proposal that is still unresolved notifies the human once, with the proposal, every
 vote and reason, and the command to decide. A notice with so many votes that they do not fit its body lists the
-first ones and ends with a line giving the number of the votes not listed: `agent proposals` shows every vote. A notice that cannot be written is sent at the next judgement. At most one notice is sent per judgement, and its delivery, notification command included, has a budget of five seconds:
+first ones and ends with a line giving the number of the votes not listed: `agent proposals` shows every vote. A notice that cannot be written is not counted against the judgement, so the next unresolved proposal is tried, and the notice is sent at a later judgement. At most one notice whose command ran is sent per judgement, and its delivery, notification command included, has a budget of five seconds:
 a command that hangs is stopped at five seconds, with its processes, and holds the owner for no longer. A notice whose command was stopped
-still has its file, so it counts as sent: it is not written again, and the handoff is recorded. The next notice waits about a minute (twelve judgements at the five-second tick) after such a stop, so a hanging command costs the owner one budget a minute and the other proposals' notices go out later. The same pause follows a notification command that succeeds only after more than half the budget (2.5 seconds), so a backlog of slow commands cannot hold the owner's loop at every tick either.
+still has its file, so it counts as sent: it is not written again, and the handoff is recorded. The next notice waits about a minute (twelve judgements at the five-second tick) after such a stop, so a hanging command costs the owner one budget a minute and the other proposals' notices go out later. The same pause follows a notification command that succeeds only after more than half the budget (2.5 seconds), so a backlog of slow commands cannot hold the owner's loop at every tick either. The pause holds back the notices only: an agreed proposal still runs and a dropped one is still dropped at its deadline in every judgement. At its deadline the settlement records every vote with its reason in the room, after the outcome line.
 Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
 also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
 the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
-next vote; one whose proposer's permission or target is gone is dropped when a vote would run it.
+deadline or at its next vote; one whose proposer's permission or target is gone is dropped when it would run.
 
-A run at the close of a `lead` window is not made yet: the close only sends an unresolved proposal to the
-human, so a proposal the lead's window agrees on waits for a vote until the rest of item 3.1 lands.
+An agreed proposal runs at its deadline too: the owner runs the stored request as its proposer's request, with the
+proposer's permission and the target checked again at that moment. A proposal whose permission or target is gone then
+is dropped and logged, never run late. The settlement is saved before the command runs, so a restart of the daemon
+does not run the proposal a second time.
 
 The state file gains the optional `supervision.escalations` list when the human is handed a proposal. The list only
 grows: it stays in `state.json` after the human decides the proposal. An older daemon refuses a state that has it,

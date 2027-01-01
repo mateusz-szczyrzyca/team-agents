@@ -1510,3 +1510,405 @@ async fn the_lead_of_the_time_of_the_vote_runs_the_proposal() {
     );
     checked.started.writer.close().unwrap();
 }
+
+/// The configuration of the lead rule with two supervisors, alpha the lead of the first hours.
+const LEAD_CONFIG: &str = "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"lead\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n";
+
+/// How many room entries of `owner` mention `needle`.
+fn room_mentions(owner: &Owner, needle: &str) -> usize {
+    owner
+        .parts
+        .state
+        .room()
+        .iter()
+        .filter(|entry| String::from(entry.text.clone()).contains(needle))
+        .count()
+}
+
+/// Under the lead rule the lead's own proposal runs at its deadline when no supervisor voted no: it is settled as agreed,
+/// recorded in the room once, and not announced to the human.
+#[tokio::test]
+async fn a_lead_proposal_runs_at_its_deadline_without_a_no() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "the lead's proposal is agreed at its deadline"
+    );
+    assert_eq!(
+        room_mentions(&checked.owner, "executing"),
+        1,
+        "the run is recorded once in the room"
+    );
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        0,
+        "an agreed proposal is not announced to the human"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// A proposal agreed at its deadline is settled in the saved state, so an owner started again from that state does not
+/// run it a second time.
+#[tokio::test]
+async fn a_lead_proposal_run_at_the_deadline_is_not_run_again_after_a_restart() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    checked.started.writer.close().unwrap();
+
+    let saved = checked.owner.parts.store.load().await.unwrap();
+    let mut restarted = checked_owner_with(&saved, LEAD_CONFIG).await;
+    restarted.daemon.clock.advance(time::Duration::minutes(16));
+    let later = Timestamp::now(&restarted.owner.parts.clock).unwrap();
+    restarted.owner.expire_proposals(later).await.unwrap();
+
+    assert_eq!(
+        restarted.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "the restarted owner keeps the settlement"
+    );
+    assert_eq!(
+        room_mentions(&restarted.owner, "executing"),
+        1,
+        "the restarted owner does not run it again: the saved room keeps the one run of the first owner"
+    );
+    restarted.started.writer.close().unwrap();
+}
+
+/// A lead's proposal whose target no longer exists at its deadline is dropped and logged, never run late.
+#[tokio::test]
+async fn a_lead_proposal_whose_target_is_gone_at_the_deadline_is_dropped() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    {
+        let (_, mut member) = checked.owner.parts.state.find_task_mut(&task(2)).unwrap();
+        member.transition(agent_core::status::TaskStatus::Running).unwrap();
+        member.transition(agent_core::status::TaskStatus::Done).unwrap();
+    }
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Dropped),
+        "a proposal whose target is gone is dropped at its deadline"
+    );
+    assert_eq!(
+        room_mentions(&checked.owner, "executing"),
+        0,
+        "a dropped proposal runs nothing"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// The status of task 2 in `checked`'s state.
+fn task_two_status(checked: &Checked) -> agent_core::status::TaskStatus {
+    checked.owner.parts.state.find_task(&task(2)).unwrap().member.status()
+}
+
+/// The lead's proposal to stop task 2 is applied at its deadline: the run is the proposer's request, not only a record.
+#[tokio::test]
+async fn a_lead_stop_is_applied_at_its_deadline() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    assert_ne!(task_two_status(&checked), agent_core::status::TaskStatus::Stopped);
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "the lead's proposal is agreed at its deadline"
+    );
+    assert_eq!(
+        task_two_status(&checked),
+        agent_core::status::TaskStatus::Stopped,
+        "the agreed stop is applied to task 2 at the deadline"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// A proposal whose proposer is no longer configured when its deadline comes is dropped, recorded in the room, and its
+/// command is not applied.
+#[tokio::test]
+async fn a_proposal_of_a_removed_proposer_is_dropped_at_its_deadline() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = offer(
+        &mut checked.owner,
+        "beta",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let saved = checked.owner.parts.state.clone();
+    checked.started.writer.close().unwrap();
+
+    let without_beta = "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"lead\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n";
+    let mut restarted = checked_owner_with(&saved, without_beta).await;
+    restarted.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&restarted.owner.parts.clock).unwrap();
+    restarted.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        restarted.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Dropped),
+        "a proposal of a removed proposer is dropped at its deadline"
+    );
+    assert_eq!(
+        room_mentions(&restarted.owner, &format!("{id} dropped")),
+        1,
+        "the drop is recorded in the room once"
+    );
+    assert_eq!(
+        task_two_status(&restarted),
+        agent_core::status::TaskStatus::Queued,
+        "a dropped proposal does not stop task 2"
+    );
+    restarted.started.writer.close().unwrap();
+}
+
+/// A proposal agreed at its deadline is saved, so an owner started from the stored state does not run it again.
+#[tokio::test]
+async fn a_lead_proposal_run_at_the_deadline_is_saved_before_a_restart() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    checked.started.writer.close().unwrap();
+
+    let stored = checked.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "the settlement is on disk once the run is recorded"
+    );
+    let mut restarted = checked_owner_with(&stored, LEAD_CONFIG).await;
+    restarted.daemon.clock.advance(time::Duration::minutes(16));
+    let later = Timestamp::now(&restarted.owner.parts.clock).unwrap();
+    restarted.owner.expire_proposals(later).await.unwrap();
+    assert_eq!(
+        room_mentions(&restarted.owner, "executing"),
+        1,
+        "the owner started from the stored state runs nothing again"
+    );
+    restarted.started.writer.close().unwrap();
+}
+
+/// A notice that cannot be written does not hold back an agreed proposal: the run happens at the same judgement.
+#[tokio::test]
+async fn a_failed_notice_does_not_hold_back_an_agreed_run() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let unresolved = offer(
+        &mut checked.owner,
+        "beta",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let agreed = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+
+    let dir = checked.daemon.home.notifications_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::write(&dir, "a file where the notifications directory belongs").unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&agreed),
+        Some(agent_core::state::Settlement::Agreed),
+        "the agreed proposal runs although the notice of the other one was not written"
+    );
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&unresolved),
+        None,
+        "the unresolved proposal stays open"
+    );
+    std::fs::remove_file(&dir).unwrap();
+    checked.started.writer.close().unwrap();
+}
+
+/// An unresolved proposal whose notice cannot be written stays open over several judgements, and a proposal agreed later
+/// still runs: the notice does not hold back the runs of the judgements that follow.
+#[tokio::test]
+async fn an_undeliverable_notice_does_not_hold_back_a_run_over_several_judgements() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let unresolved = offer(
+        &mut checked.owner,
+        "beta",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let first_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+
+    let dir = checked.daemon.home.notifications_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::write(&dir, "a file where the notifications directory belongs").unwrap();
+    for _ in 0..4 {
+        checked.owner.expire_proposals(first_deadline).await.unwrap();
+    }
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&unresolved),
+        None,
+        "the unresolved proposal stays open while its notice cannot be written"
+    );
+
+    let agreed = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let later = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(later).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&agreed),
+        Some(agent_core::state::Settlement::Agreed),
+        "the agreed proposal runs after four judgements with an undeliverable notice"
+    );
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&unresolved),
+        None,
+        "the unresolved proposal is still open: its notice still cannot be written"
+    );
+    std::fs::remove_file(&dir).unwrap();
+    checked.started.writer.close().unwrap();
+}
+
+/// The deadline's settlement records the votes with their reasons in the room, so the supervisors read them once the
+/// proposal is resolved.
+#[tokio::test]
+async fn the_deadline_resolution_records_every_vote_with_its_reason() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    let _routed = vote_on(&mut checked.owner, "beta", &id, true, "looks fine").await;
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed)
+    );
+    assert_eq!(
+        room_mentions(&checked.owner, "looks fine"),
+        1,
+        "beta's reason is in the room once the proposal is settled"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// The lead at a deadline is the lead of the proposal's opening: a proposal opened under the former lead is not run by
+/// the new lead's silence, and the former lead's objection time is not cut short by the rotation.
+#[tokio::test]
+async fn a_deadline_reads_the_lead_of_the_opening() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"lead\"\nlead_hours = 1\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    checked.daemon.clock.advance(time::Duration::minutes(55));
+    let id = offer(
+        &mut checked.owner,
+        "beta",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        None,
+        "alpha led when beta proposed: without alpha's yes the proposal is not run at the deadline"
+    );
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the unresolved proposal is handed to the human"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// A notification command that is backing off does not hold back an agreed run: only the notices wait.
+#[tokio::test]
+async fn an_agreed_run_is_not_held_by_a_notice_backoff() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    checked.owner.notice_retry_skips = 12;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Agreed),
+        "a backoff of the notices does not delay the deadline's run"
+    );
+    checked.started.writer.close().unwrap();
+}
+
+/// A proposal dropped at its deadline when no supervisor is configured any more is saved: with no room to write, the
+/// settlement is the only record, and an owner started from the stored state does not judge it again.
+#[tokio::test]
+async fn a_drop_with_no_supervisor_left_is_saved_at_its_deadline() {
+    let mut checked = checked_owner_with(&pair_state(), LEAD_CONFIG).await;
+    let id = stop_proposal(&mut checked).await;
+    let saved = checked.owner.parts.state.clone();
+    checked.started.writer.close().unwrap();
+
+    let no_supervisors = "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n";
+    let mut restarted = checked_owner_with(&saved, no_supervisors).await;
+    restarted.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&restarted.owner.parts.clock).unwrap();
+    restarted.owner.expire_proposals(at_deadline).await.unwrap();
+
+    let stored = restarted.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_settlement(&id),
+        Some(agent_core::state::Settlement::Dropped),
+        "the drop is on disk"
+    );
+    restarted.started.writer.close().unwrap();
+}

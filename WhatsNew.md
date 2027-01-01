@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.517.0 — 01.01.2027 — PR #1355
+
+### New features
+- [agent] Under agreement "lead", the lead's own proposal now runs when its objection time ends without a no vote, once, also after a restart of the daemon; one whose target is gone by then is dropped. Before, it waited for a vote.
+
 ## agent 0.516.0 · agent-core 0.434.0 · agent-runtime 0.329.0 · agent-web 0.164.0 — 01.01.2027 — PR #1353
 
 ### Bug fixes
