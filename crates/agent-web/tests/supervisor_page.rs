@@ -1090,3 +1090,118 @@ async fn an_empty_room_with_matching_questions_signature_returns_no_content() ->
     assert!(resync.contains("First entry"), "{resync}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_choice_text_with_markup_is_rendered_as_text() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry_at(
+        "M-1",
+        "2026-11-11T19:40:00Z",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "Pick one:\n\nChoose one:\na) <script>x</script>\nb) Keep it",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(!html.contains("<script>x</script>"), "{html}");
+    assert!(
+        html.contains("value=\"a) &lt;script&gt;x&lt;/script&gt;\""),
+        "radio value must escape markup: {html}"
+    );
+    assert!(
+        html.contains("<span>a) &lt;script&gt;x&lt;/script&gt;</span>"),
+        "radio label must escape markup: {html}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_with_choices_shows_a_radio_form_posting_reply_to_and_to() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Supervisor("rex".parse()?),
+            "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate",
+        )?,
+        entry_at(
+            "M-2",
+            "2026-11-11T19:41:00Z",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Choose one:\na) Human option one\nb) Human option two",
+        )?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let m1_start = html.find("data-id=\"M-1\"").ok_or("M-1 missing")?;
+    let m2_start = html.find("data-id=\"M-2\"").ok_or("M-2 missing")?;
+    let m1 = &html[m1_start..m2_start];
+    let m2_end = html[m2_start..]
+        .find("</article>")
+        .map(|offset| m2_start + offset)
+        .ok_or("M-2 closing tag missing")?;
+    let m2 = &html[m2_start..m2_end];
+
+    assert!(m1.contains("hx-post=\"/supervisor/say\""), "{m1}");
+    assert!(m1.contains("action=\"/supervisor/say\""), "{m1}");
+    assert!(m1.contains("name=\"to\" value=\"rex\""), "{m1}");
+    assert!(m1.contains("name=\"reply_to\" value=\"M-1\""), "{m1}");
+    assert!(m1.contains("name=\"request\" value=\""), "{m1}");
+    assert!(
+        m1.contains("type=\"radio\" name=\"choice\" value=\"a) Merge now\""),
+        "{m1}"
+    );
+    assert!(
+        m1.contains("type=\"radio\" name=\"choice\" value=\"b) Wait for gate\""),
+        "{m1}"
+    );
+    assert!(m1.contains("name=\"note\""), "{m1}");
+    assert!(m1.contains(">Send</button>"), "{m1}");
+
+    // Human messages never get choice buttons.
+    assert!(!m2.contains("type=\"radio\""), "{m2}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_replied_choice_shows_what_was_chosen_and_no_buttons() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reply = entry_at(
+        "M-2",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "b) Wait for gate\n\nWait until CI is green.",
+    )?;
+    reply.reply_to = Some("M-1".parse()?);
+    let entries = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Supervisor("rex".parse()?),
+            "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate",
+        )?,
+        reply,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let m1_start = html.find("data-id=\"M-1\"").ok_or("M-1 missing")?;
+    let m2_start = html.find("data-id=\"M-2\"").ok_or("M-2 missing")?;
+    let m1 = &html[m1_start..m2_start];
+
+    assert!(m1.contains("You chose b) Wait for gate"), "{m1}");
+    assert!(!m1.contains("type=\"radio\""), "{m1}");
+    assert!(!m1.contains("name=\"choice\""), "{m1}");
+    assert!(!m1.contains(">Send</button>"), "{m1}");
+    Ok(())
+}

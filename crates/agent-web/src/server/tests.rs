@@ -2063,3 +2063,48 @@ async fn a_confirmed_post_renders_a_new_request_id() {
     let parsed = RoomRequestId::from_str(&id).expect("the new id follows its rules");
     assert_eq!(parsed.as_str(), id);
 }
+
+#[tokio::test]
+async fn a_choice_form_post_sends_to_reply_to_request_and_note() {
+    use agent_core::ids::RoomRequestId;
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: Some("M-2".parse().unwrap()),
+            },
+        ))
+    });
+    let (status, body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=M-1&request=choice-req-1&choice=b)+Wait+for+gate&note=Wait+for+CI",
+    )
+    .await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        reply_to,
+        request,
+    }) = request.command
+    else {
+        panic!("the choice form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(supervisor.as_ref().map(|name| name.as_str()), Some("rex"));
+    assert_eq!(reply_to, Some("M-1".parse().unwrap()));
+    assert_eq!(request, Some(RoomRequestId::from_str("choice-req-1").unwrap()));
+    assert_eq!(text.as_str(), "b) Wait for gate\n\nWait for CI");
+    assert!(body.contains("You chose b) Wait for gate"), "{body}");
+    assert!(!body.contains("type=\"radio\""), "{body}");
+}
