@@ -565,3 +565,139 @@ async fn a_list_broken_at_the_merge_commit_offers_only_b() {
         settled[0].outcome
     );
 }
+
+#[tokio::test]
+async fn a_merge_without_commit_records_a_broken_question() {
+    use std::path::Path;
+    use std::str::FromStr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::ids::{BranchName, ItemId};
+    use agent_core::state::{CommitId, MergeReceipt, PrNumber, PullRequest, Timestamp};
+    use agent_runtime::agentbus::AgentBus;
+    use agent_runtime::clock::{SharedClock, SystemClock};
+    use agent_runtime::harness_prompts::HarnessPrompts;
+    use agent_runtime::process::Supervisor;
+    use agent_runtime::prompts::PromptLoader;
+    use agent_runtime::questions_prompts::QuestionsPrompts;
+    use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+    use agent_runtime::settings::Settings;
+    use agent_runtime::store::StateStore;
+    use agent_runtime::team_prompts::TeamPrompts;
+    use rand::{SeedableRng, rngs::StdRng};
+    use tokio::sync::{broadcast, mpsc};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::daemon::owner::{Owner, OwnerParts};
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    rig.start().await;
+    let (team_id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PRODUCES_LIST,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let lead = tasks[0].clone();
+    rig.status_is(&lead, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let store = Arc::new(StateStore::open(rig.home.clone()).await.unwrap());
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language().clone();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, &language).await.unwrap());
+    let clock = SharedClock::new(SystemClock);
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(std::num::NonZeroUsize::new(4).unwrap()),
+        clock: clock.clone(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(1),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: AbsolutePath::from_str("/opt/bin").unwrap(),
+    });
+    let (notices, _deliveries) = mpsc::channel(16);
+    let (events, _kept) = broadcast::channel(16);
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, &language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, &language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, &language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: clock.clone(),
+        rng: StdRng::seed_from_u64(1),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: Duration::from_millis(20),
+        store,
+        settings: Arc::clone(&settings),
+        texts,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
+            200 * 1024 * 1024 * 1024,
+        )),
+    };
+    let mut owner = Owner::new(parts, CancellationToken::new());
+
+    let item: ItemId = "1.1".parse().unwrap();
+    let pr = PrNumber::new(NonZeroU32::new(7).unwrap());
+    let head = CommitId::try_from("a".repeat(40)).unwrap();
+    let receipt = MergeReceipt {
+        pr: PullRequest {
+            number: pr,
+            branch: BranchName::try_from("agents/claude-1/task-1-1.1".to_owned()).unwrap(),
+            opened_at: Timestamp::now(&clock).unwrap(),
+        },
+        head,
+        commit: None,
+    };
+    owner
+        .record_produced_list_questions(&team_id, pr, &[item], Some(&receipt))
+        .await
+        .unwrap();
+
+    let sidecar = read_sidecar(&rig, &lead);
+    assert_eq!(
+        sidecar.len(),
+        1,
+        "a merge receipt without a commit must record a broken produced-list question"
+    );
+    assert!(
+        matches!(
+            &sidecar[0].outcome,
+            ProducedListOutcome::Broken {
+                state: BrokenProducedListState::Waiting,
+                error,
+            } if error.contains("commit")
+        ),
+        "{:?}",
+        sidecar[0].outcome
+    );
+    let text = std::fs::read_to_string(rig.home.questions_file(&lead, NonZeroU32::MIN)).unwrap();
+    assert!(!text.contains("a) Start it with the recommended agents"), "{text}");
+    assert!(
+        text.contains("b) Do not start it; the list stays in the repository."),
+        "{text}"
+    );
+}
