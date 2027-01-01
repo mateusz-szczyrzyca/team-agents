@@ -1,4 +1,6 @@
 //! The owner's judgement of open supervisor proposals at their deadlines: an unresolved one is told to the human once.
+use std::time::Duration;
+
 use agent_core::decide::agreement;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
@@ -20,6 +22,11 @@ const NOTICE_REASON_BYTES: usize = MAX_BODY_BYTES - NOTICE_TEXT_BYTES;
 /// Unresolved proposals the human is told about in one judgement. A notification command that hangs holds the owner's
 /// loop for its whole timeout per notice, so the others wait for the next tick.
 const NOTICES_PER_JUDGEMENT: usize = 1;
+
+/// How long one judgement waits for the notice it sends, the notification command included. The notifier bounds a command
+/// at 30 seconds, and the owner's loop must not wait that long: a delivery that takes longer is a failed one, the
+/// proposal stays open, and a later judgement sends the notice again.
+const NOTICE_DELIVERY_BUDGET: Duration = Duration::from_secs(5);
 
 /// Largest reason the room keeps, in bytes: a reason is never longer than the room's own limit.
 const MAX_REASON_BYTES: usize = 16 * 1024;
@@ -166,10 +173,20 @@ impl Owner {
                 return Ok(());
             }
         };
-        match self.try_deliver(&title, &body, "proposal notice").await {
-            Ok(()) => {}
+        let delivery = self.try_deliver(&title, &body, "proposal notice");
+        match tokio::time::timeout(NOTICE_DELIVERY_BUDGET, delivery).await {
+            Ok(Ok(())) => {}
             // The cause was logged where it happened: the proposal stays open and is judged again at the next tick.
-            Err(NotDelivered) => return Ok(()),
+            Ok(Err(NotDelivered)) => return Ok(()),
+            Err(elapsed) => {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    proposal = %proposal.id,
+                    error = %elapsed,
+                    "the notice of an unresolved proposal missed its delivery budget; the next judgement sends it again"
+                );
+                return Ok(());
+            }
         }
         let mut announced = self.parts.state.proposal_escalations().to_vec();
         announced.push(proposal.id.clone());
