@@ -67,6 +67,9 @@ const RUN_METADATA_BYTES_SQL: &str = "\
     + octet_length(l.working_dir) + octet_length(l.program) + octet_length(l.cut) \
     FROM launches l WHERE l.run = r.run), 0) + COALESCE((SELECT octet_length(json_quote(e.final_message)) \
     + octet_length(e.cut) FROM run_ends e WHERE e.run = r.run), 0) + 2048";
+/// The most runs one bounded runs read may load.
+const MAX_RUNS_READ: NonZeroUsize = NonZeroUsize::new(10_000).unwrap();
+
 /// The least severe level a page of the daemon log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinLevel {
@@ -767,11 +770,27 @@ impl Reader {
     /// [`ReadError`] when the history cannot be read or the bounded read stops early.
     pub fn runs_within(
         &self,
-        _filter: &query::LogFilter,
-        _limit: usize,
-        _cancelled: &dyn Fn() -> bool,
+        filter: &query::LogFilter,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<RunRow>, ReadError> {
-        Ok(Vec::new())
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let (runs, next) = self.covered_page(filter, None, MAX_RUNS_READ, limit)?;
+        if next.is_some() {
+            return Err(ReadError::TooLarge { limit });
+        }
+        if let [row] = runs.as_slice() {
+            let size = self.run_metadata_size(&row.start.value.run)?.unwrap_or(0);
+            if size > limit {
+                return Err(ReadError::TooLarge { limit });
+            }
+        }
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        Ok(runs)
     }
 
     /// The runs of `team`, oldest first.

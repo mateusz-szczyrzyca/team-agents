@@ -222,6 +222,7 @@ impl RowArgs {
                 view,
                 format,
                 zones.output,
+                None,
                 out,
             );
         }

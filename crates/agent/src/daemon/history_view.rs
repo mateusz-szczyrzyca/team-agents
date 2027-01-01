@@ -119,8 +119,8 @@ async fn answer_within(
                         run: run.as_ref(),
                         agent: agent.as_ref(),
                     };
-                    let mut text = Vec::new();
-                    views::print(
+                    let cancelled = cancel.probe();
+                    views::print_bounded(
                         &reader,
                         round,
                         team.as_ref(),
@@ -128,10 +128,11 @@ async fn answer_within(
                         subject,
                         print_format(format),
                         zone,
-                        &mut text,
+                        max_bytes,
+                        &cancelled,
                     )
-                    .map_err(|error| view_failure(&error))?;
-                    text
+                    .map_err(|error| view_failure(&error))?
+                    .into_bytes()
                 }
                 HistoryView::Stats => {
                     let statistics = reader
