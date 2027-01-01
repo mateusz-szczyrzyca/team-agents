@@ -2566,6 +2566,19 @@ mod control_daemon_process {
         (dir, home, daemon)
     }
 
+    /// Starts the daemon of a home with the named supervisors and a year of outside-call retention, and waits for its
+    /// supervisor socket.
+    fn supervisor_daemon_keeping_calls(names: &[&str]) -> (tempfile::TempDir, Home, Daemon) {
+        let (dir, home) = supervisor_home(names);
+        let config = std::fs::read_to_string(home.config_file()).expect("the config reads");
+        std::fs::write(home.config_file(), format!("{config}\n[log]\ncalls_keep_days = 365\n"))
+            .expect("the config writes");
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        (dir, home, daemon)
+    }
+
     /// Seeds `count` daemon log rows on `task`, each with a message of `bytes` bytes, and returns the time of the last.
     fn seed_task_rows(
         home: &Home,
@@ -3568,7 +3581,7 @@ mod control_daemon_process {
 
     #[test]
     fn calls_through_the_daemon_match_the_file() {
-        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
         let (task, _run) = seed_recorded_run(&home);
         seed_outside_calls(&home, &task);
         let empty = tempfile::tempdir().expect("a temporary directory");
@@ -3612,7 +3625,7 @@ mod control_daemon_process {
 
     #[test]
     fn a_supervisor_calls_follow_prints_a_later_call_once() {
-        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
         let (task, _run) = seed_recorded_run(&home);
         seed_outside_calls(&home, &task);
         let empty = tempfile::tempdir().expect("a temporary directory");
@@ -3641,22 +3654,34 @@ mod control_daemon_process {
             }
         });
         let mut lines = Vec::new();
-        let wait_for = |lines: &mut Vec<String>, needle: &str| {
+        let wait_for = |lines: &mut Vec<String>, needle: &str| -> Result<(), String> {
             let deadline = Instant::now() + PATIENCE;
             while !lines.iter().any(|line| line.contains(needle)) {
                 let remaining = deadline.checked_duration_since(Instant::now()).unwrap_or_default();
-                let line = match receiver.recv_timeout(remaining) {
-                    Ok(line) => line,
+                match receiver.recv_timeout(remaining) {
+                    Ok(line) => lines.push(line),
                     Err(
                         std::sync::mpsc::RecvTimeoutError::Timeout | std::sync::mpsc::RecvTimeoutError::Disconnected,
-                    ) => panic!("timed out waiting for {needle:?} in the calls follow; got {lines:?}"),
-                };
-                lines.push(line);
+                    ) => {
+                        return Err(format!(
+                            "timed out waiting for {needle:?} in the calls follow; got {lines:?}"
+                        ));
+                    }
+                }
             }
+            Ok(())
         };
-        wait_for(&mut lines, "board add");
+        if let Err(message) = wait_for(&mut lines, "board add") {
+            child.kill().expect("the follow is stopped");
+            let output = child.wait_with_output().expect("the follow ends");
+            panic!("{message}; child stderr: {}", String::from_utf8_lossy(&output.stderr));
+        }
         insert_later_call(&home, &task);
-        wait_for(&mut lines, "push");
+        if let Err(message) = wait_for(&mut lines, "push") {
+            child.kill().expect("the follow is stopped");
+            let output = child.wait_with_output().expect("the follow ends");
+            panic!("{message}; child stderr: {}", String::from_utf8_lossy(&output.stderr));
+        }
         child.kill().expect("the follow is stopped");
         let output = child.wait_with_output().expect("the follow ends");
         reader.join().expect("the stdout reader ends");
@@ -3716,7 +3741,7 @@ mod control_daemon_process {
 
     #[test]
     fn no_agent_log_form_of_a_supervisor_names_the_row_form() {
-        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
         let (task, _run) = seed_recorded_run(&home);
         seed_outside_calls(&home, &task);
         let empty = tempfile::tempdir().expect("a temporary directory");
