@@ -7,6 +7,7 @@ use std::str::FromStr;
 use agent_core::decide::reminders::{ReminderKind, ReminderRow};
 use agent_core::ids::{AgentName, RunId};
 use agent_core::log::{LogEntry, LogEvent};
+use agent_core::state::Timestamp;
 
 use super::query::{LogFilter, LogWindow};
 use super::{ReadError, Reader, Row_};
@@ -31,15 +32,35 @@ impl Reader {
     /// [`ReadError::Query`] when the log or the runs cannot be read; [`ReadError::Value`] when a row of these events
     /// has no valid `agent`, or a `commit_followed` row has no whole `minutes`.
     pub fn reminder_rows(&self) -> Result<Vec<ReminderRow>, ReadError> {
+        self.reminder_rows_since(None, &|| false)
+    }
+
+    /// The rows of the log events of [`reminder_rows`](Self::reminder_rows) at or after `since`, stopping when
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError::Cancelled`] when `cancelled` is true; otherwise as [`reminder_rows`](Self::reminder_rows).
+    pub fn reminder_rows_since(
+        &self,
+        since: Option<Timestamp>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<ReminderRow>, ReadError> {
         let mut models: HashMap<RunId, Option<String>> = HashMap::new();
         let mut rows = Vec::new();
         for (event, kind) in EVENTS {
+            if cancelled() {
+                return Err(ReadError::Cancelled);
+            }
             let filter = LogFilter {
                 event: Some(event),
+                since,
                 ..LogFilter::default()
             };
             let window = LogWindow::After { id: 0, limit: u32::MAX };
             for entry in self.log_rows(&filter, window)? {
+                if cancelled() {
+                    return Err(ReadError::Cancelled);
+                }
                 let model = self.cached_model_of(entry.run(), &mut models)?;
                 rows.push(row_of(&entry, kind, model)?);
             }

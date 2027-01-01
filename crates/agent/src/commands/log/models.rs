@@ -23,6 +23,25 @@ pub(crate) fn print(
     out: &mut impl Write,
 ) -> Result<(), LogError> {
     let reader = Reader::open(history)?;
+    print_from_reader(&reader, days, now, zone, format, out, &|| false)
+}
+
+/// Prints the model profiles read from `reader`, stopping when `cancelled` is true.
+///
+/// # Errors
+/// As [`print`], and [`LogError::Cancelled`] when `cancelled` is true.
+pub(crate) fn print_from_reader(
+    reader: &Reader,
+    days: u32,
+    now: Timestamp,
+    zone: Zone,
+    format: CallFormat,
+    out: &mut impl Write,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), LogError> {
+    if cancelled() {
+        return Err(LogError::Cancelled);
+    }
     if days == 0 {
         return print_rows(&[], &[], days, format, out);
     }
@@ -40,7 +59,13 @@ pub(crate) fn print(
     let from = midnight(first)?;
     let to = midnight(next)?;
     let rounds = reader.round_facts_between(from, to)?;
+    if cancelled() {
+        return Err(LogError::Cancelled);
+    }
     let runs = reader.run_facts_between(from, to)?;
+    if cancelled() {
+        return Err(LogError::Cancelled);
+    }
     print_rows(&profile_rows(&rounds, &runs), &runs, days, format, out)
 }
 

@@ -764,6 +764,22 @@ impl Reader {
         super::calls::read_rows_of_tasks(&snapshot, query, tasks)
     }
 
+    /// The rows of `outside_calls` that `query` asks for, refused when their payload passes `limit` bytes or
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the query fails, a stored value does not parse, the payload passes the budget, or the read is
+    /// cancelled.
+    pub fn outside_calls_within(
+        &self,
+        query: &super::calls::CallQuery,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows_within(&snapshot, query, limit, cancelled)
+    }
+
     /// The rows of `outside_calls` of `tasks` that `query` asks for, refused when their payload passes `limit` bytes or
     /// `cancelled` is true.
     ///

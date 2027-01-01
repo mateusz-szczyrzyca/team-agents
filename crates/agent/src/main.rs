@@ -1561,7 +1561,8 @@ fn log_models(
         return Ok(());
     }
     let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
-    commands::log::models::print(&home.history_file(), args.days, now, environment.zone(), format, out)?;
+    let zone = if args.utc { Zone::Utc } else { environment.zone() };
+    commands::log::models::print(&home.history_file(), args.days, now, zone, format, out)?;
     Ok(())
 }
 

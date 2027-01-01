@@ -3797,6 +3797,70 @@ mod control_daemon_process {
     }
 
     #[test]
+    fn calls_through_the_daemon_apply_task_run_and_until_filters() {
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
+        let (task, run) = seed_recorded_run(&home);
+        seed_outside_calls(&home, &task);
+        let other_task: agent_core::ids::TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+        let connection = rusqlite::Connection::open(home.history_file()).expect("the history opens");
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,\
+                 stdout,stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:04Z','git','other task',\
+                 '[]',NULL,NULL,?1,NULL,5,0,'ok','',0,'',0)",
+                rusqlite::params![other_task.as_str()],
+            )
+            .expect("the other task's call is written");
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,\
+                 stdout,stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:05Z','git','of the run',\
+                 '[]',NULL,NULL,?1,?2,5,0,'ok','',0,'',0)",
+                rusqlite::params![task.as_str(), run.as_str()],
+            )
+            .expect("the run's call is written");
+        drop(connection);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args_list = [
+            vec!["--calls", "--task", task.as_str(), "--utc"],
+            vec!["--calls", "--task", task.as_str(), "--run", run.as_str(), "--utc"],
+            vec![
+                "--calls",
+                "--task",
+                task.as_str(),
+                "--until",
+                "2026-11-21T12:50:01Z",
+                "--utc",
+            ],
+            vec!["--calls", "--until", "2026-11-21T12:50:02Z", "--utc"],
+        ];
+        for args in args_list {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
     fn a_supervisor_reminders_with_a_scope_fails_on_the_client() {
         let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
         let (_task, _run) = seed_recorded_run(&home);
