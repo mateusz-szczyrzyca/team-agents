@@ -159,6 +159,13 @@ impl Owner {
             self.parts.state.set_proposals(previous);
             return Err(error);
         }
+        tracing::info!(
+            event = agent_core::log::LogEvent::ProposalOpened.as_str(),
+            proposal = %id,
+            by = %by,
+            command = command_name,
+            "a proposal was opened"
+        );
         let open_text = format!("proposal {id} opened by {by}: {command_name}");
         // The proposal is already saved and acknowledged; a failed room audit is a side effect and its wake still
         // goes out, so a retry does not create a second proposal.

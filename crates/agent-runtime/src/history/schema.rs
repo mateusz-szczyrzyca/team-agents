@@ -777,4 +777,10 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 104,
         sql: include_str!("104-disk-reclaimed-event.sql"),
     },
+    // Admits the proposal events of a supervisors' room vote while keeping every older row, its rounds and their search
+    // entries.
+    Migration {
+        version: 105,
+        sql: include_str!("105-proposal-events.sql"),
+    },
 ];
