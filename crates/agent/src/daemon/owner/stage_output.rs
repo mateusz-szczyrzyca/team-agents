@@ -1,5 +1,8 @@
 //! Reading the last lines of a failed stage check's log, for the findings and refusals that quote them.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::Path;
 
 /// How many bytes from the end of a failed check's log its finding or refusal reads.
