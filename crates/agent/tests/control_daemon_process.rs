@@ -3330,7 +3330,8 @@ mod control_daemon_process {
         through_names.sort();
         assert_eq!(through_names, direct_names);
         for (table, count) in direct_tables {
-            if table == "daemon_logs" {
+            // The daemon audits the request itself into daemon_logs, whose trigger also updates the FTS search tables.
+            if table == "daemon_logs" || table.starts_with("history_search") {
                 continue;
             }
             assert_eq!(through_tables.get(table), Some(count), "table {table}");
