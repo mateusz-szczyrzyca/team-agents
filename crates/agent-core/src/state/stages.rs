@@ -509,10 +509,12 @@ pub struct ProducedListQuestion {
     pub item: ItemId,
     /// The merged pull request.
     pub pr: PrNumber,
-    /// The merge commit where the produced list was read.
-    pub commit: CommitId,
-    /// Relative path of the produced task list file.
-    pub path: RepoPath,
+    /// The merge commit where the produced list was read, or `None` when the merge receipt reported none.
+    #[serde(default)]
+    pub commit: Option<CommitId>,
+    /// Relative path of the produced task list file, or `None` when the item's `Produces:` line could not be parsed.
+    #[serde(default)]
+    pub path: Option<RepoPath>,
     /// Check outcome at the merge commit and lifecycle state of this question.
     pub outcome: ProducedListOutcome,
 }
@@ -701,8 +703,8 @@ mod produced_list_tests {
             team: "team-20261111-193001-a1b2".parse().unwrap(),
             item: "1.1".parse().unwrap(),
             pr: PrNumber::new(NonZeroU32::new(7).unwrap()),
-            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
-            path: "tasks/next.md".parse().unwrap(),
+            commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
+            path: Some("tasks/next.md".parse().unwrap()),
             outcome: ProducedListOutcome::Valid {
                 text: "# Next\n".to_owned(),
                 recommended: agent_list(&["claude-1"]),
@@ -724,5 +726,58 @@ mod produced_list_tests {
             let decoded: ProducedListQuestion = serde_json::from_str(&json).unwrap();
             assert_eq!(decoded, question);
         }
+    }
+
+    #[test]
+    fn produced_list_question_roundtrips_absent_commit_and_path() {
+        let broken_missing = ProducedListQuestion {
+            number: NonZeroU32::MIN,
+            team: "team-20261111-193001-a1b2".parse().unwrap(),
+            item: "1.1".parse().unwrap(),
+            pr: PrNumber::new(NonZeroU32::new(7).unwrap()),
+            commit: None,
+            path: None,
+            outcome: ProducedListOutcome::Broken {
+                error: "invalid Produces: line".to_owned(),
+                state: BrokenProducedListState::Waiting,
+            },
+        };
+        let json = serde_json::to_string(&broken_missing).unwrap();
+        let decoded: ProducedListQuestion = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, broken_missing);
+
+        let omitted = r#"{
+            "number": 1,
+            "team": "team-20261111-193001-a1b2",
+            "item": "1.1",
+            "pr": 7,
+            "outcome": {
+                "outcome": "broken",
+                "error": "invalid Produces: line",
+                "state": "waiting"
+            }
+        }"#;
+        let decoded_omitted: ProducedListQuestion = serde_json::from_str(omitted).unwrap();
+        assert_eq!(decoded_omitted, broken_missing);
+
+        let legacy = r#"{
+            "number": 1,
+            "team": "team-20261111-193001-a1b2",
+            "item": "1.1",
+            "pr": 7,
+            "commit": "cccccccccccccccccccccccccccccccccccccccc",
+            "path": "tasks/next.md",
+            "outcome": {
+                "outcome": "broken",
+                "error": "missing file",
+                "state": "waiting"
+            }
+        }"#;
+        let decoded_legacy: ProducedListQuestion = serde_json::from_str(legacy).unwrap();
+        assert_eq!(
+            decoded_legacy.commit,
+            Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap())
+        );
+        assert_eq!(decoded_legacy.path, Some("tasks/next.md".parse().unwrap()));
     }
 }

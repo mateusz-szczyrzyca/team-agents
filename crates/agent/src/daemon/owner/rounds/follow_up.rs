@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use agent_core::config::{CheckName, OnFail, RepoName, RulesFileName, StageName};
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
@@ -511,13 +511,7 @@ impl Owner {
         check_like_run(&task_list_text).map_err(|e| FollowUpRefusal::from_check(list.name(), e))?;
         let task_list =
             TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;
-        let mut names: Vec<AgentName> = Vec::new();
-        for (role, member) in found.crew().roster() {
-            if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) {
-                names.push(member.agent().agent_name());
-            }
-        }
-        let agents = AgentList::try_from(names).map_err(|e| FollowUpRefusal::InvalidAgents(source.clone(), e))?;
+        let agents = team_roster_agents(found).map_err(|e| FollowUpRefusal::InvalidAgents(source.clone(), e))?;
         Ok(RunRequest {
             allow_unpushed_base: false,
             repo,
@@ -528,6 +522,18 @@ impl Owner {
             merge: found.merge(),
         })
     }
+}
+
+/// The roster of `team`, coordinator first, deduplicated into an [`AgentList`].
+pub(super) fn team_roster_agents(team: &Team) -> Result<AgentList, AgentListError> {
+    let mut names = Vec::new();
+    for (role, m) in team.crew().roster() {
+        let name = m.agent().agent_name();
+        if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    AgentList::try_from(names)
 }
 
 #[cfg(test)]

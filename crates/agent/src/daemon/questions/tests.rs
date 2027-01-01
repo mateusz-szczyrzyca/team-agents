@@ -381,3 +381,22 @@ fn a_file_that_ends_with_the_marker_word_without_its_stars_is_told_not_awaited()
         Judgement::MarkerWithoutStars
     );
 }
+
+#[tokio::test]
+async fn produced_list_question_skips_generic_instructions() {
+    let entry = agent_core::questions::Entry::new(
+        n(1),
+        "Item 1.1 (pull request 1) of team team-1 produced task list `tasks/follow-up.md`: start it as a new team?",
+    )
+    .unwrap()
+    .with_body(
+        "Follow-up list.\n\na) Start it with the recommended agents (inv-lead claude-1).\nrun: <agent> ... — Start it with these agents instead.\nb) Do not start it; the list stays in the repository.",
+    )
+    .unwrap()
+    .recommend("a) — start it.")
+    .unwrap();
+    let file = QuestionsFile::new("Questions — task-1", vec![entry]).unwrap();
+    let prepared = with_instructions(&file, &texts().await, &task(1)).unwrap();
+    assert_eq!(prepared.instructions(), file.instructions());
+    assert!(!prepared.instructions().contains("`ok`"));
+}

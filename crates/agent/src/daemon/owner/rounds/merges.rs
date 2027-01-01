@@ -1062,6 +1062,12 @@ impl Owner {
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.
         self.resend_finished_members(site.team)?;
+        let res = self
+            .record_produced_list_questions(site.team, pr.number, items, receipt)
+            .await;
+        if let Err(e) = res {
+            tracing::warn!(event = LogEvent::DaemonTaskFailed.as_str(), team = %site.team, pr = %pr.number, error = %error_chain(&e), "cannot record produced-list questions");
+        }
         Ok(())
     }
 

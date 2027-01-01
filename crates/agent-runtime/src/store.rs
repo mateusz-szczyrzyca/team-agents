@@ -2383,8 +2383,8 @@ mod tests {
             team: "team-20261111-193001-a1b2".parse().unwrap(),
             item: "1.1".parse().unwrap(),
             pr: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
-            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
-            path: "tasks/next.md".parse().unwrap(),
+            commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
+            path: Some("tasks/next.md".parse().unwrap()),
             outcome: agent_core::state::ProducedListOutcome::Valid {
                 text: "# Next\n\n## Features\n\n### 1. First\n- [ ] 1.1 Do it\n".to_owned(),
                 recommended: agent_core::protocol::AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
@@ -2415,8 +2415,8 @@ mod tests {
             team: "team-20261111-193001-a1b2".parse().unwrap(),
             item: "1.1".parse().unwrap(),
             pr: PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
-            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
-            path: "tasks/next.md".parse().unwrap(),
+            commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
+            path: Some("tasks/next.md".parse().unwrap()),
             outcome,
         };
         let questions = vec![
@@ -2505,8 +2505,8 @@ mod tests {
             team: "team-20261111-193001-a1b2".parse().unwrap(),
             item: "1.1".parse().unwrap(),
             pr: PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
-            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
-            path: "tasks/next.md".parse().unwrap(),
+            commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
+            path: Some("tasks/next.md".parse().unwrap()),
             outcome: ProducedListOutcome::Valid {
                 text: "# Kept\n".to_owned(),
                 recommended: recommended.clone(),
