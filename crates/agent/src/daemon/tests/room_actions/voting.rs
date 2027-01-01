@@ -1159,3 +1159,60 @@ async fn a_history_of_an_open_proposal_hides_the_votes() -> io::Result<()> {
     );
     f.stop().await.map_err(io::Error::other)
 }
+
+/// Makes the history refuse every room entry, so the room action of a vote fails after the vote is saved.
+fn refuse_room_entries(f: &Fixture) -> io::Result<()> {
+    rusqlite::Connection::open(f.home.history_file())
+        .and_then(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER refuse_room_posted BEFORE INSERT ON daemon_logs WHEN new.event = 'room_posted' \
+                 BEGIN SELECT RAISE(ABORT, 'room entries refused by the test'); END;",
+            )
+        })
+        .map_err(io::Error::other)
+}
+
+#[tokio::test]
+async fn a_vote_undone_after_a_failed_room_entry_does_not_show_its_voter() -> io::Result<()> {
+    let mut f = setup(&solo_state(), true).await?;
+    restart_with(&mut f, "consensus_or_human", AGREEING_SUPERVISORS).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let mut proposer = connect(&f.home.supervisor_socket_file()).await?;
+    propose(&mut proposer, &alpha).await?;
+    wait_for_proposal_steps(&f, "P-1", 1).await?;
+
+    refuse_room_entries(&f)?;
+    let beta = token(&f, "supervisors/beta/token")?;
+    let mut participant = connect(&f.home.supervisor_socket_file()).await?;
+    let yes_beta = cast_vote(&mut participant, Some(&beta), "P-1", true, "beta agrees").await?;
+    assert_ne!(
+        yes_beta["status"], "ok",
+        "a vote whose room entry cannot be written is refused: {yes_beta}"
+    );
+    wait_for_proposal_steps(&f, "P-1", 2).await?;
+
+    let mut reader = connect(&f.home.supervisor_socket_file()).await?;
+    let query = HistoryQuery {
+        event: Some(LogEvent::ProposalVoted),
+        ..HistoryQuery::newest(10)
+    };
+    let outcome = request(&mut reader, Some(&alpha), Command::History(HistoryRequest { query })).await?;
+    let Outcome::Ok {
+        reply: Reply::History { rows, .. },
+    } = outcome
+    else {
+        return Err(io::Error::other(format!("alpha's history is refused: {outcome:?}")));
+    };
+    assert_eq!(rows.len(), 1, "beta's undone vote is the one proposal_voted row: {rows:?}");
+    assert!(
+        !rows[0].fields.contains_key("by"),
+        "the voter of a vote that was undone is hidden: {:?}",
+        rows[0].fields
+    );
+    assert!(
+        !rows[0].fields.contains_key("yes"),
+        "the side of a vote that was undone is hidden: {:?}",
+        rows[0].fields
+    );
+    f.stop().await.map_err(io::Error::other)
+}
