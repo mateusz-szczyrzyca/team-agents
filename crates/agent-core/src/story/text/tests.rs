@@ -458,3 +458,20 @@ fn a_cancelled_review_order_leaves_the_items_alone() {
     assert!(matches!(items.first(), Some(Item::Run(0))), "{items:?}");
     assert_eq!(page.stopped, Some(StoryStop::Cancelled));
 }
+
+#[test]
+fn a_cancelled_round_link_scan_stops_at_once() {
+    let rounds: Vec<RoundId> = (1..=4096)
+        .map(|n| {
+            format!("round-20261121-132909-{n:04x}")
+                .parse()
+                .expect("a literal id is valid")
+        })
+        .collect();
+    let records = [event_record(1, rounds)];
+    let chosen: Vec<&SequencedRecord> = records.iter().collect();
+    let (mut page, _) = probing_page(3);
+
+    assert_eq!(rounds_of(&mut page, &chosen), Vec::<RoundId>::new());
+    assert_eq!(page.stopped, Some(StoryStop::Cancelled));
+}
