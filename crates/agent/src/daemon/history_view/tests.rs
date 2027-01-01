@@ -588,6 +588,48 @@ async fn a_show_view_whose_records_pass_the_read_budget_is_refused() {
     assert!(error.message.contains("rows"), "{error:?}");
 }
 
+#[tokio::test]
+async fn a_show_view_over_the_answer_budget_is_refused() {
+    use agent_core::log::LogView;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    for (subject, format) in [
+        (
+            LogView::Tasks,
+            ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        ),
+        (LogView::Runs, ViewFormat::Json),
+    ] {
+        let request = HistoryViewRequest {
+            view: HistoryView::Show {
+                subject,
+                round: None,
+                team: Some(team.clone()),
+                task: None,
+                run: None,
+                agent: None,
+                format,
+            },
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 64)
+            .await
+            .expect_err("the view passes the answer budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("--round") && error.message.contains("--no-steps"),
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn a_cancelled_show_stops_and_a_later_read_works() {
     use agent_core::local_time::Zone;
