@@ -1350,3 +1350,51 @@ async fn the_notices_left_after_a_hanging_command_go_out_once_it_answers() {
         );
     }
 }
+
+/// A full backlog of unresolved proposals (the room keeps 128) and a notification command that hangs: every judgement
+/// of the owner returns within one delivery budget, so the owner keeps answering requests, and no proposal gets a
+/// second notice while the others wait for their turn.
+#[tokio::test(start_paused = true)]
+async fn a_hanging_command_with_a_full_backlog_holds_each_judgement_for_one_budget() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[notifications]\ncommand = [\"sh\", \"-c\", \"sleep 600\", \"x\"]\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let supervisors = ["alpha", "beta", "gamma"];
+    let mut ids = Vec::new();
+    for n in 0..128 {
+        let by = supervisors[n % supervisors.len()];
+        let id = offer(
+            &mut checked.owner,
+            by,
+            Command::Stop(ControlRequest {
+                target: Target::Task(task(2)),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        ids.push(id);
+    }
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    for _ in 0..30 {
+        let started = tokio::time::Instant::now();
+        checked.owner.expire_proposals(at_deadline).await.unwrap();
+        let elapsed = started.elapsed();
+        if elapsed > std::time::Duration::ZERO {
+            assert_one_budget(elapsed);
+        }
+    }
+
+    let notified: usize = ids.iter().map(|id| notices_about(&checked.daemon, id)).sum();
+    assert!(notified >= 1, "the backlog is attempted while the command hangs");
+    for id in &ids {
+        assert!(
+            notices_about(&checked.daemon, id) <= 1,
+            "{id} is never given a second notice file"
+        );
+    }
+}
