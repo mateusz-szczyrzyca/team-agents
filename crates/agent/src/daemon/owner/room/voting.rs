@@ -478,13 +478,23 @@ impl Owner {
             self.parts.state.set_proposal_settlements(previous_settlements);
             return Err(error);
         }
-        tracing::info!(
-            event = LogEvent::ProposalVoted.as_str(),
-            proposal = %id,
-            by = %voter_name,
-            yes = yes,
-            "a vote on a proposal was recorded"
-        );
+        // A supervisor's vote on an open proposal is blind: the history keeps its voter and side only for the
+        // human's decision and for a vote that resolves the proposal, so an open proposal never shows them.
+        if human || !matches!(next, Next::Record) {
+            tracing::info!(
+                event = LogEvent::ProposalVoted.as_str(),
+                proposal = %id,
+                by = %voter_name,
+                yes = yes,
+                "a vote on a proposal was recorded"
+            );
+        } else {
+            tracing::info!(
+                event = LogEvent::ProposalVoted.as_str(),
+                proposal = %id,
+                "a vote on an open proposal was recorded; its voter and side stay hidden until it is resolved"
+            );
+        }
         if human {
             return Ok(self.finish_human_vote(&id, next, &votes).await);
         }
