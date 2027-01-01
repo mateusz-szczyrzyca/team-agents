@@ -462,10 +462,7 @@ async fn supervisor_post(
     let request = RoomRequest::Post {
         text: text.to_owned().try_into().map_err(io::Error::other)?,
         reply_to: None,
-        request: id
-            .map(RoomRequestId::from_str)
-            .transpose()
-            .map_err(io::Error::other)?,
+        request: id.map(RoomRequestId::from_str).transpose().map_err(io::Error::other)?,
     };
     self::request(connection, Some(credential), Command::Room(request)).await
 }
