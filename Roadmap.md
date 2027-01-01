@@ -64,6 +64,24 @@ the bug fixes, report to the human — without becoming a hole:
 | pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon | in progress: live since 30.12; next: it writes a task file and starts a team, after the human's helper has read the file |
 | 5 | agreement of several supervisors with blind votes, shown in the room | in progress: team since 30.12; proposals merged, the votes in work |
 
+## A supervisor reads every history view through the daemon
+
+- comes right after "Supervisor outside the daemon" (owner 01.01); team t40m since 31.12, from the pilot supervisor's
+  own task file, 3 items;
+- item 1.1 (PR #1331, in work): story views (`--team`/`--round` without a row flag) through the daemon, every read
+  bounded by byte budgets and checked by the security checker; the owner allowed it up to 1400 lines, and it also fixes
+  #1344;
+- then the other `--show` views, `--stats`, `--calls`, `--models` and `--reminders`; until then a supervisor gets an
+  error naming the row form (item 2.2, #1221, sent the row queries, follow and `--show log`).
+
+## A task list produced by an item
+
+- task file: `task-research-produces-task-list.md` (4 items in 2 features; owner 27.12); team cgjh since 31.12;
+- a vague task goes to an investigator, whose item writes the task list (`Produces: task-list PATH`); the harness checks
+  the list with `agent run`'s own rules before review (`agent run --check -f FILE` too); after the merge you are asked
+  (`a`, `run: <agents>`, `b`): items 1.1, 1.2 and 2.1 are in `WhatsNew.md` (PRs #1330, #1333, #1340, #1341);
+- left: item 2.2, on approval the list starts as a new team.
+
 # Planned
 
 - **Order:** the entries below start from top to bottom.
@@ -72,12 +90,17 @@ the bug fixes, report to the human — without becoming a hole:
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
 
-## A task list produced by an item
+## What the host looks like, for a supervisor
 
-- task file: `task-research-produces-task-list.md` (4 items in 2 features, ~1,300 lines with the +50 %; owner 27.12);
-- beside supervisor task 4: a vague task goes to an investigator, whose item writes the task list (`Produces: task-list PATH`);
-- the harness checks that list with `agent run`'s own rules before review (`agent run --check -f FILE` too);
-- after the merge you are asked (`a`, `run: <agents>`, `b`), and on approval the list starts as a new team.
+- task file: `task-hostctl-host-facts.md` (3 items); starts when a team's slot frees;
+- `agent hostctl host`: load, CPU split, memory, disk and the services, then the busiest processes (by name and task
+  only) and whether the live image matches `main`; a supervisor sees what the human's helper sees on the host.
+
+## The `/supervisor` page
+
+- task file: `task-supervisor-page-fixes.md` (3 items);
+- the room loads only new entries instead of the whole page every 2 s; a message sent during a slow daemon is kept and
+  never posted twice (#1343); a supervisor's "a) or b)" question gets buttons to answer with one click.
 
 ## Changing a running team's task list
 
@@ -92,13 +115,6 @@ the bug fixes, report to the human — without becoming a hole:
 - claims of a member that stopped, failed, was replaced or left go back to the board (live: two claims open for 32 and
   40 days, seven items reserved for members who left);
 - `[limits] board_claim_minutes`: one reminder, then back to the board; the poster rates a result with `board_feedback`.
-
-## A supervisor reads every history view through the daemon
-
-- supervisor task 3 is in main; no task file yet;
-- item 2.2 (#1221) sends only row queries, follow and `--show log` through the daemon;
-- story views (`--team`/`--round` without a row flag), the other `--show` views, `--stats`, `--calls`, `--models` and
-  `--reminders` still read the local file, so a supervisor gets an error naming the row form instead.
 
 ## `agent test`
 
@@ -141,6 +157,7 @@ the bug fixes, report to the human — without becoming a hole:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454, #1074, #1079 |
 | Questions | #211 (two parts), #298, #199 |
+| Found 01.01 | #1339 (the owner loop waits on GitHub calls), #1342 (a `hostctl` request is logged only when it ends), #1343 (a room post past its deadline is written anyway), #1345 (a sleeping team's wake count survives review cycles), #1152 (a stage log that is a link is followed; the human's helper fixes it) |
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
