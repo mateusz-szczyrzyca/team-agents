@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.163.0 — 01.01.2027 — PR #1352
+
+### Enhancements
+- [agent-web] The Supervisor page no longer redraws the whole room every two seconds: it adds only the new entries when the room changes, and an entry you opened stays open.
+
 ## agent 0.514.0 · agent-core 0.432.0 · agent-runtime 0.327.0 — 01.01.2027 — PR #1335
 
 ### New features
