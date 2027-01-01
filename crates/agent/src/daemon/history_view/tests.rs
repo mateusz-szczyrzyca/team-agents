@@ -719,3 +719,161 @@ fn a_cancelled_show_stops_and_a_later_read_works() {
     let text = print(&|| false).expect("a later read works");
     assert!(text.contains("task-20261121-132909-0001"), "{text}");
 }
+
+/// Seeds a second team with one run in `path`, distinct from [`seeded_team`], and returns its team and task.
+fn seeded_second_team(path: &std::path::Path) -> (agent_core::ids::TeamId, agent_core::ids::TaskId) {
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy, TeamStart};
+    use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::state::MergeMode;
+    use agent_runtime::history::Store;
+
+    let team: TeamId = "team-20261121-132909-5rfn".parse().expect("a literal id is valid");
+    let round: RoundId = "round-20261121-132909-q1w3".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+    let run: RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at: at(),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: MergeMode::NoMerge,
+            task_list: "1.1 Do the thing\n".to_owned(),
+            plan: Vec::new(),
+        })),
+        Record::Run(Box::new(RunStart {
+            run,
+            team: team.clone(),
+            task: task.clone(),
+            at: at(),
+            agent: AgentIdentity {
+                name: "claude-2".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round],
+            why: RunWhy::FirstRun,
+            prompt: "p".repeat(512),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+    ];
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    (team, task)
+}
+
+#[test]
+fn a_show_view_cancelled_mid_work_stops_before_decoding_and_a_later_read_works() {
+    use std::cell::Cell;
+
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let _team = seeded_team(&path);
+    let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: agent_core::ids::RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let selection = RunSelection {
+        task: Some(&task),
+        ..RunSelection::default()
+    };
+    let calls = Cell::new(0usize);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+
+    let error = print_bounded(
+        &reader,
+        None,
+        None,
+        selection,
+        LogView::Runs,
+        crate::commands::log::Format::Json,
+        Zone::Utc,
+        1_000_000,
+        &cancelled,
+    )
+    .expect_err("the show is cancelled mid-work");
+
+    assert!(matches!(error, LogError::Cancelled), "{error:?}");
+
+    let (team, task) = seeded_second_team(&path);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let never = || false;
+    let text = print_bounded(
+        &reader,
+        None,
+        Some(&team),
+        RunSelection::default(),
+        LogView::Runs,
+        crate::commands::log::Format::Json,
+        Zone::Utc,
+        1_000_000,
+        &never,
+    )
+    .expect("a later read works");
+    assert!(text.contains(task.as_str()), "{text}");
+}
+
+#[test]
+fn a_show_view_of_a_task_with_oversized_invalid_utf8_metadata_is_refused_before_decoding() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let _team = seeded_team(&path);
+    let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: agent_core::ids::RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(zeroblob(70_000) || X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let selection = RunSelection {
+        task: Some(&task),
+        ..RunSelection::default()
+    };
+    let never = || false;
+
+    let error = print_bounded(
+        &reader,
+        None,
+        None,
+        selection,
+        LogView::Runs,
+        crate::commands::log::Format::Json,
+        Zone::Utc,
+        1_000,
+        &never,
+    )
+    .expect_err("the run metadata passes the read budget");
+
+    assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
+}

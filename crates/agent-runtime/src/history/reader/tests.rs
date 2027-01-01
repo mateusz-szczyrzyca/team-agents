@@ -1,5 +1,7 @@
 //! Bounded reads of the runs of a scope.
 
+use std::cell::Cell;
+
 use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy, TeamStart};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
@@ -51,6 +53,55 @@ fn seeded_run(path: &std::path::Path) -> (TeamId, RoundId, TaskId, RunId) {
     (team, round, task, run)
 }
 
+/// Seeds a team with two runs, both with the given prompt, and returns their IDs.
+fn seeded_two_runs(path: &std::path::Path, prompt: String) -> (TeamId, RunId, RunId) {
+    let team: TeamId = "team-20261121-132909-4qem".parse().expect("a literal id is valid");
+    let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let first: RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let second: RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let at: Timestamp = "2026-11-21T12:50:00Z".parse().expect("a literal time is valid");
+    let run_start = |run: RunId, prompt: String| {
+        Record::Run(Box::new(RunStart {
+            run,
+            team: team.clone(),
+            task: task.clone(),
+            at,
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round.clone()],
+            why: RunWhy::FirstRun,
+            prompt,
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        }))
+    };
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at,
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: MergeMode::NoMerge,
+            task_list: "1.1 Do the thing\n".to_owned(),
+            plan: Vec::new(),
+        })),
+        run_start(first.clone(), prompt),
+        run_start(second.clone(), "p".repeat(512)),
+    ];
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    (team, first, second)
+}
+
 #[test]
 fn runs_within_returns_the_runs_of_the_filter_and_refuses_over_budget_or_cancelled() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -100,4 +151,85 @@ fn runs_within_returns_the_runs_of_the_filter_and_refuses_over_budget_or_cancell
         .runs_within(&by_team, 1_000_000, &|| true)
         .expect_err("the read is cancelled");
     assert!(matches!(error, ReadError::Cancelled), "{error:?}");
+}
+
+#[test]
+fn runs_within_refuses_an_oversized_invalid_utf8_prompt_before_decoding_it() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let (team, _round, _task, run) = seeded_run(&path);
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(zeroblob(4999) || X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = Reader::open(&path).expect("the history opens");
+    let filter = LogFilter {
+        team: Some(team),
+        ..LogFilter::default()
+    };
+
+    let error = reader
+        .runs_within(&filter, 2_000, &|| false)
+        .expect_err("the prompt passes the budget");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
+#[test]
+fn runs_within_refuses_an_oversized_first_run_before_decoding_it_with_a_later_run() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let (team, first, _second) = seeded_two_runs(&path, "p".repeat(512));
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(zeroblob(4999) || X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![first.as_str()],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = Reader::open(&path).expect("the history opens");
+    let filter = LogFilter {
+        team: Some(team),
+        ..LogFilter::default()
+    };
+
+    let error = reader
+        .runs_within(&filter, 2_000, &|| false)
+        .expect_err("the first run passes the budget");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
+#[test]
+fn runs_within_stops_mid_work_when_cancelled_and_a_later_read_works() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let (team, first, second) = seeded_two_runs(&path, "p".repeat(512));
+    let reader = Reader::open(&path).expect("the history opens");
+    let filter = LogFilter {
+        team: Some(team),
+        ..LogFilter::default()
+    };
+
+    for cancel_after in [2usize, 3usize] {
+        let calls = Cell::new(0usize);
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            calls.get() > cancel_after
+        };
+        let error = reader
+            .runs_within(&filter, 1_000_000, &cancelled)
+            .expect_err("the read is cancelled mid-work");
+        assert!(matches!(error, ReadError::Cancelled), "{error:?}");
+    }
+
+    let runs = reader
+        .runs_within(&filter, 1_000_000, &|| false)
+        .expect("a later read works");
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs.first().expect("the first run").start.value.run, first);
+    assert_eq!(runs.get(1).expect("the second run").start.value.run, second);
 }
