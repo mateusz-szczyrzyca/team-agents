@@ -179,11 +179,12 @@ pub(crate) fn outage_page(configured: bool, supervisors: &[SupervisorName]) -> M
     html.finish()
 }
 
-/// The open tag of the outage live block: reloads whole on `sse:state` so recovery swaps in the room.
+/// The open tag of the outage live block: reloads whole on `sse:state` and `sse:tick` so recovery
+/// over `agent.sock` does not wait for a `state.json` change.
 fn outage_section_open(html: &mut Html) {
     html.raw(
         "<section id=\"supervisor-room\" hx-get=\"/fragment/supervisor-room\" \
-         hx-trigger=\"sse:state\" hx-swap=\"outerHTML\">",
+         hx-trigger=\"sse:state, sse:tick\" hx-swap=\"outerHTML\">",
     );
 }
 

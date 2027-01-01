@@ -208,10 +208,10 @@ document.addEventListener('htmx:beforeSwap', (event) => {
     document.addEventListener('htmx:configRequest', (event) => {
         const elt = event.detail.elt;
         if (!(elt instanceof Element) || elt.id !== 'supervisor-room') return;
-        const after = lastEntryId(elt);
-        if (after) event.detail.parameters.after = after;
         const room = elt.querySelector('.room');
-        const questions = room ? room.getAttribute('data-questions') : null;
+        if (!room) return;
+        event.detail.parameters.after = lastEntryId(elt);
+        const questions = room.getAttribute('data-questions');
         if (questions) event.detail.parameters.questions = questions;
     });
     document.addEventListener('htmx:afterSettle', (event) => {

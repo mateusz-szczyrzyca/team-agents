@@ -800,6 +800,9 @@ async fn supervisors_configured(home: &Home) -> bool {
 enum RoomAfter {
     /// No `after` parameter was given: return the whole room block.
     Absent,
+    /// An empty `after=` parameter was given (room had no entries yet): return `204` while still empty
+    /// and questions match, or resync the whole room once an entry or question change arrives.
+    Empty,
     /// A valid room entry id was given: return only newer entries, or the whole room if dropped.
     Id(agent_core::state::RoomId),
     /// An `after` parameter was given but could not be parsed as a room id: return the whole room to repair the page.
@@ -819,10 +822,18 @@ fn parse_room_after(query: Option<&str>) -> RoomAfter {
     let Some(raw) = query_param(query, "after") else {
         return RoomAfter::Absent;
     };
+    if raw.is_empty() {
+        return RoomAfter::Empty;
+    }
     match raw.parse() {
         Ok(id) => RoomAfter::Id(id),
         Err(agent_core::state::InvalidRoomId) => RoomAfter::Invalid,
     }
+}
+
+/// Returns whether the client sent a `questions` signature that differs from the current room's questions.
+fn questions_changed(query: Option<&str>, view: &crate::supervisor::View<'_>) -> bool {
+    query_param(query, "questions").is_some_and(|client_sig| client_sig != crate::supervisor::questions_signature(view))
 }
 
 /// Returns a whole `#supervisor-room` block with `HX-Retarget` and `HX-Reswap` so htmx replaces the entire
@@ -865,10 +876,15 @@ async fn supervisor_fragment_route(State(home): State<Home>, RawQuery(query): Ra
         .with_questions(crate::questions::load(&state, page_clock()).await);
     match parse_room_after(query.as_deref()) {
         RoomAfter::Absent | RoomAfter::Invalid => whole_room_response(crate::supervisor::fragment_markup(&view)),
+        RoomAfter::Empty => {
+            if questions_changed(query.as_deref(), &view) || !state.room().is_empty() {
+                whole_room_response(crate::supervisor::fragment_markup(&view))
+            } else {
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
         RoomAfter::Id(after) => {
-            if let Some(client_sig) = query_param(query.as_deref(), "questions")
-                && client_sig != crate::supervisor::questions_signature(&view)
-            {
+            if questions_changed(query.as_deref(), &view) {
                 return whole_room_response(crate::supervisor::fragment_markup(&view));
             }
             match crate::supervisor::fragment_after(&view, &after) {
