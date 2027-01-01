@@ -467,6 +467,59 @@ async fn supervisor_post(
     self::request(connection, Some(credential), Command::Room(request)).await
 }
 
+/// One human dashboard say with an optional request id.
+async fn dashboard_say(
+    connection: &mut RawConnection,
+    token: &str,
+    login: &str,
+    id: Option<&str>,
+    text: &str,
+) -> io::Result<Outcome> {
+    use std::str::FromStr;
+
+    use agent_core::ids::RoomRequestId;
+    let action = RoomRequest::Say {
+        supervisor: None,
+        text: text.to_owned().try_into().map_err(io::Error::other)?,
+        request: id.map(RoomRequestId::from_str).transpose().map_err(io::Error::other)?,
+    };
+    let mut request = Request::new(
+        RequestId(1),
+        Client::Dashboard {
+            login: login.parse().map_err(io::Error::other)?,
+        },
+        Command::Room(action),
+    );
+    request.token = Some(ControlToken::new(token.to_owned()));
+    let line = request.to_line().map_err(io::Error::other)?;
+    crate::lines::write_line(&mut connection.writer, &line)
+        .await
+        .map_err(io::Error::other)?;
+    let line = tokio::time::timeout(PATIENCE, crate::lines::read_line(&mut connection.reader, 1 << 24))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "response missing"))?;
+    let Frame::Response(response) = Frame::from_line(&line).map_err(io::Error::other)? else {
+        return Err(io::Error::other("unexpected event"));
+    };
+    assert_eq!(response.id, RequestId(1));
+    Ok(response.result)
+}
+
+/// The entry id an applied room post answered with.
+fn applied_entry(outcome: &Outcome) -> io::Result<agent_core::state::RoomId> {
+    let Outcome::Ok {
+        reply: Reply::Applied { entry: Some(entry), .. },
+    } = outcome
+    else {
+        return Err(io::Error::other(format!(
+            "expected an applied post with an entry id: {outcome:?}"
+        )));
+    };
+    Ok(entry.clone())
+}
+
 /// One carrying supervisor post with an optional request id.
 async fn supervisor_carried_post(
     connection: &mut RawConnection,
@@ -571,5 +624,141 @@ async fn a_post_without_a_request_id_is_written_each_time() -> io::Result<()> {
     assert_ne!(entries[0].id, entries[1].id);
     f.stop().await.map_err(io::Error::other)?;
     assert_eq!(history(&f)?, entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_human_say_with_the_same_request_id_writes_no_entry() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.socket_file()).await?;
+    let owner = token(&f, "control.token")?;
+    let login = "owner@example.com";
+    let first = dashboard_say(
+        &mut connection,
+        &owner,
+        login,
+        Some("dashboard-retry"),
+        "please inspect",
+    )
+    .await?;
+    let id = applied_entry(&first)?;
+    let second = dashboard_say(
+        &mut connection,
+        &owner,
+        login,
+        Some("dashboard-retry"),
+        "please inspect",
+    )
+    .await?;
+    assert_eq!(first, second, "a repeat answers with the entry of its first send");
+    assert_eq!(applied_entry(&second)?, id);
+    let entries = room(&f).await?;
+    assert_eq!(entries.len(), 1, "a repeated human say writes nothing");
+    assert_eq!(entries[0].id, id);
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_last_sixty_four_request_ids_of_an_author_are_remembered() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.socket_file()).await?;
+    let owner = token(&f, "control.token")?;
+    let login = "owner@example.com";
+    let mut ids = Vec::new();
+    for index in 0..64 {
+        let outcome = dashboard_say(
+            &mut connection,
+            &owner,
+            login,
+            Some(&format!("keep-{index}")),
+            &format!("post {index}"),
+        )
+        .await?;
+        ids.push(applied_entry(&outcome)?);
+    }
+    assert_eq!(history(&f)?.len(), 64, "sixty-four distinct posts are written");
+    for index in [0usize, 63] {
+        let outcome = dashboard_say(&mut connection, &owner, login, Some(&format!("keep-{index}")), "repeat").await?;
+        assert_eq!(
+            applied_entry(&outcome)?,
+            ids[index],
+            "the retained id {index} answers its first entry"
+        );
+    }
+    assert_eq!(
+        history(&f)?.len(),
+        64,
+        "retries of the newest sixty-four ids write nothing"
+    );
+    let extra = dashboard_say(&mut connection, &owner, login, Some("keep-64"), "post 64").await?;
+    let extra_id = applied_entry(&extra)?;
+    assert_eq!(history(&f)?.len(), 65, "a sixty-fifth distinct post is written");
+    let retained = dashboard_say(&mut connection, &owner, login, Some("keep-1"), "repeat").await?;
+    assert_eq!(
+        applied_entry(&retained)?,
+        ids[1],
+        "the second oldest id is still retained"
+    );
+    assert_eq!(history(&f)?.len(), 65, "the newest sixty-four ids write nothing");
+    let evicted = dashboard_say(&mut connection, &owner, login, Some("keep-0"), "post 0 again").await?;
+    let evicted_id = applied_entry(&evicted)?;
+    assert_ne!(evicted_id, ids[0], "the oldest id was forgotten and writes a new entry");
+    assert_eq!(history(&f)?.len(), 66, "the forgotten id writes a second entry");
+    let newest = dashboard_say(&mut connection, &owner, login, Some("keep-64"), "repeat").await?;
+    assert_eq!(applied_entry(&newest)?, extra_id, "the newest id is still retained");
+    assert_eq!(history(&f)?.len(), 66, "the newest id writes nothing");
+    f.stop().await.map_err(io::Error::other)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_request_id_bound_is_per_author() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.socket_file()).await?;
+    let owner = token(&f, "control.token")?;
+    let alice = "alice@example.com";
+    let bob = "bob@example.com";
+    let mut alice_ids = Vec::new();
+    for index in 0..64 {
+        let outcome = dashboard_say(
+            &mut connection,
+            &owner,
+            alice,
+            Some(&format!("shared-{index}")),
+            &format!("alice {index}"),
+        )
+        .await?;
+        alice_ids.push(applied_entry(&outcome)?);
+    }
+    let bob_first = dashboard_say(&mut connection, &owner, bob, Some("shared-0"), "bob 0").await?;
+    let bob_id = applied_entry(&bob_first)?;
+    assert_ne!(bob_id, alice_ids[0], "another author's id writes its own entry");
+    assert_eq!(history(&f)?.len(), 65);
+    let alice_retry = dashboard_say(&mut connection, &owner, alice, Some("shared-0"), "alice 0").await?;
+    assert_eq!(
+        applied_entry(&alice_retry)?,
+        alice_ids[0],
+        "alice's oldest id is still retained"
+    );
+    assert_eq!(history(&f)?.len(), 65);
+    dashboard_say(&mut connection, &owner, alice, Some("shared-64"), "alice 64").await?;
+    assert_eq!(history(&f)?.len(), 66);
+    let alice_evicted = dashboard_say(&mut connection, &owner, alice, Some("shared-0"), "alice 0 again").await?;
+    let alice_new = applied_entry(&alice_evicted)?;
+    assert_ne!(
+        alice_new, alice_ids[0],
+        "alice's oldest id was evicted by her sixty-fifth post"
+    );
+    assert_eq!(history(&f)?.len(), 67);
+    let bob_retry = dashboard_say(&mut connection, &owner, bob, Some("shared-0"), "bob 0").await?;
+    assert_eq!(
+        applied_entry(&bob_retry)?,
+        bob_id,
+        "bob's id is unaffected by alice's eviction"
+    );
+    assert_eq!(history(&f)?.len(), 67);
+    f.stop().await.map_err(io::Error::other)?;
     Ok(())
 }
