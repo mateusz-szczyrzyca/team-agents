@@ -927,3 +927,17 @@ async fn an_answer_entry_carries_its_data_id() -> Result<(), Box<dyn std::error:
     assert!(!fragment.contains("Before answer"), "{fragment}");
     Ok(())
 }
+
+#[tokio::test]
+async fn app_js_attaches_after_cursor_and_follows_only_room_updates() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(&[], true)?;
+
+    let (status, js) = body(&home, "/static/app.js").await?;
+
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(js.contains("htmx:configRequest"), "{js}");
+    assert!(js.contains("event.detail.parameters.after"), "{js}");
+    assert!(js.contains("data-newest"), "{js}");
+    assert!(js.contains("target !== room && target !== section"), "{js}");
+    Ok(())
+}
