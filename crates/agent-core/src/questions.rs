@@ -826,8 +826,10 @@ impl QuestionsFile {
     /// What the human answered, question by question.
     ///
     /// # Errors
-    /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts and
-    /// acceptance answers that are neither `a`, `b` nor a comment `c <text>` on a question that offers `c)`.
+    /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts,
+    /// acceptance answers that are neither `a`, `b` nor a comment `c <text>` on a question that offers `c)`, and
+    /// produced-list question verdicts that are neither `a`, `run: <agent> ...` nor `b` (or anything other than `b`
+    /// on a broken produced-list question).
     pub fn answers(&self) -> Result<Vec<Answer>, AnswersError> {
         let mut answers = Vec::with_capacity(self.entries.len());
         let mut problems = Vec::new();
@@ -1975,6 +1977,80 @@ b) Do nothing.
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn rendered_produced_list_prompt_is_recognized_and_reports_missing_verdict() {
+        use std::path::Path;
+
+        use crate::prompt::{PROMPTS_DIR, TeamPrompt, Variables};
+
+        let spec = TeamPrompt::NoticeProducedListQuestion.spec();
+        let template = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../")
+                .join(PROMPTS_DIR)
+                .join(spec.path()),
+        )
+        .unwrap();
+
+        let valid_values = Variables::new()
+            .with("task", "task-1")
+            .unwrap()
+            .with("team", "team-1")
+            .unwrap()
+            .with("item", "1.1")
+            .unwrap()
+            .with("pr", "#7")
+            .unwrap()
+            .with("path", "tasks/next.md")
+            .unwrap()
+            .with("details", "Short summary.\n\n- 1.1 Do it")
+            .unwrap()
+            .with(
+                "options",
+                "a) Start it with the recommended agents (`claude-1`).\nb) Do not start it; the list stays in the repository.\n`run: <agent> <agent> ...` — start it with those agents.",
+            )
+            .unwrap()
+            .with("recommended", "a)")
+            .unwrap();
+        let valid_rendered = spec.render(&template, &valid_values).unwrap();
+        let valid_file = QuestionsFile::parse(&valid_rendered).unwrap();
+        assert!(valid_file.entries()[0].is_produced_list_question());
+        let missing = valid_file.answers().expect_err("empty verdict must fail");
+        assert_eq!(missing.problems, vec![(n(1), AnswerProblem::MissingVerdict)]);
+
+        let broken_values = Variables::new()
+            .with("task", "task-1")
+            .unwrap()
+            .with("team", "team-1")
+            .unwrap()
+            .with("item", "1.1")
+            .unwrap()
+            .with("pr", "#7")
+            .unwrap()
+            .with("path", "tasks/next.md")
+            .unwrap()
+            .with(
+                "details",
+                "The produced task list failed its check at the merge commit: missing file.",
+            )
+            .unwrap()
+            .with("options", "b) Do not start it; the list stays in the repository.")
+            .unwrap()
+            .with("recommended", "b)")
+            .unwrap();
+        let broken_rendered = spec.render(&template, &broken_values).unwrap();
+        let mut broken_file = QuestionsFile::parse(&broken_rendered).unwrap();
+        assert!(broken_file.entries()[0].is_produced_list_question());
+        let broken_missing = broken_file.answers().expect_err("empty verdict must fail");
+        assert_eq!(broken_missing.problems, vec![(n(1), AnswerProblem::MissingVerdict)]);
+        broken_file.set_verdict(n(1), Verdict::from_text("a").unwrap()).unwrap();
+        let refused = QuestionsFile::parse(&broken_file.render())
+            .unwrap()
+            .answers()
+            .unwrap_err();
+        assert_eq!(refused.problems, vec![(n(1), AnswerProblem::ProducedListBrokenAnswer)]);
     }
 
     /// The acceptance question of [`ACCEPTANCE_QUESTION`] with the `c)` option that a question written from this
