@@ -507,15 +507,9 @@ impl Owner {
         let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}{merged}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
         let agents = team_roster_agents(found).map_err(|e| FollowUpRefusal::InvalidAgents(source.clone(), e))?;
-        let coordinator = found.crew().coordinator().map(|member| member.agent().agent_name());
-        self.team_run_request(
-            source,
-            &list.name(),
-            task_list_text,
-            agents,
-            CoordinatorChoice::Explicit(coordinator),
-        )
-        .await
+        let coordinator = CoordinatorChoice::Explicit(found.crew().coordinator().map(|m| m.agent().agent_name()));
+        self.team_run_request(source, &list.name(), task_list_text, agents, coordinator)
+            .await
     }
 
     /// Builds a [`RunRequest`] using `source`'s repository, checkout and merge mode, checking `text` with
@@ -531,17 +525,11 @@ impl Owner {
         agents: AgentList,
         coordinator: CoordinatorChoice,
     ) -> Result<RunRequest, FollowUpRefusal> {
-        let found = self
-            .parts
-            .state
-            .team(source)
-            .ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
-        let repo = found.repo().clone();
-        let merge = found.merge();
-        let checkout = self
-            .checkout_of_repo(&repo)
-            .await
-            .ok_or_else(|| FollowUpRefusal::NoCheckout(repo.clone()))?;
+        let found = self.parts.state.team(source);
+        let found = found.ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
+        let (repo, merge) = (found.repo().clone(), found.merge());
+        let checkout = self.checkout_of_repo(&repo).await;
+        let checkout = checkout.ok_or_else(|| FollowUpRefusal::NoCheckout(repo.clone()))?;
         let parsed = check_like_run(&text).map_err(|e| FollowUpRefusal::from_check(list_name.to_owned(), e))?;
         let coordinator = match coordinator {
             CoordinatorChoice::Explicit(chosen) => chosen,

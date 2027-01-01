@@ -1,10 +1,10 @@
 //! Post-merge produced task list questions: check at merge commit, ask lead, settle answer, hold team open, recover.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use agent_core::decide::produced_list::{ProducedListAnswer as Ans, produced_list_answer};
-use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
+use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AgentList, Failure, FailureKind, Reply, RunRequest};
@@ -16,7 +16,7 @@ use agent_core::state::{
 };
 use agent_core::status::TaskStatus;
 use agent_core::task_list::{ProducedList, TaskList, check_like_run};
-use agent_runtime::git::{CommitIdentity, Revision};
+use agent_runtime::git::{CommitIdentity, GitError, Revision};
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
@@ -28,15 +28,30 @@ use crate::daemon::questions::{self, Judgement};
 /// Option text shared by valid and broken produced-list questions.
 const DISMISS_OPTION: &str = "b) Do not start it; the list stays in the repository.";
 
-/// In-flight starts and refusal messages for approved produced task lists.
+/// In-flight starts for approved produced task lists.
 #[derive(Debug, Default)]
 pub(in crate::daemon::owner) struct ProducedListStarts {
     /// The answers the owner awaits of new teams started from approved produced task lists.
     pub(in crate::daemon::owner) answers: tokio::task::JoinSet<ProducedListStartCompletion>,
     /// Produced task list starts currently in flight, by producing team, item and pull request.
     pub(in crate::daemon::owner) pending: HashSet<(TeamId, ItemId, PrNumber)>,
-    /// Refusal text of a failed produced-list start, shown when the question is asked again.
-    pub(in crate::daemon::owner) refusals: HashMap<(TaskId, ItemId, PrNumber), String>,
+}
+
+/// Why [`Owner::resolve_produced_start_commit`] could not pick a start commit.
+#[derive(Debug, thiserror::Error)]
+enum ResolveStartCommitError {
+    /// Inspecting the `origin` remote failed for a reason other than a missing `origin`.
+    #[error("cannot inspect origin remote")]
+    OriginUrl(#[source] GitError),
+    /// Fetching the base branch from `origin` failed.
+    #[error("cannot fetch base {0}")]
+    Fetch(BranchName, #[source] GitError),
+    /// Resolving `origin/<base>` failed.
+    #[error("cannot resolve origin/{0}")]
+    RevParse(BranchName, #[source] GitError),
+    /// Comparing the merge commit against `origin/<base>` failed.
+    #[error("cannot compare merge commit {0} against origin/{1}")]
+    IsAncestor(CommitId, BranchName, #[source] GitError),
 }
 
 /// Identifies the produced-list question whose approved start is running.
@@ -159,13 +174,8 @@ impl Owner {
     /// Whether `team` must stay open for an open produced-list question (deferred, waiting, or starting).
     pub(in crate::daemon::owner) fn produced_list_question_open(&self, team: &TeamId) -> bool {
         let open = |q: &ProducedListQuestion| q.team == *team && is_unresolved(q);
-        self.watch.produced_list_questions.values().flatten().any(open)
-            || self
-                .watch
-                .produced_list_starts
-                .pending
-                .iter()
-                .any(|(t, _, _)| t == team)
+        let pending = &self.watch.produced_list_starts.pending;
+        self.watch.produced_list_questions.values().flatten().any(open) || pending.iter().any(|(t, _, _)| t == team)
     }
 
     /// Finds the produced-list question matching `origin` in memory.
@@ -314,12 +324,7 @@ impl Owner {
                 );
                 let rec = format!("a) — start the produced task list with the recommended agents ({agents}).");
                 let list_details = format_valid_details(text);
-                let details = match self
-                    .watch
-                    .produced_list_starts
-                    .refusals
-                    .get(&(task.clone(), q.item, q.pr))
-                {
+                let details = match &q.refusal {
                     Some(refusal) => format!("The previous start was refused:\n\n{refusal}\n\n{list_details}"),
                     None => list_details,
                 };
@@ -434,10 +439,7 @@ impl Owner {
         if let Some(answer) = answer
             && apply_answer(&mut question.outcome, answer)
         {
-            self.watch
-                .produced_list_starts
-                .refusals
-                .remove(&(task.clone(), question.item, question.pr));
+            question.refusal = None;
             self.replace_produced_list(task, question.clone()).await?;
             if let Outcome::Valid {
                 text,
@@ -457,14 +459,9 @@ impl Owner {
         &self,
         request: &RunRequest,
         merge_commit: Option<&CommitId>,
-    ) -> Result<Option<CommitId>, String> {
-        let Some(base) = self
-            .parts
-            .settings
-            .config_for(&request.repo)
-            .repo(&request.repo)
-            .map(|repo| repo.base_branch.clone())
-        else {
+    ) -> Result<Option<CommitId>, ResolveStartCommitError> {
+        let cfg = self.parts.settings.config_for(&request.repo);
+        let Some(base) = cfg.repo(&request.repo).map(|r| r.base_branch.clone()) else {
             return Ok(merge_commit.cloned());
         };
         let Some(agent) = request.agents.as_slice().first() else {
@@ -472,17 +469,21 @@ impl Owner {
         };
         let id = CommitIdentity::for_agent(self.parts.settings.config.git(), agent);
         let git = self.git_for_checkout(&request.checkout, id);
-        if let Err(error) = git.origin_url().await {
-            tracing::debug!(error = %error_chain(&error), "no origin remote when starting produced list; using merge commit");
-            return Ok(merge_commit.cloned());
+        match git.origin_url().await {
+            Ok(_) => {}
+            Err(GitError::Failed { .. }) => {
+                tracing::debug!("no origin remote when starting produced list; using merge commit");
+                return Ok(merge_commit.cloned());
+            }
+            Err(source) => return Err(ResolveStartCommitError::OriginUrl(source)),
         }
         git.fetch(&base)
             .await
-            .map_err(|e| format!("cannot fetch base {base}: {}", error_chain(&e)))?;
+            .map_err(|source| ResolveStartCommitError::Fetch(base.clone(), source))?;
         let origin_tip = git
             .rev_parse(&Revision::RemoteBranch(base.clone()))
             .await
-            .map_err(|e| format!("cannot resolve origin/{base}: {}", error_chain(&e)))?;
+            .map_err(|source| ResolveStartCommitError::RevParse(base.clone(), source))?;
         let Some(commit) = merge_commit else {
             return Ok(Some(origin_tip));
         };
@@ -492,10 +493,7 @@ impl Owner {
         {
             Ok(true) => Ok(Some(origin_tip)),
             Ok(false) => Ok(Some(commit.clone())),
-            Err(error) => Err(format!(
-                "cannot compare merge commit {commit} against origin/{base}: {}",
-                error_chain(&error)
-            )),
+            Err(source) => Err(ResolveStartCommitError::IsAncestor(commit.clone(), base, source)),
         }
     }
 
@@ -519,7 +517,8 @@ impl Owner {
             Ok(req) => self
                 .resolve_produced_start_commit(&req, question.commit.as_ref())
                 .await
-                .map(|start| (req, start)),
+                .map(|start| (req, start))
+                .map_err(|error| error_chain(&error)),
             Err(refusal) => Err(refusal.to_string()),
         };
         let origin = ProducedStartOrigin {
@@ -565,10 +564,8 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let (_, found) = joined.map_err(OwnerError::StageAnswer)?;
         let origin = found.origin;
-        self.watch
-            .produced_list_starts
-            .pending
-            .remove(&(origin.team.clone(), origin.item, origin.pr));
+        let pending = &mut self.watch.produced_list_starts.pending;
+        pending.remove(&(origin.team.clone(), origin.item, origin.pr));
         let refusal = match found.answer {
             Ok(Ok(Reply::Started { team, .. })) => {
                 if let Some(mut question) = self.find_produced_question(&origin) {
@@ -592,11 +589,8 @@ impl Owner {
         {
             question.number = NonZeroU32::MIN;
             question.start = ProducedListStart::Idle;
+            question.refusal = Some(refusal);
             *state = Valid::Deferred;
-            self.watch
-                .produced_list_starts
-                .refusals
-                .insert((origin.task.clone(), origin.item, origin.pr), refusal);
             self.replace_produced_list(&origin.task, question).await?;
             self.ask_deferred_produced_list(&origin.task).await?;
         }
@@ -690,13 +684,11 @@ impl Owner {
                             self.replace_produced_list(&task, q).await?;
                             self.look_at(&team);
                         }
-                        ProducedListStart::Reserved { .. } => {
-                            q.start = ProducedListStart::Idle;
-                            self.replace_produced_list(&task, q.clone()).await?;
-                            let (text, agents) = (text.clone(), agents.clone());
-                            Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
-                        }
-                        ProducedListStart::Idle => {
+                        ProducedListStart::Reserved { .. } | ProducedListStart::Idle => {
+                            if !q.start.is_idle() {
+                                q.start = ProducedListStart::Idle;
+                                self.replace_produced_list(&task, q.clone()).await?;
+                            }
                             let (text, agents) = (text.clone(), agents.clone());
                             Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
                         }
