@@ -941,3 +941,92 @@ async fn app_js_attaches_after_cursor_and_follows_only_room_updates() -> Result<
     assert!(js.contains("target !== room && target !== section"), "{js}");
     Ok(())
 }
+
+/// Extracts the `data-questions="..."` attribute value from `html`.
+fn data_questions_of(html: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let rest = html
+        .split_once("data-questions=\"")
+        .ok_or_else(|| format!("data-questions missing: {html}"))?
+        .1;
+    let value = rest.split_once('"').ok_or("unclosed data-questions attribute")?.0;
+    Ok(value.to_owned())
+}
+
+#[tokio::test]
+async fn a_changed_questions_signature_resyncs_the_whole_room() -> Result<(), Box<dyn std::error::Error>> {
+    let initial = [entry_at(
+        "M-1",
+        "2026-11-11T19:40:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "Initial message",
+    )?];
+    let (_directory, home, _daemon) = home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &initial)?;
+
+    let (_status, page_before) = body(&home, "/supervisor").await?;
+    let old_sig = data_questions_of(&page_before)?;
+    assert!(!old_sig.is_empty(), "{page_before}");
+
+    // Answering the open question changes the questions signature; also add a newer room entry M-2.
+    let open_path = home.root().join("tasks").join(OPEN_TASK).join("questions-1.md");
+    std::fs::write(&open_path, "## 1. Split?\n\n**Verdict:** a) Yes.\n\n**ANSWERED**\n")?;
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        state.record_room(
+            entry_at(
+                "M-2",
+                "2026-11-11T19:50:00Z",
+                RoomKind::Message,
+                RoomAuthor::Human { login: None },
+                "Newer message",
+            )?,
+            200.try_into()?,
+        );
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
+
+    let (_status, page_after) = body(&home, "/supervisor").await?;
+    let new_sig = data_questions_of(&page_after)?;
+    assert_ne!(old_sig, new_sig, "answering a question must change data-questions");
+
+    // A request carrying the old signature gets the whole room with the question shown as answered.
+    let (status_old, headers_old, resync) = response_with_headers(
+        &home,
+        &format!("/fragment/supervisor-room?after=M-1&questions={old_sig}"),
+    )
+    .await?;
+    assert_eq!(status_old, reqwest::StatusCode::OK, "{resync}");
+    assert_eq!(
+        headers_old.get("hx-retarget").and_then(|value| value.to_str().ok()),
+        Some("#supervisor-room")
+    );
+    assert_eq!(
+        headers_old.get("hx-reswap").and_then(|value| value.to_str().ok()),
+        Some("outerHTML")
+    );
+    assert!(resync.contains("<section id=\"supervisor-room\""), "{resync}");
+    assert!(resync.contains(&format!("data-questions=\"{new_sig}\"")), "{resync}");
+    let open_now_answered = details_with(&resync, OPEN_TASK)?;
+    assert!(
+        open_now_answered.contains("data-state=\"answered\""),
+        "{open_now_answered}"
+    );
+
+    // A request carrying the current signature gets only the newer entry M-2.
+    let (status_cur, delta) = body(
+        &home,
+        &format!("/fragment/supervisor-room?after=M-1&questions={new_sig}"),
+    )
+    .await?;
+    assert_eq!(status_cur, reqwest::StatusCode::OK, "{delta}");
+    assert!(delta.contains("data-id=\"M-2\""), "{delta}");
+    assert!(delta.contains("Newer message"), "{delta}");
+    assert!(!delta.contains("Initial message"), "{delta}");
+    assert!(!delta.contains("id=\"supervisor-room\""), "{delta}");
+
+    // app.js sends the questions signature alongside after.
+    let (_js_status, js) = body(&home, "/static/app.js").await?;
+    assert!(js.contains("data-questions"), "{js}");
+    assert!(js.contains("event.detail.parameters.questions"), "{js}");
+    Ok(())
+}
