@@ -463,7 +463,7 @@ async fn supervisor_post(
         text: text.to_owned().try_into().map_err(io::Error::other)?,
         reply_to: None,
         request: id
-            .map(|text| RoomRequestId::from_str(text))
+            .map(RoomRequestId::from_str)
             .transpose()
             .map_err(io::Error::other)?,
     };
