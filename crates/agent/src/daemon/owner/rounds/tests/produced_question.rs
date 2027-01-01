@@ -734,6 +734,7 @@ fn sample_produced_question(team: &agent_core::ids::TeamId, state: ProducedListQ
             recommended: agents,
             state,
         },
+        started_team: None,
     }
 }
 
@@ -1472,6 +1473,175 @@ async fn a_refused_base_is_asked_again_with_its_reason() {
     assert!(
         q2.contains("absent from origin/main"),
         "question 2 must report the unpushed base refusal: {q2}"
+    );
+    assert!(q2.contains("a) Start it with the recommended agents"), "{q2}");
+
+    answer_produced(&rig, &lead, 2, "b").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    assert_eq!(rig.state().teams().len(), 1);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_interrupted_approved_start_is_held_open_and_recovered_on_restart() {
+    use agent_core::state::AnsweredVia;
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+    rig.stop().await.unwrap();
+
+    // Simulate a crash after settle persisted Valid::Start and closed question 1, before the new team was created.
+    let mut sidecar = read_sidecar(&rig, &lead);
+    assert_eq!(sidecar.len(), 1);
+    match &mut sidecar[0].outcome {
+        ProducedListOutcome::Valid { recommended, state, .. } => {
+            *state = ProducedListQuestionState::Start {
+                agents: recommended.clone(),
+            };
+        }
+        other => panic!("expected Valid outcome, got {other:?}"),
+    }
+    sidecar[0].started_team = None;
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    let answered_at = member.open_question().expect("open question 1").asked_at();
+    member
+        .answer_question(NonZeroU32::MIN, answered_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    // While unresolved, produced_list_question_open must hold the producing team open.
+    let (mut owner, _clock) = owner_for_rig(&rig).await;
+    owner
+        .watch
+        .produced_list_questions
+        .insert(lead.clone(), sidecar.clone());
+    assert!(
+        owner.produced_list_question_open(&producing),
+        "unresolved Valid::Start must keep the producing team open"
+    );
+    drop(owner);
+
+    // Restarting must recover the approved start, create the new team, settle started_team, and close the producer.
+    rig.start().await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    let state = rig.state();
+    let started = state
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("interrupted approved start must be recovered on restart");
+    assert_eq!(started.follow_up_of(), None);
+    let started_id = started.id().clone();
+    rig.stop().await.unwrap();
+
+    let settled = read_sidecar(&rig, &lead);
+    assert_eq!(settled[0].started_team.as_ref(), Some(&started_id));
+}
+
+#[tokio::test]
+async fn a_started_produced_list_is_not_duplicated_on_restart() {
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    answer_produced(&rig, &lead, 1, "a").await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    let started_id = rig
+        .state()
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing)
+        .expect("new team started")
+        .id()
+        .clone();
+    rig.stop().await.unwrap();
+
+    // Durable settlement records started_team in produced-lists.json.
+    let settled = read_sidecar(&rig, &lead);
+    assert_eq!(
+        settled[0].started_team.as_ref(),
+        Some(&started_id),
+        "successful start must durably record started_team"
+    );
+
+    // Restarting after durable settlement must not duplicate the team.
+    rig.start().await;
+    looked_again(&rig).await;
+    assert_eq!(rig.state().teams().len(), 2);
+    rig.stop().await.unwrap();
+
+    // Simulate a crash after the new team was saved to state.json, before started_team was persisted.
+    let mut unsettled = read_sidecar(&rig, &lead);
+    unsettled[0].started_team = None;
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &unsettled).await.unwrap();
+    drop(store);
+
+    rig.start().await;
+    looked_again(&rig).await;
+    assert_eq!(
+        rig.state().teams().len(),
+        2,
+        "restart after creation before reply was consumed must not duplicate the team"
+    );
+    rig.stop().await.unwrap();
+
+    let reconciled = read_sidecar(&rig, &lead);
+    assert_eq!(
+        reconciled[0].started_team.as_ref(),
+        Some(&started_id),
+        "reconciliation must durably record the existing started team"
+    );
+}
+
+#[tokio::test]
+async fn a_comparison_failure_is_asked_again_with_its_reason() {
+    use agent_core::state::CommitId;
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (_producing, lead) = start_and_merge_produced(&mut rig).await;
+    rig.stop().await.unwrap();
+
+    // Point the sidecar at a missing commit so `git merge-base --is-ancestor` fails with an error.
+    let mut sidecar = read_sidecar(&rig, &lead);
+    let missing_commit = CommitId::try_from("000000000000000000000000000000000000dead".to_owned()).unwrap();
+    sidecar[0].commit = Some(missing_commit);
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+    drop(store);
+
+    rig.start().await;
+    answer_produced(&rig, &lead, 1, "a").await;
+    let lead_for_wait = lead.clone();
+    rig.state_where("comparison failure re-asked as question 2 or lead closed", move |s| {
+        s.find_task(&lead_for_wait).is_some_and(|f| {
+            f.member.status() == TaskStatus::Done || f.member.open_question().map(|q| q.number().get()) == Some(2)
+        })
+    })
+    .await;
+
+    let after = rig.state();
+    assert_eq!(
+        after.teams().len(),
+        1,
+        "ancestry comparison failure must not start a team"
+    );
+    let found = after.find_task(&lead).expect("lead present");
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.open_question().map(|q| q.number().get()), Some(2));
+    let q2 = wait_for_produced_question(&rig, &lead, 2).await;
+    assert!(
+        q2.contains("cannot compare merge commit"),
+        "question 2 must report the ancestry comparison failure: {q2}"
     );
     assert!(q2.contains("a) Start it with the recommended agents"), "{q2}");
 

@@ -235,6 +235,7 @@ impl Owner {
                 commit: commit.clone(),
                 path,
                 outcome,
+                started_team: None,
             });
             changed = true;
         }
