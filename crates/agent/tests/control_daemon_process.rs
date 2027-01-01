@@ -3348,9 +3348,40 @@ mod control_daemon_process {
         direct_names.sort();
         through_names.sort();
         assert_eq!(through_names, direct_names);
+        let direct_logs = direct_tables
+            .get("daemon_logs")
+            .and_then(serde_json::Value::as_u64)
+            .expect("the file's daemon_logs count");
+        let through_logs = through_tables
+            .get("daemon_logs")
+            .and_then(serde_json::Value::as_u64)
+            .expect("the daemon's daemon_logs count");
+        assert!(
+            through_logs == direct_logs || through_logs.saturating_add(1) == direct_logs,
+            "the daemon's snapshot is before or after its own audit row: {through_logs} vs {direct_logs}"
+        );
+        let audit_rows = direct_logs.saturating_sub(through_logs);
         for (table, count) in direct_tables {
-            // The daemon audits the request itself into daemon_logs; every other table matches the file after that audit.
             if table == "daemon_logs" {
+                continue;
+            }
+            if table == "history_search" {
+                // The audit row's trigger inserts one FTS row; the daemon's snapshot may be taken before or after it.
+                let expected = count.as_u64().map(|count| count.saturating_sub(audit_rows));
+                assert_eq!(
+                    through_tables.get(table).and_then(serde_json::Value::as_u64),
+                    expected,
+                    "table {table}"
+                );
+                continue;
+            }
+            if table.starts_with("history_search_") {
+                // FTS5 shadow tables are internal storage of history_search, updated by its triggers.
+                if audit_rows == 0 {
+                    assert_eq!(through_tables.get(table), Some(count), "table {table}");
+                } else {
+                    assert!(through_tables.contains_key(table), "table {table}");
+                }
                 continue;
             }
             assert_eq!(through_tables.get(table), Some(count), "table {table}");
