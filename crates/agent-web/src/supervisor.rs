@@ -202,6 +202,29 @@ fn room_section_open(html: &mut Html, newest: Option<&RoomId>) {
     );
 }
 
+/// Deterministic 64-bit FNV-1a signature of the questions rows' identities and open/answered state,
+/// rendered as 16 lowercase hex characters in `data-questions` on `.room`.
+#[must_use]
+pub(crate) fn questions_signature(view: &View<'_>) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(PRIME);
+    };
+    for row in &view.questions {
+        mix(row.task().as_str().as_bytes());
+        mix(&row.number().get().to_le_bytes());
+        mix(&[u8::from(row.answered())]);
+    }
+    format!("{hash:016x}")
+}
+
 /// The open turn of the state, if any, and every entry of the room.
 fn turn_and_room(html: &mut Html, view: &View<'_>) {
     let newest = view.entries().last().map(|entry| &entry.id);
@@ -210,7 +233,9 @@ fn turn_and_room(html: &mut Html, view: &View<'_>) {
         html.raw("<p class=\"empty\">").text(NO_SUPERVISORS).raw("</p>");
     }
     turn_box(html, view);
-    html.raw("<div class=\"room\">");
+    html.raw("<div class=\"room\" data-questions=\"")
+        .attr(&questions_signature(view))
+        .raw("\">");
     let mut questions = view.questions.iter().peekable();
     for entry in view.entries() {
         while let Some(row) = questions.next_if(|row| row.asked_at() <= entry.at) {

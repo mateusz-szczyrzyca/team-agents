@@ -210,6 +210,9 @@ document.addEventListener('htmx:beforeSwap', (event) => {
         if (!(elt instanceof Element) || elt.id !== 'supervisor-room') return;
         const after = lastEntryId(elt);
         if (after) event.detail.parameters.after = after;
+        const room = elt.querySelector('.room');
+        const questions = room ? room.getAttribute('data-questions') : null;
+        if (questions) event.detail.parameters.questions = questions;
     });
     document.addEventListener('htmx:afterSettle', (event) => {
         const target = event.detail.target;

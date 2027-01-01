@@ -806,13 +806,17 @@ enum RoomAfter {
     Invalid,
 }
 
+/// Returns the raw value of `key` in a `&`-delimited query string, if present.
+fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+    query.unwrap_or_default().split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then_some(value)
+    })
+}
+
 /// Parses the optional `after=<id>` cursor from a supervisor-room fragment query string.
 fn parse_room_after(query: Option<&str>) -> RoomAfter {
-    let Some(raw) = query
-        .unwrap_or_default()
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("after="))
-    else {
+    let Some(raw) = query_param(query, "after") else {
         return RoomAfter::Absent;
     };
     match raw.parse() {
@@ -861,11 +865,18 @@ async fn supervisor_fragment_route(State(home): State<Home>, RawQuery(query): Ra
         .with_questions(crate::questions::load(&state, page_clock()).await);
     match parse_room_after(query.as_deref()) {
         RoomAfter::Absent | RoomAfter::Invalid => whole_room_response(crate::supervisor::fragment_markup(&view)),
-        RoomAfter::Id(after) => match crate::supervisor::fragment_after(&view, &after) {
-            crate::supervisor::RoomDelta::Append(markup) => ResponseHtml(markup.into_string()).into_response(),
-            crate::supervisor::RoomDelta::UpToDate => StatusCode::NO_CONTENT.into_response(),
-            crate::supervisor::RoomDelta::Resync(markup) => whole_room_response(markup),
-        },
+        RoomAfter::Id(after) => {
+            if let Some(client_sig) = query_param(query.as_deref(), "questions")
+                && client_sig != crate::supervisor::questions_signature(&view)
+            {
+                return whole_room_response(crate::supervisor::fragment_markup(&view));
+            }
+            match crate::supervisor::fragment_after(&view, &after) {
+                crate::supervisor::RoomDelta::Append(markup) => ResponseHtml(markup.into_string()).into_response(),
+                crate::supervisor::RoomDelta::UpToDate => StatusCode::NO_CONTENT.into_response(),
+                crate::supervisor::RoomDelta::Resync(markup) => whole_room_response(markup),
+            }
+        }
     }
 }
 
