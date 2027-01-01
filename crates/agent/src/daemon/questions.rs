@@ -270,13 +270,11 @@ pub(super) fn with_instructions(
     texts: &QuestionsPrompts,
     task: &TaskId,
 ) -> Result<QuestionsFile, TextError> {
-    if file.is_checks()
-        || file.is_acceptance()
-        || file
-            .entries()
-            .iter()
-            .any(agent_core::questions::Entry::is_produced_list_question)
-    {
+    let produced = file
+        .entries()
+        .iter()
+        .any(agent_core::questions::Entry::is_produced_list_question);
+    if file.is_checks() || file.is_acceptance() || produced {
         return Ok(file.clone());
     }
     let values = Variables::new().with("task_id", task.as_str())?;

@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU32;
 
-use agent_core::decide::produced_list::{ProducedListAnswer, produced_list_answer};
+use agent_core::decide::produced_list::{ProducedListAnswer as Ans, produced_list_answer};
 use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
@@ -12,8 +12,8 @@ use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AgentList, AgentListError};
 use agent_core::questions::{Entry, QuestionsFile, Verdict};
 use agent_core::state::{
-    BrokenProducedListState, CommitId, MergeReceipt, PrNumber, ProducedListOutcome, ProducedListQuestion,
-    ProducedListQuestionState, Timestamp,
+    BrokenProducedListState as Broken, CommitId, MergeReceipt, PrNumber, ProducedListOutcome as Outcome,
+    ProducedListQuestion, ProducedListQuestionState as Valid, Question, Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_core::task_list::{ProducedList, TaskList, check_like_run};
@@ -25,52 +25,30 @@ use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
 
+/// Option text shared by valid and broken produced-list questions.
+const DISMISS_OPTION: &str = "b) Do not start it; the list stays in the repository.";
+
 /// Whether `outcome` is waiting for the human's answer.
-fn is_waiting(outcome: &ProducedListOutcome) -> bool {
-    matches!(
-        outcome,
-        ProducedListOutcome::Valid {
-            state: ProducedListQuestionState::Waiting,
-            ..
-        } | ProducedListOutcome::Broken {
-            state: BrokenProducedListState::Waiting,
-            ..
-        }
-    )
-}
-
-/// Whether `outcome` is deferred until the lead can take it.
-fn is_deferred(outcome: &ProducedListOutcome) -> bool {
-    matches!(
-        outcome,
-        ProducedListOutcome::Valid {
-            state: ProducedListQuestionState::Deferred,
-            ..
-        } | ProducedListOutcome::Broken {
-            state: BrokenProducedListState::Deferred,
-            ..
-        }
-    )
-}
-
-/// Whether `outcome` keeps the producing team open (deferred or waiting for the human's answer).
-fn is_open(outcome: &ProducedListOutcome) -> bool {
-    is_deferred(outcome) || is_waiting(outcome)
-}
-
-/// Transitions `outcome` to `Waiting`.
-fn mark_waiting(outcome: &mut ProducedListOutcome) {
+fn is_waiting(outcome: &Outcome) -> bool {
     match outcome {
-        ProducedListOutcome::Valid { state, .. } => *state = ProducedListQuestionState::Waiting,
-        ProducedListOutcome::Broken { state, .. } => *state = BrokenProducedListState::Waiting,
+        Outcome::Valid { state, .. } => *state == Valid::Waiting,
+        Outcome::Broken { state, .. } => *state == Broken::Waiting,
     }
 }
 
-/// Transitions `outcome` back to `Deferred`.
-fn mark_deferred(outcome: &mut ProducedListOutcome) {
+/// Whether `outcome` is deferred until the lead can take it.
+fn is_deferred(outcome: &Outcome) -> bool {
     match outcome {
-        ProducedListOutcome::Valid { state, .. } => *state = ProducedListQuestionState::Deferred,
-        ProducedListOutcome::Broken { state, .. } => *state = BrokenProducedListState::Deferred,
+        Outcome::Valid { state, .. } => *state == Valid::Deferred,
+        Outcome::Broken { state, .. } => *state == Broken::Deferred,
+    }
+}
+
+/// Sets `outcome` to `Waiting` (`waiting == true`) or `Deferred` (`waiting == false`).
+fn set_open_state(outcome: &mut Outcome, waiting: bool) {
+    match outcome {
+        Outcome::Valid { state, .. } => *state = if waiting { Valid::Waiting } else { Valid::Deferred },
+        Outcome::Broken { state, .. } => *state = if waiting { Broken::Waiting } else { Broken::Deferred },
     }
 }
 
@@ -79,47 +57,51 @@ fn format_valid_details(text: &str) -> String {
     let list = match TaskList::parse(text) {
         Ok(list) => list,
         Err(error) => {
-            tracing::warn!(%error, "cannot parse previously validated produced task list for display");
+            tracing::warn!(%error, "cannot parse validated produced task list for display");
             return "Produced task list.".to_owned();
         }
     };
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines = Vec::new();
     let desc = list.display_short_desc();
     if !desc.is_empty() {
         lines.push(desc);
     }
-    if !list.features().is_empty() {
-        if !lines.is_empty() {
-            lines.push(String::new());
-        }
-        for feature in list.features() {
-            lines.push(format!("{}. {}", feature.number, feature.title));
-            for item in &feature.items {
-                lines.push(format!("  - {} {}", item.id, item.title));
-            }
-        }
+    if !list.features().is_empty() && !lines.is_empty() {
+        lines.push(String::new());
+    }
+    for f in list.features() {
+        lines.push(format!("{}. {}", f.number, f.title));
+        lines.extend(f.items.iter().map(|i| format!("  - {} {}", i.id, i.title)));
     }
     lines.join("\n")
 }
 
-/// Formats `agents` as a space-separated list.
-fn format_agents(agents: &AgentList) -> String {
-    agents
-        .as_slice()
-        .iter()
-        .map(AgentName::as_str)
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Applies `answer` to a waiting `outcome`, returning `true` when the state changed.
+fn apply_answer(outcome: &mut Outcome, answer: Ans) -> bool {
+    match outcome {
+        Outcome::Valid { recommended, state, .. } if *state == Valid::Waiting => {
+            *state = match answer {
+                Ans::Recommended => Valid::Start {
+                    agents: recommended.clone(),
+                },
+                Ans::Run(agents) => Valid::Start { agents },
+                Ans::Dismiss => Valid::Dismissed,
+            };
+            true
+        }
+        Outcome::Broken { state, .. } if *state == Broken::Waiting && answer == Ans::Dismiss => {
+            *state = Broken::Dismissed;
+            true
+        }
+        Outcome::Valid { .. } | Outcome::Broken { .. } => false,
+    }
 }
 
 impl Owner {
     /// The produced-list question `number` of `task` that waits for the human's answer.
     fn waiting_produced_list(&self, task: &TaskId, number: NonZeroU32) -> Option<&ProducedListQuestion> {
-        self.watch
-            .produced_list_questions
-            .get(task)?
-            .iter()
-            .find(|question| question.number == number && is_waiting(&question.outcome))
+        let list = self.watch.produced_list_questions.get(task)?;
+        list.iter().find(|q| q.number == number && is_waiting(&q.outcome))
     }
 
     /// Whether question `number` of `task` is a produced-list question waiting for the human's answer.
@@ -129,96 +111,48 @@ impl Owner {
 
     /// Whether `team` must stay open for an open produced-list question (deferred or waiting for the human's answer).
     pub(in crate::daemon::owner) fn produced_list_question_open(&self, team: &TeamId) -> bool {
-        self.watch.produced_list_questions.values().any(|questions| {
-            questions
-                .iter()
-                .any(|question| question.team == *team && is_open(&question.outcome))
-        })
+        let mut iter = self.watch.produced_list_questions.values().flatten();
+        iter.any(|q| q.team == *team && (is_deferred(&q.outcome) || is_waiting(&q.outcome)))
     }
 
     /// The producing team's roster, coordinator first, deduplicated into an [`AgentList`].
     fn recommended_agents(&self, team: &TeamId) -> Result<AgentList, AgentListError> {
-        let mut names: Vec<AgentName> = Vec::new();
-        if let Some(found) = self.parts.state.team(team) {
-            for (role, member) in found.crew().roster() {
-                if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) {
-                    let name = member.agent().agent_name();
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
+        let mut names = Vec::new();
+        for (role, m) in self.parts.state.team(team).into_iter().flat_map(|t| t.crew().roster()) {
+            let name = m.agent().agent_name();
+            if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) && !names.contains(&name) {
+                names.push(name);
             }
         }
         AgentList::try_from(names)
     }
 
-    /// Reads and checks `produced` at `commit`, returning the [`ProducedListOutcome`] to record.
-    async fn check_produced_at_commit(
+    /// Reads and validates `produced` at `commit`, returning the validated list text or a human-readable error.
+    async fn read_produced_at_commit(
         &self,
         lead: &Lead,
         commit: &CommitId,
-        produced: &ProducedList,
-        recommended: Result<&AgentList, &AgentListError>,
-    ) -> ProducedListOutcome {
+        p: &ProducedList,
+    ) -> Result<String, String> {
+        let path = p.as_str();
         let Some(source) = self.checkout_of_repo(&lead.repo).await else {
-            return ProducedListOutcome::Broken {
-                error: format!(
-                    "cannot read `{}` at merge commit {commit}: no repository checkout is known",
-                    produced.as_str()
-                ),
-                state: BrokenProducedListState::Deferred,
-            };
+            return Err(format!("cannot read `{path}` at {commit}: no repository checkout"));
         };
         if !self.ensure_commit_available(lead, commit).await {
-            return ProducedListOutcome::Broken {
-                error: format!("cannot fetch merge commit {commit} to read `{}`", produced.as_str()),
-                state: BrokenProducedListState::Deferred,
-            };
+            return Err(format!("cannot fetch merge commit {commit} to read `{path}`"));
         }
-        let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
-        let git = self.git_for_checkout(&source, identity);
-        let revision = Revision::Commit(commit.clone());
-        match git.file_at(&revision, produced.path()).await {
-            Err(error) => ProducedListOutcome::Broken {
-                error: format!(
-                    "cannot read `{}` at merge commit {commit}: {}",
-                    produced.as_str(),
-                    error_chain(&error)
-                ),
-                state: BrokenProducedListState::Deferred,
-            },
-            Ok(None) => ProducedListOutcome::Broken {
-                error: format!(
-                    "produced task list `{}` is missing at merge commit {commit}",
-                    produced.as_str()
-                ),
-                state: BrokenProducedListState::Deferred,
-            },
-            Ok(Some(content)) => match check_like_run(&content) {
-                Ok(_) => match recommended {
-                    Ok(agents) => ProducedListOutcome::Valid {
-                        text: content,
-                        recommended: agents.clone(),
-                        state: ProducedListQuestionState::Deferred,
-                    },
-                    Err(error) => ProducedListOutcome::Broken {
-                        error: format!(
-                            "cannot build recommended agent roster for `{}` at merge commit {commit}: {error}",
-                            produced.as_str()
-                        ),
-                        state: BrokenProducedListState::Deferred,
-                    },
-                },
-                Err(error) => ProducedListOutcome::Broken {
-                    error: format!(
-                        "`agent run` refuses `{}` at merge commit {commit}:\n{}",
-                        produced.as_str(),
-                        error_chain(&error)
-                    ),
-                    state: BrokenProducedListState::Deferred,
-                },
-            },
-        }
+        let git = self.git_for_checkout(
+            &source,
+            CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent),
+        );
+        let content = git
+            .file_at(&Revision::Commit(commit.clone()), p.path())
+            .await
+            .map_err(|e| format!("cannot read `{path}` at {commit}: {}", error_chain(&e)))?
+            .ok_or_else(|| format!("produced task list `{path}` is missing at merge commit {commit}"))?;
+        check_like_run(&content)
+            .map_err(|e| format!("`agent run` refuses `{path}` at {commit}:\n{}", error_chain(&e)))?;
+        Ok(content)
     }
 
     /// Records produced-list questions for merged `items` of `pr` that declare `Produces:`, persists them to
@@ -233,64 +167,58 @@ impl Owner {
         items: &[ItemId],
         receipt: Option<&MergeReceipt>,
     ) -> Result<(), OwnerError> {
-        let declared: Vec<(ItemId, ProducedList)> = {
-            let Some(found) = self.parts.state.team(team) else {
-                return Ok(());
-            };
-            let list = found.task_list().list();
-            let mut found_items = Vec::new();
-            for &item_id in items {
-                match list.produced(item_id) {
+        let mut declared = Vec::new();
+        if let Some(found) = self.parts.state.team(team) {
+            for &id in items {
+                match found.task_list().list().produced(id) {
                     Ok(None) => {}
-                    Ok(Some(produced)) => found_items.push((item_id, produced)),
-                    Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::GitCallFailed.as_str(),
-                            team = %team,
-                            item = %item_id,
-                            error = %error,
-                            "ignoring invalid Produces: line during post-merge check"
-                        );
+                    Ok(Some(p)) => declared.push((id, p)),
+                    Err(e) => {
+                        tracing::warn!(event = LogEvent::GitCallFailed.as_str(), %team, %id, %e, "invalid Produces:");
                     }
                 }
             }
-            found_items
-        };
+        }
         if declared.is_empty() {
             return Ok(());
         }
         let Some(commit) = receipt.and_then(|r| r.commit.as_ref()) else {
-            tracing::warn!(
-                event = LogEvent::GitCallFailed.as_str(),
-                team = %team,
-                pr = %pr,
-                "cannot check produced task list after merge: merge receipt has no commit"
-            );
+            tracing::warn!(event = LogEvent::GitCallFailed.as_str(), %team, %pr, "merge receipt has no commit");
             return Ok(());
         };
         let lead = self.lead_of(team)?;
         let recommended = self.recommended_agents(team);
-        let mut questions = self
-            .watch
-            .produced_list_questions
-            .get(&lead.task)
-            .cloned()
-            .unwrap_or_default();
+        let map = &self.watch.produced_list_questions;
+        let mut qs = map.get(&lead.task).cloned().unwrap_or_default();
         let mut changed = false;
-        for (item_id, produced) in declared {
-            if questions
-                .iter()
-                .any(|entry| entry.item == item_id && entry.pr == pr && entry.commit == *commit)
-            {
+        for (item, produced) in declared {
+            if qs.iter().any(|e| e.item == item && e.pr == pr && e.commit == *commit) {
                 continue;
             }
-            let outcome = self
-                .check_produced_at_commit(&lead, commit, &produced, recommended.as_ref())
-                .await;
-            questions.push(ProducedListQuestion {
+            let checked = self
+                .read_produced_at_commit(&lead, commit, &produced)
+                .await
+                .and_then(|t| {
+                    recommended
+                        .as_ref()
+                        .map(|a| (t, a.clone()))
+                        .map_err(|e| format!("cannot build recommended agents: {e}"))
+                });
+            let outcome = match checked {
+                Ok((text, recommended)) => Outcome::Valid {
+                    text,
+                    recommended,
+                    state: Valid::Deferred,
+                },
+                Err(error) => Outcome::Broken {
+                    error,
+                    state: Broken::Deferred,
+                },
+            };
+            qs.push(ProducedListQuestion {
                 number: NonZeroU32::MIN,
                 team: team.clone(),
-                item: item_id,
+                item,
                 pr,
                 commit: commit.clone(),
                 path: produced.path().clone(),
@@ -299,57 +227,44 @@ impl Owner {
             changed = true;
         }
         if changed {
-            self.put_produced_list_questions(&lead.task, questions).await?;
+            self.put_produced_list_questions(&lead.task, qs).await?;
         }
         self.ask_deferred_produced_list(&lead.task).await
     }
 
-    /// Renders `question` through `TeamPrompt::NoticeProducedListQuestion`.
-    fn render_produced_list_question(
-        &self,
-        task: &TaskId,
-        question: &ProducedListQuestion,
-    ) -> Result<String, OwnerError> {
-        let (details, options, recommended) = match &question.outcome {
-            ProducedListOutcome::Valid { text, recommended, .. } => {
-                let agents = format_agents(recommended);
-                let details = format_valid_details(text);
-                let options = format!(
-                    "a) Start it with the recommended agents ({agents}).\n\
-                     run: <agent> ... — Start it with these agents instead.\n\
-                     b) Do not start it; the list stays in the repository."
+    /// Renders `q` through `TeamPrompt::NoticeProducedListQuestion`.
+    fn render_produced_list_question(&self, task: &TaskId, q: &ProducedListQuestion) -> Result<String, OwnerError> {
+        let (details, options, rec) = match &q.outcome {
+            Outcome::Valid { text, recommended, .. } => {
+                let names: Vec<_> = recommended.as_slice().iter().map(AgentName::as_str).collect();
+                let agents = names.join(" ");
+                let opts = format!(
+                    "a) Start it with the recommended agents ({agents}).\nrun: <agent> ... — Start it with these agents instead.\n{DISMISS_OPTION}"
                 );
                 let rec = format!("a) — start the produced task list with the recommended agents ({agents}).");
-                (details, options, rec)
+                (format_valid_details(text), opts, rec)
             }
-            ProducedListOutcome::Broken { error, .. } => {
-                let details = format!(
-                    "The produced task list failed its check at merge commit {} and cannot be started:\n\n{error}",
-                    question.commit
-                );
-                let options = "b) Do not start it; the list stays in the repository.".to_owned();
-                let rec =
-                    "b) — the produced task list is invalid at the merge commit and cannot be started.".to_owned();
-                (details, options, rec)
+            Outcome::Broken { error, .. } => {
+                let c = &q.commit;
+                let details = format!("The produced task list failed its check at merge commit {c}:\n\n{error}");
+                let rec = "b) — the produced task list is invalid at the merge commit.".to_owned();
+                (details, DISMISS_OPTION.to_owned(), rec)
             }
         };
         let values = Variables::new()
             .with("task", task.as_str())?
-            .with("item", question.item.to_string())?
-            .with("pr", question.pr.to_string())?
-            .with("team", question.team.as_str())?
-            .with("path", question.path.as_str())?
+            .with("item", q.item.to_string())?
+            .with("pr", q.pr.to_string())?
+            .with("team", q.team.as_str())?
+            .with("path", q.path.as_str())?
             .with("details", details)?
             .with("options", options)?
-            .with("recommended", recommended)?;
-        Ok(self
-            .parts
-            .team_texts
-            .render(TeamPrompt::NoticeProducedListQuestion, &values)?)
+            .with("recommended", rec)?;
+        let texts = &self.parts.team_texts;
+        Ok(texts.render(TeamPrompt::NoticeProducedListQuestion, &values)?)
     }
 
-    /// Asks the first deferred produced-list question of `task` when the lead is at rest and has no other question
-    /// open; otherwise the question keeps waiting for a later look.
+    /// Asks the first deferred produced-list question of `task` when the lead is at rest and has no other question open.
     ///
     /// # Errors
     /// [`OwnerError`] when the question cannot be rendered, written, recorded, or asked.
@@ -357,34 +272,28 @@ impl Owner {
         &mut self,
         task: &TaskId,
     ) -> Result<(), OwnerError> {
-        let Some(questions) = self.watch.produced_list_questions.get(task) else {
+        let Some(list) = self.watch.produced_list_questions.get(task) else {
             return Ok(());
         };
-        let waiting = questions.iter().any(|question| is_waiting(&question.outcome));
-        let Some(mut question) = questions
-            .iter()
-            .find(|question| is_deferred(&question.outcome))
-            .cloned()
-        else {
+        let next = (!list.iter().any(|q| is_waiting(&q.outcome)))
+            .then(|| list.iter().find(|q| is_deferred(&q.outcome)).cloned())
+            .flatten();
+        let Some(mut q) = next else {
             return Ok(());
         };
-        let can_take = self.parts.state.find_task(task).is_some_and(|found| {
-            matches!(
-                found.member.status(),
-                TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued
-            )
-        });
-        if waiting || !can_take || self.open_acceptance_question(task).is_some() || self.lead_is_busy(task) {
+        let st = self.parts.state.find_task(task).map(|f| f.member.status());
+        let ok = matches!(st, Some(TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued));
+        if !ok || self.open_acceptance_question(task).is_some() || self.lead_is_busy(task) {
             return Ok(());
         }
         let now = Timestamp::now(&self.parts.clock)?;
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
-        let text = self.render_produced_list_question(task, &question)?;
+        let text = self.render_produced_list_question(task, &q)?;
         self.write_question_rendered(task, &text, number, now).await?;
-        question.number = number;
-        mark_waiting(&mut question.outcome);
-        self.replace_produced_list(task, question.clone()).await?;
+        q.number = number;
+        set_open_state(&mut q.outcome, true);
+        self.replace_produced_list(task, q.clone()).await?;
         let located = self.locate(task)?;
         let mut events = Vec::new();
         let (status, notice) = match self
@@ -393,37 +302,19 @@ impl Owner {
         {
             Asked::Recorded(_) => (TaskStatus::Questions, None),
             Asked::Unusable { notice, .. } => {
-                let remaining: Vec<ProducedListQuestion> = self
-                    .watch
-                    .produced_list_questions
-                    .get(task)
-                    .map(|list| {
-                        list.iter()
-                            .filter(|entry| {
-                                !(entry.item == question.item
-                                    && entry.pr == question.pr
-                                    && entry.commit == question.commit)
-                            })
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.put_produced_list_questions(task, remaining).await?;
+                let map = &self.watch.produced_list_questions;
+                let mut rem = map.get(task).cloned().unwrap_or_default();
+                rem.retain(|e| !(e.item == q.item && e.pr == q.pr && e.commit == q.commit));
+                self.put_produced_list_questions(task, rem).await?;
                 (TaskStatus::Failed, Some(notice))
             }
         };
-        let team = question.team.clone();
-        match self.member_mut(task)?.1.status() {
-            TaskStatus::Running | TaskStatus::Waiting => self.move_to(task, &team, status, &mut events)?,
-            TaskStatus::Queued => {
-                self.move_to(task, &team, TaskStatus::Running, &mut events)?;
-                self.move_to(task, &team, status, &mut events)?;
-            }
-            TaskStatus::Stopped
-            | TaskStatus::Questions
-            | TaskStatus::Paused
-            | TaskStatus::Failed
-            | TaskStatus::Done => {}
+        let current = self.member_mut(task)?.1.status();
+        if current == TaskStatus::Queued {
+            self.move_to(task, &q.team, TaskStatus::Running, &mut events)?;
+        }
+        if matches!(current, TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued) {
+            self.move_to(task, &q.team, status, &mut events)?;
         }
         self.commit(task, &located, now, events, notice).await
     }
@@ -436,12 +327,11 @@ impl Owner {
         &mut self,
         team: &TeamId,
     ) -> Result<(), OwnerError> {
-        let tasks: Vec<TaskId> = self
-            .watch
-            .produced_list_questions
+        let map = &self.watch.produced_list_questions;
+        let tasks: Vec<_> = map
             .iter()
-            .filter(|(_, questions)| questions.iter().any(|question| question.team == *team))
-            .map(|(task, _)| task.clone())
+            .filter(|(_, qs)| qs.iter().any(|q| q.team == *team))
+            .map(|(t, _)| t.clone())
             .collect();
         for task in tasks {
             self.ask_deferred_produced_list(&task).await?;
@@ -449,8 +339,7 @@ impl Owner {
         Ok(())
     }
 
-    /// Applies the human's answer `file` to produced-list question `number` of `task`: `a` records `Start` with the
-    /// recommended agents, `run: <agents...>` records `Start` with those agents, and `b` records `Dismissed`.
+    /// Applies the human's answer `file` to produced-list question `number` of `task`.
     ///
     /// # Errors
     /// [`OwnerError`] when the sidecar cannot be written or the next deferred question cannot be asked.
@@ -467,169 +356,88 @@ impl Owner {
             Some(Verdict::Own(own)) => produced_list_answer(own.as_str()),
             Some(Verdict::Accept) | None => None,
         };
-        let updated = match (&mut question.outcome, answer) {
-            (
-                ProducedListOutcome::Valid {
-                    recommended,
-                    state: state @ ProducedListQuestionState::Waiting,
-                    ..
-                },
-                Some(ProducedListAnswer::Recommended),
-            ) => {
-                *state = ProducedListQuestionState::Start {
-                    agents: recommended.clone(),
-                };
-                true
-            }
-            (
-                ProducedListOutcome::Valid {
-                    state: state @ ProducedListQuestionState::Waiting,
-                    ..
-                },
-                Some(ProducedListAnswer::Run(agents)),
-            ) => {
-                *state = ProducedListQuestionState::Start { agents };
-                true
-            }
-            (
-                ProducedListOutcome::Valid {
-                    state: state @ ProducedListQuestionState::Waiting,
-                    ..
-                },
-                Some(ProducedListAnswer::Dismiss),
-            ) => {
-                *state = ProducedListQuestionState::Dismissed;
-                true
-            }
-            (
-                ProducedListOutcome::Broken {
-                    state: state @ BrokenProducedListState::Waiting,
-                    ..
-                },
-                Some(ProducedListAnswer::Dismiss),
-            ) => {
-                *state = BrokenProducedListState::Dismissed;
-                true
-            }
-            _ => false,
-        };
-        if updated {
+        if let Some(answer) = answer
+            && apply_answer(&mut question.outcome, answer)
+        {
             self.replace_produced_list(task, question).await?;
             self.ask_deferred_produced_list(task).await?;
         }
         Ok(())
     }
 
-    /// Replaces the question matching `question`'s `(item, pr, commit)` in the sidecar of `task`.
-    async fn replace_produced_list(&mut self, task: &TaskId, question: ProducedListQuestion) -> Result<(), OwnerError> {
-        let mut questions = self
-            .watch
-            .produced_list_questions
-            .get(task)
-            .cloned()
-            .unwrap_or_default();
-        for entry in &mut questions {
-            if entry.item == question.item && entry.pr == question.pr && entry.commit == question.commit {
-                *entry = question.clone();
+    /// Replaces the question matching `q`'s `(item, pr, commit)` in the sidecar of `task`.
+    async fn replace_produced_list(&mut self, task: &TaskId, q: ProducedListQuestion) -> Result<(), OwnerError> {
+        let map = &self.watch.produced_list_questions;
+        let mut qs = map.get(task).cloned().unwrap_or_default();
+        for e in &mut qs {
+            if e.item == q.item && e.pr == q.pr && e.commit == q.commit {
+                *e = q.clone();
             }
         }
-        self.put_produced_list_questions(task, questions).await
+        self.put_produced_list_questions(task, qs).await
     }
 
-    /// Writes `questions` as the `produced-lists.json` sidecar of `task` and keeps them in the watch; an empty list
-    /// removes the sidecar.
+    /// Writes `qs` as `produced-lists.json` of `task` and keeps them in memory; an empty list removes it.
     async fn put_produced_list_questions(
         &mut self,
         task: &TaskId,
-        questions: Vec<ProducedListQuestion>,
+        qs: Vec<ProducedListQuestion>,
     ) -> Result<(), OwnerError> {
-        self.parts.store.save_produced_list_questions(task, &questions).await?;
-        if questions.is_empty() {
+        self.parts.store.save_produced_list_questions(task, &qs).await?;
+        if qs.is_empty() {
             self.watch.produced_list_questions.remove(task);
         } else {
-            self.watch.produced_list_questions.insert(task.clone(), questions);
+            self.watch.produced_list_questions.insert(task.clone(), qs);
         }
         Ok(())
     }
 
-    /// Recovers produced-list questions from `produced-lists.json` after a daemon restart: a waiting question whose
-    /// answer is already in its file is settled, a waiting question missing from the lead's state is deferred again,
-    /// and deferred questions are asked when their lead can take them.
+    /// Recovers produced-list questions from `produced-lists.json` after a daemon restart.
     ///
     /// # Errors
     /// [`OwnerError`] when a sidecar cannot be read or written, or a question cannot be asked.
     pub(in crate::daemon::owner) async fn recover_produced_list_questions(&mut self) -> Result<(), OwnerError> {
-        let tasks: Vec<TaskId> = self
-            .parts
-            .state
-            .teams()
-            .iter()
-            .flat_map(|team| {
-                team.crew()
-                    .roster()
-                    .into_iter()
-                    .map(|(_, member)| member.task().clone())
-            })
-            .collect();
+        let mut tasks = Vec::new();
+        for team in self.parts.state.teams() {
+            tasks.extend(team.crew().roster().into_iter().map(|(_, m)| m.task().clone()));
+        }
         for task in tasks {
-            let questions = self.parts.store.load_produced_list_questions(&task).await?;
-            if questions.is_empty() {
+            let qs = self.parts.store.load_produced_list_questions(&task).await?;
+            if qs.is_empty() {
                 continue;
             }
-            self.watch
-                .produced_list_questions
-                .insert(task.clone(), questions.clone());
-            for question in questions {
-                if is_waiting(&question.outcome) {
-                    self.reconcile_waiting_produced_list(&task, question).await?;
+            self.watch.produced_list_questions.insert(task.clone(), qs.clone());
+            for mut q in qs {
+                if !is_waiting(&q.outcome) {
+                    continue;
+                }
+                let asked = self.parts.state.find_task(&task).map(|f| f.member.questions());
+                let open = asked
+                    .and_then(|l| l.iter().find(|a| a.number() == q.number))
+                    .map(Question::is_open);
+                match open {
+                    None => {
+                        q.number = NonZeroU32::MIN;
+                        set_open_state(&mut q.outcome, false);
+                        self.replace_produced_list(&task, q).await?;
+                    }
+                    Some(true) => {}
+                    Some(false) => {
+                        let path = self.parts.store.home().questions_file(&task, q.number);
+                        match questions::read(&path).await {
+                            Ok(loaded) if matches!(questions::judge(&loaded.file), Judgement::Answered) => {
+                                self.settle_produced_list_answer(&task, q.number, &loaded.file).await?;
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), %task, error = %error_chain(&e), "produced-list question file unreadable");
+                            }
+                        }
+                    }
                 }
             }
             self.ask_deferred_produced_list(&task).await?;
         }
         Ok(())
-    }
-
-    /// Reconciles a waiting produced-list question with the lead's record of it and with its file.
-    async fn reconcile_waiting_produced_list(
-        &mut self,
-        task: &TaskId,
-        mut question: ProducedListQuestion,
-    ) -> Result<(), OwnerError> {
-        let open = self.parts.state.find_task(task).and_then(|found| {
-            found
-                .member
-                .questions()
-                .iter()
-                .find(|asked| asked.number() == question.number)
-                .map(agent_core::state::Question::is_open)
-        });
-        let Some(open) = open else {
-            // The lead has no such question: defer again so it is not dropped.
-            question.number = NonZeroU32::MIN;
-            mark_deferred(&mut question.outcome);
-            return self.replace_produced_list(task, question).await;
-        };
-        if open {
-            // Still open: open-question adoption settles any answer in the file through the live path.
-            return Ok(());
-        }
-        let path = self.parts.store.home().questions_file(task, question.number);
-        match questions::read(&path).await {
-            Ok(loaded) if matches!(questions::judge(&loaded.file), Judgement::Answered) => {
-                self.settle_produced_list_answer(task, question.number, &loaded.file)
-                    .await
-            }
-            Ok(_) => Ok(()),
-            Err(problem) => {
-                tracing::warn!(
-                    event = LogEvent::QuestionsFileInvalid.as_str(),
-                    task = %task,
-                    number = question.number.get(),
-                    error = %error_chain(&problem),
-                    "the file of the produced-list question cannot be read; the question keeps waiting"
-                );
-                Ok(())
-            }
-        }
     }
 }
