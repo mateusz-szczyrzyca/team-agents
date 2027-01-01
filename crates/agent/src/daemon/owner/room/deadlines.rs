@@ -213,7 +213,9 @@ impl Owner {
             .map(|vote| format!("- {} {}", vote_prefix(vote), quoted_within(vote.reason.as_str(), limit)))
             .collect();
         if hidden > 0 {
-            lines.push(format!("- {hidden} more votes not listed: agent proposals shows them all"));
+            lines.push(format!(
+                "- {hidden} more votes not listed: agent proposals shows them all"
+            ));
         }
         let votes = if lines.is_empty() {
             "none".to_owned()
