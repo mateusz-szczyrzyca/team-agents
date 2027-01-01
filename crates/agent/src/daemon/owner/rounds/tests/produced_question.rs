@@ -734,6 +734,7 @@ fn sample_produced_question(team: &agent_core::ids::TeamId, state: ProducedListQ
             recommended: agents,
             state,
         },
+        reserved_team: None,
         started_team: None,
     }
 }
@@ -1649,4 +1650,80 @@ async fn a_comparison_failure_is_asked_again_with_its_reason() {
     rig.status_is(&lead, TaskStatus::Done).await;
     assert_eq!(rig.state().teams().len(), 1);
     rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unrelated_matching_preexisting_team_is_not_claimed_on_restart() {
+    use agent_core::state::AnsweredVia;
+    use agent_runtime::store::StateStore;
+
+    let mut rig = produced_question_rig(APPROVE).await;
+    let (producing, lead) = start_and_merge_produced(&mut rig).await;
+
+    let mut sidecar = read_sidecar(&rig, &lead);
+    assert_eq!(sidecar.len(), 1);
+    let (produced_text, recommended) = match &sidecar[0].outcome {
+        ProducedListOutcome::Valid { text, recommended, .. } => (text.clone(), recommended.clone()),
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
+    };
+
+    // Start an unrelated manual team with the exact same repo, merge mode, list text, coordinator, and roster
+    // before the produced-list question is approved.
+    let (unrelated, _) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            &produced_text,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+    assert_ne!(unrelated, producing);
+    rig.stop().await.unwrap();
+
+    // Simulate a crash after the human approved question 1 (Valid::Start), before the approved start created its team.
+    match &mut sidecar[0].outcome {
+        ProducedListOutcome::Valid { state, .. } => {
+            *state = ProducedListQuestionState::Start { agents: recommended };
+        }
+        other @ ProducedListOutcome::Broken { .. } => panic!("expected Valid outcome, got {other:?}"),
+    }
+    sidecar[0].reserved_team = None;
+    sidecar[0].started_team = None;
+    let store = StateStore::open(rig.home.clone()).await.unwrap();
+    store.save_produced_list_questions(&lead, &sidecar).await.unwrap();
+
+    let mut state = store.load().await.unwrap();
+    let mut member = state.find_task_mut(&lead).unwrap().1;
+    let answered_at = member.open_question().expect("open question 1").asked_at();
+    member
+        .answer_question(NonZeroU32::MIN, answered_at, AnsweredVia::SavedFile, None)
+        .unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+
+    // Restarting must NOT claim the unrelated preexisting team; it must start a separate team for this approval.
+    rig.start().await;
+    rig.status_is(&lead, TaskStatus::Done).await;
+    let after = rig.state();
+    assert_eq!(
+        after.teams().len(),
+        3,
+        "restart must start a separate team instead of claiming the unrelated preexisting team"
+    );
+    let started = after
+        .teams()
+        .iter()
+        .find(|t| t.id() != &producing && t.id() != &unrelated)
+        .expect("a separate team must be started for the approved produced list");
+    assert_eq!(started.follow_up_of(), None);
+    let started_id = started.id().clone();
+    rig.stop().await.unwrap();
+
+    let settled = read_sidecar(&rig, &lead);
+    assert_eq!(
+        settled[0].started_team.as_ref(),
+        Some(&started_id),
+        "started_team must record the newly created team, not the unrelated preexisting one"
+    );
 }

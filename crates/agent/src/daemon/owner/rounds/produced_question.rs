@@ -282,6 +282,7 @@ impl Owner {
                 commit: commit.clone(),
                 path,
                 outcome,
+                reserved_team: None,
                 started_team: None,
             });
             changed = true;

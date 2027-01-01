@@ -517,6 +517,9 @@ pub struct ProducedListQuestion {
     pub path: Option<RepoPath>,
     /// Check outcome at the merge commit and lifecycle state of this question.
     pub outcome: ProducedListOutcome,
+    /// The team ID reserved for this approved start before `state.json` is saved, so restart recovery correlates the exact team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_team: Option<TeamId>,
     /// The team started from this approved produced list, once durably settled; absent before start or when dismissed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_team: Option<TeamId>,
@@ -715,6 +718,7 @@ mod produced_list_tests {
                     agents: agent_list(&["codex-1", "claude-1"]),
                 },
             },
+            reserved_team: None,
             started_team: None,
         };
         let broken_waiting = ProducedListQuestion {
@@ -745,6 +749,7 @@ mod produced_list_tests {
                 error: "invalid Produces: line".to_owned(),
                 state: BrokenProducedListState::Waiting,
             },
+            reserved_team: None,
             started_team: None,
         };
         let json = serde_json::to_string(&broken_missing).unwrap();

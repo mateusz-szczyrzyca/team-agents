@@ -2390,6 +2390,7 @@ mod tests {
                 recommended: agent_core::protocol::AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
                 state: agent_core::state::ProducedListQuestionState::Waiting,
             },
+            reserved_team: None,
             started_team: None,
         }];
         store.save_produced_list_questions(&task, &questions).await.unwrap();
@@ -2419,6 +2420,7 @@ mod tests {
             commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
             path: Some("tasks/next.md".parse().unwrap()),
             outcome,
+            reserved_team: None,
             started_team: None,
         };
         let questions = vec![
@@ -2514,6 +2516,7 @@ mod tests {
                 recommended: recommended.clone(),
                 state: ProducedListQuestionState::Waiting,
             },
+            reserved_team: None,
             started_team: None,
         }];
         store.save_produced_list_questions(&task, &first).await.unwrap();
