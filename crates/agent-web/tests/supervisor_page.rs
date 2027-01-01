@@ -1140,14 +1140,9 @@ async fn a_message_with_choices_shows_a_radio_form_posting_reply_to_and_to() -> 
 
     let (status, html) = body(&home, "/supervisor").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
-    let m1_start = html.find("data-id=\"M-1\"").ok_or("M-1 missing")?;
-    let m2_start = html.find("data-id=\"M-2\"").ok_or("M-2 missing")?;
-    let m1 = &html[m1_start..m2_start];
-    let m2_end = html[m2_start..]
-        .find("</article>")
-        .map(|offset| m2_start + offset)
-        .ok_or("M-2 closing tag missing")?;
-    let m2 = &html[m2_start..m2_end];
+    let (_, after_m1) = html.split_once("data-id=\"M-1\"").ok_or("M-1 missing")?;
+    let (m1, after_m2) = after_m1.split_once("data-id=\"M-2\"").ok_or("M-2 missing")?;
+    let (m2, _) = after_m2.split_once("</article>").ok_or("M-2 closing tag missing")?;
 
     assert!(m1.contains("hx-post=\"/supervisor/say\""), "{m1}");
     assert!(m1.contains("action=\"/supervisor/say\""), "{m1}");
@@ -1195,9 +1190,8 @@ async fn a_replied_choice_shows_what_was_chosen_and_no_buttons() -> Result<(), B
 
     let (status, html) = body(&home, "/supervisor").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
-    let m1_start = html.find("data-id=\"M-1\"").ok_or("M-1 missing")?;
-    let m2_start = html.find("data-id=\"M-2\"").ok_or("M-2 missing")?;
-    let m1 = &html[m1_start..m2_start];
+    let (_, after_m1) = html.split_once("data-id=\"M-1\"").ok_or("M-1 missing")?;
+    let (m1, _) = after_m1.split_once("data-id=\"M-2\"").ok_or("M-2 missing")?;
 
     assert!(m1.contains("You chose b) Wait for gate"), "{m1}");
     assert!(!m1.contains("type=\"radio\""), "{m1}");

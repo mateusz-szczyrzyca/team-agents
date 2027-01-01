@@ -2101,7 +2101,10 @@ async fn a_choice_form_post_sends_to_reply_to_request_and_note() {
     else {
         panic!("the choice form sends a room request: {:?}", request.command);
     };
-    assert_eq!(supervisor.as_ref().map(|name| name.as_str()), Some("rex"));
+    assert_eq!(
+        supervisor.as_ref().map(agent_core::ids::SupervisorName::as_str),
+        Some("rex")
+    );
     assert_eq!(reply_to, Some("M-1".parse().unwrap()));
     assert_eq!(request, Some(RoomRequestId::from_str("choice-req-1").unwrap()));
     assert_eq!(text.as_str(), "b) Wait for gate\n\nWait for CI");
