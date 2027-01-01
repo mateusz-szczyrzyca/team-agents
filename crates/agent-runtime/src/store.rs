@@ -2384,12 +2384,12 @@ mod tests {
             item: "1.1".parse().unwrap(),
             pr: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
             commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
-            path: "tasks/next.md".to_owned(),
-            state: agent_core::state::ProducedListQuestionState::Waiting,
-            text: Some("# Next\n\n## Features\n\n### 1. First\n- [ ] 1.1 Do it\n".to_owned()),
-            error: None,
-            recommended: vec!["claude-1".parse().unwrap()],
-            chosen_agents: None,
+            path: "tasks/next.md".parse().unwrap(),
+            outcome: agent_core::state::ProducedListOutcome::Valid {
+                text: "# Next\n\n## Features\n\n### 1. First\n- [ ] 1.1 Do it\n".to_owned(),
+                recommended: agent_core::protocol::AgentList::try_from(vec!["claude-1".parse().unwrap()]).unwrap(),
+                state: agent_core::state::ProducedListQuestionState::Waiting,
+            },
         }];
         store.save_produced_list_questions(&task, &questions).await.unwrap();
         assert!(home.produced_list_file(&task).exists());
