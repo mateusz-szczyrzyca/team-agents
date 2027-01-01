@@ -787,9 +787,6 @@ impl Reader {
                 return Err(ReadError::TooLarge { limit });
             }
         }
-        if cancelled() {
-            return Err(ReadError::Cancelled);
-        }
         Ok(runs)
     }
 
