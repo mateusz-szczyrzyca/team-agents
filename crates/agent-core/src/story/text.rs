@@ -221,9 +221,6 @@ fn rounds_of(page: &mut Page, chosen: &[&SequencedRecord]) -> Vec<RoundId> {
         }
     }
     for record in chosen {
-        if !page.room(0) {
-            break;
-        }
         for round in &record.rounds {
             if !page.room(0) {
                 break;
