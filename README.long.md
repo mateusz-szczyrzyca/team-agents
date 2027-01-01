@@ -702,10 +702,12 @@ still has its file, so it counts as sent: it is not written again, and the hando
 Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
 also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
 the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
-next vote; one whose proposer's permission or target is gone is dropped when a vote would run it.
+deadline or at its next vote; one whose proposer's permission or target is gone is dropped when it would run.
 
-A run at the close of a `lead` window is not made yet: the close only sends an unresolved proposal to the
-human, so a proposal the lead's window agrees on waits for a vote until the rest of item 3.1 lands.
+An agreed proposal runs at its deadline too: the owner runs the stored request as its proposer's request, with the
+proposer's permission and the target checked again at that moment. A proposal whose permission or target is gone then
+is dropped and logged, never run late. The settlement is saved before the command runs, so a restart of the daemon
+does not run the proposal a second time.
 
 The state file gains the optional `supervision.escalations` list when the human is handed a proposal. The list only
 grows: it stays in `state.json` after the human decides the proposal. An older daemon refuses a state that has it,
