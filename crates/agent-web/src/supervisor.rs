@@ -9,7 +9,7 @@ use std::str::FromStr;
 use crate::html::{Html, Markup};
 use crate::when;
 use agent_core::decide::turn::Phase;
-use agent_core::ids::SupervisorName;
+use agent_core::ids::{RoomRequestId, SupervisorName};
 use agent_core::local_time::Zone;
 use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State, Timestamp};
 use agent_runtime::store::Home;
@@ -330,6 +330,12 @@ pub(crate) fn say_form_slot(html: &mut Html, supervisors: &[SupervisorName]) {
 /// supervisor receives it when one is configured, all of them when there are more); the line above
 /// the text names who that is now.
 pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
+    write_form_kept(html, supervisors, "", &RoomRequestId::fresh());
+}
+
+/// The write form again with the text and the request id of a send the daemon has not confirmed:
+/// the post may still be taken, so a repeat answers the same order and cannot write it twice.
+pub(crate) fn write_form_kept(html: &mut Html, supervisors: &[SupervisorName], text: &str, request: &RoomRequestId) {
     html.raw("<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\">");
     html.raw("<p class=\"to\">To: all supervisors");
     let names: Vec<&str> = supervisors.iter().map(SupervisorName::as_str).collect();
@@ -337,7 +343,14 @@ pub(crate) fn write_form(html: &mut Html, supervisors: &[SupervisorName]) {
         html.raw(" (").text(&names.join(", ")).raw(")");
     }
     html.raw("</p>");
-    html.raw("<textarea name=\"text\" rows=\"4\" maxlength=\"16384\"></textarea>");
+    html.raw("<textarea name=\"text\" rows=\"4\" maxlength=\"16384\">");
+    if !text.is_empty() {
+        html.text(text);
+    }
+    html.raw("</textarea>");
+    html.raw("<input type=\"hidden\" name=\"request\" value=\"");
+    html.text(request.as_str());
+    html.raw("\">");
     html.raw("<button type=\"submit\">Post to the room</button></form>");
 }
 

@@ -742,6 +742,17 @@ async fn supervisor_say_route(
             crate::supervisor::write_form(&mut html, &names);
             ResponseHtml(html.finish().into_string()).into_response()
         }
+        Ok(crate::say::Posting::NotConfirmed { request, text }) => {
+            tracing::warn!("the write form's post was not confirmed within the deadline");
+            let names = crate::supervisor::configured_names(&home).await;
+            let mut html = Html::new();
+            html.raw("<p class=\"error\">").text(
+                "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice.",
+            );
+            html.raw("</p>");
+            crate::supervisor::write_form_kept(&mut html, &names, text.as_str(), &request);
+            ResponseHtml(html.finish().into_string()).into_response()
+        }
         Ok(crate::say::Posting::Refused(message)) => refused_form(&home, &message).await,
         Err(error) => {
             tracing::warn!(%error, "the write form could not reach the daemon");
