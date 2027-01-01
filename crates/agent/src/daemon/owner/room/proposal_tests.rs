@@ -874,3 +874,218 @@ async fn an_unresolved_proposal_notifies_the_human_once() {
         "the announcement is saved, so a restart does not announce it again"
     );
 }
+
+/// The configuration of a `consensus_or_human` room with the supervisors `names`, each allowed to stop tasks.
+fn consensus_config(names: &[&str]) -> String {
+    let mut text = String::from(
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"consensus_or_human\"\n",
+    );
+    for name in names {
+        text.push_str(&format!(
+            "[supervisors.{name}]\ncli = \"claude\"\npermissions = [\"stop\"]\n"
+        ));
+    }
+    text
+}
+
+/// The proposal of `alpha` to stop task 2, in a room of `alpha` and `beta` with consensus.
+async fn stop_proposal(checked: &mut Checked) -> ProposalId {
+    offer(
+        &mut checked.owner,
+        "alpha",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// Casts `by`'s vote on proposal `id` through the route a request takes.
+async fn vote_on(
+    owner: &mut Owner,
+    by: &str,
+    id: &ProposalId,
+    yes: bool,
+    reason: &str,
+) -> crate::daemon::owner::room::voting::Routed {
+    owner
+        .route_proposal(
+            &crate::daemon::owner::Client::Cli,
+            Command::Vote {
+                proposal: id.clone(),
+                yes,
+                reason: RoomText::try_from(reason.to_owned()).unwrap(),
+            },
+            agent_core::decide::control::Authority::Supervisor {
+                name: by.parse().unwrap(),
+            },
+        )
+        .await
+}
+
+/// The texts of the notifications of the home that name proposal `id`.
+fn notice_texts(daemon: &Daemon, id: &ProposalId) -> Vec<String> {
+    let marker = id.to_string();
+    std::fs::read_dir(daemon.home.notifications_dir()).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+                .filter(|text| text.contains(&marker))
+                .collect()
+        },
+    )
+}
+
+/// The notice of an unresolved proposal names every vote with its reason, the command and both ways to decide it.
+#[tokio::test]
+async fn the_unresolved_notice_names_every_vote_with_its_reason_and_the_commands() {
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&["alpha", "beta"])).await;
+    let id = stop_proposal(&mut checked).await;
+    let routed = vote_on(&mut checked.owner, "beta", &id, false, "too early for beta").await;
+    assert!(
+        !matches!(routed, crate::daemon::owner::room::voting::Routed::Dispatch(..)),
+        "a no vote runs nothing: {routed:?}"
+    );
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    let texts = notice_texts(&checked.daemon, &id);
+    assert_eq!(texts.len(), 1, "one notice names the proposal: {texts:?}");
+    let text = &texts[0];
+    assert!(
+        text.contains("beta no \"too early for beta\""),
+        "the vote and its reason: {text}"
+    );
+    assert!(text.contains("stop"), "the command: {text}");
+    assert!(text.contains("agent vote P-1 yes"), "the way to run it: {text}");
+    assert!(text.contains("agent vote P-1 no"), "the way to drop it: {text}");
+}
+
+/// The owner's tick judges the open proposals at their deadline: the announcement comes through `on_tick`.
+#[tokio::test]
+async fn an_unresolved_proposal_is_announced_by_the_owner_tick() {
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&["alpha", "beta"])).await;
+    let id = stop_proposal(&mut checked).await;
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let mut alive_at = None;
+    checked.owner.on_tick(&mut alive_at).await.unwrap();
+    checked.owner.on_tick(&mut alive_at).await.unwrap();
+
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the tick announces the unresolved proposal once"
+    );
+}
+
+/// A vote that arrives after the human was handed the proposal is recorded, but it does not run the command.
+#[tokio::test]
+async fn a_vote_after_the_handoff_does_not_run_the_proposal() {
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&["alpha", "beta"])).await;
+    let id = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(
+        checked.owner.parts.state.proposal_escalations(),
+        std::slice::from_ref(&id)
+    );
+
+    let routed = vote_on(&mut checked.owner, "beta", &id, true, "agreed after all").await;
+
+    assert!(
+        !matches!(routed, crate::daemon::owner::room::voting::Routed::Dispatch(..)),
+        "the human decides: a late yes does not run the command: {routed:?}"
+    );
+    assert_eq!(checked.owner.parts.state.proposal_settlement(&id), None);
+}
+
+/// A notice that cannot be written is not announced, so the next judgement sends it.
+#[tokio::test]
+async fn an_unresolved_notice_that_cannot_be_written_is_sent_on_a_later_judgement() {
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&["alpha", "beta"])).await;
+    let id = stop_proposal(&mut checked).await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+
+    let dir = checked.daemon.home.notifications_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::write(&dir, "a file where the notifications directory belongs").unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert!(
+        checked.owner.parts.state.proposal_escalations().is_empty(),
+        "a notice that was not written is not announced"
+    );
+
+    std::fs::remove_file(&dir).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(notices_about(&checked.daemon, &id), 1, "the later judgement sends it");
+    let stored = checked.owner.parts.store.load().await.unwrap();
+    assert_eq!(
+        stored.proposal_escalations(),
+        std::slice::from_ref(&id),
+        "the announcement is saved once the notice is sent"
+    );
+}
+
+/// The handoff is a room entry that names the proposal and leaves the blind votes out of the room.
+#[tokio::test]
+async fn a_handoff_is_recorded_in_the_room_without_the_votes() {
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&["alpha", "beta"])).await;
+    let id = stop_proposal(&mut checked).await;
+    vote_on(&mut checked.owner, "beta", &id, false, "reason-kept-blind-4711").await;
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    let room: Vec<String> = checked
+        .owner
+        .parts
+        .state
+        .room()
+        .iter()
+        .map(|entry| entry.text.as_str().to_owned())
+        .collect();
+    assert!(
+        room.iter().any(|text| text.contains("P-1") && text.contains("human")),
+        "the handoff is a room entry: {room:?}"
+    );
+    assert!(
+        room.iter().all(|text| !text.contains("reason-kept-blind-4711")),
+        "the room does not show the blind vote: {room:?}"
+    );
+}
+
+/// Every vote and reason of a long proposal still reaches the human: the notice keeps each of them within its limit.
+#[tokio::test]
+async fn a_notice_with_long_reasons_from_every_supervisor_still_goes_out() {
+    let names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&names)).await;
+    let id = stop_proposal(&mut checked).await;
+    let long = "🙂".repeat(4000);
+    for by in &names[1..] {
+        vote_on(&mut checked.owner, by, &id, false, &long).await;
+    }
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    let texts = notice_texts(&checked.daemon, &id);
+    assert_eq!(texts.len(), 1, "the long notice is written: {} notices", texts.len());
+    for by in &names[1..] {
+        assert!(
+            texts[0].contains(&format!("{by} no")),
+            "the vote of {by} is named: {}",
+            texts[0]
+        );
+    }
+}

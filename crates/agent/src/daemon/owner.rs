@@ -5841,6 +5841,13 @@ impl Owner {
         Ok(())
     }
 
+    /// Runs the deadline judgements of one tick of the owner's loop.
+    ///
+    /// Stub of the red commit: it runs nothing yet.
+    pub(super) async fn on_tick(&mut self, _alive_at: &mut Option<Timestamp>) -> Result<(), OwnerError> {
+        Ok(())
+    }
+
     /// Saves the state.
     async fn save(&self) -> Result<(), OwnerError> {
         if let Err(error) = self.parts.store.save(&self.parts.state).await {
