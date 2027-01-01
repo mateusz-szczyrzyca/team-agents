@@ -17,6 +17,10 @@ const NOTICE_TEXT_BYTES: usize = 8 * 1024;
 /// Bytes of the notice body that all the reasons may take together; the notification limit is [`MAX_BODY_BYTES`].
 const NOTICE_REASON_BYTES: usize = MAX_BODY_BYTES - NOTICE_TEXT_BYTES;
 
+/// Unresolved proposals the human is told about in one judgement. A notification command that hangs holds the owner's
+/// loop for its whole timeout per notice, so the others wait for the next tick.
+const NOTICES_PER_JUDGEMENT: usize = 1;
+
 /// Largest reason the room keeps, in bytes: a reason is never longer than the room's own limit.
 const MAX_REASON_BYTES: usize = 16 * 1024;
 
@@ -122,6 +126,7 @@ impl Owner {
     ///
     /// A proposal is open until a human's decision or a recorded settlement ends it. Only an unresolved outcome is
     /// acted on here: a run or a drop at the deadline is not made yet and comes with the rest of item 3.1.
+    /// At most [`NOTICES_PER_JUDGEMENT`] notices are sent per call; the rest are told at the next judgement.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the proposal is then judged again at the next tick.
@@ -135,6 +140,7 @@ impl Owner {
             .filter(|proposal| !self.settled(proposal) && !announced.contains(&proposal.id))
             .filter(|proposal| self.verdict(proposal, None, now) == agreement::Outcome::Unresolved)
             .cloned()
+            .take(NOTICES_PER_JUDGEMENT)
             .collect();
         for proposal in &unresolved {
             self.announce_unresolved(proposal).await?;
