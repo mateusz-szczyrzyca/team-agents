@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.509.0 — 31.12.2026 — PR #1333
+
+### New features
+- [agent] A round whose item produces a task list goes back to its team when the list is missing or would be refused by `agent run`.
+
 ## agent-core 0.427.0 — 01.01.2027 — PR #1337
 
 ### Bug fixes

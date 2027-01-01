@@ -1777,6 +1777,14 @@ agent delegates a step). The next section describes what the daemon does, by top
 needing a running daemon. On success it prints `task list ok: N features, M items` and exits 0; on failure it prints
 the error and exits 1.
 
+When a task-list item declares `Produces: task-list PATH`, the daemon reads `PATH` from the round's tip commit before
+requesting a review — even when `[repo.checks]` is not configured — and checks it with the same `agent run` rules. If
+the file is missing or refused, the round is sent back to its lead with the missing path or refusal error (at most once
+per tip, persisted in `records/<task>/produced-sent-back.json` across daemon restarts and cleared on publication) and
+logged as `checks_decided` with outcome `sent_back` and reason `produced_list`. If the lead finishes again on the same
+broken tip, the daemon holds the round and notifies the human directly with the failure reason instead of sending the
+tip back a second time. Rounds without `Produces:` are not read and are unchanged.
+
 `agent run` starts a team even when one of its agents works in another open team, and after the tasks it prints a line
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its
 messages there do not reach this team`.
