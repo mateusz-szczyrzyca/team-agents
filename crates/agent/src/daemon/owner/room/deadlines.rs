@@ -2,7 +2,7 @@
 use agent_core::decide::agreement;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
-use agent_core::state::{Proposal, ProposalId, Timestamp};
+use agent_core::state::{Proposal, ProposalId, Timestamp, Vote};
 use agent_runtime::harness_prompts::RenderTextError;
 use agent_runtime::notify::MAX_BODY_BYTES;
 use agent_runtime::process::error_chain;
@@ -26,6 +26,39 @@ const SHORTENED_NOTE: &str = " [shortened: agent proposals shows the whole reaso
 /// Bytes of one vote line besides its name and quoted reason: `- `, the space before the quote, the line break and the
 /// shortened note, which a cut reason adds after its quotes. The quotes are in the reason's own budget.
 const VOTE_LINE_FRAME_BYTES: usize = 4 + SHORTENED_NOTE.len();
+
+/// Bytes the vote lines may take together in the notice body; the votes past them are counted in one line instead, so
+/// that a notice with many supervisors still fits the notification limit.
+const NOTICE_VOTE_BYTES: usize = NOTICE_REASON_BYTES / 2;
+
+/// Bytes kept for the line that counts the votes the notice does not list: its text and a count of at most 20 digits.
+const HIDDEN_VOTES_LINE_BYTES: usize = 128;
+
+/// Bytes one vote line takes in the notice, its reason's quoted text excluded.
+fn vote_line_bytes(vote: &Vote) -> usize {
+    vote_prefix(vote).len().saturating_add(VOTE_LINE_FRAME_BYTES)
+}
+
+/// How many of `votes` the notice lists: all of them when their lines fit in [`NOTICE_VOTE_BYTES`], otherwise the
+/// longest prefix whose lines and the line that counts the rest fit in it.
+fn listed_votes(votes: &[Vote]) -> usize {
+    let all = votes
+        .iter()
+        .fold(0_usize, |total, vote| total.saturating_add(vote_line_bytes(vote)));
+    if all <= NOTICE_VOTE_BYTES {
+        return votes.len();
+    }
+    let mut total = 0_usize;
+    let mut listed = 0_usize;
+    for vote in votes {
+        total = total.saturating_add(vote_line_bytes(vote));
+        if total.saturating_add(HIDDEN_VOTES_LINE_BYTES) > NOTICE_VOTE_BYTES {
+            break;
+        }
+        listed = listed.saturating_add(1);
+    }
+    listed
+}
 
 /// The bytes one reason may take in the notice when `reasons` reasons share what the vote lines leave of the body.
 /// `line_bytes` is what the vote lines take besides the reasons, so the whole body stays within its limit.
@@ -162,23 +195,30 @@ impl Owner {
     /// The title and the body of the human's notice of an unresolved `proposal`: the first line of the rendered text is
     /// its title, and the body names every vote with its reason and the command to decide.
     fn unresolved_notice(&self, proposal: &Proposal) -> Result<(String, String), NoticeError> {
-        // Every reason counts once, with the proposal's own, and the vote lines take their own bytes first, so the body
-        // stays within its limit however many supervisors voted.
-        let line_bytes = proposal.votes.iter().fold(0_usize, |total, vote| {
-            total
-                .saturating_add(vote_prefix(vote).len())
-                .saturating_add(VOTE_LINE_FRAME_BYTES)
-        });
-        let limit = reason_budget(line_bytes, proposal.votes.len().saturating_add(1));
-        let votes = if proposal.votes.is_empty() {
+        // The vote lines take their own bytes first, and the votes past their share are counted in one line, so the body
+        // stays within its limit however many supervisors voted. Every listed reason counts once, with the proposal's own.
+        let listed = listed_votes(&proposal.votes);
+        let hidden = proposal.votes.len().saturating_sub(listed);
+        let line_bytes = proposal
+            .votes
+            .iter()
+            .take(listed)
+            .fold(0_usize, |total, vote| total.saturating_add(vote_line_bytes(vote)))
+            .saturating_add(if hidden > 0 { HIDDEN_VOTES_LINE_BYTES } else { 0 });
+        let limit = reason_budget(line_bytes, listed.saturating_add(1));
+        let mut lines: Vec<String> = proposal
+            .votes
+            .iter()
+            .take(listed)
+            .map(|vote| format!("- {} {}", vote_prefix(vote), quoted_within(vote.reason.as_str(), limit)))
+            .collect();
+        if hidden > 0 {
+            lines.push(format!("- {hidden} more votes not listed: agent proposals shows them all"));
+        }
+        let votes = if lines.is_empty() {
             "none".to_owned()
         } else {
-            proposal
-                .votes
-                .iter()
-                .map(|vote| format!("- {} {}", vote_prefix(vote), quoted_within(vote.reason.as_str(), limit)))
-                .collect::<Vec<_>>()
-                .join("\n")
+            lines.join("\n")
         };
         let values = [
             ("proposal", proposal.id.to_string()),
