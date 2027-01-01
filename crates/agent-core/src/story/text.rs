@@ -137,19 +137,19 @@ pub(super) fn render(
             team_part(&mut page, start, chosen, false);
             page.line(0, "Story");
             page.blank();
-            let own = in_round(chosen, round, true);
+            let own = in_round(&mut page, chosen, round, true);
             blocks(&mut page, &own, options);
             no_pull_request(&mut page, &own);
         }
         (Selection::Team(team), _) => {
             page.line(0, &format!("Team {team}"));
             team_part(&mut page, start, chosen, true);
-            for round in rounds_of(chosen) {
+            for round in rounds_of(&mut page, chosen) {
                 page.blank();
                 round_part(&mut page, chosen, &round, team);
                 page.line(0, "Story");
                 page.blank();
-                let own = in_round(chosen, &round, false);
+                let own = in_round(&mut page, chosen, &round, false);
                 blocks(&mut page, &own, options);
                 no_pull_request(&mut page, &own);
             }
@@ -181,7 +181,12 @@ const fn is_team_ended(record: &SequencedRecord) -> bool {
 }
 
 /// The records that belong to `round` and tell what happened in it, not its opening; `with_team_end` keeps the team end.
-fn in_round<'a>(chosen: &[&'a SequencedRecord], round: &RoundId, with_team_end: bool) -> Vec<&'a SequencedRecord> {
+fn in_round<'a>(
+    _page: &mut Page,
+    chosen: &[&'a SequencedRecord],
+    round: &RoundId,
+    with_team_end: bool,
+) -> Vec<&'a SequencedRecord> {
     chosen
         .iter()
         .copied()
@@ -194,7 +199,7 @@ fn in_round<'a>(chosen: &[&'a SequencedRecord], round: &RoundId, with_team_end: 
 }
 
 /// The rounds of the records, in the order they were opened in, and then the ones that have records but no opening.
-fn rounds_of(chosen: &[&SequencedRecord]) -> Vec<RoundId> {
+fn rounds_of(_page: &mut Page, chosen: &[&SequencedRecord]) -> Vec<RoundId> {
     let mut rounds: Vec<RoundId> = Vec::new();
     for record in chosen {
         if let Record::Round(opening) = &record.record
@@ -450,7 +455,7 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
             items.push(Item::Event(stored, event));
         }
     }
-    order_review_runs(&mut items, &runs, records);
+    order_review_runs(page, &mut items, &runs, records);
     for item in items {
         if !page.room(0) {
             break;
@@ -514,7 +519,12 @@ fn review_pass<'a>(item: &Item<'a>, runs: &[RunBlock<'a>]) -> Option<ReviewGroup
 
 /// Orders only complete, uninterrupted review groups by their first recorded requests.
 /// Missing requests keep the entire group's chronology; a stable sort keeps repeated runs in order.
-fn order_review_runs<'a>(items: &mut [Item<'a>], runs: &[RunBlock<'a>], records: &[&'a SequencedRecord]) {
+fn order_review_runs<'a>(
+    _page: &mut Page,
+    items: &mut [Item<'a>],
+    runs: &[RunBlock<'a>],
+    records: &[&'a SequencedRecord],
+) {
     let mut requested = HashMap::new();
     for (order, stored) in records.iter().enumerate() {
         if let Record::Event(event) = &stored.record
