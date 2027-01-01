@@ -2,7 +2,7 @@
 use agent_core::decide::agreement;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
-use agent_core::state::{Proposal, Timestamp};
+use agent_core::state::{Proposal, ProposalId, Timestamp};
 use agent_runtime::harness_prompts::RenderTextError;
 use agent_runtime::process::error_chain;
 
@@ -72,7 +72,28 @@ impl Owner {
         let mut announced = self.parts.state.proposal_escalations().to_vec();
         announced.push(proposal.id.clone());
         self.parts.state.set_proposal_escalations(announced);
-        self.save().await
+        self.save().await?;
+        self.record_handoff(&proposal.id).await;
+        Ok(())
+    }
+
+    /// Records in the room that `id` waits for the human. The entry names no vote: the votes of an open proposal are
+    /// blind to the supervisors, who read the room. A room entry that cannot be written is logged: the notice was sent.
+    async fn record_handoff(&mut self, id: &ProposalId) {
+        let text = format!("proposal {id} waits for the human: the supervisors did not agree by its deadline");
+        match self.record_room_action(&text).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(failure)) => tracing::warn!(
+                proposal = %id,
+                message = %failure.message,
+                "the handoff cannot be written to the room; the human was notified"
+            ),
+            Err(error) => tracing::warn!(
+                proposal = %id,
+                error = %error_chain(&error),
+                "the handoff cannot be written to the room; the human was notified"
+            ),
+        }
     }
 
     /// The title and the body of the human's notice of an unresolved `proposal`: the first line of the rendered text is
