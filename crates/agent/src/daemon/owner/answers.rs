@@ -638,7 +638,13 @@ impl Owner {
         if let Some(notification) = notice {
             self.notify(Timestamp::now(&self.parts.clock)?, &open.located, &task, notification);
         }
-        Ok(Ok((Reply::Applied { tasks: vec![task] }, split)))
+        Ok(Ok((
+            Reply::Applied {
+                tasks: vec![task],
+                entry: None,
+            },
+            split,
+        )))
     }
 
     /// Resolves recorded allowance subjects and validates their notice before any answer is written.

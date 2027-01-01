@@ -72,6 +72,7 @@ async fn an_old_daemon_receives_resume_only_once_after_rejected_probes() {
             Command::Status(_) => Reply::Teams { teams: Vec::new() },
             Command::Resume(_) => Reply::Applied {
                 tasks: vec![crate::fixtures::task(2)],
+                entry: None,
             },
             other => panic!("unexpected command {other:?}"),
         };
@@ -83,7 +84,8 @@ async fn an_old_daemon_receives_resume_only_once_after_rejected_probes() {
     assert_eq!(
         connection.request(Client::Cli, resume()).await.unwrap(),
         Reply::Applied {
-            tasks: vec![crate::fixtures::task(2)]
+            tasks: vec![crate::fixtures::task(2)],
+            entry: None,
         }
     );
     assert_eq!(

@@ -57,7 +57,10 @@ async fn serve_connection(stream: UnixStream, entries: Arc<Mutex<usize>>) -> Res
             DaemonCommand::RestartCheck => Reply::RestartCheck { blockers: vec![] },
             DaemonCommand::Room(RoomRequest::HostAction { .. }) => {
                 *entries.lock().map_err(|error| error.to_string())? += 1;
-                Reply::Applied { tasks: vec![] }
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }
             }
             other => return Err(format!("unexpected owner command: {other:?}").into()),
         };

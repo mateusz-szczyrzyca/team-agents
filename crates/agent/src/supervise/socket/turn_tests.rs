@@ -77,7 +77,16 @@ async fn room_poll_carries_the_supervisor_token_and_context_choice() {
 async fn launch_acknowledgement_carries_the_actual_start_time() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("room.sock");
-    let server = serve(&socket, Response::ok(REQUEST_ID, Reply::Applied { tasks: vec![] }));
+    let server = serve(
+        &socket,
+        Response::ok(
+            REQUEST_ID,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ),
+    );
     let first = "M-7".parse().unwrap();
     let started: Timestamp = "2026-12-29T02:00:00Z".parse().unwrap();
     assert!(session(&socket).started(first, started).await.unwrap());

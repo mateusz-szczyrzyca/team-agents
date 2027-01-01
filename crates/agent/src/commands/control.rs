@@ -49,7 +49,7 @@ pub(super) fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> R
         return Ok(());
     }
     let (tasks, outside) = match reply {
-        Reply::Applied { tasks } => (tasks, Vec::new()),
+        Reply::Applied { tasks, .. } => (tasks, Vec::new()),
         Reply::ResumedOutsideRound { tasks, outside } => (tasks, outside),
         other => return Err(unexpected(&other)),
     };

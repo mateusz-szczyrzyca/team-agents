@@ -35,6 +35,7 @@ fn a_resume_that_stopped_a_task_again_prints_the_resumed_lines_and_then_the_line
 fn an_applied_reply_prints_only_the_lines_of_the_tasks_it_reached() {
     let reply = Reply::Applied {
         tasks: vec![task(1), task(2)],
+        entry: None,
     };
     let mut out = Vec::new();
 

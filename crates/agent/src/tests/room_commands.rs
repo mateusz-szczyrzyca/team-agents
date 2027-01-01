@@ -75,6 +75,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Say {
                 supervisor: None,
                 text: text("世界"),
+                request: None,
             },
         ),
         (
@@ -82,20 +83,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: text("hello"),
-            },
-        ),
-        (
-            vec!["room", "post", "reply", "--reply-to", "M-9"],
-            RoomRequest::Post {
-                text: text("reply"),
-                reply_to: Some("M-9".parse().unwrap()),
-            },
-        ),
-        (
-            vec!["room", "post", "reply"],
-            RoomRequest::Post {
-                text: text("reply"),
-                reply_to: None,
+                request: None,
             },
         ),
         (
@@ -108,7 +96,13 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
     for (args, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-            line(request, Reply::Applied { tasks: vec![] })
+            line(
+                request,
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
+            )
         });
         let (result, out) = execute(&dir, &args).await;
         assert!(matches!(result, Ok(())), "{args:?}: {result:?}");
@@ -120,6 +114,46 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
                 .map(|request| request.command)
                 .collect::<Vec<_>>(),
             vec![Request::Room(expected)]
+        );
+    }
+    for (args, expected_text, expected_reply_to) in [
+        (
+            vec!["room", "post", "reply", "--reply-to", "M-9"],
+            text("reply"),
+            Some("M-9".parse().unwrap()),
+        ),
+        (vec!["room", "post", "reply"], text("reply"), None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+            line(
+                request,
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
+            )
+        });
+        let (result, out) = execute(&dir, &args).await;
+        assert!(matches!(result, Ok(())), "{args:?}: {result:?}");
+        assert_eq!(out, "");
+        assert_eq!(daemon.requests().len(), 1, "{args:?}: one request");
+        let sent = daemon.requests().into_iter().next().unwrap().command;
+        let Request::Room(RoomRequest::Post {
+            text: sent_text,
+            reply_to,
+            request,
+        }) = sent
+        else {
+            panic!("{args:?}: a room post, not {sent:?}");
+        };
+        assert_eq!(sent_text, expected_text, "{args:?}");
+        assert_eq!(reply_to, expected_reply_to, "{args:?}");
+        let request = request.expect("a room post carries a request id");
+        assert_eq!(
+            request.as_str().parse::<agent_core::ids::RoomRequestId>().unwrap(),
+            request,
+            "{args:?}"
         );
     }
 }
@@ -152,20 +186,32 @@ async fn room_accepts_the_exact_unicode_text_limit() {
     let full = "é".repeat(8192);
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-        line(request, Reply::Applied { tasks: vec![] })
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
     });
     let (result, _) = execute(&dir, &["room", "post", &full]).await;
     assert!(matches!(result, Ok(())), "{result:?}");
+    assert_eq!(daemon.requests().len(), 1, "one room post request");
+    let sent = daemon.requests().into_iter().next().unwrap().command;
+    let Request::Room(RoomRequest::Post {
+        text: sent_text,
+        reply_to,
+        request,
+    }) = sent
+    else {
+        panic!("a room post, not {sent:?}");
+    };
+    assert_eq!(sent_text, text(&full));
+    assert_eq!(reply_to, None);
+    let request = request.expect("a room post carries a request id");
     assert_eq!(
-        daemon
-            .requests()
-            .into_iter()
-            .map(|request| request.command)
-            .collect::<Vec<_>>(),
-        vec![Request::Room(RoomRequest::Post {
-            text: text(&full),
-            reply_to: None
-        })]
+        request.as_str().parse::<agent_core::ids::RoomRequestId>().unwrap(),
+        request
     );
 }
 
@@ -324,7 +370,13 @@ async fn room_propagates_output_and_unexpected_reply_errors() {
     assert!(matches!(result, Err(ControlError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe));
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-        line(request, Reply::Applied { tasks: vec![] })
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
     });
     let (result, out) = execute(&dir, &["room"]).await;
     assert!(matches!(
@@ -333,4 +385,86 @@ async fn room_propagates_output_and_unexpected_reply_errors() {
     ));
     assert_eq!(out, "");
     assert_eq!(daemon.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn agent_room_post_sends_a_fresh_request_id_each_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
+    });
+    for _ in 0..2 {
+        let (result, out) = execute(&dir, &["room", "post", "reply"]).await;
+        assert!(matches!(result, Ok(())), "{result:?}");
+        assert_eq!(out, "");
+    }
+    let sent = daemon.requests();
+    let mut ids = Vec::new();
+    for request in &sent {
+        let Request::Room(RoomRequest::Post {
+            text: sent_text,
+            reply_to,
+            request: id,
+        }) = &request.command
+        else {
+            panic!("a room post: {:?}", request.command);
+        };
+        assert_eq!(sent_text.as_str(), "reply");
+        assert_eq!(*reply_to, None);
+        let id = id.clone().expect("the post carries a request id");
+        assert_eq!(id.as_str().parse::<agent_core::ids::RoomRequestId>().unwrap(), id);
+        ids.push(id);
+    }
+    let [first, second] = ids.as_slice() else {
+        panic!("two posts send two request ids: {ids:?}");
+    };
+    assert_ne!(first, second, "two calls send two different ids");
+}
+
+#[tokio::test]
+async fn agent_room_post_reuses_the_given_request_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
+    });
+    let (result, out) = execute(&dir, &["room", "post", "reply", "--request", "try-1"]).await;
+    assert!(matches!(result, Ok(())), "{result:?}");
+    assert_eq!(out, "");
+    assert_eq!(
+        daemon.requests().into_iter().map(|r| r.command).collect::<Vec<_>>(),
+        vec![Request::Room(RoomRequest::Post {
+            text: text("reply"),
+            reply_to: None,
+            request: Some("try-1".parse::<agent_core::ids::RoomRequestId>().unwrap()),
+        })],
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_room_post_that_times_out_is_not_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |_request| Answer::Silence);
+    let (result, out) = execute(&dir, &["room", "post", "ready for review", "--request", "retry-me-1"]).await;
+    assert_eq!(out, "");
+    let error = result.expect_err("the answer did not come within the deadline");
+    let mut err = Vec::new();
+    let code = crate::finish(Err(error), &mut err).unwrap();
+    assert_eq!(code, ExitCode::from(75));
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "agent: Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice. (retry-me-1)\n"
+    );
+    drop(daemon);
 }

@@ -70,7 +70,8 @@ async fn running_member_swapped_to_lower_tier() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![member_task.clone()]
+            tasks: vec![member_task.clone()],
+            entry: None,
         }
     );
 
@@ -143,7 +144,8 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![member_task.clone()]
+            tasks: vec![member_task.clone()],
+            entry: None,
         }
     );
 
@@ -232,7 +234,8 @@ async fn task_waiting_for_answers_keeps_its_status() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![member_task.clone()]
+            tasks: vec![member_task.clone()],
+            entry: None,
         }
     );
 
@@ -552,7 +555,8 @@ async fn swap_ignores_replacements_zero() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![member_task.clone()]
+            tasks: vec![member_task.clone()],
+            entry: None,
         }
     );
 
@@ -605,7 +609,8 @@ async fn swap_is_recorded() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![member_task.clone()]
+            tasks: vec![member_task.clone()],
+            entry: None,
         }
     );
 
@@ -661,7 +666,8 @@ async fn team_member_swaps_in_its_original_checkout() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![target.clone()]
+            tasks: vec![target.clone()],
+            entry: None,
         }
     );
     let prompt = rig.prompt(&target, 2).await;

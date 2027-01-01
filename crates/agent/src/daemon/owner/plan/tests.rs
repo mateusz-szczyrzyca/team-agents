@@ -1484,7 +1484,13 @@ async fn stopping_or_pausing_a_task_while_its_command_check_runs_ends_the_check_
 
         let group = wait_for_pid_file(&markers.join("check.pid")).await;
         let reply = daemon.ask(control).await.unwrap();
-        assert_eq!(reply, agent_core::protocol::Reply::Applied { tasks: vec![task(1)] });
+        assert_eq!(
+            reply,
+            agent_core::protocol::Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            }
+        );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while process_runs(group) && std::time::Instant::now() < deadline {

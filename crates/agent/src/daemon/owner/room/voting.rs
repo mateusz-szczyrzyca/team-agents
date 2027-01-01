@@ -665,7 +665,10 @@ impl Owner {
                     .and_then(|result| result);
                 match voted {
                     Ok(Voted::Execute(command, authority)) => Routed::Dispatch(command, authority),
-                    Ok(Voted::Recorded) => Routed::Answered(Ok(Reply::Applied { tasks: Vec::new() })),
+                    Ok(Voted::Recorded) => Routed::Answered(Ok(Reply::Applied {
+                        tasks: Vec::new(),
+                        entry: None,
+                    })),
                     Err(failure) => Routed::Answered(Err(failure)),
                 }
             }

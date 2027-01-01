@@ -91,7 +91,13 @@ fn daemon(dir: &tempfile::TempDir, running: bool, refusal: bool, older: bool) ->
                             },
                         )
                     } else {
-                        Response::ok(request.id, Reply::Applied { tasks: vec![task(1)] })
+                        Response::ok(
+                            request.id,
+                            Reply::Applied {
+                                tasks: vec![task(1)],
+                                entry: None,
+                            },
+                        )
                     }
                 }
                 command => panic!("unexpected command: {command:?}"),

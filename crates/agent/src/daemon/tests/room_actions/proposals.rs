@@ -27,7 +27,10 @@ async fn one_supervisor_acts_at_once() -> io::Result<()> {
     assert_eq!(
         request(&mut socket, Some(&alpha), answer()?).await?,
         Outcome::Ok {
-            reply: Reply::Applied { tasks: vec![task(1)] }
+            reply: Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            }
         }
     );
     assert_eq!(f.state().proposals(), &[]);
@@ -373,6 +376,7 @@ async fn a_change_within_a_turn_is_a_proposal() -> io::Result<()> {
                 .to_owned()
                 .try_into()
                 .map_err(io::Error::other)?,
+            request: None,
         }),
     )
     .await?;

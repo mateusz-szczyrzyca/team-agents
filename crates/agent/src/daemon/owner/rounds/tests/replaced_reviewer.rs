@@ -109,7 +109,7 @@ async fn an_explicit_task_resume_starts_one_run_of_a_replaced_reviewer() {
         )
         .await
         .unwrap();
-    assert!(matches!(reply, Reply::Applied { tasks } if tasks == vec![failed.clone()]));
+    assert!(matches!(reply, Reply::Applied{ tasks, entry: None,} if tasks == vec![failed.clone()]));
     let state = rig
         .state_where(
             "the resumed reviewer finishes or is refused by the start guard",
