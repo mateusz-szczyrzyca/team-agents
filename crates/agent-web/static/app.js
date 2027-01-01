@@ -220,7 +220,7 @@ document.addEventListener('htmx:beforeSwap', (event) => {
         const section = document.getElementById('supervisor-room');
         const room = section ? section.querySelector('.room') : null;
         if (!section || !room) return;
-        if (target !== room && target !== section) return;
+        if (target !== room && target !== section && target.id !== 'supervisor-room' && event.target !== section) return;
         const seen = `${room.childElementCount}|${syncNewest(section)}`;
         if (seen === newest) return;
         newest = seen;
