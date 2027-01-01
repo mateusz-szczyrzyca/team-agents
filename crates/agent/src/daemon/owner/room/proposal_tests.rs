@@ -1462,3 +1462,45 @@ async fn a_slow_notification_command_that_succeeds_backs_off_the_next_judgements
         );
     }
 }
+
+/// Under `lead` the lead rotates every `lead_hours`: after one hour beta leads, so beta's yes runs gamma's proposal,
+/// and alpha's yes, from the former lead, is only recorded.
+#[tokio::test]
+async fn the_lead_of_the_time_of_the_vote_runs_the_proposal() {
+    use super::voting::Routed;
+
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[supervision]\nagreement = \"lead\"\nlead_hours = 1\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    checked.daemon.clock.advance(time::Duration::hours(1));
+    let id = offer(
+        &mut checked.owner,
+        "gamma",
+        Command::Stop(ControlRequest {
+            target: Target::Task(task(2)),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let former_lead = vote_on(&mut checked.owner, "alpha", &id, true, "the former lead agrees").await;
+    assert!(
+        !matches!(former_lead, Routed::Dispatch(..)),
+        "the former lead's yes does not run the proposal"
+    );
+    assert_eq!(
+        checked.owner.parts.state.proposal_settlement(&id),
+        None,
+        "the former lead's yes leaves the proposal open"
+    );
+
+    let current_lead = vote_on(&mut checked.owner, "beta", &id, true, "the current lead agrees").await;
+    assert!(
+        matches!(current_lead, Routed::Dispatch(..)),
+        "the current lead's yes runs the proposal"
+    );
+    checked.started.writer.close().unwrap();
+}
