@@ -938,7 +938,8 @@ async fn app_js_attaches_after_cursor_and_follows_only_room_updates() -> Result<
     assert!(js.contains("htmx:configRequest"), "{js}");
     assert!(js.contains("event.detail.parameters.after"), "{js}");
     assert!(js.contains("data-newest"), "{js}");
-    assert!(js.contains("target !== room && target !== section"), "{js}");
+    assert!(js.contains("target.id !== 'supervisor-room'"), "{js}");
+    assert!(js.contains("event.target !== section"), "{js}");
     Ok(())
 }
 
