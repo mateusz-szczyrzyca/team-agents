@@ -852,6 +852,16 @@ the owner's `control.token` and the signed-in Tailscale login, which the entry r
 The form is an `hx-post` that swaps itself with the answer, and its draft is retained across the room's
 live reloads.
 
+When a supervisor's `message` entry ends with a `Choose one:` (or `**Choose one:**`) line followed only by
+2 to 5 lines `a) …` to `e) …` in order (each 1–200 characters, optional leading `- `), the Supervisor page
+renders a small radio-button form under that entry with an optional one-line note and `Send` (every option
+label is escaped as plain text, and the form works with or without JavaScript). Submitting posts to
+`/supervisor/say` addressed to that supervisor (`to`) with `reply_to` set to the entry's ID, a fresh
+request ID, and the text `<letter>) <choice>` (plus `\n\n<note>` when a note is given). `RoomRequest::Say`
+accepts an optional `reply_to` field (backward compatible: omitted in older clients and skipped when absent);
+the daemon refuses an unknown `reply_to` ID and keeps a valid one on the entry. Once a human reply exists
+for that entry, the page replaces the choice buttons with `You chose <first line>`.
+
 A supervisor container never uses `Network=host`: the dashboard listens on the loopback of the host, and
 a process on the host's network could send the `Tailscale-User-Login` header to it itself. `tailscale
 serve` sets that header from the tailnet's own sign-in, so an own network namespace (the unit's
