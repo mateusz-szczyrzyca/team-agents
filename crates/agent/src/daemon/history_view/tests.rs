@@ -264,3 +264,55 @@ async fn a_cancelled_view_stops_and_a_later_read_works() {
     .expect("a later read works");
     assert!(text.contains("Team "), "{text}");
 }
+
+#[tokio::test]
+async fn a_no_steps_story_whose_records_pass_the_answer_budget_is_served() {
+    use agent_core::story::Selection;
+    use agent_runtime::history::ReadError;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: None,
+            team: Some(team.clone()),
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::LeftOut,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let whole = super::answer_within(&HistoryWork::shared(), Some(&path), request.clone(), 1_000_000)
+        .await
+        .expect("the small story fits");
+    let agent_core::protocol::Reply::HistoryText { text } = whole else {
+        panic!("expected history text");
+    };
+    let budget = text.len();
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let error = reader
+        .records_within(&Selection::Team(team), budget, &|| false)
+        .expect_err("the records pass the answer budget");
+    assert!(matches!(error, ReadError::TooLarge { .. }), "{error:?}");
+
+    let served = super::answer_within(&HistoryWork::shared(), Some(&path), request, budget)
+        .await
+        .expect("the story text fits the budget");
+    let agent_core::protocol::Reply::HistoryText { text: served_text } = served else {
+        panic!("expected history text");
+    };
+    assert_eq!(served_text, text);
+}
+
+#[test]
+fn a_view_over_the_record_budget_names_the_round_form() {
+    let error = view_failure(&LogError::RecordsTooLarge);
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+    assert!(!error.message.contains("--no-steps"), "{error:?}");
+}

@@ -131,6 +131,9 @@ pub(crate) enum LogError {
          (agent log --team T -n 50)"
     )]
     TooLarge,
+    /// The history records of the view exceed the read budget; the request must name a narrower form.
+    #[error("the history records of this view are too large")]
+    RecordsTooLarge,
     /// The caller cancelled the history read.
     #[error("history read cancelled")]
     Cancelled,
@@ -169,6 +172,7 @@ impl LogError {
             | Self::ModelsRange
             | Self::ModelsLocalTime(_)
             | Self::TooLarge
+            | Self::RecordsTooLarge
             | Self::Cancelled
             | Self::Time { .. } => 1,
         }

@@ -98,7 +98,8 @@ fn view_failure(error: &LogError) -> Failure {
         | LogError::Time { .. }
         | LogError::RemindersAlone
         | LogError::ModelsRange
-        | LogError::TooLarge => FailureKind::Invalid,
+        | LogError::TooLarge
+        | LogError::RecordsTooLarge => FailureKind::Invalid,
         LogError::Cancelled => FailureKind::Refused,
         LogError::FollowRuntime(_)
         | LogError::Read(_)
