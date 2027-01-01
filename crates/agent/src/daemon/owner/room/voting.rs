@@ -277,8 +277,12 @@ impl Owner {
     ///
     /// A human's decision is not judged by the rule, and a run is refused when the proposer's permission or the target
     /// is gone: the proposal is then dropped, not left open.
-    fn outcome_of_vote(&self, saved: &Proposal, vote: &Vote) -> (Option<Settlement>, Next) {
+    fn outcome_of_vote(&self, saved: &Proposal, vote: &Vote, handed_off: bool) -> (Option<Settlement>, Next) {
         let human = matches!(vote.by, RoomAuthor::Human { .. });
+        // A proposal handed to the human is decided by the human alone: a supervisor's vote is recorded and runs nothing.
+        if handed_off && !human {
+            return (None, Next::Record);
+        }
         // A supervisor's vote is judged by the rule at once; a human's vote is not judged by it.
         let verdict = (!human).then(|| self.verdict(saved, Some(vote), saved.at));
         let rule_drops = verdict == Some(agreement::Outcome::Drop);
@@ -366,7 +370,8 @@ impl Owner {
         if let Err(error) = serde_json::to_writer_pretty(&mut counter, &(self.parts.state.proposals(), &vote)) {
             return Ok(Err(refused(format!("retained proposal byte limit reached: {error}"))));
         }
-        let (settlement, next) = self.outcome_of_vote(saved, &vote);
+        let handed_off = self.parts.state.proposal_escalations().contains(&id);
+        let (settlement, next) = self.outcome_of_vote(saved, &vote, handed_off);
         // A human's decision, a run or a drop records its outcome in the room; a room that cannot take it refuses before the vote resolves.
         if (human || !matches!(next, Next::Record))
             && let Err(failure) = self.check_room_action()
