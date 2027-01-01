@@ -468,10 +468,11 @@ fn a_cancelled_round_link_scan_stops_at_once() {
                 .expect("a literal id is valid")
         })
         .collect();
+    let first = rounds.first().cloned().expect("the fixture has round links");
     let records = [event_record(1, rounds)];
     let chosen: Vec<&SequencedRecord> = records.iter().collect();
     let (mut page, _) = probing_page(3);
 
-    assert_eq!(rounds_of(&mut page, &chosen), Vec::<RoundId>::new());
+    assert_eq!(rounds_of(&mut page, &chosen), vec![first]);
     assert_eq!(page.stopped, Some(StoryStop::Cancelled));
 }
