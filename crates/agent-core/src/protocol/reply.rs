@@ -395,6 +395,11 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continuation: Option<RunId>,
     },
+    /// `history_view`: one view of `agent log`, rendered from the history by the daemon as text.
+    HistoryText {
+        /// The rendered text: the story, or the records as JSON lines.
+        text: String,
+    },
     /// `restart-check`: what a restart of the daemon would cut now, in the order of the daemon's work; empty when a
     /// restart cuts nothing.
     RestartCheck {

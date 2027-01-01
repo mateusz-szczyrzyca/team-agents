@@ -65,6 +65,7 @@ fn command_index(command: &Command) -> usize {
         Command::Room(_) => 22,
         Command::Vote { .. } => 23,
         Command::Proposals => 24,
+        Command::HistoryView(_) => 25,
     }
 }
 
@@ -553,6 +554,7 @@ fn rule_of(command: &Command) -> Rule {
         | Command::Show(_)
         | Command::Subscribe(_)
         | Command::History(_)
+        | Command::HistoryView(_)
         | Command::Vote { .. }
         | Command::Proposals => Rule::Always,
         Command::Gate(_)

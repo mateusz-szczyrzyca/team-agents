@@ -42,9 +42,10 @@ pub use reply::{
 pub use reply::{Coverage, HistoryEnd, HistoryRun, HistoryUsage};
 pub use request::{
     AcceptRequest, AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest,
-    Client, Command, ControlRequest, ControlToken, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES,
-    NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest, SayError, SayRequest, SayText,
-    ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest, WorkerRequestsRequest,
+    Client, Command, ControlRequest, ControlToken, GateRequest, HistoryView, HistoryViewRequest, MAX_ANSWERS,
+    MAX_RUN_AGENTS, MAX_SAY_BYTES, NotifyRequest, RemoveRequest, Request, RequestId, ResourceRunRequest, RunRequest,
+    SayError, SayRequest, SayText, ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target, UnholdRequest,
+    ViewFormat, ViewZone, WorkerRequestsRequest,
 };
 pub use request::{HistoryQuery, HistoryRequest, HistoryWindow, RoomRequest, RoomTurnAssignment};
 
@@ -670,9 +671,13 @@ fn strip_no_tool_metadata(value: &mut serde_json::Value) -> bool {
 }
 
 impl Frame {
-    /// Whether this is a history answer, whose rows, runs, steps and usage no older format strips.
+    /// Whether this is a history answer, whose rows, runs, steps, usage and rendered text no older format strips.
     fn is_history_reply(&self) -> bool {
-        matches!(self, Self::Response(response) if matches!(&response.result, Outcome::Ok { reply: Reply::History { .. } }))
+        matches!(
+            self,
+            Self::Response(response)
+                if matches!(&response.result, Outcome::Ok { reply: Reply::History { .. } | Reply::HistoryText { .. } })
+        )
     }
     /// The frame as one line ending with a newline.
     ///
