@@ -1659,26 +1659,54 @@ impl StateStore {
     /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_produced_list_questions(
         &self,
-        _task: &TaskId,
-        _questions: &[ProducedListQuestion],
+        task: &TaskId,
+        questions: &[ProducedListQuestion],
     ) -> Result<(), StoreError> {
-        Ok(())
+        if questions.is_empty() {
+            return self.remove_produced_list_questions(task).await;
+        }
+        let text = serde_json::to_vec_pretty(questions).map_err(|source| StoreError::RenderProducedLists { source })?;
+        let dir = self.home.records_dir(task);
+        let target = self.home.produced_list_file(task);
+        if text.len() > MAX_TASK_FILE_BYTES {
+            return Err(StoreError::ProducedListsTooLarge {
+                path: target,
+                bytes: text.len(),
+                limit: MAX_TASK_FILE_BYTES,
+            });
+        }
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
     }
 
     /// Removes `produced-lists.json` of `task`, if present.
     ///
     /// # Errors
     /// [`StoreError::RemoveProducedLists`] when the file exists and cannot be removed.
-    pub async fn remove_produced_list_questions(&self, _task: &TaskId) -> Result<(), StoreError> {
-        Ok(())
+    pub async fn remove_produced_list_questions(&self, task: &TaskId) -> Result<(), StoreError> {
+        let path = self.home.produced_list_file(task);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(StoreError::RemoveProducedLists { path, source }),
+        }
     }
 
     /// Loads the produced-list questions of `task`; empty when absent.
     ///
     /// # Errors
     /// [`StoreError::ReadTaskFile`] or [`StoreError::ParseProducedLists`].
-    pub async fn load_produced_list_questions(&self, _task: &TaskId) -> Result<Vec<ProducedListQuestion>, StoreError> {
-        Ok(Vec::new())
+    pub async fn load_produced_list_questions(&self, task: &TaskId) -> Result<Vec<ProducedListQuestion>, StoreError> {
+        let path = self.home.produced_list_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseProducedLists { path, source })
     }
 
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records

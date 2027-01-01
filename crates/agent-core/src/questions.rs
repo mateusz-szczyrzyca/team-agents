@@ -526,12 +526,19 @@ impl Entry {
     /// Whether this is a post-merge produced task list question.
     #[must_use]
     pub fn is_produced_list_question(&self) -> bool {
-        false
+        self.title.starts_with("Item ")
+            && self.title.contains(" produced task list `")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "b) Do not start it; the list stays in the repository.")
     }
 
     /// Whether this produced task list question offers starting the list (`a)` and `run:`).
     fn offers_start_produced_list(&self) -> bool {
-        false
+        self.body
+            .lines()
+            .any(|line| line.trim().starts_with("a) Start it with the recommended agents"))
     }
 
     /// Whether a produced task list question takes `text` as its answer.
