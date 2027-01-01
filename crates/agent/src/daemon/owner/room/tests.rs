@@ -485,7 +485,7 @@ async fn a_say_with_an_unknown_reply_to_is_refused() {
         "refusal message must name the unknown room id: {}",
         failure.message
     );
-    assert!(owner.parts.state.room().is_empty());
+    assert_eq!(owner.parts.state.room(), &[]);
     started.writer.close().unwrap();
 }
 
