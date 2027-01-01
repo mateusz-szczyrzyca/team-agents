@@ -1,8 +1,10 @@
 //! Validated room commands and plain-text paged output.
 use super::control::{self, ControlError};
 use crate::client::Connection;
+use agent_core::ids::RoomRequestId;
 use agent_core::protocol::{Command, Reply, RoomRequest};
 use agent_core::state::{InvalidRoomText, RoomId, RoomKind};
+use agent_runtime::room_request_id;
 use clap::{Args, Subcommand};
 use std::io::Write;
 
@@ -30,6 +32,9 @@ enum RoomAction {
         /// The entry being answered.
         #[arg(long)]
         reply_to: Option<RoomId>,
+        /// The request id of this post: a repeat with the same id writes no second entry.
+        #[arg(long)]
+        request: Option<RoomRequestId>,
     },
     /// Passes the current part of a turn.
     Pass {
@@ -61,6 +66,31 @@ pub(crate) enum ReadMode {
     /// Poll for later entries until interrupted or disconnected.
     Follow,
 }
+
+/// Why a room command failed beyond its input.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RoomError {
+    /// The post did not answer within the deadline: the daemon may still write it, so the same
+    /// request id may be sent again without writing a second entry.
+    #[error(
+        "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice. ({request})"
+    )]
+    NotConfirmed {
+        /// The request id the post was sent with.
+        request: RoomRequestId,
+    },
+}
+impl RoomError {
+    /// The exit status of a request that is refused for now: `EX_TEMPFAIL`, 75.
+    pub(crate) const REFUSED_TEMPORARY: u8 = 75;
+
+    /// The CLI exit status: 75 for a post whose answer was not confirmed.
+    pub(crate) const fn exit_code(&self) -> u8 {
+        match self {
+            Self::NotConfirmed { .. } => Self::REFUSED_TEMPORARY,
+        }
+    }
+}
 impl RoomArgs {
     /// Validates text before connecting to the daemon.
     ///
@@ -69,9 +99,14 @@ impl RoomArgs {
     pub(crate) fn request(self) -> Result<RoomRequest, RoomInputError> {
         match self.action {
             None => Ok(RoomRequest::Read { since: self.since }),
-            Some(RoomAction::Post { text, reply_to }) => Ok(RoomRequest::Post {
+            Some(RoomAction::Post {
+                text,
+                reply_to,
+                request,
+            }) => Ok(RoomRequest::Post {
                 text: text.try_into()?,
                 reply_to,
+                request: Some(request.unwrap_or_else(room_request_id::fresh)),
             }),
             Some(RoomAction::Pass { reason }) => Ok(RoomRequest::Pass {
                 reason: reason.try_into()?,
@@ -92,6 +127,7 @@ pub(crate) fn human(parts: &[String]) -> Result<RoomRequest, RoomInputError> {
     Ok(RoomRequest::Say {
         supervisor,
         text: text.clone().try_into()?,
+        request: None,
     })
 }
 /// Sends a room operation and prints the room as plain text.
@@ -139,6 +175,27 @@ pub(crate) async fn run(
     }
 }
 
+/// The request id of a post, used to report a timed-out answer under the id it was sent with.
+pub(crate) fn post_request_id(request: &RoomRequest) -> Option<&RoomRequestId> {
+    match request {
+        RoomRequest::Post {
+            request: Some(request), ..
+        }
+        | RoomRequest::CarriedPost {
+            request: Some(request), ..
+        } => Some(request),
+        RoomRequest::Post { request: None, .. }
+        | RoomRequest::CarriedPost { request: None, .. }
+        | RoomRequest::HostAction { .. }
+        | RoomRequest::PollTurn { .. }
+        | RoomRequest::StartTurn { .. }
+        | RoomRequest::Read { .. }
+        | RoomRequest::Say { .. }
+        | RoomRequest::Pass { .. }
+        | RoomRequest::CarriedPass { .. } => None,
+    }
+}
+
 /// Attaches the carrying run's environment credential to completion operations.
 ///
 /// # Errors
@@ -157,10 +214,15 @@ pub(crate) fn with_turn(
             .to_owned(),
     );
     Ok(match request {
-        RoomRequest::Post { text, reply_to } => RoomRequest::CarriedPost {
+        RoomRequest::Post {
+            text,
+            reply_to,
+            request,
+        } => RoomRequest::CarriedPost {
             text,
             reply_to,
             turn: credential,
+            request,
         },
         RoomRequest::Pass { reason } => RoomRequest::CarriedPass {
             reason,

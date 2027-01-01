@@ -9,10 +9,12 @@ fn operations() -> Result<Vec<RoomRequest>, InvalidRoomText> {
         RoomRequest::Say {
             supervisor: None,
             text: "hello supervisors".to_owned().try_into()?,
+            request: None,
         },
         RoomRequest::Post {
             text: "進捗 **ready**".to_owned().try_into()?,
             reply_to: None,
+            request: None,
         },
         RoomRequest::Pass {
             reason: "nothing to add".to_owned().try_into()?,
@@ -42,6 +44,89 @@ fn room_actions_and_pages_round_trip_with_an_explicit_action_tag() {
         },
     ));
     assert_eq!(Frame::from_line(&reply.to_line().unwrap()).unwrap(), reply);
+}
+
+#[test]
+fn an_old_say_request_without_the_field_still_parses() {
+    for (old, expected) in [
+        (
+            serde_json::json!({"command": "room", "action": "say", "text": "hello"}),
+            RoomRequest::Say {
+                supervisor: None,
+                text: "hello".to_owned().try_into().unwrap(),
+                request: None,
+            },
+        ),
+        (
+            serde_json::json!({"command": "room", "action": "say", "supervisor": null, "text": "hello"}),
+            RoomRequest::Say {
+                supervisor: None,
+                text: "hello".to_owned().try_into().unwrap(),
+                request: None,
+            },
+        ),
+        (
+            serde_json::json!({"command": "room", "action": "post", "text": "hello", "reply_to": null}),
+            RoomRequest::Post {
+                text: "hello".to_owned().try_into().unwrap(),
+                reply_to: None,
+                request: None,
+            },
+        ),
+    ] {
+        let request = Request::new(RequestId(1), Client::Cli, Command::Room(expected.clone()));
+        let line = serde_json::json!({
+            "protocol": 3, "id": 1, "client": {"kind": "cli"}, "request": old
+        })
+        .to_string();
+        assert_eq!(Request::from_line(&line).unwrap(), request, "old {old}");
+        let value: serde_json::Value = serde_json::from_str(&request.to_line().unwrap()).unwrap();
+        assert!(value["request"].get("request").is_none(), "absent ids are not written");
+    }
+}
+
+#[test]
+fn an_old_carried_post_without_the_field_still_parses() {
+    let old = serde_json::json!({
+        "command": "room",
+        "action": "carried_post",
+        "text": "hello",
+        "reply_to": null,
+        "turn": "invented-turn"
+    });
+    let expected = RoomRequest::CarriedPost {
+        text: "hello".to_owned().try_into().unwrap(),
+        reply_to: None,
+        turn: ControlToken::new("invented-turn".to_owned()),
+        request: None,
+    };
+    let request = Request::new(RequestId(1), Client::Cli, Command::Room(expected));
+    let line = serde_json::json!({
+        "protocol": 3, "id": 1, "client": {"kind": "cli"}, "request": old
+    })
+    .to_string();
+    assert_eq!(Request::from_line(&line).unwrap(), request, "old {old}");
+    let value: serde_json::Value = serde_json::from_str(&request.to_line().unwrap()).unwrap();
+    assert!(value["request"].get("request").is_none(), "absent ids are not written");
+}
+
+#[test]
+fn an_old_applied_reply_without_the_entry_field_still_parses() {
+    let reply = Frame::Response(Response::ok(
+        RequestId(1),
+        Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        },
+    ));
+    let old = serde_json::json!({"type": "response", "protocol": 3, "id": 1, "result": {"status": "ok", "reply": {"kind": "applied", "tasks": []}}}).to_string();
+    assert_eq!(Frame::from_line(&old).unwrap(), reply);
+    let value: serde_json::Value = serde_json::from_str(&reply.to_line().unwrap()).unwrap();
+    assert_eq!(value["result"]["reply"]["kind"], "applied");
+    assert!(
+        value["result"]["reply"].get("entry").is_none(),
+        "absent entry ids are not written"
+    );
 }
 
 #[test]
@@ -113,6 +198,7 @@ fn room_messages_accept_16_kib_and_reject_one_more_byte_on_the_wire() {
             Command::Room(RoomRequest::Say {
                 supervisor: None,
                 text: text.clone().try_into().unwrap(),
+                request: None,
             }),
         );
         assert_eq!(Request::from_line(&request.to_line().unwrap()).unwrap(), request);

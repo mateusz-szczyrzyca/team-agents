@@ -556,7 +556,13 @@ async fn a_resume_of_a_member_of_an_open_round_answers_applied_and_starts_its_ru
 
     let reply = daemon.ask(resume(2)).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(2)],
+            entry: None,
+        }
+    );
     daemon.status_is(2, TaskStatus::Running).await;
     assert_eq!(told(&daemon), Vec::<String>::new());
     release(&daemon, 2);

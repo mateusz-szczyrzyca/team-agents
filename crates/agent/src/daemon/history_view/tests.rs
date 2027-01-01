@@ -234,7 +234,9 @@ async fn a_cancelled_view_stops_and_a_later_read_works() {
     let path = dir.path().join("history.db");
     let team = seeded_team(&path);
     let request = team_request(&team);
-    let HistoryView::Story { round, team, format } = request.view;
+    let HistoryView::Story { round, team, format } = request.view else {
+        panic!("expected a story request");
+    };
     let format = match format {
         ViewFormat::Text { prompts, steps } => {
             crate::commands::log::Format::Text(agent_core::story::StoryOptions { prompts, steps })
@@ -472,4 +474,495 @@ async fn a_control_character_story_over_the_encoded_budget_is_refused() {
         error.message.contains("--round") && error.message.contains("--no-steps"),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn a_show_log_view_is_refused_as_invalid() {
+    use agent_core::log::LogView;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Log,
+            round: None,
+            team: Some(team),
+            task: None,
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("--show log is a row query");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--show log is a row query"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_stats_view_has_the_database_tables() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let _team = seeded_team(&path);
+    let request = HistoryViewRequest {
+        view: HistoryView::Stats,
+        zone: ViewZone::Utc,
+    };
+
+    let reply = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect("the statistics are answered");
+    let agent_core::protocol::Reply::HistoryText { text } = reply else {
+        panic!("expected history text");
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).expect("the statistics are JSON");
+    assert!(value.get("bytes").is_some_and(serde_json::Value::is_i64), "{value}");
+    assert!(value.get("oldest").is_some(), "{value}");
+    let tables = value
+        .get("tables")
+        .and_then(serde_json::Value::as_object)
+        .expect("the table counts");
+    assert!(tables.contains_key("history_records"), "{tables:?}");
+}
+
+#[tokio::test]
+async fn a_show_view_of_an_unknown_task_is_not_found() {
+    use agent_core::log::LogView;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Runs,
+            round: None,
+            team: None,
+            task: Some("task-20261121-132909-zzzz".parse().expect("a literal id is valid")),
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the history has no run of the task");
+
+    assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
+}
+
+#[tokio::test]
+async fn a_show_view_whose_records_pass_the_read_budget_is_refused() {
+    use agent_core::log::LogView;
+
+    const BUDGET: usize = 20 * 1024;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team_with_large_step(&path, 82_000);
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Runs,
+            round: None,
+            team: Some(team),
+            task: None,
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, BUDGET)
+        .await
+        .expect_err("the records pass four times the budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--round"), "{error:?}");
+    assert!(error.message.contains("rows"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_show_view_over_the_answer_budget_is_refused() {
+    use agent_core::log::LogView;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    for (subject, format) in [
+        (
+            LogView::Tasks,
+            ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        ),
+        (LogView::Runs, ViewFormat::Json),
+    ] {
+        let request = HistoryViewRequest {
+            view: HistoryView::Show {
+                subject,
+                round: None,
+                team: Some(team.clone()),
+                task: None,
+                run: None,
+                agent: None,
+                format,
+            },
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 64)
+            .await
+            .expect_err("the view passes the answer budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("--round")
+                && error.message.contains("--task")
+                && error.message.contains("rows")
+                && !error.message.contains("--no-steps"),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_show_json_view_whose_escaped_record_passes_the_budget_is_refused() {
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy};
+    use agent_core::ids::RunId;
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::log::LogView;
+    use agent_runtime::history::Store;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let run: RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Run(Box::new(RunStart {
+        run,
+        team: team.clone(),
+        task: "task-20261121-132909-0001".parse().expect("a literal id is valid"),
+        at: at(),
+        agent: AgentIdentity {
+            name: "claude-2".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Claude,
+            model: None,
+        },
+        role: Role::Solo,
+        rounds: vec!["round-20261121-132909-q1w2".parse().expect("a literal id is valid")],
+        why: RunWhy::FirstRun,
+        prompt: "\u{1}".repeat(5_000),
+        worktree: "/home/example/worktrees/example/task"
+            .parse()
+            .expect("a literal path is valid"),
+        branch: "agents/example/task".parse().expect("a literal branch is valid"),
+        session: None,
+    }))])
+    .expect("the escaped run is written");
+    drop(db);
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Runs,
+            round: None,
+            team: Some(team),
+            task: None,
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 1_000)
+        .await
+        .expect_err("the escaped record passes the answer budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("--round")
+            && error.message.contains("--task")
+            && error.message.contains("rows")
+            && !error.message.contains("--no-steps"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_cancelled_show_stops_and_a_later_read_works() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let print = |cancelled: &dyn Fn() -> bool| {
+        print_bounded(
+            &reader,
+            None,
+            Some(&team),
+            RunSelection::default(),
+            LogView::Runs,
+            crate::commands::log::Format::Json,
+            Zone::Utc,
+            1_000_000,
+            cancelled,
+        )
+    };
+
+    let error = print(&|| true).expect_err("the show is cancelled");
+    assert!(matches!(error, LogError::Cancelled), "{error:?}");
+
+    let text = print(&|| false).expect("a later read works");
+    assert!(text.contains("task-20261121-132909-0001"), "{text}");
+}
+
+/// Seeds a second team with one run in `path`, distinct from [`seeded_team`], and returns its team and task.
+fn seeded_second_team(path: &std::path::Path) -> (agent_core::ids::TeamId, agent_core::ids::TaskId) {
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy, TeamStart};
+    use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::state::MergeMode;
+    use agent_runtime::history::Store;
+
+    let team: TeamId = "team-20261121-132909-5rfn".parse().expect("a literal id is valid");
+    let round: RoundId = "round-20261121-132909-q1w3".parse().expect("a literal id is valid");
+    let task: TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+    let run: RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at: at(),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: MergeMode::NoMerge,
+            task_list: "1.1 Do the thing\n".to_owned(),
+            plan: Vec::new(),
+        })),
+        Record::Run(Box::new(RunStart {
+            run,
+            team: team.clone(),
+            task: task.clone(),
+            at: at(),
+            agent: AgentIdentity {
+                name: "claude-2".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: vec![round],
+            why: RunWhy::FirstRun,
+            prompt: "p".repeat(512),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })),
+    ];
+    let mut db = HistoryDb::open(path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&records).expect("the records are written");
+    (team, task)
+}
+
+#[test]
+fn a_show_view_cancelled_mid_work_stops_before_decoding_and_a_later_read_works() {
+    use std::cell::Cell;
+
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let _team = seeded_team(&path);
+    let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: agent_core::ids::RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let selection = RunSelection {
+        task: Some(&task),
+        ..RunSelection::default()
+    };
+    let calls = Cell::new(0usize);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+
+    let error = print_bounded(
+        &reader,
+        None,
+        None,
+        selection,
+        LogView::Runs,
+        crate::commands::log::Format::Json,
+        Zone::Utc,
+        1_000_000,
+        &cancelled,
+    )
+    .expect_err("the show is cancelled mid-work");
+
+    assert!(matches!(error, LogError::Cancelled), "{error:?}");
+
+    let (team, task) = seeded_second_team(&path);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let never = || false;
+    let text = print_bounded(
+        &reader,
+        None,
+        Some(&team),
+        RunSelection::default(),
+        LogView::Runs,
+        crate::commands::log::Format::Json,
+        Zone::Utc,
+        1_000_000,
+        &never,
+    )
+    .expect("a later read works");
+    assert!(text.contains(task.as_str()), "{text}");
+}
+
+#[test]
+fn a_show_view_of_a_task_with_oversized_invalid_utf8_metadata_is_refused_before_decoding() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let _team = seeded_team(&path);
+    let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run: agent_core::ids::RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(zeroblob(70_000) || X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![run.as_str()],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let selection = RunSelection {
+        task: Some(&task),
+        ..RunSelection::default()
+    };
+    let never = || false;
+
+    let error = print_bounded(
+        &reader,
+        None,
+        None,
+        selection,
+        LogView::Runs,
+        crate::commands::log::Format::Json,
+        Zone::Utc,
+        1_000,
+        &never,
+    )
+    .expect_err("the run metadata passes the read budget");
+
+    assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
+}
+
+#[test]
+fn a_bounded_show_stops_at_the_size_limit_before_finishing_the_text() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+    use agent_core::story::StoryOptions;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let never = || false;
+
+    let error = print_bounded(
+        &reader,
+        None,
+        Some(&team),
+        RunSelection::default(),
+        LogView::Prompts,
+        crate::commands::log::Format::Text(StoryOptions {
+            prompts: PromptView::Whole,
+            steps: StepView::Listed,
+        }),
+        Zone::Utc,
+        32,
+        &never,
+    )
+    .expect_err("the prompts view passes the small answer budget");
+
+    assert!(matches!(error, LogError::ShowTooLarge), "{error:?}");
+}
+
+#[test]
+fn a_calls_view_whose_payload_passes_the_read_budget_is_refused() {
+    use agent_core::local_time::Zone;
+    use agent_core::log::LogView;
+    use agent_core::story::StoryOptions;
+
+    use crate::commands::log::LogError;
+    use crate::commands::log::views::{RunSelection, print_bounded};
+
+    const MAX_BYTES: usize = 16_384;
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let task: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let args = serde_json::to_string(&vec!["--argument".to_owned(), "x".repeat(70_000)]).expect("the args encode");
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+         stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:00Z','git','fetch',?1,NULL,NULL,?2,NULL,1,0,\
+         'ok','',0,'',0)",
+        rusqlite::params![args, task.as_str()],
+    )
+    .expect("the call is written");
+    drop(raw);
+    let reader = agent_runtime::history::Reader::open(&path).expect("the history opens");
+    let never = || false;
+
+    let error = print_bounded(
+        &reader,
+        None,
+        Some(&team),
+        RunSelection::default(),
+        LogView::Calls,
+        crate::commands::log::Format::Text(StoryOptions {
+            prompts: PromptView::Preview,
+            steps: StepView::Listed,
+        }),
+        Zone::Utc,
+        MAX_BYTES,
+        &never,
+    )
+    .expect_err("the call's arguments pass the read budget");
+
+    assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
 }

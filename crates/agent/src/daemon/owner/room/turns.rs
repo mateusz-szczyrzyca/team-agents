@@ -155,7 +155,10 @@ impl Owner {
             self.save().await?;
             return Ok(Ok(Reply::RoomTurnStarted { credential }));
         }
-        Ok(Ok(Reply::Applied { tasks: vec![] }))
+        Ok(Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        }))
     }
 
     /// Records a pass only for the authenticated supervisor owning the current part.

@@ -10,9 +10,15 @@ async fn human_commands_read_the_owner_token_at_every_request_and_omit_it_when_a
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
         Answer::Lines(vec![
-            Frame::Response(Response::ok(request.id, Reply::Applied { tasks: vec![] }))
-                .to_line()
-                .unwrap(),
+            Frame::Response(Response::ok(
+                request.id,
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
+            ))
+            .to_line()
+            .unwrap(),
         ])
     });
     let mut connection = Connection::connect_with_run(daemon.socket(), RunEnvironment::default())

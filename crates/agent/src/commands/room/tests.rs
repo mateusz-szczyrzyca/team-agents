@@ -12,11 +12,13 @@ fn completion_operations_carry_the_run_environment_credential() {
             RoomRequest::Post {
                 text: text.clone(),
                 reply_to: Some("M-1".parse().unwrap()),
+                request: None,
             },
             RoomRequest::CarriedPost {
                 text: text.clone(),
                 reply_to: Some("M-1".parse().unwrap()),
                 turn: token.clone(),
+                request: None,
             },
         ),
         (
@@ -35,10 +37,31 @@ fn completion_operations_carry_the_run_environment_credential() {
 }
 
 #[test]
+fn completion_operations_carry_the_run_environment_request_id() {
+    let text: agent_core::state::RoomText = "reply".to_owned().try_into().unwrap();
+    let request = RoomRequest::Post {
+        text: text.clone(),
+        reply_to: None,
+        request: Some("try-1".parse().unwrap()),
+    };
+    let expected = RoomRequest::CarriedPost {
+        text,
+        reply_to: None,
+        turn: ControlToken::new("invented-carrier".into()),
+        request: Some("try-1".parse().unwrap()),
+    };
+    assert_eq!(
+        with_turn(request, Some(OsStr::new("invented-carrier"))).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn absent_credentials_and_reads_keep_the_legacy_request() {
     let request = RoomRequest::Post {
         text: "legacy".to_owned().try_into().unwrap(),
         reply_to: None,
+        request: None,
     };
     assert_eq!(with_turn(request.clone(), None).unwrap(), request);
     let read = RoomRequest::Read { since: None };

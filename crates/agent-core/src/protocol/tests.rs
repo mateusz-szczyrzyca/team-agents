@@ -131,7 +131,13 @@ fn swap_protocol_version_negotiation_and_round_trip() {
         (request, ReplyFormat::Swap)
     );
 
-    let frame = Frame::Response(Response::ok(RequestId(1), Reply::Applied { tasks: vec![task()] }));
+    let frame = Frame::Response(Response::ok(
+        RequestId(1),
+        Reply::Applied {
+            tasks: vec![task()],
+            entry: None,
+        },
+    ));
     let frame_wire = frame.to_line_for(ReplyFormat::Swap).unwrap();
     let frame_json: serde_json::Value = serde_json::from_str(&frame_wire).unwrap();
     assert_eq!(frame_json["protocol"], SWAP_PROTOCOL_VERSION);

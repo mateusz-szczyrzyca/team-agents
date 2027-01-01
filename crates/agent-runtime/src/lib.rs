@@ -33,6 +33,7 @@ pub mod process;
 pub mod prompts;
 pub mod questions_prompts;
 pub mod request_workspace;
+pub mod room_request_id;
 pub mod run;
 pub mod sandbox;
 pub mod settings;

@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use agent_core::config::CheckName;
 use agent_core::ids::{AgentName, InvalidId, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
-use agent_core::protocol::{HistoryView, SayError, Target, ViewFormat, ViewZone};
+use agent_core::protocol::{HistoryView, SayError, Target, ViewZone};
 use agent_core::state::MergeMode;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
@@ -957,6 +957,9 @@ enum CommandError {
     /// `agent stop`, `pause`, `unpause` or `resume` failed.
     #[error(transparent)]
     Control(#[from] ControlError),
+    /// A room command failed beyond its input.
+    #[error(transparent)]
+    Room(#[from] commands::room::RoomError),
     /// `agent swap` failed.
     #[error(transparent)]
     Swap(#[from] commands::swap::SwapError),
@@ -1147,6 +1150,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::Debug(error) => ExitCode::from(error.exit_code()),
                 CommandError::SandboxExec(error) => ExitCode::from(error.exit_code()),
                 CommandError::ResourceRun(error) => ExitCode::from(error.exit_code()),
+                CommandError::Room(error) => ExitCode::from(error.exit_code()),
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
@@ -1432,7 +1436,14 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
                 args.request()?,
                 std::env::var_os(environment::ROOM_TURN_VARIABLE).as_deref(),
             )?;
-            commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await?;
+            let request_id = commands::room::post_request_id(&request).cloned();
+            if let Err(error) = commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await
+            {
+                if let (Some(request), ControlError::Client(ClientError::Timeout { .. })) = (request_id, &error) {
+                    return Err(commands::room::RoomError::NotConfirmed { request }.into());
+                }
+                return Err(error.into());
+            }
         }
         Steer::Notify(args) => {
             commands::notify::notify(
@@ -1545,8 +1556,17 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             input: local_zone,
             output: zone,
         };
-        args.rows
-            .print(&home.history_file(), &home.socket_file(), scope, format, zones, out)?;
+        args.rows.print(
+            &home.history_file(),
+            &home.socket_file(),
+            scope,
+            commands::log::rows::PrintOptions {
+                format,
+                zones,
+                view_zone: view_zone(environment, args.utc),
+            },
+            out,
+        )?;
         return Ok(());
     }
     if supervisor.is_some() && !home.history_file().exists() {
@@ -1564,17 +1584,17 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
 /// The zone is the process's own offset, so a time on the other side of a daylight-saving change is shown at today's
 /// offset; `--utc` is exact. A process whose zone is unknown asks for the marked UTC form.
 fn story_view(environment: &Environment, args: &LogArgs, format: commands::log::Format) -> (HistoryView, ViewZone) {
-    use agent_core::story::StoryOptions;
-
     let view = HistoryView::Story {
         round: args.round.clone(),
         team: args.team.clone(),
-        format: match format {
-            commands::log::Format::Text(StoryOptions { prompts, steps }) => ViewFormat::Text { prompts, steps },
-            commands::log::Format::Json => ViewFormat::Json,
-        },
+        format: commands::log::view_format(format),
     };
-    let zone = if args.utc {
+    (view, view_zone(environment, args.utc))
+}
+
+/// The zone a view sent to the daemon shows its times in.
+fn view_zone(environment: &Environment, utc: bool) -> ViewZone {
+    if utc {
         ViewZone::Utc
     } else if !environment.zone_known() || environment.offset_error().is_some() {
         ViewZone::Unknown
@@ -1582,8 +1602,7 @@ fn story_view(environment: &Environment, args: &LogArgs, format: commands::log::
         ViewZone::Offset {
             seconds: environment.local_offset().whole_seconds(),
         }
-    };
-    (view, zone)
+    }
 }
 
 /// Carries out `agent checkpoints`: reads the history in the home and prints the checkpoints; the daemon is not asked.

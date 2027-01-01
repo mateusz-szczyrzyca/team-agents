@@ -230,6 +230,7 @@ impl Owner {
 
         Ok(Ok(Reply::Applied {
             tasks: vec![request.task],
+            entry: None,
         }))
     }
 

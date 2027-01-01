@@ -110,7 +110,13 @@ async fn answers_from_the_protocol_resume_the_task_with_the_answers_in_its_next_
 
     let reply = daemon.ask(answer(1, 1, &[(1, "ok")])).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let state = daemon.status_is(1, TaskStatus::Done).await;
     assert_eq!(answered_via(&state), AnsweredVia::Command);
     let prompt = daemon.recorded(1, ".fake-args");
@@ -314,7 +320,13 @@ async fn a_task_that_asks_again_gets_its_next_round_in_the_next_file() {
         "questions number 1 are answered; number 2 are the open ones"
     );
     let reply = daemon.ask(answer(1, 2, &[(1, "ok")])).await.unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     daemon.stop().await.unwrap();
 }
 
@@ -1376,7 +1388,13 @@ async fn a_run_answer_records_the_decider() {
     let Ok((reply, _)) = reply else {
         panic!("the answer must be applied: {reply:?}");
     };
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     started.writer.close().unwrap();
 
     let payloads = question_answered_payloads(&daemon);
@@ -1672,7 +1690,13 @@ async fn a_supervisor_may_allow_a_changed_test_and_the_human_is_told() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(split, None);
     let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
     let item = record.items.get(&"1.1".parse().unwrap()).unwrap();
@@ -1730,7 +1754,13 @@ async fn the_humans_checks_answer_is_as_before() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(split, None);
     assert_eq!(std::fs::read_to_string(daemon.questions_file(1, 1)).unwrap(), expected);
     assert_eq!(
@@ -1813,7 +1843,13 @@ async fn a_supervisor_may_refuse_changed_tests_without_an_allowance_notice() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(split, None);
     let record = owner.parts.store.load_checks_record(&task(1)).await.unwrap().unwrap();
     assert!(record.items.values().all(|item| item.allowed_by.is_empty()));
@@ -1845,7 +1881,13 @@ async fn a_long_supervisor_allowance_still_sends_one_complete_notice() {
             .await
             .unwrap()
             .unwrap(),
-        (Reply::Applied { tasks: vec![task(1)] }, None)
+        (
+            Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            },
+            None
+        )
     );
     let notice = notices
         .try_recv()
@@ -1923,7 +1965,13 @@ async fn review_markerless_checks_allowance_must_notify() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(split, None);
     let answered = crate::daemon::questions::read(&daemon.questions_file(1, 1))
         .await
@@ -2096,7 +2144,13 @@ async fn answer_a_members_question_and_wait_for_the_coordinators_chat() -> (Daem
     daemon.status_is(2, TaskStatus::Questions).await;
 
     let reply = daemon.ask(answer(2, 1, &[(1, "ok")])).await.unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(2)],
+            entry: None,
+        }
+    );
 
     let heading = "THE HUMAN ANSWERED YOUR MEMBER claude-2";
     let chats = until_chat("the chat for the coordinator", &daemon, |chats| {
@@ -2168,7 +2222,13 @@ async fn answer_a_members_hostile_question_and_wait_for_the_coordinators_chat() 
     daemon.status_is(2, TaskStatus::Questions).await;
 
     let reply = daemon.ask(answer(2, 1, &[(1, "ok")])).await.unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(2)],
+            entry: None,
+        }
+    );
 
     let heading = "THE HUMAN ANSWERED YOUR MEMBER claude-2";
     let chats = until_chat("the chat for the coordinator", &daemon, |chats| {
@@ -2282,7 +2342,13 @@ async fn a_coordinator_chat_rendering_failure_warns_and_keeps_the_answer() {
     else {
         panic!("the answer must be applied");
     };
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(2)],
+            entry: None,
+        }
+    );
     assert_eq!(
         owner.parts.state.find_task(&task(2)).unwrap().member.status(),
         TaskStatus::Queued

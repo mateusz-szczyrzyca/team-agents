@@ -30,6 +30,7 @@ async fn pause_unpause_and_say_are_recorded_once_but_a_refused_pause_is_not() {
     let mut connection = Connection::connect(&rig.home.socket_file()).await.unwrap();
     let applied = Reply::Applied {
         tasks: vec![task.clone()],
+        entry: None,
     };
     assert_eq!(
         connection

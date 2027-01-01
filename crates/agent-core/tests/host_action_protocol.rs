@@ -21,6 +21,7 @@ fn existing_room_actions_round_trip() {
     let post_request = RoomRequest::Post {
         text: RoomText::try_from(String::from("hello")).unwrap(),
         reply_to: None,
+        request: None,
     };
     let post_json = json!({ "action": "post", "text": "hello", "reply_to": null });
     assert_eq!(serde_json::to_value(&post_request).unwrap(), post_json);

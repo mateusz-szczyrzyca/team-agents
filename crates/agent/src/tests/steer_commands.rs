@@ -124,7 +124,13 @@ fn answering(dir: &tempfile::TempDir, file: &Path) -> FakeDaemon {
     let state = asking(file);
     FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| match &request.command {
         Request::Show(_) => line(request, shown(&state)),
-        Request::Answer(_) => line(request, Reply::Applied { tasks: vec![task(1)] }),
+        Request::Answer(_) => line(
+            request,
+            Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            },
+        ),
         other => panic!("{other:?}"),
     })
 }
@@ -176,6 +182,7 @@ async fn each_control_asks_the_daemon_for_its_own_action_and_prints_the_tasks_it
                 request,
                 Reply::Applied {
                     tasks: vec![task(1), task(2)],
+                    entry: None,
                 },
             )
         });
@@ -203,7 +210,13 @@ async fn each_control_asks_the_daemon_for_its_own_action_and_prints_the_tasks_it
 async fn a_team_is_a_target_too() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-        line(request, Reply::Applied { tasks: vec![task(1)] })
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            },
+        )
     });
 
     let (result, _) = steer(&environment(&dir), &["pause", team_id(0).as_str()]).await;
@@ -278,7 +291,13 @@ fn the_help_lists_the_commands_that_steer() {
 async fn say_joins_the_words_with_spaces_and_prints_who_heard_it() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-        line(request, Reply::Applied { tasks: vec![task(1)] })
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![task(1)],
+                entry: None,
+            },
+        )
     });
 
     let (result, out) = steer(&environment(&dir), &["say", task(1).as_str(), "Prefer", "the disk."]).await;
@@ -656,7 +675,10 @@ async fn swap_command_asks_daemon_and_prints_result() {
                                     agent_core::state::Participant::Normal("claude-1".parse().unwrap()),
                                 )),
                             },
-                            Request::Swap(_) => Reply::Applied { tasks: vec![task(1)] },
+                            Request::Swap(_) => Reply::Applied {
+                                tasks: vec![task(1)],
+                                entry: None,
+                            },
                             _ => panic!("unexpected request: {req:?}"),
                         };
                         let response = Response::ok(req.id, reply);
