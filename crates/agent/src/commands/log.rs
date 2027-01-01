@@ -34,6 +34,12 @@ use crate::client::ClientError;
 /// The exit status of `agent log` when the round or team asked for is not in the history.
 pub(crate) const UNKNOWN_ID_EXIT: u8 = 3;
 
+/// How many bytes of history records one bounded view may read per byte of its answer budget.
+const RECORD_READ_FACTOR: usize = 4;
+
+/// The least number of bytes of history records one bounded view may read, so a small budget still reads a small history.
+const MIN_RECORD_READ_BYTES: usize = 64 << 10;
+
 /// How the records are printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -132,7 +138,10 @@ pub(crate) enum LogError {
     )]
     TooLarge,
     /// The history records of the view exceed the read budget; the request must name a narrower form.
-    #[error("the history records of this view are too large")]
+    #[error(
+        "the history records of this view are too large; narrow it: a --round instead of a --team, or the rows \
+         (agent log --team T -n 50)"
+    )]
     RecordsTooLarge,
     /// The caller cancelled the history read.
     #[error("history read cancelled")]
@@ -255,7 +264,8 @@ pub(crate) fn log_from_reader(
 /// Prints what `request` asks of `reader` within `max_bytes`, stopping when `cancelled` returns true.
 ///
 /// # Errors
-/// As [`log_from_reader`], and [`LogError::TooLarge`] or [`LogError::Cancelled`] when the read stops early.
+/// As [`log_from_reader`], and [`LogError::TooLarge`], [`LogError::RecordsTooLarge`] or [`LogError::Cancelled`] when
+/// the read stops early.
 pub(crate) fn log_from_reader_within(
     reader: &Reader,
     request: &LogRequest,
@@ -263,10 +273,11 @@ pub(crate) fn log_from_reader_within(
     max_bytes: usize,
     cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<String, LogError> {
+    let record_limit = max_bytes.saturating_mul(RECORD_READ_FACTOR).max(MIN_RECORD_READ_BYTES);
     let records = reader
-        .records_within(&request.selection, max_bytes, &cancelled)
+        .records_within(&request.selection, record_limit, &cancelled)
         .map_err(|error| match error {
-            ReadError::TooLarge { .. } => LogError::TooLarge,
+            ReadError::TooLarge { .. } => LogError::RecordsTooLarge,
             ReadError::Cancelled => LogError::Cancelled,
             error => LogError::Read(error),
         })?;
