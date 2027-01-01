@@ -1031,3 +1031,62 @@ async fn a_changed_questions_signature_resyncs_the_whole_room() -> Result<(), Bo
     assert!(js.contains("event.detail.parameters.questions"), "{js}");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_outage_block_keeps_tick_reload_for_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = home_with(&[], true)?;
+
+    let (page_status, page) = body(&home, "/supervisor").await?;
+    assert_eq!(page_status, reqwest::StatusCode::OK);
+    assert!(page.contains("hx-trigger=\"sse:state, sse:tick\""), "{page}");
+
+    let (frag_status, frag) = body(&home, "/fragment/supervisor-room").await?;
+    assert_eq!(frag_status, reqwest::StatusCode::OK);
+    assert!(frag.contains("hx-trigger=\"sse:state, sse:tick\""), "{frag}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_room_with_matching_questions_signature_returns_no_content() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_directory, home, _daemon) = home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &[])?;
+
+    let (_status, page) = body(&home, "/supervisor").await?;
+    let sig = data_questions_of(&page)?;
+
+    // Empty room with matching questions signature returns 204 so opened question details stay open.
+    let (status, empty) = body(&home, &format!("/fragment/supervisor-room?after=&questions={sig}")).await?;
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT, "{empty}");
+    assert!(empty.is_empty(), "{empty}");
+
+    // When a first room entry arrives, the empty-cursor request resyncs the whole room.
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        state.record_room(
+            entry_at(
+                "M-1",
+                "2026-11-11T19:50:00Z",
+                RoomKind::Message,
+                RoomAuthor::Human { login: None },
+                "First entry",
+            )?,
+            200.try_into()?,
+        );
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
+
+    let (status_first, headers_first, resync) =
+        response_with_headers(&home, &format!("/fragment/supervisor-room?after=&questions={sig}")).await?;
+    assert_eq!(status_first, reqwest::StatusCode::OK, "{resync}");
+    assert_eq!(
+        headers_first.get("hx-retarget").and_then(|value| value.to_str().ok()),
+        Some("#supervisor-room")
+    );
+    assert_eq!(
+        headers_first.get("hx-reswap").and_then(|value| value.to_str().ok()),
+        Some("outerHTML")
+    );
+    assert!(resync.contains("data-newest=\"M-1\""), "{resync}");
+    assert!(resync.contains("First entry"), "{resync}");
+    Ok(())
+}
