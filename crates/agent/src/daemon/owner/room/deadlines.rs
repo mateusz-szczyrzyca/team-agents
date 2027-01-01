@@ -139,8 +139,8 @@ impl Owner {
             .iter()
             .filter(|proposal| !self.settled(proposal) && !announced.contains(&proposal.id))
             .filter(|proposal| self.verdict(proposal, None, now) == agreement::Outcome::Unresolved)
-            .cloned()
             .take(NOTICES_PER_JUDGEMENT)
+            .cloned()
             .collect();
         for proposal in &unresolved {
             self.announce_unresolved(proposal).await?;
