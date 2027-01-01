@@ -431,3 +431,45 @@ async fn a_team_story_whose_records_pass_four_times_the_answer_budget_is_refused
     assert!(error.message.contains("rows"), "{error:?}");
     assert!(!error.message.contains("--no-steps"), "{error:?}");
 }
+
+#[tokio::test]
+async fn a_control_character_story_over_the_encoded_budget_is_refused() {
+    use agent_core::history::{Record, RoundOpening, RoundSubject};
+    use agent_core::ids::RoundId;
+    use agent_runtime::history::Store;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let round: RoundId = "round-20261121-132909-q1w2".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Round(Box::new(RoundOpening {
+        round: round.clone(),
+        team,
+        at: at(),
+        subject: RoundSubject::Brief("\u{1}".repeat(1_048_742)),
+    }))])
+    .expect("the control-character brief is written");
+    drop(db);
+    let request = HistoryViewRequest {
+        view: HistoryView::Story {
+            round: Some(round),
+            team: None,
+            format: ViewFormat::Text {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the encoded answer passes the budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("--round") && error.message.contains("--no-steps"),
+        "{error:?}"
+    );
+}
