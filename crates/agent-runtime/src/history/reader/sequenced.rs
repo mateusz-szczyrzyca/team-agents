@@ -15,8 +15,8 @@ use agent_core::state::{SessionId, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    ReadError, Row_, Stored, count, query, read_changes, read_end, read_launch, read_round, read_run_start, read_steps,
-    read_team,
+    Limit, ReadError, Row_, Stored, count, query, read_changes, read_end, read_launch, read_round, read_run_start,
+    read_step, read_team,
 };
 use crate::history::codec::parse_time;
 use crate::history::error::RecordKind;
@@ -197,6 +197,12 @@ fn decode_all(
         let sequence: i64 = row.get(0).map_err(query(table))?;
         let round: Option<String> = row.get(7).map_err(query(table))?;
         if let Some(last) = found.last_mut().filter(|last| last.sequence == sequence) {
+            if let Some((limit, _)) = limit {
+                raw_bytes = raw_bytes.saturating_add(round.as_ref().map_or(0, String::len));
+                if raw_bytes > limit {
+                    return Err(ReadError::TooLarge { limit });
+                }
+            }
             last.rounds.extend(round);
             continue;
         }
@@ -226,7 +232,10 @@ fn decode_all(
         }
         found.push(raw);
     }
-    let mut caches = Caches::default();
+    let mut caches = Caches {
+        bound: limit,
+        ..Caches::default()
+    };
     let mut records = Vec::new();
     let mut used = 0usize;
     for raw in &found {
@@ -247,17 +256,17 @@ fn decode_all(
 
 /// Per-query caches used while decoding a sequence of ledger rows in linear time.
 #[derive(Default)]
-struct Caches {
+struct Caches<'a> {
     /// The starts of the runs read so far.
     runs: HashMap<RunId, Stored<RunStart>>,
-    /// The steps of the runs read so far, indexed by step number.
-    steps: HashMap<RunId, HashMap<u32, Stored<agent_core::history::Step>>>,
     /// `(team, round)` pairs already verified to belong to `team`.
     rounds: HashSet<(String, String)>,
+    /// The budget and cancellation probe of the read.
+    bound: Limit<'a>,
 }
 
 /// The record a row of the ledger stands for.
-fn decode(snapshot: &Transaction<'_>, raw: &Raw, caches: &mut Caches) -> Result<SequencedRecord, ReadError> {
+fn decode(snapshot: &Transaction<'_>, raw: &Raw, caches: &mut Caches<'_>) -> Result<SequencedRecord, ReadError> {
     let here = Row_::of("history_records", raw.sequence.to_string());
     let at = here.value("at", parse_time(&raw.at))?;
     let team = here.value("team", TeamId::from_str(&raw.team))?;
@@ -266,7 +275,14 @@ fn decode(snapshot: &Transaction<'_>, raw: &Raw, caches: &mut Caches) -> Result<
         .iter()
         .map(|round| here.value("round", RoundId::from_str(round)))
         .collect::<Result<Vec<_>, _>>()?;
-    check_round_owners(snapshot, &here, &raw.team, &raw.rounds, &mut caches.rounds)?;
+    check_round_owners(
+        snapshot,
+        &here,
+        &raw.team,
+        &raw.rounds,
+        &mut caches.rounds,
+        caches.bound,
+    )?;
     let sequence = here.value("sequence", u64::try_from(raw.sequence))?;
     let kind = here.value("kind", LedgerKind::from_str(&raw.kind))?;
     let (record, cut) = match kind {
@@ -303,8 +319,12 @@ fn check_round_owners(
     team: &str,
     rounds: &[String],
     checked: &mut HashSet<(String, String)>,
+    bound: Limit<'_>,
 ) -> Result<(), ReadError> {
     for round in rounds {
+        if bound.is_some_and(|(_, cancelled)| cancelled()) {
+            return Err(ReadError::Cancelled);
+        }
         if !checked.insert((team.to_owned(), round.clone())) {
             continue;
         }
@@ -369,13 +389,13 @@ fn cached_run<'a>(
     snapshot: &Transaction<'_>,
     here: &Row_,
     run: &RunId,
-    runs: &'a mut HashMap<RunId, Stored<RunStart>>,
+    caches: &'a mut Caches<'_>,
 ) -> Result<&'a Stored<RunStart>, ReadError> {
-    if !runs.contains_key(run) {
-        let found = read_run_start(snapshot, run)?.ok_or_else(|| missing(here))?;
-        runs.insert(run.clone(), found);
+    if !caches.runs.contains_key(run) {
+        let found = read_run_start(snapshot, run, caches.bound)?.ok_or_else(|| missing(here))?;
+        caches.runs.insert(run.clone(), found);
     }
-    runs.get(run).ok_or_else(|| missing(here))
+    caches.runs.get(run).ok_or_else(|| missing(here))
 }
 
 /// The record a row of the ledger of `kind` refers to, read from its own tables, with the fields cut.
@@ -385,14 +405,18 @@ fn record_of(
     envelope: (Timestamp, &TeamId, &[RoundId]),
     raw: &Raw,
     kind: RecordKind,
-    caches: &mut Caches,
+    caches: &mut Caches<'_>,
 ) -> Result<(Record, Cut), ReadError> {
+    if caches.bound.is_some_and(|(_, cancelled)| cancelled()) {
+        return Err(ReadError::Cancelled);
+    }
+    let bound = caches.bound;
     let key = here.needed("key", raw.key.as_deref())?;
     let run_id = || here.value("key", RunId::from_str(key));
     match kind {
         RecordKind::Team => {
             let Stored { value, cut } =
-                read_team(snapshot, &here.value("key", TeamId::from_str(key))?)?.ok_or_else(|| missing(here))?;
+                read_team(snapshot, &here.value("key", TeamId::from_str(key))?, bound)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (value.at, &value.team, &[]))?;
             Ok((Record::Team(Box::new(value)), cut))
         }
@@ -407,20 +431,20 @@ fn record_of(
             Ok((Record::Round(Box::new(value)), cut))
         }
         RecordKind::Run => {
-            let found = cached_run(snapshot, here, &run_id()?, &mut caches.runs)?;
+            let found = cached_run(snapshot, here, &run_id()?, caches)?;
             check_envelope(here, envelope, (found.value.at, &found.value.team, &found.value.rounds))?;
             Ok((Record::Run(Box::new(found.value.clone())), found.cut.clone()))
         }
         RecordKind::Launch => {
             let run = run_id()?;
-            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
+            let start = cached_run(snapshot, here, &run, caches)?;
             let Stored { value, cut } = read_launch(snapshot, &run)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Launch(Box::new(value)), cut))
         }
         RecordKind::RunStopCause => {
             let run = run_id()?;
-            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
+            let start = cached_run(snapshot, here, &run, caches)?;
             let cause = super::read_stop_cause(snapshot, &run)?.ok_or_else(|| missing(here))?;
             let at = read_end(snapshot, &run)?.map_or(start.value.at, |end| end.value.at);
             check_envelope(here, envelope, (at, &start.value.team, &start.value.rounds))?;
@@ -428,40 +452,29 @@ fn record_of(
         }
         RecordKind::RunEnd => {
             let run = run_id()?;
-            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
+            let start = cached_run(snapshot, here, &run, caches)?;
             let Stored { value, cut } = read_end(snapshot, &run)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::RunEnd(Box::new(value)), cut))
         }
         RecordKind::Changes => {
             let run = run_id()?;
-            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
-            let Stored { value, cut } = read_changes(snapshot, &run)?.ok_or_else(|| missing(here))?;
+            let start = cached_run(snapshot, here, &run, caches)?;
+            let Stored { value, cut } = read_changes(snapshot, &run, bound)?.ok_or_else(|| missing(here))?;
             let at = read_end(snapshot, &run)?.map_or(start.value.at, |end| end.value.at);
             check_envelope(here, envelope, (at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Changes(Box::new(value)), cut))
         }
         RecordKind::Step => {
             let (run, number) = numbered(here, key)?;
-            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
-            if !caches.steps.contains_key(&run) {
-                let by_number = read_steps(snapshot, &run)?
-                    .into_iter()
-                    .map(|step| (step.value.number.get(), step))
-                    .collect();
-                caches.steps.insert(run.clone(), by_number);
-            }
-            let found = caches
-                .steps
-                .get(&run)
-                .and_then(|m| m.get(&number))
-                .ok_or_else(|| missing(here))?;
+            let start = cached_run(snapshot, here, &run, caches)?;
+            let found = read_step(snapshot, &run, number)?.ok_or_else(|| missing(here))?;
             check_envelope(here, envelope, (found.value.at, &start.value.team, &start.value.rounds))?;
-            Ok((Record::Step(Box::new(found.value.clone())), found.cut.clone()))
+            Ok((Record::Step(Box::new(found.value)), found.cut))
         }
         RecordKind::Session => {
             let (run, number) = numbered(here, key)?;
-            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
+            let start = cached_run(snapshot, here, &run, caches)?;
             let value = read_session(snapshot, &run, number)?;
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Session(Box::new(value)), Cut::default()))

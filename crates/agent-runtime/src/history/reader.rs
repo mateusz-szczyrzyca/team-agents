@@ -241,6 +241,22 @@ pub struct RunFactRow {
     pub fact: agent_core::model_profile::RunFact,
 }
 
+/// The byte budget and cancellation probe of a bounded history read.
+type Limit<'a> = Option<(usize, &'a dyn Fn() -> bool)>;
+
+/// Accounts `bytes` more of a bounded auxiliary load, refusing cancellation or a pass of the budget.
+fn take(bound: Limit<'_>, used: &mut usize, bytes: usize) -> Result<(), ReadError> {
+    let Some((limit, cancelled)) = bound else { return Ok(()) };
+    if cancelled() {
+        return Err(ReadError::Cancelled);
+    }
+    *used = used.saturating_add(bytes);
+    if *used > limit {
+        return Err(ReadError::TooLarge { limit });
+    }
+    Ok(())
+}
+
 /// The history database, open read-only.
 #[derive(Debug)]
 pub struct Reader {
@@ -471,7 +487,7 @@ impl Reader {
     /// [`ReadError`].
     pub fn team(&self, team: &TeamId) -> Result<Option<Stored<TeamStart>>, ReadError> {
         let snapshot = self.snapshot("teams")?;
-        read_team(&snapshot, team)
+        read_team(&snapshot, team, None)
     }
 
     /// Every team of the history, oldest first.
@@ -492,7 +508,7 @@ impl Reader {
         let mut teams = Vec::with_capacity(ids.len());
         for id in ids {
             let team = Row_::of("teams", &id).value("team", TeamId::from_str(&id))?;
-            if let Some(team) = read_team(&snapshot, &team)? {
+            if let Some(team) = read_team(&snapshot, &team, None)? {
                 teams.push(team);
             }
         }
@@ -936,7 +952,7 @@ impl Reader {
     /// [`ReadError`].
     pub fn changes(&self, run: &RunId) -> Result<Option<Stored<RunChanges>>, ReadError> {
         let snapshot = self.snapshot("run_changes")?;
-        read_changes(&snapshot, run)
+        read_changes(&snapshot, run, None)
     }
 
     /// The snapshots of the tasks of `round`, by task and then by number; a history before version 12 has none.
@@ -1511,7 +1527,20 @@ fn read_steps(snapshot: &Transaction<'_>, run: &RunId) -> Result<Vec<Stored<Step
     Ok(steps)
 }
 
-fn read_team(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Option<Stored<TeamStart>>, ReadError> {
+/// The step `number` of `run`, when the history has it.
+fn read_step(snapshot: &Transaction<'_>, run: &RunId, number: u32) -> Result<Option<Stored<Step>>, ReadError> {
+    let columns = step_columns(snapshot, "").map_err(query("steps"))?;
+    let mut statement = snapshot
+        .prepare(&format!("SELECT {columns} FROM steps WHERE run = ?1 AND n = ?2"))
+        .map_err(query("steps"))?;
+    let mut rows = statement.query(params![run.as_str(), number]).map_err(query("steps"))?;
+    match rows.next().map_err(query("steps"))? {
+        Some(row) => decode_step(run, row).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn read_team(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<Option<Stored<TeamStart>>, ReadError> {
     let here = Row_::of("teams", team.as_str());
     let found = snapshot
         .query_row(
@@ -1533,7 +1562,7 @@ fn read_team(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Option<Stored<
     let Some((at, repo, base, merge, task_list, cut)) = found else {
         return Ok(None);
     };
-    let plan = read_plan(snapshot, team)?;
+    let plan = read_plan(snapshot, team, b)?;
     let value = TeamStart {
         team: team.clone(),
         at: here.value("at", parse_time(&at))?,
@@ -1549,12 +1578,13 @@ fn read_team(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Option<Stored<
     }))
 }
 
-fn read_plan(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Vec<PlanEntry>, ReadError> {
+fn read_plan(snapshot: &Transaction<'_>, team: &TeamId, b: Limit<'_>) -> Result<Vec<PlanEntry>, ReadError> {
     let mut statement = snapshot
         .prepare("SELECT position, agent, role, how, drawn_among FROM plan WHERE team = ?1 ORDER BY position")
         .map_err(query("plan"))?;
     let mut rows = statement.query(params![team.as_str()]).map_err(query("plan"))?;
     let mut plan = Vec::new();
+    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("plan"))? {
         let number: i64 = row.get(0).map_err(query("plan"))?;
         let here = Row_::of("plan", format!("{team} {number}"));
@@ -1562,6 +1592,8 @@ fn read_plan(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Vec<PlanEntry>
         let role: String = row.get(2).map_err(query("plan"))?;
         let how: String = row.get(3).map_err(query("plan"))?;
         let among: Option<String> = row.get(4).map_err(query("plan"))?;
+        let bytes = 64 + agent.len() + role.len() + how.len() + among.as_ref().map_or(0, String::len);
+        take(b, &mut used, bytes)?;
         let kind = here.value("how", agent_core::history::HowKind::from_str(&how))?;
         if kind != agent_core::history::HowKind::Drawn {
             here.absent("drawn_among", among.as_ref())?;
@@ -1675,7 +1707,7 @@ fn read_runs(snapshot: &Transaction<'_>, ids: &[String]) -> Result<Vec<RunRow>, 
 }
 
 fn read_run(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunRow>, ReadError> {
-    let Some(start) = read_run_start(snapshot, run)? else {
+    let Some(start) = read_run_start(snapshot, run, None)? else {
         return Ok(None);
     };
     let launch = read_launch(snapshot, run)?;
@@ -1787,7 +1819,11 @@ fn read_why(
     }
 }
 
-fn read_run_start(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<RunStart>>, ReadError> {
+fn read_run_start(
+    snapshot: &Transaction<'_>,
+    run: &RunId,
+    b: Limit<'_>,
+) -> Result<Option<Stored<RunStart>>, ReadError> {
     let here = Row_::of("runs", run.as_str());
     let found = snapshot
         .query_row(
@@ -1822,7 +1858,7 @@ fn read_run_start(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stor
     let Some(columns) = found else {
         return Ok(None);
     };
-    let rounds = read_run_rounds(snapshot, run)?;
+    let rounds = read_run_rounds(snapshot, run, b)?;
     let value = RunStart {
         run: run.clone(),
         team: here.value("team", TeamId::from_str(&columns.team))?,
@@ -1885,13 +1921,18 @@ struct RunColumns {
     cut: String,
 }
 
-fn read_run_rounds(snapshot: &Transaction<'_>, run: &RunId) -> Result<Vec<RoundId>, ReadError> {
-    let rounds = keys(
-        snapshot,
-        "run_rounds",
-        "SELECT round FROM run_rounds WHERE run = ?1 ORDER BY position",
-        run.as_str(),
-    )?;
+fn read_run_rounds(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<Vec<RoundId>, ReadError> {
+    let mut statement = snapshot
+        .prepare("SELECT round FROM run_rounds WHERE run = ?1 ORDER BY position")
+        .map_err(query("run_rounds"))?;
+    let mut rows = statement.query(params![run.as_str()]).map_err(query("run_rounds"))?;
+    let mut rounds = Vec::new();
+    let mut used = 0usize;
+    while let Some(row) = rows.next().map_err(query("run_rounds"))? {
+        let round: String = row.get(0).map_err(query("run_rounds"))?;
+        take(b, &mut used, 64 + round.len())?;
+        rounds.push(round);
+    }
     let here = Row_::of("run_rounds", run.as_str());
     rounds
         .iter()
@@ -2289,7 +2330,11 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
     })
 }
 
-fn read_changes(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<RunChanges>>, ReadError> {
+fn read_changes(
+    snapshot: &Transaction<'_>,
+    run: &RunId,
+    b: Limit<'_>,
+) -> Result<Option<Stored<RunChanges>>, ReadError> {
     let here = Row_::of("run_changes", run.as_str());
     let found = snapshot
         .query_row(
@@ -2307,8 +2352,8 @@ fn read_changes(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored
             .map(|text| here.value(column, CommitId::from_str(text)))
             .transpose()
     };
-    let (commits, cut) = read_commits(snapshot, run)?;
-    let (files, uncommitted) = read_files(snapshot, run)?;
+    let (commits, cut) = read_commits(snapshot, run, b)?;
+    let (files, uncommitted) = read_files(snapshot, run, b)?;
     Ok(Some(Stored {
         value: RunChanges {
             run: run.clone(),
@@ -2322,23 +2367,27 @@ fn read_changes(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored
     }))
 }
 
-fn read_commits(snapshot: &Transaction<'_>, run: &RunId) -> Result<(Vec<CommitRecord>, Cut), ReadError> {
+fn read_commits(snapshot: &Transaction<'_>, run: &RunId, b: Limit<'_>) -> Result<(Vec<CommitRecord>, Cut), ReadError> {
     let mut statement = snapshot
         .prepare("SELECT n, hash, subject, authored_at, cut FROM commits WHERE run = ?1 ORDER BY n")
         .map_err(query("commits"))?;
     let mut rows = statement.query(params![run.as_str()]).map_err(query("commits"))?;
     let mut commits = Vec::new();
     let mut any_cut = false;
+    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("commits"))? {
         let number: i64 = row.get(0).map_err(query("commits"))?;
         let here = Row_::of("commits", format!("{run} {number}"));
         let hash: String = row.get(1).map_err(query("commits"))?;
+        let subject: String = row.get(2).map_err(query("commits"))?;
         let authored: String = row.get(3).map_err(query("commits"))?;
         let cut: String = row.get(4).map_err(query("commits"))?;
+        let bytes = 64 + hash.len() + subject.len() + authored.len() + cut.len();
+        take(b, &mut used, bytes)?;
         any_cut |= here.cut(&cut, COMMIT_CUTS)?.has("subject");
         commits.push(CommitRecord {
             id: here.value("hash", CommitId::from_str(&hash))?,
-            subject: row.get(2).map_err(query("commits"))?,
+            subject,
             authored_at: here.value("authored_at", parse_time(&authored))?,
         });
     }
@@ -2347,7 +2396,11 @@ fn read_commits(snapshot: &Transaction<'_>, run: &RunId) -> Result<(Vec<CommitRe
     Ok((commits, all))
 }
 
-fn read_files(snapshot: &Transaction<'_>, run: &RunId) -> Result<(Vec<FileChange>, Vec<FileChange>), ReadError> {
+fn read_files(
+    snapshot: &Transaction<'_>,
+    run: &RunId,
+    b: Limit<'_>,
+) -> Result<(Vec<FileChange>, Vec<FileChange>), ReadError> {
     let mut statement = snapshot
         .prepare(
             "SELECT scope, path, change, renamed_from, is_binary, lines_added, lines_removed FROM changed_files \
@@ -2356,6 +2409,7 @@ fn read_files(snapshot: &Transaction<'_>, run: &RunId) -> Result<(Vec<FileChange
         .map_err(query("changed_files"))?;
     let mut rows = statement.query(params![run.as_str()]).map_err(query("changed_files"))?;
     let (mut committed, mut uncommitted) = (Vec::new(), Vec::new());
+    let mut used = 0usize;
     while let Some(row) = rows.next().map_err(query("changed_files"))? {
         let scope: String = row.get(0).map_err(query("changed_files"))?;
         let path: String = row.get(1).map_err(query("changed_files"))?;
@@ -2363,6 +2417,8 @@ fn read_files(snapshot: &Transaction<'_>, run: &RunId) -> Result<(Vec<FileChange
         let change: String = row.get(2).map_err(query("changed_files"))?;
         let from: Option<String> = row.get(3).map_err(query("changed_files"))?;
         let binary: bool = row.get(4).map_err(query("changed_files"))?;
+        let bytes = 64 + scope.len() + path.len() + change.len() + from.as_ref().map_or(0, String::len);
+        take(b, &mut used, bytes)?;
         let added: Option<i64> = row.get(5).map_err(query("changed_files"))?;
         let removed: Option<i64> = row.get(6).map_err(query("changed_files"))?;
         let change = match here.value("change", ChangeKind::from_str(&change))? {
