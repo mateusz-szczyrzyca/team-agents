@@ -122,8 +122,9 @@ fn an_old_applied_reply_without_the_entry_field_still_parses() {
     let old = serde_json::json!({"type": "response", "protocol": 3, "id": 1, "result": {"status": "ok", "reply": {"kind": "applied", "tasks": []}}}).to_string();
     assert_eq!(Frame::from_line(&old).unwrap(), reply);
     let value: serde_json::Value = serde_json::from_str(&reply.to_line().unwrap()).unwrap();
+    assert_eq!(value["result"]["reply"]["kind"], "applied");
     assert!(
-        value["reply"].get("entry").is_none(),
+        value["result"]["reply"].get("entry").is_none(),
         "absent entry ids are not written"
     );
 }
