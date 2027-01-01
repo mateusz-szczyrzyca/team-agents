@@ -193,7 +193,7 @@ fn an_unknown_round_still_reads_as_none() {
         .records_within(&Selection::Round(round), 1_000, &|| false)
         .expect("an unknown round is empty");
 
-    assert!(records.is_empty());
+    assert_eq!(records, Vec::<SequencedRecord>::new());
 }
 
 #[test]
@@ -207,5 +207,5 @@ fn an_unknown_team_still_reads_as_empty() {
         .records_within(&Selection::Team(team()), 1_000, &|| false)
         .expect("an unknown team is empty");
 
-    assert!(records.is_empty());
+    assert_eq!(records, Vec::<SequencedRecord>::new());
 }
