@@ -55,30 +55,30 @@ the bug fixes, report to the human — without becoming a hole:
   seeing the earlier replies and what they did; the room is on the dashboard page `/supervisor`, where the human can
   write to them.
 
-- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, and task 4, the supervisors' room, their turns one after another, their socket and `hostctl` actions in the room and the `/supervisor` page, and task 4b, the carrying run's authority over its room part, are in `WhatsNew.md`); the skills a
+- task files: `task-supervisor-plan.md` and `task-supervisor-2-hostctl.md` … `task-supervisor-5-agreement.md` (task 1, who decided, tokens, `supervisor.sock` and the permission table, task 2, `agent restart-check` and the host helper `agent hostctl`, and task 3, the runner `agent supervise`, and task 4, the supervisors' room, their turns one after another, their socket and `hostctl` actions in the room and the `/supervisor` page, and task 4b, the carrying run's authority over its room part, and task 5, agreement of several supervisors with blind votes, are in `WhatsNew.md`); the skills a
   supervisor reads are in `skills/`;
 - comes before "Autonomy level".
 
 | Task | What | State |
 |---|---|---|
-| pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon; it wrote the task file of team t40m and started it | in progress: live since 30.12; next: a second supervisor, `astra` (Codex on another subscription, `agreement = "lead"`, owner 01.01), once task 5 runs a lead's proposal at its deadline |
-| 5 | agreement of several supervisors with blind votes, shown in the room | in progress: team since 30.12; proposals, blind votes, the room, running an agreed proposal and the notice to the human are merged (last PR #1335); left: part 3.1c, a lead's own proposal runs when its objection time ends without a no |
+| pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon; it wrote the task file of team t40m and started it | in progress: live since 30.12; since 02.01 with a second supervisor, `astra` (Codex on another subscription, `agreement = "lead"`, owner 01.01): the pilot leads, astra may object to each of its proposals; next: the first proposals watched from proposal to vote to run |
 
 ## A supervisor reads every history view through the daemon
 
 - comes right after "Supervisor outside the daemon" (owner 01.01); team t40m since 31.12, from the pilot supervisor's
   own task file, 3 items;
 - item 1.1 is in `WhatsNew.md` (PR #1331): the story of a round or a team through the daemon;
-- item 1.2 (PR #1351, in work): the other `--show` views and `--stats`; then `--calls`, `--models` and `--reminders`.
-  Until then a supervisor gets an error naming the row form.
+- item 1.2 is in `WhatsNew.md` (PR #1351): the other `--show` views and `--stats`;
+- in work (PR #1356): `--calls`, `--models` and `--reminders`. Until then a supervisor gets an error naming the row form.
 
 ## The `/supervisor` page
 
 - task file: `task-supervisor-page-fixes.md` (3 items); team rpge since 01.01;
 - item 1.1 is in `WhatsNew.md` (PR #1352): the room loads once, then adds only the new entries, and an opened entry
   stays open;
-- in work: a message sent during a slow daemon is kept and never posted twice (#1343); then a supervisor's "a) or b)"
-  question gets buttons to answer with one click.
+- item 2.1 is in `WhatsNew.md` (PR #1353): a message sent during a slow daemon is not shown as failed and never posted
+  twice;
+- in work: a supervisor's "a) or b)" question gets buttons to answer with one click.
 
 # Planned
 
@@ -149,7 +149,7 @@ the bug fixes, report to the human — without becoming a hole:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454, #1074, #1079 |
 | Questions | #211 (two parts), #298, #199 |
-| Found 01.01 | #1339 (the owner loop waits on GitHub calls), #1342 (a `hostctl` request is logged only when it ends), #1343 (a room post past its deadline is written anyway), #1345 (a sleeping team's wake count survives review cycles), #1349 (a security checker that has settled is named the round's only hold), #1350 (`agent run` says nothing while the team's start check runs, so a retry makes a second team) |
+| Found 01.01 | #1339 (the owner loop waits on GitHub calls), #1342 (a `hostctl` request is logged only when it ends), #1345 (a sleeping team's wake count survives review cycles), #1349 (a security checker that has settled is named the round's only hold), #1350 (`agent run` says nothing while the team's start check runs, so a retry makes a second team) |
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
