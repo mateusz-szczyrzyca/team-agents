@@ -179,21 +179,53 @@ document.addEventListener('htmx:beforeSwap', (event) => {
     }
 });
 // The Supervisor room reads from the oldest entry at the top to the newest at the bottom (owner 30.12): the page
-// opens at the newest entry, and every new entry brings the view down to it, with the write form under it. A reload
-// that changes nothing (the tick) leaves the view where the reader put it.
+// opens at the newest entry, each state event asks only for entries after the last `data-id` (or `data-newest`),
+// and the view scrolls down only when entries were actually appended or the room resynced.
 (() => {
     let newest = null;
-    const follow = () => {
-        const room = document.querySelector('#supervisor-room .room');
-        if (!room) return;
-        const last = room.lastElementChild;
-        const seen = `${room.childElementCount}|${last ? last.textContent : ''}`;
-        if (seen === newest) return;
-        newest = seen;
+    const lastEntryId = (section) => {
+        const entries = section.querySelectorAll('.room [data-id]');
+        const last = entries.length ? entries[entries.length - 1] : null;
+        return (last && last.getAttribute('data-id')) || section.getAttribute('data-newest') || '';
+    };
+    const syncNewest = (section) => {
+        const id = lastEntryId(section);
+        if (id) section.setAttribute('data-newest', id);
+        return id;
+    };
+    const scrollToBottom = (room) => {
         const form = document.getElementById('supervisor-say-form');
+        const last = room.lastElementChild;
         (form || last || room).scrollIntoView({ block: 'end' });
     };
-    document.addEventListener('htmx:afterSettle', follow);
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', follow);
-    else follow();
+    const init = () => {
+        const section = document.getElementById('supervisor-room');
+        const room = section ? section.querySelector('.room') : null;
+        if (!section || !room) return;
+        newest = `${room.childElementCount}|${syncNewest(section)}`;
+        scrollToBottom(room);
+    };
+    document.addEventListener('htmx:configRequest', (event) => {
+        const elt = event.detail.elt;
+        if (!(elt instanceof Element) || elt.id !== 'supervisor-room') return;
+        const room = elt.querySelector('.room');
+        if (!room) return;
+        event.detail.parameters.after = lastEntryId(elt);
+        const questions = room.getAttribute('data-questions');
+        if (questions) event.detail.parameters.questions = questions;
+    });
+    document.addEventListener('htmx:afterSettle', (event) => {
+        const target = event.detail.target;
+        if (!(target instanceof Element)) return;
+        const section = document.getElementById('supervisor-room');
+        const room = section ? section.querySelector('.room') : null;
+        if (!section || !room) return;
+        if (target !== room && target !== section && target.id !== 'supervisor-room' && event.target !== section) return;
+        const seen = `${room.childElementCount}|${syncNewest(section)}`;
+        if (seen === newest) return;
+        newest = seen;
+        scrollToBottom(room);
+    });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
 })();

@@ -347,6 +347,8 @@ including an empty string.
 
 The optional `supervision.settlements` array is omitted when empty and records how the supervisors settled a proposal without the human's vote: each entry has `id` (the proposal's `P-N`) and `settlement`, `agreed` when the proposal ran as its proposer asked or `dropped` when it was discarded. A later vote on a settled proposal is refused, and a change of the configuration does not change the entry. States written before it load and save byte for byte; fixture `crates/agent-core/tests/fixtures/state-with-proposal-before-settlements.json`.
 
+The optional `supervision.escalations` array is omitted when empty and lists the proposals (`P-N`) whose unresolved outcome the human was told about at their deadline. The notice is sent first and the id is saved after it, so a restart does not send it again. A listed proposal is decided by the human alone: a supervisor's later vote is recorded and runs nothing. States written before it load and save byte for byte; fixture `crates/agent-core/tests/fixtures/state-with-proposal-before-escalations.json`. **Downgrade limit:** once a proposal has been handed to the human, `state.json` contains `escalations` and keeps it after the human decides; an older daemon refuses that unknown field, so a downgrade needs the key removed from `state.json` by hand first.
+
 State schema 15 remains unchanged: an old state without `supervision` loads and saves byte for byte. The optional
 `supervision.room` field is omitted until the first room entry; room entries are retained oldest-first up to
 `[supervision] room_keep`, so adding room activity does not change the representation of installations that have not
@@ -377,6 +379,11 @@ History migration 103 admits `room_posted` in `history.db` while preserving exis
 independent of `room_keep`. Opening history for writing migrates it forward, and an older daemon cannot read a newer
 history schema. See [history events](history.md#events) and
 [compatibility and upgrades](../README.long.md#compatibility-and-upgrades).
+
+History migration 105 admits `proposal_opened`, `proposal_voted` and `proposal_resolved` in `history.db` while preserving
+existing rows and search entries. They record the steps of a supervisors' proposal: its opening, each vote and its
+settlement (`outcome`: `run`, `rejected` or `dropped`). An older daemon cannot read a history written with this schema,
+as for migration 103.
 
 **Refusals (optional, absent in a state written before the refusal rule).** `limit_refusals` maps a task to the number of
 provider refusals in a row (rate limit, overload or quota) that ended its runs paused; a run that ends any other way

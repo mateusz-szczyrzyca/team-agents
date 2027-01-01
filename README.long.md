@@ -508,7 +508,7 @@ supervisor's permissions do not grant is refused with the permission it lacks (`
 it needs the `pause` permission``) and logged as `request_refused`. A control the supervisor is allowed to send is
 recorded in the history with the supervisor as its decider.
 
-Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
+Every request on `supervisor.sock` is audited, refused ones too, as `supervisor_requested` with `command`, `outcome` (`served`, `refused_permission`, `refused_without_a_token`, `refused_human_only`, `refused`) and `name` when a configured supervisor's token carried it, except for a `vote`: a vote's row has no `name`, so that a supervisor reading the complete history cannot link a voter to a proposal that is still open; the credential itself is never logged. A supervisor's container sets `AGENT_SUPERVISOR_DIR`: the client reads `<AGENT_SUPERVISOR_DIR>/token` instead of the owner's `control.token` and
 talks to `supervisor.sock` beside `<agents-home>/supervisors/<name>`; a process inside it is the supervisor, not a run.
 
 A supervisor cannot decide what only the human may decide. Its answer to a security question, the question that the
@@ -693,14 +693,35 @@ with one, the close sends it to the human instead. Another supervisor's proposal
 lead votes yes. Under `consensus_or_human` a proposal runs when every other supervisor has voted yes;
 under `majority`, when more than half of all supervisors, the proposer included, have voted yes. A
 proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
-not run: it is sent to the human, who decides with a vote. A proposal is dropped when its proposer or
-the lead is no longer a configured supervisor, or when its target is gone.
+not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
+again, and a proposal that is still unresolved notifies the human once, with the proposal, every
+vote and reason, and the command to decide. A notice with so many votes that they do not fit its body lists the
+first ones and ends with a line giving the number of the votes not listed: `agent proposals` shows every vote. A notice that cannot be written is sent at the next judgement. At most one notice is sent per judgement, and its delivery, notification command included, has a budget of five seconds:
+a command that hangs is stopped at five seconds, with its processes, and holds the owner for no longer. A notice whose command was stopped
+still has its file, so it counts as sent: it is not written again, and the handoff is recorded. The next notice waits about a minute (twelve judgements at the five-second tick) after such a stop, so a hanging command costs the owner one budget a minute and the other proposals' notices go out later. The same pause follows a notification command that succeeds only after more than half the budget (2.5 seconds), so a backlog of slow commands cannot hold the owner's loop at every tick either.
+Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
+also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
+the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
+next vote; one whose proposer's permission or target is gone is dropped when a vote would run it.
+
+A run at the close of a `lead` window is not made yet: the close only sends an unresolved proposal to the
+human, so a proposal the lead's window agrees on waits for a vote until the rest of item 3.1 lands.
+
+The state file gains the optional `supervision.escalations` list when the human is handed a proposal. The list only
+grows: it stays in `state.json` after the human decides the proposal. An older daemon refuses a state that has it,
+because it does not know the field, so a downgrade needs the `escalations` key removed from `state.json` by hand first,
+as with the other state fields that an older daemon does not know.
 
 The human votes with the same `agent vote` command through the owner socket, and a human vote decides
 at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's
 permission and the target checked again — a yes that fails that check drops the proposal instead — and
 `no` drops it without running it. The human's decision is recorded in the room and remains visible
 after a daemon restart.
+
+The steps of a proposal are kept in the history and logged: `proposal_opened` when it is saved, `proposal_voted` for each
+recorded vote (while the proposal is open, a supervisor's vote carries no voter and no side, so the history does not reveal the blind votes; the human's vote and the vote that settles the proposal carry both), and `proposal_resolved` with `outcome` `run`, `rejected` or `dropped` when it is settled (`dropped`: its
+target or the proposer's permission was gone when it was to run). The history keeps them from schema 105 on, and an
+older daemon cannot read that history. See [the daemon log](docs/log.md).
 
 ### The supervisors' room
 
@@ -795,8 +816,15 @@ for the wire format and compatibility rules.
 
 The supervision room is also on the dashboard: the Supervisors page (`/supervisor`) shows the room the
 human and the supervisors share, as the CLI's `agent room` does — the same entries, oldest first. The
-room list keeps itself current: it reloads whenever the state changes and on the dashboard's slow tick,
-and it answers 503 when its data cannot be read so the outage wording stays until the data is right.
+room list keeps itself current on state changes (`sse:state`, not the 2 s tick): `#supervisor-room`
+carries the newest entry's ID in `data-newest` and each entry carries `data-id`, and `app.js` requests
+`/fragment/supervisor-room?after=<newest>&questions=<sig>` to append only newer entries into `.room`
+(`204 No Content` when nothing changed), leaving existing entries and opened `<details>` untouched.
+When `after` is missing, cannot be parsed, or was dropped by `room_keep`, or when `.room`'s
+`data-questions` signature changes (a question opened or answered), the fragment resyncs the whole
+room block; the open turn (`#supervisor-turn-box`) reloads independently on `sse:state` via
+`/fragment/supervisor-turn`. When its data cannot be read, the fragment answers 503 so the outage
+wording stays until the data is right; without JavaScript, the page still works as before.
 
 The page offers the write form when supervisors are configured: the message field, under a line that
 names its recipients (`To: all supervisors (pilot)`). A post always goes to every configured supervisor —
@@ -843,7 +871,7 @@ kept in the state volume); a file over 256 KiB is listed with a warning, and a m
 logged once without failing the run. Team runs cannot read or write `AGENTS_HOME/supervision/`.
 
 **Audit and stopping.** Every request on `supervisor.sock`, refused ones too, is recorded in the history as
-`supervisor_requested` with the command, outcome and supervisor name; `agent log --supervisor NAME` shows them, and
+`supervisor_requested` with the command, outcome and supervisor name (a `vote` has no name: see the blind votes of the proposals); `agent log --supervisor NAME` shows them, and
 `agent log --event supervisor_requested` prints the raw rows. Stop one supervisor with
 `systemctl --user stop team-agents-supervisor-NAME.service` (or `podman stop team-agents-supervisor-NAME`); its
 in-flight model run is stopped with its cgroup. Removing `[supervisors.NAME]` and restarting the daemon removes its
@@ -1777,6 +1805,16 @@ agent delegates a step). The next section describes what the daemon does, by top
 needing a running daemon. On success it prints `task list ok: N features, M items` and exits 0; on failure it prints
 the error and exits 1.
 
+### A task list produced by an item
+
+An item may declare that it writes a task list of its own: a line `Produces: task-list PATH` in its section of the
+team's task list names the file it produces. The daemon checks that produced list twice, both with the same rules as
+`agent run` — before a review, when it reads `PATH` from the round's tip commit, and again when the item's pull request
+is merged, when it reads the list at the merge commit. After the merge it asks the human of the producing team, in the
+questions file of its lead, whether to start the produced list as a new team; the verdicts are `a` (the recommended
+agents of the producing team), `run: <agent> ...` (other agents) or `b` (the list stays in the repository). Answering
+`a` or `run:` starts the produced list as a new team with those agents; `b` leaves the list in the repository.
+
 When a task-list item declares `Produces: task-list PATH`, the daemon reads `PATH` from the round's tip commit before
 requesting a review — even when `[repo.checks]` is not configured — and checks it with the same `agent run` rules. If
 the file is missing or refused, the round is sent back to its lead with the missing path or refusal error (at most once
@@ -1784,7 +1822,7 @@ per tip, persisted in `records/<task>/produced-sent-back.json` across daemon res
 logged as `checks_decided` with outcome `sent_back` and reason `produced_list`. If the lead finishes again on the same
 broken tip, the daemon holds the round and notifies the human directly with the failure reason instead of sending the
 tip back a second time. Rounds without `Produces:` are not read and are unchanged.
-The sidecar file `records/<task>/produced-lists.json` (beside `after-merge-questions.json`) is persisted atomically by `StateStore::save_produced_list_questions`, `load_produced_list_questions`, and `remove_produced_list_questions` (removed when empty), storing `ProducedListQuestion` records (`number`, `team`, `item`, `pr`, optional `commit` and validated `RepoPath` `path` — `null` when unavailable, such as a merge receipt without a commit or an unparseable `Produces:` line; missing fields are also accepted when loading — and tagged `outcome`: `valid` with `text`, `AgentList` `recommended`, and `state` in `deferred`, `waiting`, `start` with `AgentList` `agents`, or `dismissed`; or `broken` with `error` and `state` in `deferred`, `waiting`, or `dismissed`). The catalogued prompt `prompts/harness/team/produced-list-question.md` (`TeamPrompt::NoticeProducedListQuestion`) and the verdict parser (`produced_list_answer` / `ProducedListAnswer`) and `QuestionsFile` validation accept `a` (recommended agents), `run: <agent> ...` (named agents), or `b` (do not start; list stays in the repository) for valid questions, while broken produced-list questions accept only `b`. These types, prompt, parser, and sidecar storage are wired into the daemon's post-merge lifecycle: when a pull request of an item that declares `Produces:` is merged, by the harness or by the human, the daemon reads the produced task list at the merge commit and checks it with the same `agent run` rules, and it asks the human in the questions file of the lead of the producing team when that lead rests and has no other question open; the questions of the other items wait in the sidecar until then. The question names the item, the pull request and the produced file, and shows the list's short description, its features and items, and the roster of the producing team (coordinator first) as the recommended agents; the answer is `a` (the recommended agents), `run: <agent> ...` (other agents) or `b` (the list stays in the repository). A list that fails the check at the merge commit is broken: its question offers only `b` and says why the check failed, and an answer of `a` to it is refused. A saved answer whose verdict the question does not take is told to the human once, with the verdict to write, and not again; an answer that a run of the team wrote itself is not taken, as for every other question the harness asks. While a question is open the producing team stays open, and a restart of the daemon recovers the questions from `produced-lists.json`: a question that was asked stays asked, a question whose file was answered while the daemon was down is settled, and a question that was never asked is asked again. Starting the list as a new team, and the retry of a start that was refused, come in the next part.
+The sidecar file `records/<task>/produced-lists.json` (beside `after-merge-questions.json`) is persisted atomically by `StateStore::save_produced_list_questions`, `load_produced_list_questions`, and `remove_produced_list_questions` (removed when empty), storing `ProducedListQuestion` records (`number`, `team`, `item`, `pr`, optional `commit` and validated `RepoPath` `path` — `null` when unavailable, such as a merge receipt without a commit or an unparseable `Produces:` line; missing fields are also accepted when loading — tagged `outcome`: `valid` with `text`, `AgentList` `recommended`, and `state` in `deferred`, `waiting`, `start` with `AgentList` `agents`, or `dismissed`; or `broken` with `error` and `state` in `deferred`, `waiting`, or `dismissed`; `start` (`ProducedListStart`: `idle` when omitted/default, `reserved` with `team`, or `started` with `team`); and optional `refusal` text, omitted when `None`, so earlier `produced-lists.json` files remain readable). The catalogued prompt `prompts/harness/team/produced-list-question.md` (`TeamPrompt::NoticeProducedListQuestion`) and the verdict parser (`produced_list_answer` / `ProducedListAnswer`) and `QuestionsFile` validation accept `a` (recommended agents), `run: <agent> ...` (named agents), or `b` (do not start; list stays in the repository) for valid questions, while broken produced-list questions accept only `b`. These types, prompt, parser, and sidecar storage are wired into the daemon's post-merge lifecycle: when a pull request of an item that declares `Produces:` is merged, by the harness or by the human, the daemon reads the produced task list at the merge commit and checks it with the same `agent run` rules, and it asks the human in the questions file of the lead of the producing team when that lead rests and has no other question open; the questions of the other items wait in the sidecar until then. The question names the item, the pull request and the produced file, and shows the list's short description, its features and items, and the roster of the producing team (coordinator first) as the recommended agents; the answer is `a` (the recommended agents), `run: <agent> ...` (other agents) or `b` (the list stays in the repository). A list that fails the check at the merge commit is broken: its question offers only `b` and says why the check failed, and an answer of `a` to it is refused. A saved answer whose verdict the question does not take is told to the human once, with the verdict to write, and not again; an answer that a run of the team wrote itself is not taken, as for every other question the harness asks. While a question is open or an approved `start` is not yet `started`, the producing team stays open. Answering `a` starts the produced list as a new team (not a follow-up) with the recommended agents, `run: <agent> ...` starts it with those agents (choosing the list's `Coordinator:` line or the first agent when starting multiple agents), and `b` starts nothing and closes the question. Before starting, the daemon fetches the repository's base branch from `origin` (when a base branch and `origin` remote are configured) and starts the new team at `origin/<base>` when that contains the merge commit and at the merge commit otherwise (including when no base branch or `origin` remote is configured); only a failed remote discovery, fetch, `rev-parse`, or ancestry comparison refuses the start. When a start is refused (unknown or held agent, too few investigators, refused base, or git error), `start` resets to `idle`, the refusal text is persisted in `refusal`, the question is re-asked with the refusal text and the same verdicts (surviving restarts even when deferred), and the producing team stays open until answered. Right before saving the new team to `state.json`, the daemon persists `start = reserved { team }` in `produced-lists.json`, and once the start completes it records `start = started { team }`. On daemon restart, `produced-lists.json` is recovered: a waiting question stays asked, a question answered while the daemon was down is settled, a deferred question is asked (including any persisted `refusal`), and an approved `start` that is not yet `started` either settles `started` from `reserved` if that exact team exists in `state.json` (avoiding both duplicate starts and claiming unrelated teams) or resets a stale `reserved` to `idle` and retries the start.
 
 `agent run` starts a team even when one of its agents works in another open team, and after the tasks it prints a line
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its
@@ -1880,9 +1918,12 @@ still counted. The Questions badge stays red.
 The Supervisor page (`/supervisor`) shows the supervision room the human and the supervisors share
 ([Supervisors](#supervisors)): the state's open turn, if one is open, shows under a `Turn` heading — the
 supervisor whose part it is with its phase (`queued`, or the time its run started), the ID of the newest human
-entry in the block's `data-id`, and no room entry stands in for a finished turn. Then every entry of the room,
-oldest first, the newest at the bottom: the page opens at the newest entry with the write form under it, and every
-new entry brings the view down to it; a refresh that adds nothing leaves the view where the reader scrolled. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
+entry in the block's `data-id`, and no room entry stands in for a finished turn; the turn block reloads
+independently on `sse:state` (`/fragment/supervisor-turn`). Then every entry of the room,
+oldest first, the newest at the bottom: the page opens at the newest entry with the write form under it,
+appends only new entries on `sse:state` (by `after=<newest>` cursor, leaving opened entries open) with a
+whole-room resync if the cursor is stale or a question's state changes, and brings the view down only when
+new entries are appended; a refresh that adds nothing leaves the view where the reader scrolled. Each entry shows its kind (`message`, `action` or `turn`), its author (`human`,
 `human (<login>)`, `supervisor <name> (<cli> <model>)` or `daemon`), an `in reply to <n>` mark and a `to <name>` mark
 where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
 its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
@@ -2870,7 +2911,7 @@ Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with 
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
-A supervisor may always ask `history` and `history_view`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; the story of a round or a team is answered through the daemon's read-only `history_view` command, rendered by the daemon, byte for byte the file's output for the same options and zone (the supervisor sends its current local UTC offset, so a time on the other side of a daylight-saving change is shown at today's offset; `--utc` is exact); the daemon reads at most four times the answer budget of records for one view and at most 10,000 runs for a run scope, so a very large team must be read with `--round` or the rows; the other `--show` views and `--stats` are answered through the daemon's read-only `history_view` command too, with the same options and zone; the `--show calls` view is served like the others, and only the flags `--calls`, `--models` and `--reminders` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
+A supervisor may always ask `history` and `history_view`; `agent log --supervisor NAME` shows everything a supervisor asked, refused ones too. The row filter `--supervisor NAME` selects only `supervisor_requested` rows whose `name` is `NAME`, served or refused; the votes of a supervisor have no `name`, so they are not selected by it. When `AGENT_SUPERVISOR_DIR` is set and the home has no `history.db`, as in a supervisor's container, a row query (bare `agent log`, row filters and `--show log`) is answered by the daemon's read-only `history` command with the same filters, rows and `--follow` pages instead of opening the file; the story of a round or a team is answered through the daemon's read-only `history_view` command, rendered by the daemon, byte for byte the file's output for the same options and zone (the supervisor sends its current local UTC offset, so a time on the other side of a daylight-saving change is shown at today's offset; `--utc` is exact); the daemon reads at most four times the answer budget of records for one view and at most 10,000 runs for a run scope, so a very large team must be read with `--round` or the rows; the other `--show` views and `--stats` are answered through the daemon's read-only `history_view` command too, with the same options and zone; the `--show calls` view is served like the others, and only the flags `--calls`, `--models` and `--reminders` stay local and fail with an error naming the row form (for example `agent log --team T -n 50`).
 
 A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
 

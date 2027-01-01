@@ -1,0 +1,48 @@
+{
+  "schema_version": 15,
+  "teams": [],
+  "supervision": {
+    "room": [
+      {
+        "id": "M-1",
+        "at": "2026-12-28T12:00:00Z",
+        "from": "human",
+        "kind": "message",
+        "text": "hello supervisors"
+      }
+    ],
+    "proposals": [
+      {
+        "id": "P-1",
+        "by": "zeta",
+        "command": {
+          "command": "room",
+          "action": "pass",
+          "reason": "the part is done"
+        },
+        "reason": "the human asked for it",
+        "at": "2026-12-28T12:02:00Z",
+        "votes": [
+          {
+            "by": "supervisor:zeta",
+            "yes": true,
+            "reason": "ja, ich bin einverstanden ☕",
+            "at": "2026-12-28T12:03:00Z"
+          },
+          {
+            "by": "human",
+            "yes": false,
+            "reason": "nä, ünïcode é",
+            "at": "2026-12-28T12:04:00Z"
+          }
+        ]
+      }
+    ],
+    "settlements": [
+      {
+        "id": "P-1",
+        "settlement": "dropped"
+      }
+    ]
+  }
+}

@@ -260,6 +260,9 @@ pub(super) struct RoomState {
     /// How the supervisors settled proposals; absent in state written before settlements were recorded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) settlements: Vec<super::proposal::ProposalSettlement>,
+    /// Proposals whose unresolved outcome the human was told about; absent in state written before the deadline notice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) escalations: Vec<super::proposal::ProposalId>,
 }
 #[cfg(test)]
 mod tests;

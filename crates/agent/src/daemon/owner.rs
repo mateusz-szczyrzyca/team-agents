@@ -892,6 +892,9 @@ pub(super) struct Owner {
     pub(super) task_git: agent_runtime::git::task::TaskGit,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
+    /// Judgements still to skip before an unresolved notice is tried again, after a delivery missed its budget: a
+    /// command that hangs is not run at every tick. Zero when no delivery is held back.
+    notice_retry_skips: u32,
     /// The runs that are going.
     runs: JoinSet<Result<RunVerdict, EngineError>>,
     /// The task of each run that is going, by the run's task in the runtime.
@@ -1262,6 +1265,7 @@ impl Owner {
             bus_host_failures: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             task_git,
             idle_attempts: HashMap::new(),
+            notice_retry_skips: 0,
             parts: Box::new(parts),
             runs: JoinSet::new(),
             running: HashMap::new(),
@@ -1554,6 +1558,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
+                Some(joined) = self.watch.produced_list_starts.answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    Box::pin(self.produced_list_answer_done(joined)).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
+                }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined).await?;
@@ -1604,19 +1614,7 @@ impl Owner {
                     self.note_busy(OwnerStep::RequestCheck, started, ended);
                 }
                 _ = tick.tick() => {
-                    let started = Timestamp::now(&self.parts.clock)?;
-                    let now = Timestamp::now(&self.parts.clock)?;
-                    if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
-                        self.write_heartbeat(now, &mut alive_at).await;
-                    }
-                    self.wake_due().await?;
-                    self.look_at_every_team();
-                    self.retry_stage_observations().await?;
-                    self.judge_refused_saves().await?;
-                    self.check_lead_shifts().await?;
-                    self.expire_room_turn(now).await?;
-                    let ended = Timestamp::now(&self.parts.clock)?;
-                    self.note_busy(OwnerStep::Tick, started, ended);
+                    self.on_tick(&mut alive_at).await?;
                 }
             }
         }
@@ -1629,6 +1627,8 @@ impl Owner {
         self.watch.follow_up_answers.abort_all();
         // An after-merge follow-up start still waiting for its answer is started again by the recovery after the restart.
         self.watch.after_merge_follow_ups_pending.clear();
+        self.watch.produced_list_starts.pending.clear();
+        self.watch.produced_list_starts.answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
@@ -5841,6 +5841,28 @@ impl Owner {
                 ),
             }
         }
+        Ok(())
+    }
+
+    /// Runs the work of one tick of the owner's loop: the heartbeat, the scans and the deadlines of the room.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the clock or a step that must succeed fails; the loop then ends with it.
+    pub(super) async fn on_tick(&mut self, alive_at: &mut Option<Timestamp>) -> Result<(), OwnerError> {
+        let started = Timestamp::now(&self.parts.clock)?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
+            self.write_heartbeat(now, alive_at).await;
+        }
+        self.wake_due().await?;
+        self.look_at_every_team();
+        self.retry_stage_observations().await?;
+        self.judge_refused_saves().await?;
+        self.check_lead_shifts().await?;
+        self.expire_room_turn(now).await?;
+        self.expire_proposals(now).await?;
+        let ended = Timestamp::now(&self.parts.clock)?;
+        self.note_busy(OwnerStep::Tick, started, ended);
         Ok(())
     }
 

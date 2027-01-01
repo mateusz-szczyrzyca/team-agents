@@ -362,6 +362,9 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::ResourceWaitRefused, "resource_wait_refused", LogLevel::Warn),
         (LogEvent::SupervisorRequested, "supervisor_requested", LogLevel::Info),
         (LogEvent::RoomPosted, "room_posted", LogLevel::Info),
+        (LogEvent::ProposalOpened, "proposal_opened", LogLevel::Info),
+        (LogEvent::ProposalVoted, "proposal_voted", LogLevel::Info),
+        (LogEvent::ProposalResolved, "proposal_resolved", LogLevel::Info),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());

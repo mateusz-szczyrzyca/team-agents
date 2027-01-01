@@ -276,5 +276,10 @@ mod tests;
 #[cfg(test)]
 mod turn_tests;
 
+mod deadlines;
+
 #[cfg(test)]
 mod proposal_tests;
+
+#[cfg(test)]
+pub(in crate::daemon::owner) mod proposal_events_tests;
