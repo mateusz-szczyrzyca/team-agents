@@ -330,7 +330,12 @@ async fn answers_in(path: &Path, task: &TaskId) -> Result<AnswerList, AnswerErro
             path: path.to_path_buf(),
             source,
         })?;
-    } else if parsed.is_acceptance() {
+    } else if parsed.is_acceptance()
+        || parsed
+            .entries()
+            .iter()
+            .any(agent_core::questions::Entry::is_produced_list_question)
+    {
         parsed.answers().map_err(|source| AnswerError::InvalidAcceptance {
             path: path.to_path_buf(),
             source,
