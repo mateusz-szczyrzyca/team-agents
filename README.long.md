@@ -695,10 +695,18 @@ under `majority`, when more than half of all supervisors, the proposer included,
 proposal the supervisors cannot agree on — the window closing without the votes its rule needs — is
 not run: it is sent to the human, who decides with a vote. At the close the owner applies the rule
 again, and a proposal that is still unresolved notifies the human once, with the proposal, every
-vote and reason, and the command to decide. The notice is saved before it is sent, so a restart of
-the daemon never notifies twice. A proposal whose proposer or lead is no longer a configured supervisor
-is dropped at its next vote; one whose proposer's permission or target is gone is dropped when a vote
-would run it.
+vote and reason, and the command to decide. A notice that cannot be written is sent at the next judgement.
+Once it is sent, its announcement is saved, so a restart of the daemon does not send it again. The handoff is
+also a room entry that names no vote. A supervisor's vote after the handoff is recorded and runs nothing: only
+the human decides it. A proposal whose proposer or lead is no longer a configured supervisor is dropped at its
+next vote; one whose proposer's permission or target is gone is dropped when a vote would run it.
+
+A run at the close of a `lead` window is not made yet: the close only sends an unresolved proposal to the
+human, so a proposal the lead's window agrees on waits for a vote until the rest of item 3.1 lands.
+
+The state file gains the optional `supervision.escalations` list while a proposal waits for the human. An older
+daemon refuses a state that has it, because it does not know the field: downgrade only after those proposals are
+decided, as with the other state fields that an older daemon does not know.
 
 The human votes with the same `agent vote` command through the owner socket, and a human vote decides
 at once under every rule: `yes` runs the proposal as its proposer asked, with the proposer's

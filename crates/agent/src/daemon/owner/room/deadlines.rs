@@ -79,7 +79,7 @@ impl Owner {
     /// Judges every open proposal at `now` and tells the human about the unresolved ones, once each.
     ///
     /// A proposal is open until a human's decision or a recorded settlement ends it. Only an unresolved outcome is
-    /// acted on here: a run or a drop at the deadline is left to the request dispatch of the owner.
+    /// acted on here: a run or a drop at the deadline is not made yet and comes with the rest of item 3.1.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the proposal is then judged again at the next tick.
