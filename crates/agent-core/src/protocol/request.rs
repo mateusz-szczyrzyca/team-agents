@@ -226,6 +226,7 @@ pub enum RoomRequest {
         turn: ControlToken,
         /// The post's request id: a repeated send with the same author and id is answered with the
         /// entry its first send wrote, instead of writing a second entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<RoomRequestId>,
     },
     /// A carrying run passes with the authority issued for its current room part.

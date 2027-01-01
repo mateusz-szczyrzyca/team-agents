@@ -50,12 +50,12 @@ fn split_credential(request: RoomRequest) -> (RoomRequest, Option<ControlToken>)
             text,
             reply_to,
             turn,
-            request: _request,
+            request,
         } => (
             RoomRequest::Post {
                 text,
                 reply_to,
-                request: None,
+                request,
             },
             Some(turn),
         ),

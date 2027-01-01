@@ -1150,6 +1150,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::Debug(error) => ExitCode::from(error.exit_code()),
                 CommandError::SandboxExec(error) => ExitCode::from(error.exit_code()),
                 CommandError::ResourceRun(error) => ExitCode::from(error.exit_code()),
+                CommandError::Room(error) => ExitCode::from(error.exit_code()),
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
@@ -1163,7 +1164,6 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Hostctl(_)
                 | CommandError::Supervise(_)
                 | CommandError::Control(_)
-                | CommandError::Room(_)
                 | CommandError::Swap(_)
                 | CommandError::Add(_)
                 | CommandError::Words(_)
@@ -1436,7 +1436,14 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
                 args.request()?,
                 std::env::var_os(environment::ROOM_TURN_VARIABLE).as_deref(),
             )?;
-            commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await?;
+            let request_id = commands::room::post_request_id(&request).cloned();
+            if let Err(error) = commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await
+            {
+                if let (Some(request), ControlError::Client(ClientError::Timeout { .. })) = (request_id, &error) {
+                    return Err(commands::room::RoomError::NotConfirmed { request }.into());
+                }
+                return Err(error.into());
+            }
         }
         Steer::Notify(args) => {
             commands::notify::notify(
