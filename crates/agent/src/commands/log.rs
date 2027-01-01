@@ -49,6 +49,14 @@ pub(crate) enum Format {
     Json,
 }
 
+/// How `format` prints a view sent to the daemon.
+pub(crate) fn view_format(format: Format) -> ViewFormat {
+    match format {
+        Format::Text(StoryOptions { prompts, steps }) => ViewFormat::Text { prompts, steps },
+        Format::Json => ViewFormat::Json,
+    }
+}
+
 /// How the daemon prints a view's format.
 pub(crate) fn print_format(format: ViewFormat) -> Format {
     match format {

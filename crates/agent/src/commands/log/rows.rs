@@ -8,7 +8,9 @@ use std::path::Path;
 use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTime, Zone};
 use agent_core::log::{LogEvent, LogLevel, LogView};
-use agent_core::protocol::{Client, Command, HistoryQuery, HistoryRequest, HistoryWindow, Reply};
+use agent_core::protocol::{
+    Client, Command, HistoryQuery, HistoryRequest, HistoryView, HistoryWindow, Reply, ViewZone,
+};
 use agent_core::state::Timestamp;
 use agent_core::story::StepView;
 use agent_core::{ids::SupervisorName, log::LogEntry};
@@ -162,15 +164,29 @@ impl RowArgs {
         scope: Scope,
         format: Format,
         zones: LogZones,
+        view_zone: ViewZone,
         out: &mut impl Write,
     ) -> Result<(), LogError> {
         let supervisor = RunEnvironment::from_process().supervisor;
         if supervisor.is_some() && !path.exists() {
-            if self.show.is_none_or(|view| view == LogView::Log) && !self.stats {
-                return self.print_daemon(socket, scope, format, zones, out, supervisor.as_deref());
+            if self.stats {
+                super::through::print(socket, HistoryView::Stats, view_zone, out)?;
+                return Ok(());
             }
-            let (round, team) = (scope.round.as_ref(), scope.team.as_ref());
-            return Err(LogError::missing_local_history(round, team));
+            if let Some(subject) = self.show.filter(|view| *view != LogView::Log) {
+                let view = HistoryView::Show {
+                    subject,
+                    round: scope.round.clone(),
+                    team: scope.team.clone(),
+                    task: self.task.clone(),
+                    run: self.run.clone(),
+                    agent: self.agent.clone(),
+                    format: super::view_format(format),
+                };
+                super::through::print(socket, view, view_zone, out)?;
+                return Ok(());
+            }
+            return self.print_daemon(socket, scope, format, zones, out, supervisor.as_deref());
         }
         let Scope { round, team } = scope;
         let reader = Reader::open(path)?;
