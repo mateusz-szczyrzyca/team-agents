@@ -1234,7 +1234,19 @@ async fn a_hanging_notification_command_holds_the_owner_for_the_budget_only() {
     let started = tokio::time::Instant::now();
     checked.owner.expire_proposals(at_deadline).await.unwrap();
 
-    assert_eq!(started.elapsed(), std::time::Duration::from_secs(5));
+    assert_one_budget(started.elapsed());
+}
+
+/// Checks the owner's wait for one delivery: the budget, plus the reaping of the stopped command. The paused clock counts
+/// that reaping wait (at most ten seconds) in full, so the wait is the budget up to that bound. A command that ran to its
+/// own 30-second limit would take longer than the bound, and fails this check.
+fn assert_one_budget(elapsed: std::time::Duration) {
+    let budget = std::time::Duration::from_secs(5);
+    let reaping = std::time::Duration::from_secs(10);
+    assert!(
+        elapsed >= budget && elapsed <= budget + reaping,
+        "one judgement waits one budget, not {elapsed:?}"
+    );
 }
 
 /// A notice whose command timed out counts as sent, since its file exists: the next judgements neither run the command
@@ -1321,11 +1333,7 @@ async fn the_notices_left_after_a_hanging_command_go_out_once_it_answers() {
     let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
     let started = tokio::time::Instant::now();
     checked.owner.expire_proposals(at_deadline).await.unwrap();
-    assert_eq!(
-        started.elapsed(),
-        std::time::Duration::from_secs(5),
-        "one judgement waits one budget"
-    );
+    assert_one_budget(started.elapsed());
 
     // The command answers by a real process: the paused clock would run its timeout first, so real time resumes here.
     tokio::time::resume();
