@@ -23,10 +23,6 @@ use crate::daemon::questions::{self, Judgement};
 
 /// Option text shared by valid and broken produced-list questions.
 const DISMISS_OPTION: &str = "b) Do not start it; the list stays in the repository.";
-/// Null OID stored when a merge receipt does not report a merge commit.
-const UNKNOWN_COMMIT: &str = "0000000000000000000000000000000000000000";
-/// Placeholder relative path stored when an item's `Produces:` line cannot be parsed.
-const UNKNOWN_PATH: &str = "unknown";
 
 /// Whether `o` is waiting for the human's answer.
 fn is_waiting(o: &Outcome) -> bool {
@@ -164,17 +160,7 @@ impl Owner {
             return Ok(());
         }
         let rec = super::follow_up::team_roster_agents(found);
-        let receipt_commit = receipt.and_then(|r| r.commit.clone());
-        let commit = match receipt_commit.as_ref() {
-            Some(c) => c.clone(),
-            None => match CommitId::try_from(UNKNOWN_COMMIT.to_owned()) {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(event = LogEvent::DaemonTaskFailed.as_str(), %e, "invalid null commit");
-                    return Ok(());
-                }
-            },
-        };
+        let commit = receipt.and_then(|r| r.commit.clone());
         let lead = self.lead_of(team)?;
         let mut qs = self.produced_list_of(&lead.task);
         let mut changed = false;
@@ -182,30 +168,26 @@ impl Owner {
             if qs.iter().any(|e| e.item == item && e.pr == pr && e.commit == commit) {
                 continue;
             }
-            let path = match &entry {
-                Ok(p) => p.path().clone(),
-                Err(_) => match RepoPath::try_from(UNKNOWN_PATH.to_owned()) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        tracing::error!(event = LogEvent::DaemonTaskFailed.as_str(), %e, "invalid fallback path");
-                        continue;
-                    }
-                },
-            };
-            let outcome = match (entry, receipt_commit.as_ref()) {
-                (Err(e), _) => broken(e),
-                (Ok(_), None) => broken("merge receipt did not report a merge commit; list could not be read".into()),
-                (Ok(p), Some(c)) => match self.read_produced_at_commit(&lead, c, &p).await {
-                    Ok(text) => match &rec {
-                        Ok(a) => Outcome::Valid {
-                            text,
-                            recommended: a.clone(),
-                            state: Valid::Deferred,
+            let (path, outcome) = match (entry, commit.as_ref()) {
+                (Err(e), _) => (None, broken(e)),
+                (Ok(p), None) => (
+                    Some(p.path().clone()),
+                    broken("merge receipt did not report a merge commit; list could not be read".into()),
+                ),
+                (Ok(p), Some(c)) => {
+                    let outcome = match self.read_produced_at_commit(&lead, c, &p).await {
+                        Ok(text) => match &rec {
+                            Ok(a) => Outcome::Valid {
+                                text,
+                                recommended: a.clone(),
+                                state: Valid::Deferred,
+                            },
+                            Err(e) => broken(format!("cannot build recommended agents: {e}")),
                         },
-                        Err(e) => broken(format!("cannot build recommended agents: {e}")),
-                    },
-                    Err(e) => broken(e),
-                },
+                        Err(e) => broken(e),
+                    };
+                    (Some(p.path().clone()), outcome)
+                }
             };
             qs.push(ProducedListQuestion {
                 number: NonZeroU32::MIN,
@@ -247,7 +229,7 @@ impl Owner {
             .with("item", q.item.to_string())?
             .with("pr", q.pr.to_string())?
             .with("team", q.team.as_str())?
-            .with("path", q.path.as_str())?
+            .with("path", q.path.as_ref().map_or("(invalid Produces:)", RepoPath::as_str))?
             .with("details", details)?
             .with("options", options)?
             .with("recommended", rec)?;

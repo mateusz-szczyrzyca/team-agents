@@ -509,10 +509,12 @@ pub struct ProducedListQuestion {
     pub item: ItemId,
     /// The merged pull request.
     pub pr: PrNumber,
-    /// The merge commit where the produced list was read.
-    pub commit: CommitId,
-    /// Relative path of the produced task list file.
-    pub path: RepoPath,
+    /// The merge commit where the produced list was read, or `None` when the merge receipt reported none.
+    #[serde(default)]
+    pub commit: Option<CommitId>,
+    /// Relative path of the produced task list file, or `None` when the item's `Produces:` line could not be parsed.
+    #[serde(default)]
+    pub path: Option<RepoPath>,
     /// Check outcome at the merge commit and lifecycle state of this question.
     pub outcome: ProducedListOutcome,
 }
@@ -701,8 +703,8 @@ mod produced_list_tests {
             team: "team-20261111-193001-a1b2".parse().unwrap(),
             item: "1.1".parse().unwrap(),
             pr: PrNumber::new(NonZeroU32::new(7).unwrap()),
-            commit: "cccccccccccccccccccccccccccccccccccccccc".parse().unwrap(),
-            path: "tasks/next.md".parse().unwrap(),
+            commit: Some("cccccccccccccccccccccccccccccccccccccccc".parse().unwrap()),
+            path: Some("tasks/next.md".parse().unwrap()),
             outcome: ProducedListOutcome::Valid {
                 text: "# Next\n".to_owned(),
                 recommended: agent_list(&["claude-1"]),
