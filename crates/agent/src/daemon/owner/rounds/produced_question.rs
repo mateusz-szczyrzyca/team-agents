@@ -12,7 +12,7 @@ use agent_core::questions::{Entry, QuestionsFile, Verdict};
 use agent_core::repo_path::RepoPath;
 use agent_core::state::{
     BrokenProducedListState as Broken, CommitId, MergeReceipt, PrNumber, ProducedListOutcome as Outcome,
-    ProducedListQuestion, ProducedListQuestionState as Valid, Question, Timestamp,
+    ProducedListQuestion, ProducedListQuestionState as Valid, ProducedListStart, Question, Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_core::task_list::{ProducedList, TaskList, check_like_run};
@@ -84,7 +84,7 @@ fn is_unresolved(q: &ProducedListQuestion) -> bool {
     match &q.outcome {
         Outcome::Valid { state, .. } => match state {
             Valid::Deferred | Valid::Waiting => true,
-            Valid::Start { .. } => q.started_team.is_none(),
+            Valid::Start { .. } => !matches!(q.start, ProducedListStart::Started { .. }),
             Valid::Dismissed => false,
         },
         Outcome::Broken { state, .. } => matches!(state, Broken::Deferred | Broken::Waiting),
@@ -186,7 +186,7 @@ impl Owner {
             return Ok(());
         };
         if let Some(mut question) = self.find_produced_question(origin) {
-            question.reserved_team = Some(started.clone());
+            question.start = ProducedListStart::Reserved { team: started.clone() };
             if let Err(error) = self.replace_produced_list(&origin.task, question).await {
                 tracing::error!(
                     event = LogEvent::StateSaveFailed.as_str(),
@@ -292,8 +292,8 @@ impl Owner {
                 commit: commit.clone(),
                 path,
                 outcome,
-                reserved_team: None,
-                started_team: None,
+                start: ProducedListStart::Idle,
+                refusal: None,
             });
             changed = true;
         }
@@ -572,8 +572,7 @@ impl Owner {
         let refusal = match found.answer {
             Ok(Ok(Reply::Started { team, .. })) => {
                 if let Some(mut question) = self.find_produced_question(&origin) {
-                    question.reserved_team = Some(team.clone());
-                    question.started_team = Some(team);
+                    question.start = ProducedListStart::Started { team };
                     self.replace_produced_list(&origin.task, question).await?;
                 }
                 self.ask_deferred_produced_list(&origin.task).await?;
@@ -592,8 +591,7 @@ impl Owner {
             && matches!(state, Valid::Start { .. })
         {
             question.number = NonZeroU32::MIN;
-            question.reserved_team = None;
-            question.started_team = None;
+            question.start = ProducedListStart::Idle;
             *state = Valid::Deferred;
             self.watch
                 .produced_list_starts
@@ -678,30 +676,31 @@ impl Owner {
                 }
             }
             for mut q in qs {
-                if q.started_team.is_none()
+                if !matches!(q.start, ProducedListStart::Started { .. })
                     && let Outcome::Valid {
                         text,
                         state: Valid::Start { agents },
                         ..
                     } = &q.outcome
                 {
-                    if let Some(existing) = q
-                        .reserved_team
-                        .as_ref()
-                        .filter(|id| self.parts.state.team(id).is_some())
-                        .cloned()
-                    {
-                        let team = q.team.clone();
-                        q.started_team = Some(existing);
-                        self.replace_produced_list(&task, q).await?;
-                        self.look_at(&team);
-                    } else {
-                        if q.reserved_team.is_some() {
-                            q.reserved_team = None;
-                            self.replace_produced_list(&task, q.clone()).await?;
+                    match &q.start {
+                        ProducedListStart::Reserved { team: reserved } if self.parts.state.team(reserved).is_some() => {
+                            let team = q.team.clone();
+                            q.start = ProducedListStart::Started { team: reserved.clone() };
+                            self.replace_produced_list(&task, q).await?;
+                            self.look_at(&team);
                         }
-                        let (text, agents) = (text.clone(), agents.clone());
-                        Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
+                        ProducedListStart::Reserved { .. } => {
+                            q.start = ProducedListStart::Idle;
+                            self.replace_produced_list(&task, q.clone()).await?;
+                            let (text, agents) = (text.clone(), agents.clone());
+                            Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
+                        }
+                        ProducedListStart::Idle => {
+                            let (text, agents) = (text.clone(), agents.clone());
+                            Box::pin(self.start_produced_list(&task, &q, text, agents)).await?;
+                        }
+                        ProducedListStart::Started { .. } => {}
                     }
                 }
             }

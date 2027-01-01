@@ -517,12 +517,39 @@ pub struct ProducedListQuestion {
     pub path: Option<RepoPath>,
     /// Check outcome at the merge commit and lifecycle state of this question.
     pub outcome: ProducedListOutcome,
-    /// The team ID reserved for this approved start before `state.json` is saved, so restart recovery correlates the exact team.
+    /// Progress of starting the approved produced list as a new team; omitted when idle for backward compatibility.
+    #[serde(default, skip_serializing_if = "ProducedListStart::is_idle")]
+    pub start: ProducedListStart,
+    /// Refusal reason from a previous failed start attempt, persisted until the re-asked question is answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserved_team: Option<TeamId>,
-    /// The team started from this approved produced list, once durably settled; absent before start or when dismissed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_team: Option<TeamId>,
+    pub refusal: Option<String>,
+}
+
+/// Progress of starting a new team for an approved [`ProducedListQuestion`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProducedListStart {
+    /// No team has been reserved or started yet.
+    #[default]
+    Idle,
+    /// `team` was reserved in `produced-lists.json` right before `state.json` was saved.
+    Reserved {
+        /// The team ID reserved for this approved start.
+        team: TeamId,
+    },
+    /// `team` was created and durably settled.
+    Started {
+        /// The team ID started from this approved produced list.
+        team: TeamId,
+    },
+}
+
+impl ProducedListStart {
+    /// Whether no team has been reserved or started yet.
+    #[must_use]
+    pub const fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
 }
 
 /// Whether the produced task list passed or failed its check at the merge commit, and where its question stands.
@@ -584,7 +611,10 @@ mod produced_list_tests {
     use crate::protocol::AgentList;
     use crate::state::PrNumber;
 
-    use super::{BrokenProducedListState, ProducedListOutcome, ProducedListQuestion, ProducedListQuestionState};
+    use super::{
+        BrokenProducedListState, ProducedListOutcome, ProducedListQuestion, ProducedListQuestionState,
+        ProducedListStart,
+    };
 
     fn agent_list(names: &[&str]) -> AgentList {
         let parsed: Vec<AgentName> = names.iter().map(|name| name.parse().expect("valid agent")).collect();
@@ -718,8 +748,8 @@ mod produced_list_tests {
                     agents: agent_list(&["codex-1", "claude-1"]),
                 },
             },
-            reserved_team: None,
-            started_team: None,
+            start: ProducedListStart::Idle,
+            refusal: None,
         };
         let broken_waiting = ProducedListQuestion {
             outcome: ProducedListOutcome::Broken {
@@ -749,8 +779,8 @@ mod produced_list_tests {
                 error: "invalid Produces: line".to_owned(),
                 state: BrokenProducedListState::Waiting,
             },
-            reserved_team: None,
-            started_team: None,
+            start: ProducedListStart::Idle,
+            refusal: None,
         };
         let json = serde_json::to_string(&broken_missing).unwrap();
         let decoded: ProducedListQuestion = serde_json::from_str(&json).unwrap();
