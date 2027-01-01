@@ -438,7 +438,7 @@ impl Owner {
         let Some(proposal) = proposals.iter_mut().find(|p| p.id == id) else {
             return Ok(Err(refused("unknown proposal")));
         };
-        let voter = voter_label(&vote.by);
+        let voter_name = voter_label(&vote.by);
         proposal.votes.push(vote);
         let votes = proposal.votes.clone();
         self.parts.state.set_proposals(proposals);
@@ -458,7 +458,7 @@ impl Owner {
         tracing::info!(
             event = LogEvent::ProposalVoted.as_str(),
             proposal = %id,
-            by = %voter,
+            by = %voter_name,
             yes = yes,
             "a vote on a proposal was recorded"
         );
