@@ -219,6 +219,8 @@ pub(super) struct PullWatch {
     pub(super) after_merge_questions: HashMap<TaskId, Vec<agent_core::state::AfterMergeQuestion>>,
     /// The post-merge produced task list questions of each lead task, as kept in its `produced-lists.json`.
     pub(super) produced_list_questions: HashMap<TaskId, Vec<agent_core::state::ProducedListQuestion>>,
+    /// In-flight starts and refusal messages for approved produced task lists (boxed to keep `Owner` small).
+    pub(super) produced_list_starts: Box<produced_question::ProducedListStarts>,
     /// The team, check and commit of each acceptance failure the human was told about.
     pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
     /// When each pending acceptance may read origin's base tip again after a failed read, in memory.

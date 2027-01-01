@@ -374,6 +374,30 @@ impl Owner {
         reply: oneshot::Sender<Result<Reply, Failure>>,
         follow_up_of: Option<FollowUpOf>,
     ) -> Result<(), OwnerError> {
+        self.run_request_inner(request, reply, follow_up_of, None).await
+    }
+
+    /// [`Owner::run_request`] starting every worktree at `start` (when `Some`) without recording a follow-up key.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn run_request_at(
+        &mut self,
+        request: RunRequest,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+        start: Option<CommitId>,
+    ) -> Result<(), OwnerError> {
+        self.run_request_inner(request, reply, None, start).await
+    }
+
+    /// Shared implementation of [`Self::run_request_of`] and [`Self::run_request_at`].
+    async fn run_request_inner(
+        &mut self,
+        request: RunRequest,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+        follow_up_of: Option<FollowUpOf>,
+        start: Option<CommitId>,
+    ) -> Result<(), OwnerError> {
         if let Err(refusal) = self.check_disk_for_run() {
             super::deliver_answer(reply, Err(refusal));
             return Ok(());
@@ -385,11 +409,14 @@ impl Owner {
                 return Ok(());
             }
         };
-        let start = follow_up_of.map(|key| {
-            let commit = key.commit.clone();
-            formed.team.record_follow_up_key(key);
-            commit
-        });
+        let start = match follow_up_of {
+            Some(key) => {
+                let commit = key.commit.clone();
+                formed.team.record_follow_up_key(key);
+                Some(commit)
+            }
+            None => start,
+        };
         let now = Timestamp::now(&self.parts.clock)?;
         if let Err(refusal) = self.check_holds_for_run(&formed, now) {
             super::deliver_answer(reply, Err(refusal));
