@@ -1021,6 +1021,7 @@ impl From<&LogEntry> for HistoryRow {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display, strum::EnumString, strum::VariantNames,
 )]
+#[serde(rename_all = "snake_case")]
 #[strum(parse_err_ty = UnknownKeyword, parse_err_fn = UnknownKeyword::of::<LogView>)]
 pub enum LogView {
     /// Tasks with the latest recorded run status.
