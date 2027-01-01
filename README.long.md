@@ -709,13 +709,24 @@ The shared `[supervision]` limits are `turn_minutes` (default 10, 1–60), `post
 and `room_keep` (default 200, 20–2000). The human adds a message with `agent say --to-supervisor [NAME] "text"`;
 a present `NAME` is validated against the configured supervisors and recorded on the entry as
 `to: supervisor:<name>`, an absent one means everyone. The supervisor adds one with `agent room post
-"text" [--reply-to M-n]`, and both read the recent entries with `agent room [--since M-n] [--follow]`,
+"text" [--reply-to M-n] [--request <id>]`, and both read the recent entries with `agent room [--since M-n] [--follow]`,
 which pages after `--since` and polls with `--follow`. Messages during an open turn join it. The current
 supervisor's room event waits behind its running work and shares its `runs_per_hour` budget.
 Its `wake.md` includes the initiating message, all entries through the snapshot and up to 50 preceding
 entries from history, even with `room_keep = 20` — only those of the last 24 hours: older entries stay in the room
 and on the page but are not given to the supervisor. Missing retained context or a supervisor no longer
 configured skips that part with a daemon `turn` entry.
+
+Every room post carries a request id: a fresh one per call, or the one given with `--request <id>` (1–64
+characters of `A-Z`, `a-z`, `0-9` and `-`). The daemon keeps, per author, the request ids and entry ids of
+its last 64 posts in memory. A post whose author and id were already seen answers with the existing entry
+id and writes no second entry, so repeating a post with the same `--request <id>` after a lost answer cannot
+write it twice; a post without an id, as from older clients, writes every time. When `agent room post`
+receives no answer within its deadline the daemon may still write it: the command prints `Not confirmed yet:
+the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot
+write it twice. (<id>)` and exits `75` (`EX_TEMPFAIL`) instead of `1`. The dashboard's write form behaves the
+same way with a hidden request id: after a post whose deadline passed it returns with the same text and id
+above that sentence, while a confirmed post gets a new id.
 
 Agreement handling is configured globally in `[supervision]`: `agreement` selects the decision-making
 mode (`lead` for the lead supervisor's decision (default), `consensus_or_human` for consensus or human decision,
@@ -1732,7 +1743,7 @@ agent status --devices [--json]         only the shared devices: one line each, 
 agent answer <task> [-f <file>]       answers the questions of a task; it goes on with the answers
 agent say <task|team> <words...>      a message to a task or a team, through the bus
 agent room [--since M-n] [--follow]   read recent entries in the supervision room
-agent room post "text" [--reply-to M-n]  add an entry to the supervision room
+agent room post "text" [--reply-to M-n] [--request ID]  add an entry to the supervision room; a fresh request id per call, exit 75 if not confirmed
 agent room pass "reason"              pass the turn in the supervision room
 agent say --to-supervisor [NAME] "text"  send a message to a supervisor
 agent stop | pause | unpause | resume <task|team>
@@ -2968,7 +2979,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent unhold <agent\|account>` | lifts the hold a provider put on an agent, or on every agent and investigator of an account, after you fixed what it refused (a raised spending limit, a paid invoice): the hold is forgotten, the account's pause ends, and the tasks it held start at once, instead of at the reset the provider named, which may be days away. It prints a line for each agent lifted, or that none was held; refused for a name that is neither an agent, an investigator nor an account. No supervisor may send it. A hold from a reading of the limits (`hold_at`) is not lifted: the next reading decides it |
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent room [--since M-n] [--follow]` | read recent entries in the supervision room |
-| `agent room post "text" [--reply-to M-n]` | add an entry to the supervision room |
+| `agent room post "text" [--reply-to M-n] [--request ID]` | add an entry to the supervision room; a fresh request id per call (`--request ID` reuses one, and a repeat cannot write it twice); a timed-out answer prints the not-confirmed sentence with the id and exits `75`, not `1` |
 | `agent room pass "reason"` | pass the turn in the supervision room |
 | `agent say --to-supervisor [NAME] "text"` | send a message to a supervisor |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
