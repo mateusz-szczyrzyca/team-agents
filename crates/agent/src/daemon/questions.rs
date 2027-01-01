@@ -13,7 +13,7 @@ use crate::daemon::notice::{NoticeContext, NoticeKind, layout_notification};
 use agent_core::ids::TaskId;
 use agent_core::prompt::{QuestionsPrompt, Variables, VariablesError};
 use agent_core::protocol::{AnswerList, Failure, FailureKind};
-use agent_core::questions::{AnswerProblem, ExpandError, MAX_QUESTIONS_BYTES, ParseError, QuestionsFile};
+use agent_core::questions::{AnswerProblem, Entry, ExpandError, MAX_QUESTIONS_BYTES, ParseError, QuestionsFile};
 use agent_runtime::notify::{InvalidNotification, Notification};
 use agent_runtime::questions_prompts::{QuestionsPrompts, RenderQuestionsTextError};
 use agent_runtime::text_file::{TextFileError, read_text_file};
@@ -270,11 +270,7 @@ pub(super) fn with_instructions(
     texts: &QuestionsPrompts,
     task: &TaskId,
 ) -> Result<QuestionsFile, TextError> {
-    let produced = file
-        .entries()
-        .iter()
-        .any(agent_core::questions::Entry::is_produced_list_question);
-    if file.is_checks() || file.is_acceptance() || produced {
+    if file.is_checks() || file.is_acceptance() || file.entries().iter().any(Entry::is_produced_list_question) {
         return Ok(file.clone());
     }
     let values = Variables::new().with("task_id", task.as_str())?;

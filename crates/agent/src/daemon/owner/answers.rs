@@ -22,6 +22,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
+use agent_core::questions::Entry;
 use agent_core::state::{AnsweredVia, ChecksQuestionKind, ChecksRecord, RunEnd, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::Outgoing;
@@ -247,11 +248,7 @@ impl Owner {
         // A checks, acceptance, or produced-list file is judged by the harness, not answered to the run on the bus.
         if loaded.file.is_checks()
             || loaded.file.is_acceptance()
-            || loaded
-                .file
-                .entries()
-                .iter()
-                .any(agent_core::questions::Entry::is_produced_list_question)
+            || loaded.file.entries().iter().any(Entry::is_produced_list_question)
         {
             return;
         }
