@@ -1398,3 +1398,67 @@ async fn a_hanging_command_with_a_full_backlog_holds_each_judgement_for_one_budg
         );
     }
 }
+
+/// A notification command that takes nearly the whole delivery budget and then succeeds still backs the deadlines off:
+/// the judgements after it start no command, so a full backlog cannot hold the owner's loop at every tick. The command
+/// runs on the real clock: a paused clock would time it out, which already backs off.
+#[tokio::test]
+async fn a_slow_notification_command_that_succeeds_backs_off_the_next_judgements() {
+    let mut checked = checked_owner_with(
+        &pair_state(),
+        "\n[control]\nrequire_token = true\n[sandbox]\nmode = \"full\"\n[notifications]\ncommand = [\"sh\", \"-c\", \"sleep 4\", \"x\"]\n[supervision]\nagreement = \"consensus_or_human\"\n[supervisors.alpha]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.beta]\ncli = \"claude\"\npermissions = [\"stop\"]\n[supervisors.gamma]\ncli = \"claude\"\npermissions = [\"stop\"]\n",
+    )
+    .await;
+    let supervisors = ["alpha", "beta", "gamma"];
+    let mut ids = Vec::new();
+    for n in 0..128 {
+        let by = supervisors[n % supervisors.len()];
+        let id = offer(
+            &mut checked.owner,
+            by,
+            Command::Stop(ControlRequest {
+                target: Target::Task(task(2)),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        ids.push(id);
+    }
+
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    let notified = |daemon: &Daemon| ids.iter().map(|id| notices_about(daemon, id)).sum::<usize>();
+
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    let after_slow = notified(&checked.daemon);
+    assert_eq!(after_slow, 1, "the first judgement notifies one proposal");
+
+    for _ in 0..12 {
+        let started = tokio::time::Instant::now();
+        checked.owner.expire_proposals(at_deadline).await.unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "a judgement after a slow delivery starts no command, it took {:?}",
+            started.elapsed()
+        );
+    }
+    assert_eq!(
+        notified(&checked.daemon),
+        after_slow,
+        "no notice is written while the backoff lasts"
+    );
+
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+    assert_eq!(
+        notified(&checked.daemon),
+        after_slow + 1,
+        "delivery resumes with the next proposal after the backoff"
+    );
+    for id in &ids {
+        assert!(
+            notices_about(&checked.daemon, id) <= 1,
+            "{id} is never given a second notice file"
+        );
+    }
+}
