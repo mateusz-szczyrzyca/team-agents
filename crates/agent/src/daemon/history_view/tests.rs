@@ -234,7 +234,9 @@ async fn a_cancelled_view_stops_and_a_later_read_works() {
     let path = dir.path().join("history.db");
     let team = seeded_team(&path);
     let request = team_request(&team);
-    let HistoryView::Story { round, team, format } = request.view;
+    let HistoryView::Story { round, team, format } = request.view else {
+        panic!("expected a story request");
+    };
     let format = match format {
         ViewFormat::Text { prompts, steps } => {
             crate::commands::log::Format::Text(agent_core::story::StoryOptions { prompts, steps })
@@ -472,4 +474,85 @@ async fn a_control_character_story_over_the_encoded_budget_is_refused() {
         error.message.contains("--round") && error.message.contains("--no-steps"),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn a_show_log_view_is_refused_as_invalid() {
+    use agent_core::log::LogView;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Log,
+            round: None,
+            team: Some(team),
+            task: None,
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("--show log is a row query");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--show log is a row query"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_stats_view_has_the_database_tables() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let _team = seeded_team(&path);
+    let request = HistoryViewRequest {
+        view: HistoryView::Stats,
+        zone: ViewZone::Utc,
+    };
+
+    let reply = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect("the statistics are answered");
+    let agent_core::protocol::Reply::HistoryText { text } = reply else {
+        panic!("expected history text");
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).expect("the statistics are JSON");
+    assert!(value.get("bytes").is_some_and(serde_json::Value::is_i64), "{value}");
+    assert!(value.get("oldest").is_some(), "{value}");
+    let tables = value
+        .get("tables")
+        .and_then(serde_json::Value::as_object)
+        .expect("the table counts");
+    assert!(tables.contains_key("history_records"), "{tables:?}");
+}
+
+#[tokio::test]
+async fn a_show_view_of_an_unknown_task_is_not_found() {
+    use agent_core::log::LogView;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Runs,
+            round: None,
+            team: None,
+            task: Some("task-20261121-132909-zzzz".parse().expect("a literal id is valid")),
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("the history has no run of the task");
+
+    assert_eq!(error.kind, FailureKind::NotFound, "{error:?}");
 }
