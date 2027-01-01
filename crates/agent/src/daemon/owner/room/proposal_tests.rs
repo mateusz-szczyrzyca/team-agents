@@ -1116,3 +1116,59 @@ async fn a_notice_from_a_hundred_supervisors_still_goes_out() {
         "the notice of a hundred supervisors is written within the body limit"
     );
 }
+
+/// The text of the notification about `id`: its title on the first line, then its body.
+fn notice_text(daemon: &Daemon, id: &ProposalId) -> String {
+    let marker = id.to_string();
+    let entries = std::fs::read_dir(daemon.home.notifications_dir()).unwrap();
+    entries
+        .flatten()
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+        .find(|text| text.contains(&marker))
+        .unwrap()
+}
+
+/// A notice that cannot list every vote within the body limit still goes out: the votes that do not fit are counted
+/// and left to `agent proposals`, and every vote is either listed or counted.
+#[tokio::test]
+async fn a_notice_with_more_votes_than_the_body_holds_counts_the_rest() {
+    let names: Vec<String> = std::iter::once("alpha".to_owned())
+        .chain((1..700).map(|index| format!("s{index:03}{}", "x".repeat(33))))
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut checked = checked_owner_with(&pair_state(), &consensus_config(&refs)).await;
+    let id = stop_proposal(&mut checked).await;
+    let long = "r".repeat(1000);
+    for by in &names[1..] {
+        vote_on(&mut checked.owner, by, &id, false, &long).await;
+    }
+    checked.daemon.clock.advance(time::Duration::minutes(16));
+    let at_deadline = Timestamp::now(&checked.owner.parts.clock).unwrap();
+    checked.owner.expire_proposals(at_deadline).await.unwrap();
+
+    assert_eq!(
+        notices_about(&checked.daemon, &id),
+        1,
+        "the notice is written within the body limit"
+    );
+    let text = notice_text(&checked.daemon, &id);
+    let listed = text
+        .lines()
+        .filter(|line| line.starts_with("- s") || line.starts_with("- alpha"))
+        .count();
+    let counted: usize = text
+        .lines()
+        .find(|line| line.ends_with("agent proposals shows them all"))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(counted > 0, "the votes past the budget are counted");
+    assert_eq!(
+        listed + counted,
+        names.len() - 1,
+        "every vote is either listed or counted"
+    );
+}
