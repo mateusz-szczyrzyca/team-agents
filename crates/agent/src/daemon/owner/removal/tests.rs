@@ -807,9 +807,20 @@ async fn forced_removal_waits_for_the_gate_to_finish_before_deleting_files() {
     }
     assert!(daemon.home.task_dir(&task(1)).join("run.log").is_file());
     assert!(daemon.home.worktree_dir(&repo(), &task(1)).join("work.txt").is_file());
-    job.reply.send(Ok(Reply::Applied { tasks: vec![task(1)] })).unwrap();
+    job.reply
+        .send(Ok(Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }))
+        .unwrap();
     let removed = removal.await.unwrap().unwrap();
-    assert_eq!(answer.await.unwrap().unwrap(), Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        answer.await.unwrap().unwrap(),
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(removed.stopped, vec![task(1)]);
     assert!(!daemon.home.task_dir(&task(1)).exists());
 }

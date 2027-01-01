@@ -75,6 +75,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Say {
                 supervisor: None,
                 text: text("世界"),
+                request: None,
             },
         ),
         (
@@ -82,6 +83,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: text("hello"),
+                request: None,
             },
         ),
         (
@@ -89,6 +91,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Post {
                 text: text("reply"),
                 reply_to: Some("M-9".parse().unwrap()),
+                request: None,
             },
         ),
         (
@@ -96,6 +99,7 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
             RoomRequest::Post {
                 text: text("reply"),
                 reply_to: None,
+                request: None,
             },
         ),
         (
@@ -108,7 +112,13 @@ async fn room_commands_send_validated_human_and_supervisor_requests() {
     for (args, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-            line(request, Reply::Applied { tasks: vec![] })
+            line(
+                request,
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                },
+            )
         });
         let (result, out) = execute(&dir, &args).await;
         assert!(matches!(result, Ok(())), "{args:?}: {result:?}");
@@ -152,7 +162,13 @@ async fn room_accepts_the_exact_unicode_text_limit() {
     let full = "é".repeat(8192);
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-        line(request, Reply::Applied { tasks: vec![] })
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
     });
     let (result, _) = execute(&dir, &["room", "post", &full]).await;
     assert!(matches!(result, Ok(())), "{result:?}");
@@ -164,7 +180,8 @@ async fn room_accepts_the_exact_unicode_text_limit() {
             .collect::<Vec<_>>(),
         vec![Request::Room(RoomRequest::Post {
             text: text(&full),
-            reply_to: None
+            reply_to: None,
+            request: None,
         })]
     );
 }
@@ -324,7 +341,13 @@ async fn room_propagates_output_and_unexpected_reply_errors() {
     assert!(matches!(result, Err(ControlError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe));
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
-        line(request, Reply::Applied { tasks: vec![] })
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
     });
     let (result, out) = execute(&dir, &["room"]).await;
     assert!(matches!(

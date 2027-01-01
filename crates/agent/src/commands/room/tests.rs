@@ -12,6 +12,7 @@ fn completion_operations_carry_the_run_environment_credential() {
             RoomRequest::Post {
                 text: text.clone(),
                 reply_to: Some("M-1".parse().unwrap()),
+                request: None,
             },
             RoomRequest::CarriedPost {
                 text: text.clone(),
@@ -39,6 +40,7 @@ fn absent_credentials_and_reads_keep_the_legacy_request() {
     let request = RoomRequest::Post {
         text: "legacy".to_owned().try_into().unwrap(),
         reply_to: None,
+        request: None,
     };
     assert_eq!(with_turn(request.clone(), None).unwrap(), request);
     let read = RoomRequest::Read { since: None };

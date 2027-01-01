@@ -72,6 +72,7 @@ impl RoomArgs {
             Some(RoomAction::Post { text, reply_to }) => Ok(RoomRequest::Post {
                 text: text.try_into()?,
                 reply_to,
+                request: None,
             }),
             Some(RoomAction::Pass { reason }) => Ok(RoomRequest::Pass {
                 reason: reason.try_into()?,
@@ -92,6 +93,7 @@ pub(crate) fn human(parts: &[String]) -> Result<RoomRequest, RoomInputError> {
     Ok(RoomRequest::Say {
         supervisor,
         text: text.clone().try_into()?,
+        request: None,
     })
 }
 /// Sends a room operation and prints the room as plain text.
@@ -157,7 +159,7 @@ pub(crate) fn with_turn(
             .to_owned(),
     );
     Ok(match request {
-        RoomRequest::Post { text, reply_to } => RoomRequest::CarriedPost {
+        RoomRequest::Post { text, reply_to, .. } => RoomRequest::CarriedPost {
             text,
             reply_to,
             turn: credential,

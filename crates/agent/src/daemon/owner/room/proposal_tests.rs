@@ -101,7 +101,10 @@ async fn a_failed_resolution_room_entry_still_runs_the_approved_command() {
     let outcome = result.await.unwrap();
     assert_eq!(
         outcome,
-        Ok(agent_core::protocol::Reply::Applied { tasks: vec![task(2)] }),
+        Ok(agent_core::protocol::Reply::Applied {
+            tasks: vec![task(2)],
+            entry: None,
+        }),
         "the human's yes still runs the approved stop"
     );
     let proposal = &checked.owner.parts.state.proposals()[0];
@@ -147,7 +150,10 @@ async fn a_failed_resolution_room_entry_still_accepts_the_human_rejection() {
     let outcome = result.await.unwrap();
     assert_eq!(
         outcome,
-        Ok(agent_core::protocol::Reply::Applied { tasks: Vec::new() }),
+        Ok(agent_core::protocol::Reply::Applied {
+            tasks: Vec::new(),
+            entry: None,
+        }),
         "the human's no is still recorded"
     );
     let proposal = &checked.owner.parts.state.proposals()[0];

@@ -277,7 +277,8 @@ async fn actions_preserve_an_open_turn_and_apply_room_retention() -> io::Result<
             Some(&owner_token),
             Command::Room(RoomRequest::Say {
                 supervisor: None,
-                text: "please inspect".to_owned().try_into().map_err(io::Error::other)?
+                text: "please inspect".to_owned().try_into().map_err(io::Error::other)?,
+                request: None,
             })
         )
         .await?,

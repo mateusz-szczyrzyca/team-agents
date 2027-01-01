@@ -552,7 +552,8 @@ async fn paused_b_is_skipped_and_c_takes_the_running_lead() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![tasks[1].clone()]
+            tasks: vec![tasks[1].clone()],
+            entry: None,
         }
     );
     rig.status_is(&tasks[1], TaskStatus::Paused).await;

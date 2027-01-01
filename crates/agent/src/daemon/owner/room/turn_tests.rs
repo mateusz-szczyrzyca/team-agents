@@ -49,6 +49,7 @@ fn human(text: &str) -> RoomRequest {
     RoomRequest::Say {
         supervisor: None,
         text: text.to_owned().try_into().unwrap(),
+        request: None,
     }
 }
 
@@ -68,6 +69,7 @@ fn post(text: &str) -> RoomRequest {
     RoomRequest::Post {
         text: text.to_owned().try_into().unwrap(),
         reply_to: None,
+        request: None,
     }
 }
 
@@ -135,6 +137,7 @@ async fn a_named_supervisor_answers_alone() {
         RoomRequest::Say {
             supervisor: Some("alpha".parse().unwrap()),
             text: "direct".to_owned().try_into().unwrap(),
+            request: None,
         },
         Authority::Owner,
     )

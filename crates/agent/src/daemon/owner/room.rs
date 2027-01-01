@@ -15,10 +15,46 @@ const PAGE: usize = 100;
 /// Nanoseconds in a minute, for rounding the rate-limit wait upward.
 const MINUTE_NANOS: i128 = 60_000_000_000;
 
+/// One post's content before it has an identifier: the author it is attributed to, its text,
+/// recipient and the entry it answers.
+struct RoomPost {
+    /// The author the entry carries.
+    author: RoomAuthor,
+    /// The post's bounded text.
+    text: agent_core::state::RoomText,
+    /// The named recipient, absent for all supervisors.
+    to: Option<agent_core::state::RoomRecipient>,
+    /// The entry being answered, absent for a fresh post.
+    reply_to: Option<RoomId>,
+}
+
 fn refused(message: impl Into<String>) -> Failure {
     Failure {
         kind: FailureKind::Refused,
         message: message.into(),
+    }
+}
+
+/// Stops carrying credentials: a carried post becomes an authenticated supervisor's post, a carried
+/// pass a supervisor's pass, and every other request keeps its shape uncredited.
+fn split_credential(request: RoomRequest) -> (RoomRequest, Option<ControlToken>) {
+    match request {
+        RoomRequest::CarriedPost { text, reply_to, turn } => (
+            RoomRequest::Post {
+                text,
+                reply_to,
+                request: None,
+            },
+            Some(turn),
+        ),
+        RoomRequest::CarriedPass { reason, turn } => (RoomRequest::Pass { reason }, Some(turn)),
+        other @ (RoomRequest::HostAction { .. }
+        | RoomRequest::PollTurn { .. }
+        | RoomRequest::StartTurn { .. }
+        | RoomRequest::Read { .. }
+        | RoomRequest::Say { .. }
+        | RoomRequest::Post { .. }
+        | RoomRequest::Pass { .. }) => (other, None),
     }
 }
 
@@ -99,17 +135,7 @@ impl Owner {
             DecidedBy::Supervisor { name } => RoomAuthor::Supervisor(name),
             DecidedBy::Run { .. } => return Ok(Err(refused("team runs cannot reach the room"))),
         };
-        let (request, credential) = match request {
-            RoomRequest::CarriedPost { text, reply_to, turn } => (RoomRequest::Post { text, reply_to }, Some(turn)),
-            RoomRequest::CarriedPass { reason, turn } => (RoomRequest::Pass { reason }, Some(turn)),
-            other @ (RoomRequest::HostAction { .. }
-            | RoomRequest::PollTurn { .. }
-            | RoomRequest::StartTurn { .. }
-            | RoomRequest::Read { .. }
-            | RoomRequest::Say { .. }
-            | RoomRequest::Post { .. }
-            | RoomRequest::Pass { .. }) => (other, None),
-        };
+        let (request, credential) = split_credential(request);
         let (text, to, reply_to) = match request {
             RoomRequest::PollTurn {
                 include_context,
@@ -136,7 +162,11 @@ impl Owner {
                     more: entries.next().is_some(),
                 }));
             }
-            RoomRequest::Say { supervisor, text } if matches!(author, RoomAuthor::Human { .. }) => {
+            RoomRequest::Say {
+                supervisor,
+                text,
+                request: _ignored,
+            } if matches!(author, RoomAuthor::Human { .. }) => {
                 if let Some(name) = &supervisor {
                     let configured = self.parts.settings.config.supervisors();
                     if !configured.contains_key(name) {
@@ -152,9 +182,11 @@ impl Owner {
                 }
                 (text, supervisor.map(Into::into), None)
             }
-            RoomRequest::Post { text, reply_to } if matches!(author, RoomAuthor::Supervisor(_)) => {
-                (text, None, reply_to)
-            }
+            RoomRequest::Post {
+                text,
+                reply_to,
+                request: _ignored,
+            } if matches!(author, RoomAuthor::Supervisor(_)) => (text, None, reply_to),
             RoomRequest::Pass { reason } if matches!(author, RoomAuthor::Supervisor(_)) => {
                 return self.pass_room_turn(&author, &reason, credential.as_ref()).await;
             }
@@ -167,6 +199,38 @@ impl Owner {
                 return Ok(Err(refused("say is human only; post and pass are supervisor only")));
             }
         };
+        self.write_room_entry(
+            RoomPost {
+                author,
+                text,
+                to,
+                reply_to,
+            },
+            credential.as_ref(),
+            since,
+            now,
+        )
+        .await
+    }
+
+    /// Keeps one authenticated post in the room: allocates its identifier, builds its entry, and
+    /// hands both to the writer with the turn that follows it.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the clock, history or state persistence fails.
+    async fn write_room_entry(
+        &mut self,
+        post: RoomPost,
+        credential: Option<&ControlToken>,
+        since: Timestamp,
+        now: Timestamp,
+    ) -> Result<Result<Reply, Failure>, OwnerError> {
+        let RoomPost {
+            author,
+            text,
+            to,
+            reply_to,
+        } = post;
         let Ok(id) = RoomId::next(self.parts.state.room().iter().map(|entry| &entry.id).max()) else {
             return Ok(Err(refused("room identifiers are exhausted")));
         };
@@ -179,8 +243,8 @@ impl Owner {
             to,
             reply_to,
         };
-        let next_turn = self.next_room_turn(&entry, credential.as_ref(), since, now);
-        self.post_room(entry, next_turn, credential.as_ref()).await
+        let next_turn = self.next_room_turn(&entry, credential, since, now);
+        self.post_room(entry, next_turn, credential).await
     }
 
     /// Selects the saved turn after a human message or authenticated completion.
@@ -268,7 +332,10 @@ impl Owner {
         if let Some((name, at)) = posted {
             self.room_posts.entry(name).or_default().push(at);
         }
-        Ok(Ok(Reply::Applied { tasks: vec![] }))
+        Ok(Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        }))
     }
 }
 #[cfg(test)]

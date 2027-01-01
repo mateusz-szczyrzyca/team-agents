@@ -28,7 +28,10 @@ fn example_refusal(kind: FailureKind) -> Failure {
 
 /// The answer of a command that reached no task, as the socket gives it back.
 fn applied() -> Reply {
-    Reply::Applied { tasks: Vec::new() }
+    Reply::Applied {
+        tasks: Vec::new(),
+        entry: None,
+    }
 }
 
 /// Takes the room action of one audit and refuses to retain it, as an owner whose history write failed.

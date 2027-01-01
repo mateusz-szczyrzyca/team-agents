@@ -231,7 +231,8 @@ async fn split_answer_socket_reports_complete_activation_and_refusal_without_par
         assert_eq!(
             reply,
             agent_core::protocol::Reply::Applied {
-                tasks: vec![tasks[0].clone()]
+                tasks: vec![tasks[0].clone()],
+                entry: None,
             }
         );
         assert_eq!(rig.state().team(&team).unwrap().splits().len(), recorded);
@@ -336,7 +337,8 @@ async fn split_answer_and_status_negotiate_version_four() {
     assert_eq!(
         answer,
         agent_core::protocol::Reply::Applied {
-            tasks: vec![tasks[0].clone()]
+            tasks: vec![tasks[0].clone()],
+            entry: None,
         }
     );
     assert!(matches!(connection.split_acknowledgement(), Some(text) if text.contains("1.1a") && text.contains("1.1b")));

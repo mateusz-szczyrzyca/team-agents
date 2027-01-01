@@ -66,7 +66,10 @@ async fn serve_connection(stream: UnixStream, entries: Arc<Mutex<usize>>) -> Res
                     // Busy: the action is read and retained, the acknowledgement never comes in time.
                     std::future::pending::<()>().await;
                 }
-                Reply::Applied { tasks: vec![] }
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }
             }
             other => return Err(format!("unexpected owner command: {other:?}").into()),
         };

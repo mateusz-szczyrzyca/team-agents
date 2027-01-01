@@ -288,7 +288,7 @@ impl Owner {
                 DecidedBy::Human,
             )
             .await?;
-        let Ok(Reply::Applied { tasks }) = &reply else {
+        let Ok(Reply::Applied { tasks, entry: None }) = &reply else {
             tracing::warn!(
                 event = LogEvent::ReviewsRequested.as_str(),
                 task = %gone.task,

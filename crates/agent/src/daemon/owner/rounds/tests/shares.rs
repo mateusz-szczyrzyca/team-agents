@@ -1362,7 +1362,10 @@ async fn a_member_stopped_by_the_human_gets_no_share() {
             )
             .await
             .unwrap(),
-        Ok(Reply::Applied { tasks: vec![task(3)] })
+        Ok(Reply::Applied {
+            tasks: vec![task(3)],
+            entry: None,
+        })
     );
     work_on(&mut owner.parts.state, "1.1", "claude-1");
 

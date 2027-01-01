@@ -9,10 +9,12 @@ fn operations() -> Result<Vec<RoomRequest>, InvalidRoomText> {
         RoomRequest::Say {
             supervisor: None,
             text: "hello supervisors".to_owned().try_into()?,
+            request: None,
         },
         RoomRequest::Post {
             text: "進捗 **ready**".to_owned().try_into()?,
             reply_to: None,
+            request: None,
         },
         RoomRequest::Pass {
             reason: "nothing to add".to_owned().try_into()?,
@@ -113,6 +115,7 @@ fn room_messages_accept_16_kib_and_reject_one_more_byte_on_the_wire() {
             Command::Room(RoomRequest::Say {
                 supervisor: None,
                 text: text.clone().try_into().unwrap(),
+                request: None,
             }),
         );
         assert_eq!(Request::from_line(&request.to_line().unwrap()).unwrap(), request);

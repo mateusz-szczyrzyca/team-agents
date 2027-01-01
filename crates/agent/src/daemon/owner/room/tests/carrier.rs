@@ -86,7 +86,13 @@ async fn a_repeated_launch_keeps_the_credential_and_the_deadline() {
     )
     .await
     .unwrap();
-    assert_eq!(reply, Reply::Applied { tasks: vec![] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        }
+    );
     assert_eq!(owner.parts.state.room_turn(), Some(&saved));
     ask(&mut owner, carried("reply", credential), supervisor("zeta"))
         .await

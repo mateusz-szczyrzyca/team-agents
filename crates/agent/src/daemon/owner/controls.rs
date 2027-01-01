@@ -139,7 +139,10 @@ impl Owner {
         }
         self.record_control(client, steer.into(), target, &aimed, &reached)
             .await?;
-        Ok(Ok(Reply::Applied { tasks: reached }))
+        Ok(Ok(Reply::Applied {
+            tasks: reached,
+            entry: None,
+        }))
     }
 
     /// Carries out `agent stop` and returns the reply with the acknowledgement of a worker's stop, when there is one.
@@ -183,6 +186,7 @@ impl Owner {
         Some(Ok((
             Reply::Applied {
                 tasks: vec![task.clone()],
+                entry: None,
             },
             format!(
                 "stopped the worker's run of request H{} of {}: the request goes to another worker or back to its requester",
@@ -600,10 +604,13 @@ impl Owner {
         if self.resume_waits(target) > 0 {
             // The resume is for the steps that waited: they are tried at the next look, and no task of the team is
             // started again for it.
-            return Ok(Ok(Reply::Applied { tasks: Vec::new() }));
+            return Ok(Ok(Reply::Applied {
+                tasks: Vec::new(),
+                entry: None,
+            }));
         }
         let reply = self.control_request(client, Steer::Resume, target, decided_by).await?;
-        let Ok(Reply::Applied { tasks }) = &reply else {
+        let Ok(Reply::Applied { tasks, entry: None }) = &reply else {
             return Ok(reply);
         };
         let tasks = tasks.clone();
@@ -746,7 +753,10 @@ impl Owner {
             // A member asleep is woken by the message, which the look at its team finds.
             self.look_at(team);
         }
-        Ok(Ok(Reply::Applied { tasks: hearing }))
+        Ok(Ok(Reply::Applied {
+            tasks: hearing,
+            entry: None,
+        }))
     }
 
     /// Who the bus is told to deliver to: the agent of a task; for a team, the team when it has one on the bus, else each

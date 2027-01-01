@@ -3122,7 +3122,8 @@ async fn question_evidence_created_for_supervisor_can_authorize_an_allowance() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![tasks[0].clone()]
+            tasks: vec![tasks[0].clone()],
+            entry: None,
         }
     );
     assert_eq!(split, None);

@@ -994,6 +994,7 @@ async fn answer_submissions_send_typed_verdicts_and_show_the_authenticated_login
                 request.id,
                 Reply::Applied {
                     tasks: vec![ANSWER_TASK.parse().unwrap()],
+                    entry: None,
                 },
             ));
             stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
@@ -1162,6 +1163,7 @@ async fn answer_without_options_sends_unicode_text_and_multiple_questions_in_ord
                     request.id,
                     Reply::Applied {
                         tasks: vec![ANSWER_TASK.parse().unwrap()],
+                        entry: None,
                     },
                 ))
                 .to_line()
@@ -1234,13 +1236,20 @@ async fn answer_rejects_incomplete_oversized_or_mismatched_daemon_replies() {
                     RequestId(99),
                     Reply::Applied {
                         tasks: vec![ANSWER_TASK.parse().unwrap()],
+                        entry: None,
                     },
                 ))
                 .to_line()
                 .unwrap(),
-                "wrong-reply" => Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
-                    .to_line()
-                    .unwrap(),
+                "wrong-reply" => Frame::Response(DaemonResponse::ok(
+                    request.id,
+                    Reply::Applied {
+                        tasks: vec![],
+                        entry: None,
+                    },
+                ))
+                .to_line()
+                .unwrap(),
                 "invalid" => "{}\n".into(),
                 _ => panic!("unknown case"),
             };
@@ -1387,6 +1396,7 @@ async fn answer_sends_256_answers_and_refuses_257_without_contacting_the_daemon(
             request.id,
             Reply::Applied {
                 tasks: vec![ANSWER_TASK.parse().unwrap()],
+                entry: None,
             },
         ));
         stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
@@ -1459,6 +1469,7 @@ async fn answered_line_shows_the_time_of_day_as_the_other_dashboard_times() {
             request.id,
             Reply::Applied {
                 tasks: vec![ANSWER_TASK.parse().unwrap()],
+                entry: None,
             },
         ));
         stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
@@ -1666,7 +1677,13 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
     let server = ServedAuth::start(&["alice@example.com"]).await;
     say_fixture(&server);
     let daemon = say_daemon(&server, |request| {
-        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
     });
     let (status, body) = submit_say(&server, Some("ALICE@EXAMPLE.COM"), None, "text=hello+supervisors").await;
     if status != StatusCode::OK {
@@ -1681,7 +1698,12 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
         Some(TOKEN_FILE_VALUE),
         "the form's send must carry the owner's token"
     );
-    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        request: None,
+    }) = request.command
+    else {
         panic!("the form sends a room request: {:?}", request.command);
     };
     assert_eq!(supervisor, None, "the all-supervisors form has no name");
@@ -1750,7 +1772,13 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     say_fixture(&server);
     std::fs::create_dir_all(answer_home(&server).join("supervisors").join("all")).unwrap();
     let daemon = say_daemon(&server, |request| {
-        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
     });
     let (status, body) = submit_say(&server, Some("alice@example.com"), None, "to=all&text=private").await;
     if status != StatusCode::OK {
@@ -1759,7 +1787,12 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let request = daemon.await.unwrap();
     server.finish().await;
-    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        request: None,
+    }) = request.command
+    else {
         panic!("the form sends a room request: {:?}", request.command);
     };
     assert_eq!(
@@ -1820,7 +1853,13 @@ async fn a_successful_post_answers_with_the_note_and_a_fresh_form() {
     let server = ServedAuth::start(&["alice@example.com"]).await;
     say_fixture(&server);
     let daemon = say_daemon(&server, |request| {
-        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
     });
     let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
     request = request
