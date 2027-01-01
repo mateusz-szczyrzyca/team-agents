@@ -28,6 +28,10 @@ const NOTICES_PER_JUDGEMENT: usize = 1;
 /// (its process group is killed and reaped), and the notice counts as sent because its file is written.
 const NOTICE_DELIVERY_BUDGET: Duration = Duration::from_secs(5);
 
+/// A delivery that takes longer than this backs the judgements off, even when its command succeeded: a command that
+/// finishes just under the budget would otherwise hold the owner's loop at every tick of a backlog. Half the budget.
+const NOTICE_SLOW_DELIVERY: Duration = Duration::from_millis(2_500);
+
 /// Judgements that skip the delivery after a command was stopped at its budget: about one minute at the daemon's
 /// five-second tick, so a hanging command holds the owner for one budget per minute instead of per tick.
 const NOTICE_RETRY_JUDGEMENTS: u32 = 12;
@@ -181,9 +185,13 @@ impl Owner {
                 return Ok(());
             }
         };
+        let started = tokio::time::Instant::now();
         let delivery = self
             .try_deliver_within(&title, &body, "proposal notice", NOTICE_DELIVERY_BUDGET)
             .await;
+        if started.elapsed() > NOTICE_SLOW_DELIVERY {
+            self.notice_retry_skips = NOTICE_RETRY_JUDGEMENTS;
+        }
         match delivery {
             Ok(Delivery::Sent) => {}
             // The file is written and the command was stopped at the budget: the notice counts as sent, so it is not
