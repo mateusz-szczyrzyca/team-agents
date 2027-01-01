@@ -46,7 +46,12 @@ fn refused(message: impl Into<String>) -> Failure {
 /// pass a supervisor's pass, and every other request keeps its shape uncredited.
 fn split_credential(request: RoomRequest) -> (RoomRequest, Option<ControlToken>) {
     match request {
-        RoomRequest::CarriedPost { text, reply_to, turn } => (
+        RoomRequest::CarriedPost {
+            text,
+            reply_to,
+            turn,
+            request: _request,
+        } => (
             RoomRequest::Post {
                 text,
                 reply_to,

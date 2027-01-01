@@ -23,6 +23,7 @@ fn carried(text: &str, credential: ControlToken) -> RoomRequest {
         text: text.to_owned().try_into().unwrap(),
         reply_to: None,
         turn: credential,
+        request: None,
     }
 }
 

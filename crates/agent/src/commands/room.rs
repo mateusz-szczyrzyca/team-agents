@@ -1,6 +1,7 @@
 //! Validated room commands and plain-text paged output.
 use super::control::{self, ControlError};
 use crate::client::Connection;
+use agent_core::ids::RoomRequestId;
 use agent_core::protocol::{Command, Reply, RoomRequest};
 use agent_core::state::{InvalidRoomText, RoomId, RoomKind};
 use clap::{Args, Subcommand};
@@ -30,6 +31,9 @@ enum RoomAction {
         /// The entry being answered.
         #[arg(long)]
         reply_to: Option<RoomId>,
+        /// The request id of this post: a repeat with the same id writes no second entry.
+        #[arg(long)]
+        request: Option<RoomRequestId>,
     },
     /// Passes the current part of a turn.
     Pass {
@@ -61,6 +65,18 @@ pub(crate) enum ReadMode {
     /// Poll for later entries until interrupted or disconnected.
     Follow,
 }
+
+/// Why a room command failed beyond its input.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RoomError {
+    /// The daemon could not be asked, or refused.
+    #[error(transparent)]
+    Control(#[from] ControlError),
+}
+impl RoomError {
+    /// The exit status of a request that is refused for now: `EX_TEMPFAIL`, 75.
+    pub(crate) const REFUSED_TEMPORARY: u8 = 75;
+}
 impl RoomArgs {
     /// Validates text before connecting to the daemon.
     ///
@@ -69,7 +85,11 @@ impl RoomArgs {
     pub(crate) fn request(self) -> Result<RoomRequest, RoomInputError> {
         match self.action {
             None => Ok(RoomRequest::Read { since: self.since }),
-            Some(RoomAction::Post { text, reply_to }) => Ok(RoomRequest::Post {
+            Some(RoomAction::Post {
+                text,
+                reply_to,
+                request: _request,
+            }) => Ok(RoomRequest::Post {
                 text: text.try_into()?,
                 reply_to,
                 request: None,
@@ -163,6 +183,7 @@ pub(crate) fn with_turn(
             text,
             reply_to,
             turn: credential,
+            request: None,
         },
         RoomRequest::Pass { reason } => RoomRequest::CarriedPass {
             reason,

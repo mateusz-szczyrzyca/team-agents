@@ -957,6 +957,9 @@ enum CommandError {
     /// `agent stop`, `pause`, `unpause` or `resume` failed.
     #[error(transparent)]
     Control(#[from] ControlError),
+    /// A room command failed beyond its input.
+    #[error(transparent)]
+    Room(#[from] commands::room::RoomError),
     /// `agent swap` failed.
     #[error(transparent)]
     Swap(#[from] commands::swap::SwapError),
@@ -1160,6 +1163,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Hostctl(_)
                 | CommandError::Supervise(_)
                 | CommandError::Control(_)
+                | CommandError::Room(_)
                 | CommandError::Swap(_)
                 | CommandError::Add(_)
                 | CommandError::Words(_)

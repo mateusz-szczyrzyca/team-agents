@@ -389,6 +389,7 @@ fn carried_post(text: &str, turn: agent_core::protocol::ControlToken) -> RoomReq
         text: text.to_owned().try_into().unwrap(),
         reply_to: None,
         turn,
+        request: None,
     }
 }
 

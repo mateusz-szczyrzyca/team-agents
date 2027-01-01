@@ -470,6 +470,25 @@ async fn supervisor_post(
     self::request(connection, Some(credential), Command::Room(request)).await
 }
 
+/// One carrying supervisor post with an optional request id.
+async fn supervisor_carried_post(
+    connection: &mut RawConnection,
+    credential: &str,
+    id: Option<&str>,
+    text: &str,
+) -> io::Result<Outcome> {
+    use std::str::FromStr;
+
+    use agent_core::ids::RoomRequestId;
+    let request = RoomRequest::CarriedPost {
+        text: text.to_owned().try_into().map_err(io::Error::other)?,
+        reply_to: None,
+        turn: ControlToken::new("invented-turn".to_owned()),
+        request: id.map(RoomRequestId::from_str).transpose().map_err(io::Error::other)?,
+    };
+    self::request(connection, Some(credential), Command::Room(request)).await
+}
+
 #[tokio::test]
 async fn a_second_post_with_the_same_request_id_writes_no_entry() -> io::Result<()> {
     let mut f = setup(&State::new(), true).await?;
@@ -491,6 +510,34 @@ async fn a_second_post_with_the_same_request_id_writes_no_entry() -> io::Result<
     assert_eq!(entries.len(), 1, "a repeated post writes nothing");
     let Some(id) = first_entry else {
         panic!("an applied post answers with its entry id");
+    };
+    assert_eq!(entries[0].id, id);
+    f.stop().await.map_err(io::Error::other)?;
+    assert_eq!(history(&f)?, entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_carried_post_with_the_same_request_id_writes_no_entry() -> io::Result<()> {
+    let mut f = setup(&State::new(), true).await?;
+    let mut connection = connect(&f.home.supervisor_socket_file()).await?;
+    let alpha = token(&f, "supervisors/alpha/token")?;
+    let first = supervisor_carried_post(&mut connection, &alpha, Some("carried-ready"), "ready for review").await?;
+    let first_entry = {
+        let Outcome::Ok {
+            reply: Reply::Applied { entry, .. },
+        } = &first
+        else {
+            panic!("the first carried post is applied: {first:?}");
+        };
+        entry.clone()
+    };
+    let second = supervisor_carried_post(&mut connection, &alpha, Some("carried-ready"), "ready for review").await?;
+    assert_eq!(first, second, "a repeat answers with the entry of its first send");
+    let entries = room(&f).await?;
+    assert_eq!(entries.len(), 1, "a repeated carried post writes nothing");
+    let Some(id) = first_entry else {
+        panic!("an applied carried post answers with its entry id");
     };
     assert_eq!(entries[0].id, id);
     f.stop().await.map_err(io::Error::other)?;

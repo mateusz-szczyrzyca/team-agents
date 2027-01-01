@@ -224,6 +224,9 @@ pub enum RoomRequest {
         reply_to: Option<RoomId>,
         /// Credential issued only to the carrying run.
         turn: ControlToken,
+        /// The post's request id: a repeated send with the same author and id is answered with the
+        /// entry its first send wrote, instead of writing a second entry.
+        request: Option<RoomRequestId>,
     },
     /// A carrying run passes with the authority issued for its current room part.
     CarriedPass {

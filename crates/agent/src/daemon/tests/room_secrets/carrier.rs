@@ -50,6 +50,7 @@ async fn check(mut fixture: Fixture, credential: ControlToken, pass: bool) -> io
             text: text.try_into().map_err(io::Error::other)?,
             reply_to: None,
             turn: credential.clone(),
+            request: None,
         }
     };
     assert_eq!(

@@ -18,6 +18,7 @@ fn completion_operations_carry_the_run_environment_credential() {
                 text: text.clone(),
                 reply_to: Some("M-1".parse().unwrap()),
                 turn: token.clone(),
+                request: None,
             },
         ),
         (
@@ -33,6 +34,26 @@ fn completion_operations_carry_the_run_environment_credential() {
             expected
         );
     }
+}
+
+#[test]
+fn completion_operations_carry_the_run_environment_request_id() {
+    let text: agent_core::state::RoomText = "reply".to_owned().try_into().unwrap();
+    let request = RoomRequest::Post {
+        text: text.clone(),
+        reply_to: None,
+        request: Some("try-1".parse().unwrap()),
+    };
+    let expected = RoomRequest::CarriedPost {
+        text,
+        reply_to: None,
+        turn: ControlToken::new("invented-carrier".into()),
+        request: Some("try-1".parse().unwrap()),
+    };
+    assert_eq!(
+        with_turn(request, Some(OsStr::new("invented-carrier"))).unwrap(),
+        expected
+    );
 }
 
 #[test]

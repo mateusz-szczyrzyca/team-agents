@@ -357,3 +357,88 @@ async fn room_propagates_output_and_unexpected_reply_errors() {
     assert_eq!(out, "");
     assert_eq!(daemon.requests().len(), 1);
 }
+
+#[tokio::test]
+async fn agent_room_post_sends_a_fresh_request_id_each_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
+    });
+    for _ in 0..2 {
+        let (result, out) = execute(&dir, &["room", "post", "reply"]).await;
+        assert!(matches!(result, Ok(())), "{result:?}");
+        assert_eq!(out, "");
+    }
+    let sent = daemon.requests();
+    let mut ids = Vec::new();
+    for request in &sent {
+        let Request::Room(RoomRequest::Post {
+            text: sent_text,
+            reply_to,
+            request: id,
+        }) = &request.command
+        else {
+            panic!("a room post: {:?}", request.command);
+        };
+        assert_eq!(sent_text.as_str(), "reply");
+        assert_eq!(*reply_to, None);
+        let id = id.clone().expect("the post carries a request id");
+        assert_eq!(id.as_str().parse::<agent_core::ids::RoomRequestId>().unwrap(), id);
+        ids.push(id);
+    }
+    let [first, second] = ids.as_slice() else {
+        panic!("two posts send two request ids: {ids:?}");
+    };
+    assert_ne!(first, second, "two calls send two different ids");
+}
+
+#[tokio::test]
+async fn agent_room_post_reuses_the_given_request_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        line(
+            request,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        )
+    });
+    let (result, out) = execute(&dir, &["room", "post", "reply", "--request", "try-1"]).await;
+    assert!(matches!(result, Ok(())), "{result:?}");
+    assert_eq!(out, "");
+    assert_eq!(
+        daemon.requests().into_iter().map(|r| r.command).collect::<Vec<_>>(),
+        vec![Request::Room(RoomRequest::Post {
+            text: text("reply"),
+            reply_to: None,
+            request: Some("try-1".parse::<agent_core::ids::RoomRequestId>().unwrap()),
+        })],
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_room_post_that_times_out_is_not_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |_request| Answer::Silence);
+    let (result, out) = execute(&dir, &["room", "post", "ready for review", "--request", "retry-me-1"]).await;
+    assert_eq!(out, "");
+    let error = result.expect_err("the answer did not come within the deadline");
+    let mut err = Vec::new();
+    let code = crate::finish(Err(error), &mut err).unwrap();
+    assert_eq!(
+        code,
+        ExitCode::from(crate::commands::room::RoomError::REFUSED_TEMPORARY)
+    );
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "agent: Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice. (retry-me-1)\n"
+    );
+    drop(daemon);
+}

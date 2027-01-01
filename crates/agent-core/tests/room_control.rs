@@ -86,6 +86,31 @@ fn an_old_say_request_without_the_field_still_parses() {
 }
 
 #[test]
+fn an_old_carried_post_without_the_field_still_parses() {
+    let old = serde_json::json!({
+        "command": "room",
+        "action": "carried_post",
+        "text": "hello",
+        "reply_to": null,
+        "turn": "invented-turn"
+    });
+    let expected = RoomRequest::CarriedPost {
+        text: "hello".to_owned().try_into().unwrap(),
+        reply_to: None,
+        turn: ControlToken::new("invented-turn".to_owned()),
+        request: None,
+    };
+    let request = Request::new(RequestId(1), Client::Cli, Command::Room(expected));
+    let line = serde_json::json!({
+        "protocol": 3, "id": 1, "client": {"kind": "cli"}, "request": old
+    })
+    .to_string();
+    assert_eq!(Request::from_line(&line).unwrap(), request, "old {old}");
+    let value: serde_json::Value = serde_json::from_str(&request.to_line().unwrap()).unwrap();
+    assert!(value["request"].get("request").is_none(), "absent ids are not written");
+}
+
+#[test]
 fn an_old_applied_reply_without_the_entry_field_still_parses() {
     let reply = Frame::Response(Response::ok(
         RequestId(1),
