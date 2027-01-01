@@ -914,16 +914,28 @@ pub struct RoomRequestId(String);
 text_newtype!(RoomRequestId, InvalidRoomRequestId, check_room_request_id);
 
 impl RoomRequestId {
-    /// A fresh request id for one post of this process: the whole-second wall-clock time, a
-    /// counter that rises with every fresh id and the process id, hexadecimal. Tests replace the
-    /// clock; the format promise is hexadecimal text within the byte bound, never empty.
+    /// A fresh request id for one post of this process: a counter that rises with every fresh id,
+    /// the whole-second wall-clock time, the counter again folded modulo 16 and the process id,
+    /// all hexadecimal and concatenated. Only the format promise is binding: hexadecimal text
+    /// within the byte bound, never empty, and two fresh ids never equal.
     #[must_use]
     pub fn fresh() -> Self {
-        // Stub of the RED commit: an empty id. The GREEN commit builds the real one.
-        Self(String::new())
+        /// The count of fresh ids this process has named; only [`RoomRequestId::fresh`] touches it.
+        static FRESH_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // Relaxed is enough: the counter only keeps two calls in one second apart; testing is with
+        // real time and the process id inside the id.
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let count = FRESH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("{count:x}{seconds:x}{:x}{pid}", count % 16, pid = std::process::id());
+        debug_assert!(
+            check_room_request_id(&id).is_ok(),
+            "fresh id {id:?} breaks its own rules"
+        );
+        Self(id)
     }
 }
-
 /// The rule of [`RoomRequestId`] that a text breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum RoomRequestIdRule {
@@ -960,8 +972,16 @@ fn check_room_request_id(text: &str) -> Result<(), InvalidRoomRequestId> {
             rule,
         })
     };
-    // Stub of the RED commit: it accepts every text yet. The GREEN commit makes the rules real.
-    let _ = text;
+    // The rules of a post's request id: non-empty, within the bound, alphanumerics and '-'.
+    if text.is_empty() {
+        return refuse(RoomRequestIdRule::Empty);
+    }
+    if text.len() > MAX_ROOM_REQUEST_ID_LEN {
+        return refuse(RoomRequestIdRule::TooLong);
+    }
+    if let Some(bad) = text.chars().find(|&c| !(c.is_ascii_alphanumeric() || c == '-')) {
+        return refuse(RoomRequestIdRule::ForbiddenChar(bad));
+    }
     Ok(())
 }
 
