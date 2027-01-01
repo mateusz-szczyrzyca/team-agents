@@ -2,9 +2,9 @@
 use super::actions::{BoundedCount, MAX_PROPOSAL_BYTES, RETAINED_BUDGET_BYTES};
 use super::{Client, Failure, FailureKind, Owner, OwnerError, Reply, RoomAuthor, Timestamp, refused};
 use agent_core::config::{Agreement as ConfiguredAgreement, SupervisorName};
-use agent_core::log::LogEvent;
 use agent_core::decide::agreement::{self, Ballot, Voter};
 use agent_core::decide::control::{Authority, supervisor_may};
+use agent_core::log::LogEvent;
 use agent_core::protocol::{Command, ProposalView};
 use agent_core::state::{Proposal, ProposalId, ProposalSettlement, RoomText, Settlement, Vote};
 
