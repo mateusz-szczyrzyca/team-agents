@@ -630,6 +630,63 @@ async fn a_show_view_over_the_answer_budget_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn a_show_json_view_whose_escaped_record_passes_the_budget_is_refused() {
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy};
+    use agent_core::ids::RunId;
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::log::LogView;
+    use agent_runtime::history::Store;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    let team = seeded_team(&path);
+    let run: RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens");
+    db.write(&[Record::Run(Box::new(RunStart {
+        run,
+        team: team.clone(),
+        task: "task-20261121-132909-0001".parse().expect("a literal id is valid"),
+        at: at(),
+        agent: AgentIdentity {
+            name: "claude-2".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Claude,
+            model: None,
+        },
+        role: Role::Solo,
+        rounds: vec!["round-20261121-132909-q1w2".parse().expect("a literal id is valid")],
+        why: RunWhy::FirstRun,
+        prompt: "\u{1}".repeat(5_000),
+        worktree: "/home/example/worktrees/example/task"
+            .parse()
+            .expect("a literal path is valid"),
+        branch: "agents/example/task".parse().expect("a literal branch is valid"),
+        session: None,
+    }))])
+    .expect("the escaped run is written");
+    drop(db);
+    let request = HistoryViewRequest {
+        view: HistoryView::Show {
+            subject: LogView::Runs,
+            round: None,
+            team: Some(team),
+            task: None,
+            run: None,
+            agent: None,
+            format: ViewFormat::Json,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 1_000)
+        .await
+        .expect_err("the escaped record passes the answer budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("--no-steps"), "{error:?}");
+}
+
 #[test]
 fn a_cancelled_show_stops_and_a_later_read_works() {
     use agent_core::local_time::Zone;
