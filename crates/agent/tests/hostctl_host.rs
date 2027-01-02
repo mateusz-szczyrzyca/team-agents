@@ -611,6 +611,7 @@ async fn a_humans_host_request_is_not_written_to_the_room() -> Result<(), TestEr
         ),
     )
     .await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     let audits = owner.captured()?;
     service.start_kill()?;
     timeout(IO_TIMEOUT, service.wait()).await??;
