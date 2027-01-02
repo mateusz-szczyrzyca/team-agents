@@ -726,11 +726,11 @@ fn test_lock_line(facts: &TestLockFacts) -> String {
     let Some(holder) = &facts.holder else {
         return String::from("test lock: free");
     };
-    let task = holder.task.as_ref().map_or(String::new(), |task| format!(" task {task}"));
-    format!(
-        "test lock: held by {}{task} for {} min",
-        holder.label, holder.minutes
-    )
+    let task = holder
+        .task
+        .as_ref()
+        .map_or(String::new(), |task| format!(" task {task}"));
+    format!("test lock: held by {}{task} for {} min", holder.label, holder.minutes)
 }
 
 /// The `sizes` line: the build directory and the history, and how long ago they were measured.
