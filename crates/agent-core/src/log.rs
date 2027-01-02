@@ -464,6 +464,18 @@ pub enum LogEvent {
     SupervisorRequested,
     /// A redacted global room entry committed before its state copy. Field: `entry` (the complete `RoomEntry`).
     RoomPosted,
+    /// A supervisor's proposal was saved and its supervisors woken. Fields: `proposal` (its `P-N` id), `by` (the
+    /// proposer) and `command` (the command's name).
+    ProposalOpened,
+    /// A vote on a saved proposal was recorded, by a supervisor or by the human (`by` is then `human`). Fields:
+    /// `proposal`, `by` (the voter) and `yes`. A supervisor's vote that leaves the proposal open has only `proposal`:
+    /// its voter and side stay hidden from the history until the proposal is resolved, and the human's vote always
+    /// carries them.
+    ProposalVoted,
+    /// A proposal was settled. Fields: `proposal` and `outcome`: `run`, `rejected` (by the human), or `dropped` when
+    /// its target or its proposer's permission was gone when it was to run, or when its proposer or the lead is no
+    /// longer a configured supervisor.
+    ProposalResolved,
 }
 
 impl Keyword for LogEvent {
@@ -639,7 +651,10 @@ impl LogEvent {
             | Self::SandboxApplied
             | Self::RunLimitsApplied
             | Self::SupervisorRequested
-            | Self::RoomPosted => LogLevel::Info,
+            | Self::RoomPosted
+            | Self::ProposalOpened
+            | Self::ProposalVoted
+            | Self::ProposalResolved => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }
@@ -1018,7 +1033,10 @@ impl From<&LogEntry> for HistoryRow {
     }
 }
 /// The single subject printed by a scoped history query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString, strum::VariantNames)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display, strum::EnumString, strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
 #[strum(parse_err_ty = UnknownKeyword, parse_err_fn = UnknownKeyword::of::<LogView>)]
 pub enum LogView {
     /// Tasks with the latest recorded run status.

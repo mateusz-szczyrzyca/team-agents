@@ -47,12 +47,14 @@ fn human(text: &str) -> RoomRequest {
     RoomRequest::Say {
         supervisor: None,
         text: text.to_owned().try_into().unwrap(),
+        request: None,
     }
 }
 fn post(text: &str) -> RoomRequest {
     RoomRequest::Post {
         text: text.to_owned().try_into().unwrap(),
         reply_to: None,
+        request: None,
     }
 }
 fn supervisor() -> Authority {
@@ -65,7 +67,13 @@ fn supervisor() -> Authority {
 async fn the_human_says_to_the_supervisors() {
     let (_daemon, mut owner, _sinks, started) = setup(true).await;
     let result = ask(&mut owner, human("hello 世界"), Authority::Owner).await;
-    assert_eq!(result, Ok(Reply::Applied { tasks: vec![] }));
+    assert_eq!(
+        result,
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
+    );
     let entry = owner.parts.state.room().first().unwrap();
     assert_eq!(
         (
@@ -93,6 +101,7 @@ async fn named_human_messages_validate_the_recipient_and_keep_the_web_login() {
     let unknown = RoomRequest::Say {
         supervisor: Some("missing".parse().unwrap()),
         text: "hello".to_owned().try_into().unwrap(),
+        request: None,
     };
     assert_eq!(
         ask(&mut owner, unknown, Authority::Owner).await,
@@ -109,12 +118,19 @@ async fn named_human_messages_validate_the_recipient_and_keep_the_web_login() {
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: "directed".to_owned().try_into().unwrap(),
+                request: None,
             },
             DecidedBy::Human,
         )
         .await
         .unwrap();
-    assert_eq!(result, Ok(Reply::Applied { tasks: vec![] }));
+    assert_eq!(
+        result,
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
+    );
     let entry = owner.parts.state.room().first().unwrap();
     assert_eq!(entry.to.as_ref().unwrap().supervisor().as_str(), "alpha");
     assert_eq!(
@@ -133,10 +149,14 @@ async fn a_post_outside_a_turn_wakes_no_one() {
     let request = RoomRequest::Post {
         text: "reply".to_owned().try_into().unwrap(),
         reply_to: Some("M-1".parse().unwrap()),
+        request: None,
     };
     assert_eq!(
         ask(&mut owner, request, supervisor()).await,
-        Ok(Reply::Applied { tasks: vec![] })
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
     );
     let entry = owner.parts.state.room().first().unwrap().clone();
     assert_eq!(entry.from, RoomAuthor::Supervisor("alpha".parse().unwrap()));
@@ -155,7 +175,10 @@ async fn the_seventh_post_in_an_hour_is_refused() {
     for _ in 0..6 {
         assert_eq!(
             ask(&mut owner, post("reply"), supervisor()).await,
-            Ok(Reply::Applied { tasks: vec![] })
+            Ok(Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            })
         );
         daemon.clock.advance(time::Duration::minutes(1));
     }
@@ -171,7 +194,10 @@ async fn the_seventh_post_in_an_hour_is_refused() {
     daemon.clock.advance(time::Duration::minutes(54));
     assert_eq!(
         ask(&mut owner, post("allowed"), supervisor()).await,
-        Ok(Reply::Applied { tasks: vec![] })
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
     );
     started.writer.close().unwrap();
 }
@@ -182,7 +208,10 @@ async fn room_reads_page_entries_after_a_numeric_cursor_for_both_roles() {
     for _ in 0..102 {
         assert_eq!(
             ask(&mut owner, human("entry"), Authority::Owner).await,
-            Ok(Reply::Applied { tasks: vec![] })
+            Ok(Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            })
         );
     }
     let expected = owner.parts.state.room().to_vec();
@@ -337,7 +366,10 @@ async fn room_validation_refuses_redaction_expansion_and_keeps_serving_requests(
             );
             assert_eq!(
                 validation_request(&mut owner, human("hello"), Authority::Owner).await,
-                Ok(Reply::Applied { tasks: vec![] })
+                Ok(Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                })
             );
             assert_eq!(owner.parts.state.room().len(), 1);
             started.writer.close().unwrap();
@@ -352,6 +384,7 @@ async fn room_validation_refuses_secret_identities_and_keeps_serving_requests() 
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: "hello".to_owned().try_into().unwrap(),
+                request: None,
             },
             Authority::Owner,
         ),
@@ -388,9 +421,43 @@ async fn room_validation_refuses_secret_identities_and_keeps_serving_requests() 
         );
         assert_eq!(
             validation_request(&mut owner, human("hello"), Authority::Owner).await,
-            Ok(Reply::Applied { tasks: vec![] })
+            Ok(Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            })
         );
         assert_eq!(owner.parts.state.room().len(), 1);
         started.writer.close().unwrap();
     }
+}
+
+/// An owner host action is retained and acknowledged with `Applied`, the reply of every room write: the host
+/// helper's room audit reads that reply as retained (the status dedup of #1313 counts on it).
+#[tokio::test]
+async fn an_owner_host_action_is_retained_and_acknowledged_as_applied() {
+    let (_daemon, mut owner, _sinks, started) = setup(true).await;
+    let action = RoomRequest::HostAction {
+        supervisor: "alpha".parse().unwrap(),
+        verb: agent_core::hostctl::HostVerb::Status,
+        mode: None,
+        outcome: agent_core::hostctl::HostOutcome::Refused,
+        detail: Some("refused: a rebuild request is running".to_owned().try_into().unwrap()),
+    };
+    assert_eq!(
+        ask(&mut owner, action, Authority::Owner).await,
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
+    );
+    let entry = owner.parts.state.room().last().unwrap();
+    assert_eq!(
+        (entry.from.clone(), entry.kind, entry.text.as_str()),
+        (
+            RoomAuthor::Daemon,
+            RoomKind::Action,
+            "supervisor:alpha hostctl status daemon: refused: refused: a rebuild request is running"
+        )
+    );
+    started.writer.close().unwrap();
 }

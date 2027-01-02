@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use agent_core::config::{CheckName, OnFail, RepoName, RulesFileName, StageName};
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
@@ -12,7 +12,9 @@ use agent_core::state::{
     Acceptance, AcceptanceBy, AcceptanceQuestionState, CommitId, FollowUpKey, PrNumber, StageCheckOutcome,
     StageCheckRecord, TaskListText, Team, Timestamp,
 };
-use agent_core::task_list::{TaskListError, WorkerStepsError, suspect_item_lines};
+use agent_core::task_list::{
+    ListCheckError, ProducedError, TaskListError, WorkerStepsError, check_like_run, suspect_rows,
+};
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
@@ -83,8 +85,22 @@ pub(super) enum FollowUpRefusal {
     SuspectItems(String, String),
     #[error("follow-up task list {0}: {1}")]
     InvalidWorkerSteps(String, #[source] WorkerStepsError),
+    #[error("follow-up task list {0}: {1}")]
+    InvalidProduced(String, #[source] ProducedError),
     #[error("agents of team {0}: {1}")]
     InvalidAgents(TeamId, #[source] AgentListError),
+}
+
+impl FollowUpRefusal {
+    /// Maps a [`ListCheckError`] from [`check_like_run`] onto the refusal variant for `name`.
+    fn from_check(name: String, error: ListCheckError) -> Self {
+        match error {
+            ListCheckError::Parse(source) => Self::InvalidTaskList(name, source),
+            ListCheckError::SuspectItems(suspect) => Self::SuspectItems(name, suspect_rows(&suspect)),
+            ListCheckError::WorkerSteps(source) => Self::InvalidWorkerSteps(name, source),
+            ListCheckError::Produced(source) => Self::InvalidProduced(name, source),
+        }
+    }
 }
 
 /// Whether `record` is a failed or timed-out `before_task_closes` record of `commit` for one of `checks`.
@@ -470,8 +486,6 @@ impl Owner {
         let found = self.parts.state.team(source);
         let found = found.ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
         let repo = found.repo().clone();
-        let checkout = self.checkout_of_repo(&repo).await;
-        let checkout = checkout.ok_or_else(|| FollowUpRefusal::NoCheckout(repo.clone()))?;
         let text = match &list {
             FollowUpList::File(file) => {
                 let rules = self.parts.store.home().rules_dir();
@@ -492,39 +506,71 @@ impl Owner {
         let merged = pr.map_or_else(String::new, |pr| format!(", after the merge of pull request {pr}"));
         let header = format!("Follow-up of team {source}: check {check} {outcome} on {commit}{merged}. Its output:");
         let task_list_text = agent_core::follow_up::task_list_with_output(&text, &header, &lines);
+        let agents = team_roster_agents(found).map_err(|e| FollowUpRefusal::InvalidAgents(source.clone(), e))?;
+        let coordinator = CoordinatorChoice::Explicit(found.crew().coordinator().map(|m| m.agent().agent_name()));
+        self.team_run_request(source, &list.name(), task_list_text, agents, coordinator)
+            .await
+    }
+
+    /// Builds a [`RunRequest`] using `source`'s repository, checkout and merge mode, checking `text` with
+    /// [`check_like_run`] and choosing the coordinator according to `coordinator`.
+    ///
+    /// # Errors
+    /// A [`FollowUpRefusal`] when `source` or its checkout is gone or `text` fails `agent run` checks.
+    pub(super) async fn team_run_request(
+        &self,
+        source: &TeamId,
+        list_name: &str,
+        text: String,
+        agents: AgentList,
+        coordinator: CoordinatorChoice,
+    ) -> Result<RunRequest, FollowUpRefusal> {
+        let found = self.parts.state.team(source);
+        let found = found.ok_or_else(|| FollowUpRefusal::TeamGone(source.clone()))?;
+        let (repo, merge) = (found.repo().clone(), found.merge());
+        let checkout = self.checkout_of_repo(&repo).await;
+        let checkout = checkout.ok_or_else(|| FollowUpRefusal::NoCheckout(repo.clone()))?;
+        let parsed = check_like_run(&text).map_err(|e| FollowUpRefusal::from_check(list_name.to_owned(), e))?;
+        let coordinator = match coordinator {
+            CoordinatorChoice::Explicit(chosen) => chosen,
+            CoordinatorChoice::ListOrFirst => parsed.coordinator().cloned().or_else(|| {
+                (agents.as_slice().len() > 1)
+                    .then(|| agents.as_slice().first().cloned())
+                    .flatten()
+            }),
+        };
         let task_list =
-            TaskListText::new(task_list_text).map_err(|e| FollowUpRefusal::InvalidTaskList(list.name(), e))?;
-        let suspect = suspect_item_lines(task_list.text());
-        if !suspect.is_empty() {
-            let rows: Vec<String> = suspect
-                .iter()
-                .map(|l| format!("  line {}: {}", l.line, l.text))
-                .collect();
-            return Err(FollowUpRefusal::SuspectItems(list.name(), rows.join("\n")));
-        }
-        for item in task_list.list().items() {
-            task_list
-                .list()
-                .worker_steps(item.id)
-                .map_err(|e| FollowUpRefusal::InvalidWorkerSteps(list.name(), e))?;
-        }
-        let mut names: Vec<AgentName> = Vec::new();
-        for (role, member) in found.crew().roster() {
-            if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) {
-                names.push(member.agent().agent_name());
-            }
-        }
-        let agents = AgentList::try_from(names).map_err(|e| FollowUpRefusal::InvalidAgents(source.clone(), e))?;
+            TaskListText::new(text).map_err(|e| FollowUpRefusal::InvalidTaskList(list_name.to_owned(), e))?;
         Ok(RunRequest {
             allow_unpushed_base: false,
             repo,
             checkout,
             agents,
             task_list,
-            coordinator: found.crew().coordinator().map(|member| member.agent().agent_name()),
-            merge: found.merge(),
+            coordinator,
+            merge,
         })
     }
+}
+
+/// How [`Owner::team_run_request`] picks the `coordinator` field of the [`RunRequest`].
+pub(super) enum CoordinatorChoice {
+    /// Use the explicit coordinator (`None` for a solo team or automatic selection).
+    Explicit(Option<agent_core::ids::AgentName>),
+    /// Use the task list's `Coordinator:` line, or the first requested agent when starting a multi-agent team.
+    ListOrFirst,
+}
+
+/// The roster of `team`, coordinator first, deduplicated into an [`AgentList`].
+pub(super) fn team_roster_agents(team: &Team) -> Result<AgentList, AgentListError> {
+    let mut names = Vec::new();
+    for (role, m) in team.crew().roster() {
+        let name = m.agent().agent_name();
+        if matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    AgentList::try_from(names)
 }
 
 #[cfg(test)]

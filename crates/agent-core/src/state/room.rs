@@ -59,7 +59,7 @@ impl From<RoomId> for String {
     }
 }
 /// Authenticated author; a quoted human instruction never changes this identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum RoomAuthor {
     /// A human, optionally identified by the dashboard login.
@@ -257,6 +257,12 @@ pub(super) struct RoomState {
     /// Retained change proposals; absent in state written before agreement handling.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) proposals: Vec<super::proposal::Proposal>,
+    /// How the supervisors settled proposals; absent in state written before settlements were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) settlements: Vec<super::proposal::ProposalSettlement>,
+    /// Proposals whose unresolved outcome the human was told about; absent in state written before the deadline notice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) escalations: Vec<super::proposal::ProposalId>,
 }
 #[cfg(test)]
 mod tests;

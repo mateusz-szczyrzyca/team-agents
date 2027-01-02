@@ -143,7 +143,7 @@ use agent_core::decide::slot::{Going, Queued, busy_run, limit_for, runs_going};
 use agent_core::decide::visible::RunPermit;
 use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
 use agent_core::hostctl::RateLimit;
-use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
+use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoomRequestId, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -157,7 +157,8 @@ use agent_core::protocol::{
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
     BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
-    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team, Timestamp,
+    QuestionError, RoomAuthor, RoomId, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team,
+    Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -358,6 +359,9 @@ pub(crate) enum OwnerError {
     /// The permanent finding numbers have been used up.
     #[error("cannot number review findings")]
     FindingNumbers(#[from] agent_core::state::FindingNumbersExhausted),
+    /// The durable produced-list send-back record could not be read or written.
+    #[error(transparent)]
+    ProducedSentBack(#[from] rounds::ProducedSentBackError),
     /// A team notice of a busy hand-over cannot be constructed.
     #[error(transparent)]
     BusyNotice(#[from] takeover::BusyNoticeError),
@@ -889,6 +893,9 @@ pub(super) struct Owner {
     pub(super) task_git: agent_runtime::git::task::TaskGit,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
+    /// Judgements still to skip before an unresolved notice is tried again, after a delivery missed its budget: a
+    /// command that hangs is not run at every tick. Zero when no delivery is held back.
+    notice_retry_skips: u32,
     /// The runs that are going.
     runs: JoinSet<Result<RunVerdict, EngineError>>,
     /// The task of each run that is going, by the run's task in the runtime.
@@ -938,6 +945,10 @@ pub(super) struct Owner {
     room_token_factory: agent_runtime::control_tokens::TokenFactory,
     /// Successful outside-turn posts in the last hour; resets on restart.
     room_posts: HashMap<agent_core::ids::SupervisorName, Vec<Timestamp>>,
+    /// For each author the last 64 request ids of its posts with the entry each first send wrote; an id
+    /// on the list answers the read instead of writing again. In memory only: an id from before a restart is simply
+    /// unknown, and a repeat then writes a copy once.
+    room_seen: HashMap<RoomAuthor, VecDeque<(RoomRequestId, RoomId)>>,
     /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
     /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
     bus_notices_told: HashSet<TaskId>,
@@ -1259,6 +1270,7 @@ impl Owner {
             bus_host_failures: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             task_git,
             idle_attempts: HashMap::new(),
+            notice_retry_skips: 0,
             parts: Box::new(parts),
             runs: JoinSet::new(),
             running: HashMap::new(),
@@ -1279,6 +1291,7 @@ impl Owner {
             hangs: HashMap::new(),
             supervisor_notices: Box::default(),
             room_posts: HashMap::new(),
+            room_seen: HashMap::new(),
             room_secrets: agent_runtime::control_tokens::RuntimeSecrets::default(),
             room_token_factory: crate::control_tokens::generate,
             bus_notices_told: HashSet::new(),
@@ -1551,6 +1564,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
+                Some(joined) = self.watch.produced_list_starts.answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    Box::pin(self.produced_list_answer_done(joined)).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
+                }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined).await?;
@@ -1601,19 +1620,7 @@ impl Owner {
                     self.note_busy(OwnerStep::RequestCheck, started, ended);
                 }
                 _ = tick.tick() => {
-                    let started = Timestamp::now(&self.parts.clock)?;
-                    let now = Timestamp::now(&self.parts.clock)?;
-                    if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
-                        self.write_heartbeat(now, &mut alive_at).await;
-                    }
-                    self.wake_due().await?;
-                    self.look_at_every_team();
-                    self.retry_stage_observations().await?;
-                    self.judge_refused_saves().await?;
-                    self.check_lead_shifts().await?;
-                    self.expire_room_turn(now).await?;
-                    let ended = Timestamp::now(&self.parts.clock)?;
-                    self.note_busy(OwnerStep::Tick, started, ended);
+                    self.on_tick(&mut alive_at).await?;
                 }
             }
         }
@@ -1626,6 +1633,8 @@ impl Owner {
         self.watch.follow_up_answers.abort_all();
         // An after-merge follow-up start still waiting for its answer is started again by the recovery after the restart.
         self.watch.after_merge_follow_ups_pending.clear();
+        self.watch.produced_list_starts.pending.clear();
+        self.watch.produced_list_starts.answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
@@ -1791,6 +1800,7 @@ impl Owner {
         self.recover_stage_questions().await?;
         Box::pin(self.recover_acceptance_questions()).await?;
         Box::pin(self.recover_after_merge_questions()).await?;
+        Box::pin(self.recover_produced_list_questions()).await?;
         self.recover_after_pr_merged_stages().await?;
         Box::pin(self.recover_stage_observations()).await?;
         self.hold_restarted_opinions().await?;
@@ -5091,7 +5101,7 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "worker requests are answered by the owner, not answered from the state".to_owned(),
             }),
-            Command::Subscribe(_) | Command::History(_) => Err(Failure {
+            Command::Subscribe(_) | Command::History(_) | Command::HistoryView(_) => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a subscription is made by the connection, not asked of the owner".to_owned(),
             }),
@@ -5837,6 +5847,28 @@ impl Owner {
                 ),
             }
         }
+        Ok(())
+    }
+
+    /// Runs the work of one tick of the owner's loop: the heartbeat, the scans and the deadlines of the room.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the clock or a step that must succeed fails; the loop then ends with it.
+    pub(super) async fn on_tick(&mut self, alive_at: &mut Option<Timestamp>) -> Result<(), OwnerError> {
+        let started = Timestamp::now(&self.parts.clock)?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
+            self.write_heartbeat(now, alive_at).await;
+        }
+        self.wake_due().await?;
+        self.look_at_every_team();
+        self.retry_stage_observations().await?;
+        self.judge_refused_saves().await?;
+        self.check_lead_shifts().await?;
+        self.expire_room_turn(now).await?;
+        self.expire_proposals(now).await?;
+        let ended = Timestamp::now(&self.parts.clock)?;
+        self.note_busy(OwnerStep::Tick, started, ended);
         Ok(())
     }
 

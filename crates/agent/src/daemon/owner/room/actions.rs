@@ -159,6 +159,13 @@ impl Owner {
             self.parts.state.set_proposals(previous);
             return Err(error);
         }
+        tracing::info!(
+            event = agent_core::log::LogEvent::ProposalOpened.as_str(),
+            proposal = %id,
+            by = %by,
+            command = command_name,
+            "a proposal was opened"
+        );
         let open_text = format!("proposal {id} opened by {by}: {command_name}");
         // The proposal is already saved and acknowledged; a failed room audit is a side effect and its wake still
         // goes out, so a retry does not create a second proposal.
@@ -228,6 +235,7 @@ impl Owner {
             | Command::Show(_)
             | Command::Subscribe(_)
             | Command::History(_)
+            | Command::HistoryView(_)
             | Command::RestartCheck
             | Command::Room(_)
             | Command::Gate(_)
@@ -266,7 +274,12 @@ impl Owner {
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let id = match self.check_room_action() {
             Ok(Some(id)) => id,
-            Ok(None) => return Ok(Ok(Reply::Applied { tasks: vec![] })),
+            Ok(None) => {
+                return Ok(Ok(Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }));
+            }
             Err(failure) => return Ok(Err(failure)),
         };
         let text = self
@@ -283,7 +296,12 @@ impl Owner {
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let id = match self.check_room_action() {
             Ok(Some(id)) => id,
-            Ok(None) => return Ok(Ok(Reply::Applied { tasks: vec![] })),
+            Ok(None) => {
+                return Ok(Ok(Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }));
+            }
             Err(failure) => return Ok(Err(failure)),
         };
         self.post_room_action(id, text).await

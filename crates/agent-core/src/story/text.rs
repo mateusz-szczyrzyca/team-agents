@@ -23,16 +23,20 @@ use crate::log::render::event::{Detail, event_text};
 use crate::protocol::{Client, ControlAction, Target};
 use crate::state::{AnsweredVia, CommitId, PrNumber, RunEnd, Timestamp};
 
-use super::{PREVIEW_LINES, PromptView, RunExit, RunFacts, Selection, StepView, StoryOptions, usage_line};
+use super::{PREVIEW_LINES, PromptView, RunExit, RunFacts, Selection, StepView, StoryOptions, StoryStop, usage_line};
 
 /// How many characters of an ID of a commit a story shows.
 const SHORT_COMMIT_CHARS: usize = 7;
 
 /// The page being written.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Page {
     /// The text so far.
     text: String,
+    /// The byte budget and cancellation probe when bounded.
+    limit: Option<(usize, Box<dyn Fn() -> bool + Send + Sync>)>,
+    /// Why writing stopped, if it did.
+    stopped: Option<StoryStop>,
     /// The zone the times of the page are written in; the RFC 3339 form of the files by default.
     zone: Zone,
     /// The usage of the runs that have a row; empty when the history keeps none, which tells no usage line.
@@ -42,8 +46,27 @@ struct Page {
 }
 
 impl Page {
+    /// Reserves `bytes` more of the budget and whether the render may continue.
+    fn room(&mut self, bytes: usize) -> bool {
+        if self.stopped.is_none() && self.limit.as_ref().is_some_and(|(_, cancelled)| cancelled()) {
+            self.stopped = Some(StoryStop::Cancelled);
+        }
+        if self.stopped.is_none()
+            && self
+                .limit
+                .as_ref()
+                .is_some_and(|(limit, _)| self.text.len().saturating_add(bytes) > *limit)
+        {
+            self.stopped = Some(StoryStop::TooLarge);
+        }
+        self.stopped.is_none()
+    }
+
     /// A line of `text`, indented by `indent` spaces.
     fn line(&mut self, indent: usize, text: &str) {
+        if !self.room(indent.saturating_add(text.len()).saturating_add(1)) {
+            return;
+        }
         self.text.push_str(&" ".repeat(indent));
         self.text.push_str(text);
         self.text.push('\n');
@@ -51,12 +74,17 @@ impl Page {
 
     /// An empty line.
     fn blank(&mut self) {
-        self.text.push('\n');
+        if self.room(1) {
+            self.text.push('\n');
+        }
     }
 
     /// `text` as it was stored, between two marker lines that say what it is and how long.
     fn raw(&mut self, indent: usize, label: &str, text: &str) {
         self.line(indent, &format!("----- {label} ({} bytes) -----", text.len()));
+        if !self.room(text.len()) {
+            return;
+        }
         self.text.push_str(text);
         if !text.ends_with('\n') {
             self.text.push('\n');
@@ -80,56 +108,63 @@ pub(super) fn render(
     options: StoryOptions,
     zone: Zone,
     facts: &RunFacts,
-) -> String {
+    bounded: Option<(usize, Box<dyn Fn() -> bool + Send + Sync>)>,
+) -> (String, Option<StoryStop>) {
     let mut page = Page {
+        limit: bounded,
         zone,
         usage: facts.usage.clone(),
         exits: facts.exits.clone(),
         ..Page::default()
     };
+    if !page.room(0) {
+        return (page.text, page.stopped);
+    }
     let team = chosen.first().map(|record| record.team.clone());
-    let start = chosen.iter().find_map(|record| match &record.record {
-        Record::Team(start) => Some((*record, start.as_ref())),
-        Record::Round(_)
-        | Record::Run(_)
-        | Record::Launch(_)
-        | Record::Step(_)
-        | Record::RunStopCause { .. }
-        | Record::RunEnd(_)
-        | Record::Session(_)
-        | Record::Changes(_)
-        | Record::Snapshot(_)
-        | Record::Event(_) => None,
-    });
+    let mut start = None;
+    for record in chosen {
+        if !page.room(0) {
+            break;
+        }
+        if let Record::Team(team) = &record.record {
+            start = Some((*record, team.as_ref()));
+            break;
+        }
+    }
     match (selection, team) {
         (Selection::Round(round), Some(team)) => {
             round_part(&mut page, chosen, round, &team);
             team_part(&mut page, start, chosen, false);
             page.line(0, "Story");
             page.blank();
-            let own = in_round(chosen, round, true);
+            let own = in_round(&mut page, chosen, round, true);
             blocks(&mut page, &own, options);
             no_pull_request(&mut page, &own);
         }
         (Selection::Team(team), _) => {
             page.line(0, &format!("Team {team}"));
             team_part(&mut page, start, chosen, true);
-            for round in rounds_of(chosen) {
+            for round in rounds_of(&mut page, chosen) {
+                if !page.room(0) {
+                    break;
+                }
                 page.blank();
                 round_part(&mut page, chosen, &round, team);
                 page.line(0, "Story");
                 page.blank();
-                let own = in_round(chosen, &round, false);
+                let own = in_round(&mut page, chosen, &round, false);
                 blocks(&mut page, &own, options);
                 no_pull_request(&mut page, &own);
             }
-            let alone: Vec<&SequencedRecord> = chosen
-                .iter()
-                .copied()
-                .filter(|record| {
-                    (record.rounds.is_empty() && !matches!(record.record, Record::Team(_))) || is_team_ended(record)
-                })
-                .collect();
+            let mut alone: Vec<&SequencedRecord> = Vec::new();
+            for record in chosen.iter().copied() {
+                if !page.room(0) {
+                    break;
+                }
+                if (record.rounds.is_empty() && !matches!(record.record, Record::Team(_))) || is_team_ended(record) {
+                    alone.push(record);
+                }
+            }
             if !alone.is_empty() {
                 page.blank();
                 page.line(0, "Team events");
@@ -139,7 +174,7 @@ pub(super) fn render(
         }
         (Selection::Round(_), None) => {}
     }
-    page.text
+    (page.text, page.stopped)
 }
 
 /// Whether `record` is the end of the team.
@@ -151,22 +186,34 @@ const fn is_team_ended(record: &SequencedRecord) -> bool {
 }
 
 /// The records that belong to `round` and tell what happened in it, not its opening; `with_team_end` keeps the team end.
-fn in_round<'a>(chosen: &[&'a SequencedRecord], round: &RoundId, with_team_end: bool) -> Vec<&'a SequencedRecord> {
-    chosen
-        .iter()
-        .copied()
-        .filter(|record| {
-            record.rounds.contains(round)
-                && !matches!(record.record, Record::Round(_))
-                && (with_team_end || !is_team_ended(record))
-        })
-        .collect()
+fn in_round<'a>(
+    page: &mut Page,
+    chosen: &[&'a SequencedRecord],
+    round: &RoundId,
+    with_team_end: bool,
+) -> Vec<&'a SequencedRecord> {
+    let mut own = Vec::new();
+    for record in chosen.iter().copied() {
+        if !page.room(0) {
+            break;
+        }
+        if record.rounds.contains(round)
+            && !matches!(record.record, Record::Round(_))
+            && (with_team_end || !is_team_ended(record))
+        {
+            own.push(record);
+        }
+    }
+    own
 }
 
 /// The rounds of the records, in the order they were opened in, and then the ones that have records but no opening.
-fn rounds_of(chosen: &[&SequencedRecord]) -> Vec<RoundId> {
+fn rounds_of(page: &mut Page, chosen: &[&SequencedRecord]) -> Vec<RoundId> {
     let mut rounds: Vec<RoundId> = Vec::new();
     for record in chosen {
+        if !page.room(0) {
+            break;
+        }
         if let Record::Round(opening) = &record.record
             && !rounds.contains(&opening.round)
         {
@@ -175,6 +222,9 @@ fn rounds_of(chosen: &[&SequencedRecord]) -> Vec<RoundId> {
     }
     for record in chosen {
         for round in &record.rounds {
+            if !page.room(0) {
+                break;
+            }
             if !rounds.contains(round) {
                 rounds.push(round.clone());
             }
@@ -186,20 +236,18 @@ fn rounds_of(chosen: &[&SequencedRecord]) -> Vec<RoundId> {
 /// The heading of a round and its item in full.
 fn round_part(page: &mut Page, chosen: &[&SequencedRecord], round: &RoundId, team: &TeamId) {
     page.line(0, &format!("Round {round} of team {team}"));
-    let opening = chosen.iter().find_map(|record| match &record.record {
-        Record::Round(opening) if &opening.round == round => Some((*record, opening.as_ref())),
-        Record::Round(_)
-        | Record::Team(_)
-        | Record::Run(_)
-        | Record::Launch(_)
-        | Record::Step(_)
-        | Record::RunStopCause { .. }
-        | Record::RunEnd(_)
-        | Record::Session(_)
-        | Record::Changes(_)
-        | Record::Snapshot(_)
-        | Record::Event(_) => None,
-    });
+    let mut opening = None;
+    for record in chosen {
+        if !page.room(0) {
+            return;
+        }
+        if let Record::Round(found) = &record.record
+            && &found.round == round
+        {
+            opening = Some((*record, found.as_ref()));
+            break;
+        }
+    }
     let Some((stored, opening)) = opening else {
         page.line(0, "(the opening of the round was not recorded)");
         page.blank();
@@ -263,6 +311,9 @@ fn team_part(
     page.blank();
     page.line(0, "Agents");
     for entry in &start.plan {
+        if !page.room(0) {
+            break;
+        }
         let (pos, agent, role, chosen_how) = (entry.position, entry.agent.as_str(), entry.role, how(&entry.how));
         page.line(0, &format!("{pos}. {agent} — {role} — {chosen_how}"));
     }
@@ -272,6 +323,9 @@ fn team_part(
         .map_or(1, |entry| entry.position.get().saturating_add(1));
     let mut seen: Vec<&str> = Vec::new();
     for record in chosen {
+        if !page.room(0) {
+            return;
+        }
         if let Record::Event(event) = &record.record
             && let HistoryEvent::ReviewAsked { reviewer, among, .. } = &event.event
             && !seen.contains(&reviewer.as_str())
@@ -306,9 +360,16 @@ fn how(how: &HowChosen) -> String {
 
 /// Says that a round has no pull request in the history, when it has none.
 fn no_pull_request(page: &mut Page, records: &[&SequencedRecord]) {
-    let has = records
-        .iter()
-        .any(|r| matches!(&r.record, Record::Event(e) if is_pull_request(&e.event)));
+    let mut has = false;
+    for record in records {
+        if !page.room(0) {
+            return;
+        }
+        if matches!(&record.record, Record::Event(event) if is_pull_request(&event.event)) {
+            has = true;
+            break;
+        }
+    }
     if !has {
         page.blank();
         page.line(0, "no pull request recorded for this round");
@@ -380,6 +441,9 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
     let mut runs: Vec<RunBlock<'_>> = Vec::new();
     let mut index: HashMap<&RunId, usize> = HashMap::new();
     for stored in records {
+        if !page.room(0) {
+            break;
+        }
         let run_of = match &stored.record {
             Record::Run(start) => Some(&start.run),
             Record::Launch(launch) => Some(&launch.run),
@@ -417,8 +481,14 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
             items.push(Item::Event(stored, event));
         }
     }
-    order_review_runs(&mut items, &runs, records);
+    if !page.room(0) {
+        return;
+    }
+    order_review_runs(page, &mut items, &runs, records);
     for item in items {
+        if !page.room(0) {
+            break;
+        }
         match item {
             Item::Run(at) => {
                 if let Some(entry) = runs.get(at) {
@@ -478,9 +548,17 @@ fn review_pass<'a>(item: &Item<'a>, runs: &[RunBlock<'a>]) -> Option<ReviewGroup
 
 /// Orders only complete, uninterrupted review groups by their first recorded requests.
 /// Missing requests keep the entire group's chronology; a stable sort keeps repeated runs in order.
-fn order_review_runs<'a>(items: &mut [Item<'a>], runs: &[RunBlock<'a>], records: &[&'a SequencedRecord]) {
+fn order_review_runs<'a>(
+    page: &mut Page,
+    items: &mut [Item<'a>],
+    runs: &[RunBlock<'a>],
+    records: &[&'a SequencedRecord],
+) {
     let mut requested = HashMap::new();
     for (order, stored) in records.iter().enumerate() {
+        if !page.room(0) {
+            return;
+        }
         if let Record::Event(event) = &stored.record
             && let HistoryEvent::ReviewAsked { pr, pass, task, .. } = &event.event
         {
@@ -497,6 +575,9 @@ fn order_review_runs<'a>(items: &mut [Item<'a>], runs: &[RunBlock<'a>], records:
     for stretch in items
         .chunk_by_mut(|left, right| review_pass(left, runs).is_some_and(|pass| review_pass(right, runs) == Some(pass)))
     {
+        if !page.room(0) {
+            return;
+        }
         let asked = |item: &Item<'a>| review_run(item, runs).and_then(|key| requested.get(&key).copied());
         let all_asked = stretch
             .iter()
@@ -509,6 +590,9 @@ fn order_review_runs<'a>(items: &mut [Item<'a>], runs: &[RunBlock<'a>], records:
         (Some((left, _)), Some((right, _))) => left == right,
         _ => false,
     }) {
+        if !page.room(0) {
+            return;
+        }
         let order = |item: &Item<'a>| review_run(item, runs).and_then(|key| requested.get(&key).copied());
         if group.iter().all(|item| order(item).is_some()) {
             group.sort_by_key(order);
@@ -769,6 +853,9 @@ fn steps(page: &mut Page, block: &RunBlock<'_>, options: StoryOptions) {
             let mut listed: Vec<&(&SequencedRecord, &Step)> = block.steps.iter().collect();
             listed.sort_by_key(|(_, step)| step.number);
             for (stored, s) in listed {
+                if !page.room(0) {
+                    break;
+                }
                 let cut: Vec<&str> = stored.cut.fields().collect();
                 let note = if cut.is_empty() {
                     String::new()

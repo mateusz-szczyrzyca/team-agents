@@ -105,10 +105,12 @@ async fn check_masking(mut fixture: Fixture, text: &str, masked: &str) -> io::Re
     let say = RoomRequest::Say {
         supervisor: None,
         text: text.to_owned().try_into().map_err(io::Error::other)?,
+        request: None,
     };
     let post = RoomRequest::Post {
         text: text.to_owned().try_into().map_err(io::Error::other)?,
         reply_to: None,
+        request: None,
     };
     for (connection, token, action) in [
         (&mut human, owner_token.trim(), say),
@@ -117,7 +119,10 @@ async fn check_masking(mut fixture: Fixture, text: &str, masked: &str) -> io::Re
         assert_eq!(
             request(connection, token, action).await?,
             Outcome::Ok {
-                reply: Reply::Applied { tasks: vec![] }
+                reply: Reply::Applied {
+                    tasks: vec![],
+                    entry: None,
+                }
             }
         );
     }

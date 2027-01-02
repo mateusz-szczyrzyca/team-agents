@@ -994,6 +994,7 @@ async fn answer_submissions_send_typed_verdicts_and_show_the_authenticated_login
                 request.id,
                 Reply::Applied {
                     tasks: vec![ANSWER_TASK.parse().unwrap()],
+                    entry: None,
                 },
             ));
             stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
@@ -1162,6 +1163,7 @@ async fn answer_without_options_sends_unicode_text_and_multiple_questions_in_ord
                     request.id,
                     Reply::Applied {
                         tasks: vec![ANSWER_TASK.parse().unwrap()],
+                        entry: None,
                     },
                 ))
                 .to_line()
@@ -1234,13 +1236,20 @@ async fn answer_rejects_incomplete_oversized_or_mismatched_daemon_replies() {
                     RequestId(99),
                     Reply::Applied {
                         tasks: vec![ANSWER_TASK.parse().unwrap()],
+                        entry: None,
                     },
                 ))
                 .to_line()
                 .unwrap(),
-                "wrong-reply" => Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
-                    .to_line()
-                    .unwrap(),
+                "wrong-reply" => Frame::Response(DaemonResponse::ok(
+                    request.id,
+                    Reply::Applied {
+                        tasks: vec![],
+                        entry: None,
+                    },
+                ))
+                .to_line()
+                .unwrap(),
                 "invalid" => "{}\n".into(),
                 _ => panic!("unknown case"),
             };
@@ -1387,6 +1396,7 @@ async fn answer_sends_256_answers_and_refuses_257_without_contacting_the_daemon(
             request.id,
             Reply::Applied {
                 tasks: vec![ANSWER_TASK.parse().unwrap()],
+                entry: None,
             },
         ));
         stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
@@ -1459,6 +1469,7 @@ async fn answered_line_shows_the_time_of_day_as_the_other_dashboard_times() {
             request.id,
             Reply::Applied {
                 tasks: vec![ANSWER_TASK.parse().unwrap()],
+                entry: None,
             },
         ));
         stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
@@ -1666,7 +1677,13 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
     let server = ServedAuth::start(&["alice@example.com"]).await;
     say_fixture(&server);
     let daemon = say_daemon(&server, |request| {
-        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
     });
     let (status, body) = submit_say(&server, Some("ALICE@EXAMPLE.COM"), None, "text=hello+supervisors").await;
     if status != StatusCode::OK {
@@ -1681,11 +1698,18 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
         Some(TOKEN_FILE_VALUE),
         "the form's send must carry the owner's token"
     );
-    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        request,
+    }) = request.command
+    else {
         panic!("the form sends a room request: {:?}", request.command);
     };
     assert_eq!(supervisor, None, "the all-supervisors form has no name");
     assert_eq!(text.as_str(), "hello supervisors");
+    let sent = request.expect("the form's send carries a request id");
+    agent_core::ids::RoomRequestId::from_str(sent.as_str()).expect("the form's request id follows its rules");
 }
 
 #[tokio::test]
@@ -1750,7 +1774,13 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     say_fixture(&server);
     std::fs::create_dir_all(answer_home(&server).join("supervisors").join("all")).unwrap();
     let daemon = say_daemon(&server, |request| {
-        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
     });
     let (status, body) = submit_say(&server, Some("alice@example.com"), None, "to=all&text=private").await;
     if status != StatusCode::OK {
@@ -1759,7 +1789,12 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let request = daemon.await.unwrap();
     server.finish().await;
-    let Command::Room(RoomRequest::Say { supervisor, text }) = request.command else {
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        request,
+    }) = request.command
+    else {
         panic!("the form sends a room request: {:?}", request.command);
     };
     assert_eq!(
@@ -1768,6 +1803,8 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
         "a supervisor named `all` is addressed, not broadcast to"
     );
     assert_eq!(text.as_str(), "private");
+    let sent = request.expect("the form's send carries a request id");
+    agent_core::ids::RoomRequestId::from_str(sent.as_str()).expect("the form's request id follows its rules");
 }
 
 #[tokio::test]
@@ -1820,7 +1857,13 @@ async fn a_successful_post_answers_with_the_note_and_a_fresh_form() {
     let server = ServedAuth::start(&["alice@example.com"]).await;
     say_fixture(&server);
     let daemon = say_daemon(&server, |request| {
-        Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
     });
     let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
     request = request
@@ -1878,4 +1921,143 @@ async fn a_daemon_refusal_of_the_write_form_is_shown_with_its_reason() {
     );
     assert!(body.contains("name=\"text\""), "{body}");
     assert_eq!(after, before, "a refused post writes no entry");
+}
+
+/// The request id the write form's hidden field carries on this answer, `None` without the field.
+fn hidden_request_id(body: &str) -> Option<String> {
+    let marker = "name=\"request\" value=\"";
+    let start = body.find(marker)? + marker.len();
+    let rest = body.split_at_checked(start)?.1;
+    let end = rest.find('"')?;
+    rest.split_at_checked(end).map(|(id, _)| id.to_owned())
+}
+
+#[tokio::test]
+async fn the_write_form_disables_its_button_and_names_sending_while_in_flight() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let first = reqwest::get(server.url("/fragment/supervisor-room")).await.unwrap();
+    let body = first.text().await.unwrap();
+    server.finish().await;
+    assert!(
+        body.contains(
+            "<form class=\"answer\" hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">"
+        ),
+        "{body}"
+    );
+    assert!(body.contains("<span class=\"sending\">Sending…</span>"), "{body}");
+}
+
+#[tokio::test]
+async fn the_css_shows_the_sending_indicator_while_the_post_is_in_flight() {
+    let (_, _, css) = get("/static/app.css").await;
+    let after = css
+        .split(".htmx-request .sending")
+        .nth(1)
+        .expect("the rule for the shown sending indicator exists");
+    let body = after.split('}').next().expect("the rule's body exists");
+    assert!(body.contains("display: inline"), "{body}");
+}
+
+#[tokio::test]
+async fn the_write_form_carries_a_hidden_fresh_request_id() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    // No daemon socket answers the rendered home: the outage section carries the write form too.
+    let first = reqwest::get(server.url("/fragment/supervisor-room")).await.unwrap();
+    let body = first.text().await.unwrap();
+    let first_id = hidden_request_id(&body);
+    let second = reqwest::get(server.url("/fragment/supervisor-room")).await.unwrap();
+    let second_body = second.text().await.unwrap();
+    let second_id = hidden_request_id(&second_body);
+    server.finish().await;
+    let Some(first_id) = first_id.clone() else {
+        panic!("the write form carries a hidden request field: {body}");
+    };
+    let Some(second_id) = second_id else {
+        panic!("the re-rendered write form carries a hidden request field: {second_body}");
+    };
+    let parsed = agent_core::ids::RoomRequestId::from_str(&first_id).expect("the form's request id follows its rules");
+    assert_eq!(parsed.as_str(), first_id);
+    assert_ne!(first_id, second_id, "each form render names a fresh request id");
+}
+
+#[tokio::test]
+async fn a_timed_out_form_keeps_its_text_and_id_and_says_not_confirmed() {
+    let server =
+        ServedAuth::start_answering_within(&["alice@example.com"], std::time::Duration::from_millis(300)).await;
+    say_fixture(&server);
+    // The daemon's socket takes the connection into its backlog and never answers it; the form's
+    // own short deadline of 300 ms runs out first.
+    let _silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        submit_say(
+            &server,
+            Some("alice@example.com"),
+            None,
+            "request=retry-me-1&text=review+ready",
+        ),
+    )
+    .await
+    .expect("the dashboard answers before 60 s");
+    server.finish().await;
+    let (status, body) = answered;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(
+            "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice."
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        hidden_request_id(&body),
+        Some("retry-me-1".to_owned()),
+        "the refill keeps the posted request id: {body}"
+    );
+    assert!(body.contains(">review ready</textarea>"), "{body}");
+}
+
+#[tokio::test]
+async fn a_confirmed_post_renders_a_new_request_id() {
+    use agent_core::ids::RoomRequestId;
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            },
+        ))
+    });
+    let mut request = reqwest::Client::new().post(server.url("/supervisor/say"));
+    request = request
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let response = request
+        .body("request=confirmed-req-1&text=hello".to_owned())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say { text, request, .. }) = request.command else {
+        panic!("the form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(text.as_str(), "hello");
+    assert_eq!(request, Some(RoomRequestId::from_str("confirmed-req-1").unwrap()));
+    let id = hidden_request_id(&body).expect("a confirmed post's form carries a hidden request id");
+    assert_ne!(id, "confirmed-req-1", "a confirmed post's form gets a new id: {body}");
+    let parsed = RoomRequestId::from_str(&id).expect("the new id follows its rules");
+    assert_eq!(parsed.as_str(), id);
 }

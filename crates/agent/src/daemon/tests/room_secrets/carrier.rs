@@ -13,6 +13,7 @@ async fn issue(fixture: &Fixture) -> io::Result<ControlToken> {
             RoomRequest::Say {
                 supervisor: None,
                 text: "opening".to_owned().try_into().map_err(io::Error::other)?,
+                request: None,
             }
         )
         .await?,
@@ -49,12 +50,16 @@ async fn check(mut fixture: Fixture, credential: ControlToken, pass: bool) -> io
             text: text.try_into().map_err(io::Error::other)?,
             reply_to: None,
             turn: credential.clone(),
+            request: None,
         }
     };
     assert_eq!(
         request(&mut supervisor, auth.trim(), action).await?,
         Outcome::Ok {
-            reply: Reply::Applied { tasks: vec![] }
+            reply: Reply::Applied {
+                tasks: vec![],
+                entry: None,
+            }
         }
     );
     assert!(fixture.state().room_turn().is_none());

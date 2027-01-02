@@ -45,7 +45,10 @@ fn daemon(dir: &tempfile::TempDir, acknowledgement: Option<&str>) -> StopDaemon 
             let (request, format) = Request::from_line_negotiated(&line).unwrap();
             let reply = match request.command {
                 Command::Status(_) => Reply::Teams { teams: Vec::new() },
-                Command::Stop(_) => Reply::Applied { tasks: vec![task(1)] },
+                Command::Stop(_) => Reply::Applied {
+                    tasks: vec![task(1)],
+                    entry: None,
+                },
                 ref other => panic!("unexpected command: {other:?}"),
             };
             let mut response = Response::ok(request.id, reply);

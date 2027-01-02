@@ -111,13 +111,14 @@ pub use item::{
 pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading};
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
 pub use plan::{LostTitle, PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
-pub use proposal::{InvalidProposalId, Proposal, ProposalId, Vote};
+pub use proposal::{InvalidProposalId, Proposal, ProposalId, ProposalSettlement, Settlement, Vote};
 pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
 pub use round::{ClosedBeforeOpened, MergeReceipt, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stages::{
-    AcceptanceQuestion, AcceptanceQuestionState, AfterMergeQuestion, AfterMergeQuestionState, StageCheckOutcome,
+    AcceptanceQuestion, AcceptanceQuestionState, AfterMergeQuestion, AfterMergeQuestionState, BrokenProducedListState,
+    ProducedListOutcome, ProducedListQuestion, ProducedListQuestionState, ProducedListStart, StageCheckOutcome,
     StageCheckRecord, StageCheckResult, StageObservation, StageQuestion, StageQuestionState, StartHold, StartHoldCheck,
 };
 pub use stop_cause::StopCause;

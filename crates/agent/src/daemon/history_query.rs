@@ -23,9 +23,9 @@ const MAX_HISTORY_RUNS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 /// The history reads that may run at once on the blocking pool.
 const MAX_HISTORY_WORK: usize = 4;
 /// The most bytes one history answer may encode to.
-const MAX_HISTORY_ANSWER_BYTES: usize = 4 << 20;
+pub(super) const MAX_HISTORY_ANSWER_BYTES: usize = 4 << 20;
 /// The bytes kept free for the continuation and the closing punctuation.
-const CONTINUATION_BYTES: usize = 64;
+pub(super) const CONTINUATION_BYTES: usize = 64;
 /// The most bytes one run's usage entry and its separator take in a history answer.
 const USAGE_RESERVE_BYTES: usize = 256;
 /// The bounded pool of history reads shared by every connection.
@@ -50,7 +50,7 @@ impl HistoryWork {
         }
     }
     /// Runs `job` on a blocking thread with its permit held until the closure ends; dropping the caller cancels it.
-    async fn run<T: Send + 'static>(&self, job: impl FnOnce(&Cancel) -> Res<T> + Send + 'static) -> Res<T> {
+    pub(super) async fn run<T: Send + 'static>(&self, job: impl FnOnce(&Cancel) -> Res<T> + Send + 'static) -> Res<T> {
         let acquire = tokio::time::timeout(self.admission, Arc::clone(&self.permits).acquire_owned());
         let Ok(Ok(permit)) = acquire.await else {
             return Err(failure(Refused, "too many history reads; try again"));
@@ -71,7 +71,7 @@ impl HistoryWork {
 type Interrupt = Box<dyn Fn() + Send + Sync>;
 /// A history read's cancellation handle; dropping a handle cancels the read.
 #[derive(Clone, Default)]
-struct Cancel(Arc<(AtomicBool, Mutex<Option<Interrupt>>)>);
+pub(super) struct Cancel(Arc<(AtomicBool, Mutex<Option<Interrupt>>)>);
 impl Drop for Cancel {
     fn drop(&mut self) {
         self.cancel();
@@ -87,16 +87,21 @@ impl Cancel {
     fn is_cancelled(&self) -> bool {
         self.0.0.load(Ordering::SeqCst)
     }
-    fn attach(&self, interrupt: impl Fn() + Send + Sync + 'static) {
+    pub(super) fn attach(&self, interrupt: impl Fn() + Send + Sync + 'static) {
         *self.0.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(interrupt));
         if self.is_cancelled() {
             self.cancel();
         }
     }
-    fn check(&self) -> Res {
+    pub(super) fn check(&self) -> Res {
         (!self.is_cancelled())
             .then_some(())
             .ok_or_else(|| failure(Refused, "history read cancelled"))
+    }
+    /// A closure that reports whether this read is cancelled, without cancelling it when dropped.
+    pub(super) fn probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let state = Arc::clone(&self.0);
+        move || state.0.load(Ordering::SeqCst)
     }
 }
 /// The UTF-8 byte length of the JSON text `encode` writes.

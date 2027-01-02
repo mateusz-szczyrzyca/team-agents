@@ -55,7 +55,13 @@ struct OldRound {
 
 #[test]
 fn protocol_three_answers_and_summaries_remain_readable_by_strict_old_types() {
-    let mut answer = Response::ok(RequestId(1), Reply::Applied { tasks: vec![] });
+    let mut answer = Response::ok(
+        RequestId(1),
+        Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        },
+    );
     answer.split = Some("Recorded split parts: 1.2a — Guide.".into());
     let mut summary = TeamSummary::from(&team(1));
     summary.splits = vec![
@@ -114,7 +120,13 @@ fn protocol_four_preserves_split_details_and_selects_matching_replies() {
         Request::from_line_negotiated(&request.to_line().unwrap()).unwrap(),
         (request, ReplyFormat::Legacy)
     );
-    let mut response = Response::ok(RequestId(7), Reply::Applied { tasks: vec![] });
+    let mut response = Response::ok(
+        RequestId(7),
+        Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        },
+    );
     response.split = Some("Recorded split parts: 1.2a — Guía.".into());
     let frame = Frame::Response(response);
     let line = frame.to_line_for(ReplyFormat::Split).unwrap();

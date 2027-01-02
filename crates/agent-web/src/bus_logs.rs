@@ -271,11 +271,7 @@ fn log_record(value: &Value, scope: &Scope) -> Option<LogRecord> {
 
 /// The team filter of the query string `team=<id>`; `None` when it is missing or empty.
 pub(crate) fn team_filter(query: Option<&str>) -> Option<&str> {
-    query
-        .unwrap_or_default()
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("team="))
-        .filter(|team| !team.is_empty())
+    crate::server::query_param(query, "team").filter(|team| !team.is_empty())
 }
 
 /// The entries on page `page` (counted from one) of `items`, and whether a page after it has entries.

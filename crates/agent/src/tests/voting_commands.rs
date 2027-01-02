@@ -42,9 +42,15 @@ async fn vote_sends_the_validated_request_and_acknowledges_it() {
                 serde_json::json!({"command":"vote","proposal":"P-1","yes":yes,"reason":"because"})
             );
             Answer::Lines(vec![
-                Frame::Response(Response::ok(request.id, Reply::Applied { tasks: vec![] }))
-                    .to_line()
-                    .unwrap(),
+                Frame::Response(Response::ok(
+                    request.id,
+                    Reply::Applied {
+                        tasks: vec![],
+                        entry: None,
+                    },
+                ))
+                .to_line()
+                .unwrap(),
             ])
         });
         let (result, output) = execute(

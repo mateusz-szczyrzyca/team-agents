@@ -75,7 +75,13 @@ async fn say_clears_a_gate_hold_and_queues_the_waiting_lead_with_a_fresh_budget(
         .unwrap()
         .unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert!(!owner.parts.state.escalations().is_held(&task(1)));
     assert_eq!(owner.parts.state.escalations().sent_back(&task(1)), 0);
     assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Queued);
@@ -125,7 +131,13 @@ async fn say_to_an_unheld_waiting_lead_preserves_its_status_and_send_back_budget
         .unwrap()
         .unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     assert_eq!(owner.parts.state.escalations(), &before);
     assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Waiting);
     assert_eq!(owner.reasons.get(&task(1)), None);
@@ -217,7 +229,13 @@ async fn stop_ends_the_run_and_the_status_says_stopped_when_the_answer_comes() {
 
     let reply = daemon.ask(control(ControlAction::Stop, of_task(1))).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let state = daemon.state();
     assert_eq!(status(&state, 1), TaskStatus::Stopped);
     assert_eq!(last_end(&state, 1), RunEnd::Stopped);
@@ -277,7 +295,13 @@ async fn pause_holds_the_task_and_unpause_resumes_its_session() {
 
     let reply = daemon.ask(control(ControlAction::Pause, of_task(1))).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let state = daemon.state();
     assert_eq!(status(&state, 1), TaskStatus::Paused);
     assert_eq!(last_end(&state, 1), RunEnd::Stopped);
@@ -292,7 +316,13 @@ async fn pause_holds_the_task_and_unpause_resumes_its_session() {
     daemon.scenario(1, "done");
     let reply = daemon.ask(control(ControlAction::Unpause, of_task(1))).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let state = daemon.status_is(1, TaskStatus::Done).await;
     assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 2);
     let args = daemon.recorded(1, ".fake-args");
@@ -317,7 +347,13 @@ async fn resume_starts_a_stopped_task_again() {
 
     let reply = daemon.ask(control(ControlAction::Resume, of_task(1))).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     daemon.status_is(1, TaskStatus::Done).await;
     assert_eq!(
         controls(&daemon, 1, 2)
@@ -343,7 +379,8 @@ async fn stopping_a_team_stops_every_task_of_it_and_the_event_is_for_the_team() 
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![task(1), task(2)]
+            tasks: vec![task(1), task(2)],
+            entry: None,
         }
     );
     let state = daemon.state();
@@ -388,13 +425,15 @@ async fn stopping_a_team_stops_its_reviewers_too_and_a_word_to_it_is_not_for_the
     assert_eq!(
         said,
         Reply::Applied {
-            tasks: vec![task(1), task(2)]
+            tasks: vec![task(1), task(2)],
+            entry: None,
         }
     );
     assert_eq!(
         stopped,
         Reply::Applied {
-            tasks: vec![task(1), task(2), task(3)]
+            tasks: vec![task(1), task(2), task(3)],
+            entry: None,
         }
     );
     let state = daemon.state();
@@ -420,7 +459,13 @@ async fn a_task_that_waits_for_answers_is_not_stopped_so_that_its_round_stays_th
 
     assert_eq!(kind, FailureKind::Conflict);
     assert!(message.contains("waits for your answers"), "{message}");
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let state = daemon.state();
     assert_eq!(
         (status(&state, 1), status(&state, 2)),
@@ -453,7 +498,8 @@ async fn pausing_and_unpausing_a_team_reaches_every_task_of_it() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![task(1), task(2)]
+            tasks: vec![task(1), task(2)],
+            entry: None,
         }
     );
     daemon
@@ -547,7 +593,13 @@ async fn a_word_to_a_task_is_a_message_to_its_agent_from_the_human() {
 
     let reply = daemon.ask(say(of_task(1), "Prefer the disk.")).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let held = messages(&daemon);
     assert!(
         held.contains("Prefer the disk.") && held.contains("claude-1") && held.contains("human"),
@@ -581,7 +633,8 @@ async fn a_word_to_a_team_is_one_message_to_the_team() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![task(1), task(2)]
+            tasks: vec![task(1), task(2)],
+            entry: None,
         }
     );
     let held = messages(&daemon);
@@ -675,7 +728,13 @@ async fn a_stop_that_arrives_as_a_hung_run_ends_is_recorded_as_the_end_of_the_ru
 
     let reply = daemon.ask(control(ControlAction::Stop, of_task(1))).await.unwrap();
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
     let state = daemon.state();
     assert_eq!(status(&state, 1), TaskStatus::Stopped);
     assert_eq!(
@@ -1773,14 +1832,26 @@ async fn team_stop_and_resume_skip_finished_reviewers_and_lead_taken_members() {
         .ask(control(ControlAction::Stop, Target::Team(team_id(0))))
         .await
         .unwrap();
-    assert_eq!(stopped, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        stopped,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
 
     daemon.scenario(1, "busy");
     let resumed = daemon
         .ask(control(ControlAction::Resume, Target::Team(team_id(0))))
         .await
         .unwrap();
-    assert_eq!(resumed, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        resumed,
+        Reply::Applied {
+            tasks: vec![task(1)],
+            entry: None,
+        }
+    );
 
     let after = daemon.state();
     assert_eq!(status(&after, 2), TaskStatus::Stopped);

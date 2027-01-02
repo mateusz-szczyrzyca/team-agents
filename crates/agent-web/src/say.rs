@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use agent_core::config::TailscaleLogin;
-use agent_core::ids::{InvalidName, SupervisorName};
+use agent_core::ids::{InvalidName, InvalidRoomRequestId, RoomRequestId, SupervisorName};
 use agent_core::protocol::{Command, Outcome, Reply, RoomRequest};
 use agent_core::state::{InvalidRoomText, RoomText};
+use agent_runtime::room_request_id;
 use agent_runtime::store::Home;
 
 use crate::answer_form::Fields;
@@ -28,6 +29,9 @@ pub(crate) enum SayError {
     /// The named recipient is not a supervisor identifier.
     #[error(transparent)]
     Name(#[from] InvalidName),
+    /// The form's request field is not a room request identifier.
+    #[error(transparent)]
+    RequestId(#[from] InvalidRoomRequestId),
 }
 
 /// The decoded fields of one filled write form.
@@ -37,22 +41,34 @@ pub(crate) struct SupervisorSay {
     pub(crate) supervisor: Option<SupervisorName>,
     /// The message, bounded like every room text.
     pub(crate) text: RoomText,
+    /// The form's request id: the order being sent, under which a repeat answers the same send
+    /// again without writing it twice; `None` when the form carries none.
+    pub(crate) request: Option<RoomRequestId>,
 }
 
 impl SupervisorSay {
     /// Reads the form's fields: `to` names a supervisor or stays empty for all of them, `text`
-    /// carries the message.
+    /// carries the message and `request` the post's order id.
     ///
     /// # Errors
-    /// [`SayError`] for a form the types cannot carry: a missing message, a bad supervisor name or
-    /// a text over the room's bound.
+    /// [`SayError`] for a form the types cannot carry: a missing message, a bad supervisor name, a
+    /// bad request id or a text over the room's bound.
     pub(crate) fn parse(fields: &Fields) -> Result<Self, SayError> {
         let supervisor = match fields.get("to").map(String::as_str).unwrap_or_default() {
             "" => None,
             name => Some(name.parse::<SupervisorName>()?),
         };
         let text = fields.get("text").ok_or(SayError::MissingText)?.clone().try_into()?;
-        Ok(Self { supervisor, text })
+        let request = fields
+            .get("request")
+            .map(String::as_str)
+            .map(str::parse::<RoomRequestId>)
+            .transpose()?;
+        Ok(Self {
+            supervisor,
+            text,
+            request,
+        })
     }
 }
 
@@ -61,12 +77,21 @@ impl SupervisorSay {
 pub(crate) enum Posting {
     /// The daemon kept the message in its room; a `human:<login>` entry exists now.
     Posted,
+    /// The daemon did not answer within the deadline: it may still write the post later. The form
+    /// is refilled with the text and the request id of the send, so a repeat cannot write it twice.
+    NotConfirmed {
+        /// The request id the post was sent with.
+        request: RoomRequestId,
+        /// The text the post was sent with.
+        text: RoomText,
+    },
     /// The daemon refused the message with its reason, for the dashboard to show the form again.
     Refused(String),
 }
 
 /// Sends one posted form to the daemon over its control socket, with the owner's control token and
-/// the dashboard client identity of `login`.
+/// the dashboard client identity of `login`. A form without a request field names a fresh one, so
+/// every send from the dashboard is a new order under a repeatable id.
 ///
 /// # Errors
 /// [`answers::DaemonError`] on credential, socket, timeout or protocol failures; a refused post is
@@ -77,15 +102,24 @@ pub(crate) async fn send(
     say: SupervisorSay,
     deadline: Duration,
 ) -> Result<Posting, answers::DaemonError> {
+    let request = say.request.unwrap_or_else(room_request_id::fresh);
     let command = Command::Room(RoomRequest::Say {
         supervisor: say.supervisor,
-        text: say.text,
+        text: say.text.clone(),
+        request: Some(request.clone()),
     });
-    match answers::exchange(home, login, command, deadline).await? {
-        Outcome::Ok {
+    match answers::exchange(home, login, command, deadline).await {
+        Ok(Outcome::Ok {
             reply: Reply::Applied { .. },
-        } => Ok(Posting::Posted),
-        Outcome::Ok { .. } => Err(answers::DaemonError::Unexpected),
-        Outcome::Error { error } => Ok(Posting::Refused(error.message)),
+        }) => Ok(Posting::Posted),
+        Ok(Outcome::Ok { .. }) => Err(answers::DaemonError::Unexpected),
+        Ok(Outcome::Error { error }) => Ok(Posting::Refused(error.message)),
+        // The deadline covered the send: the daemon may still write the order later, so the form is
+        // refilled under the same request id instead of being called failed.
+        Err(answers::DaemonError::Timeout(_)) => Ok(Posting::NotConfirmed {
+            request,
+            text: say.text,
+        }),
+        Err(error) => Err(error),
     }
 }

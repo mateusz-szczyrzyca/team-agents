@@ -411,3 +411,8 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
 .room-question { background: var(--surface); }
 .room-question > summary, .room-answer > summary { cursor: pointer; }
 .room-question .title { font-weight: 600; }
+
+/* The write form while its post is in flight: htmx sets .htmx-request on the form until the answer
+   arrives, the button is disabled by hx-disabled-elt and the word says why it waits. */
+.sending { display: none; }
+.answer.htmx-request .sending { display: inline; }

@@ -128,3 +128,66 @@ fn a_member_stopped_by_the_human_is_not_answerable() {
     let stopped = stopped_with_question(agent_core::state::StopCause::Human);
     assert_eq!(asked(&stopped).err(), Some(TaskStatus::Stopped));
 }
+
+fn produced_list_file(valid: bool) -> QuestionsFile {
+    let body = if valid {
+        "Follow-up list.\n\na) Start it with the recommended agents (inv-lead claude-1).\nrun: <agent> ... — Start it with these agents instead.\nb) Do not start it; the list stays in the repository."
+    } else {
+        "The produced task list failed its check.\n\nb) Do not start it; the list stays in the repository."
+    };
+    let entry = Entry::new(
+        NonZeroU32::MIN,
+        "Item 1.1 (pull request 1) of team team-1 produced task list `tasks/follow-up.md`: start it as a new team?",
+    )
+    .unwrap()
+    .with_body(body)
+    .unwrap()
+    .recommend(if valid { "a) — start it." } else { "b) — dismiss." })
+    .unwrap();
+    QuestionsFile::new("Questions — task-1", vec![entry]).unwrap()
+}
+
+#[tokio::test]
+async fn produced_list_file_refuses_unreadable_verdicts_and_a_on_broken_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("produced.md");
+
+    for invalid in ["ok", "maybe", "run:"] {
+        let mut file = produced_list_file(true);
+        file.set_verdict(NonZeroU32::MIN, Verdict::from_text(invalid).unwrap())
+            .unwrap();
+        std::fs::write(&path, file.render()).unwrap();
+        let error = answers_in(&path, &task(1)).await.expect_err(invalid);
+        assert!(
+            matches!(&error, AnswerError::InvalidAcceptance { source, .. } if source.problems.len() == 1 && source.problems[0].0.get() == 1),
+            "expected InvalidAcceptance for {invalid:?}, got {error:?}"
+        );
+    }
+
+    for valid in ["a", "run: claude-1 inv-lead", "b"] {
+        let mut file = produced_list_file(true);
+        file.set_verdict(NonZeroU32::MIN, Verdict::from_text(valid).unwrap())
+            .unwrap();
+        std::fs::write(&path, file.render()).unwrap();
+        assert_eq!(answers_in(&path, &task(1)).await.unwrap().as_slice().len(), 1);
+    }
+
+    for invalid_broken in ["a", "run: claude-1", "maybe"] {
+        let mut file = produced_list_file(false);
+        file.set_verdict(NonZeroU32::MIN, Verdict::from_text(invalid_broken).unwrap())
+            .unwrap();
+        std::fs::write(&path, file.render()).unwrap();
+        let error = answers_in(&path, &task(1)).await.expect_err(invalid_broken);
+        assert!(
+            matches!(&error, AnswerError::InvalidAcceptance { source, .. } if source.problems.len() == 1),
+            "expected InvalidAcceptance for broken {invalid_broken:?}, got {error:?}"
+        );
+    }
+
+    let mut broken_ok = produced_list_file(false);
+    broken_ok
+        .set_verdict(NonZeroU32::MIN, Verdict::from_text("b").unwrap())
+        .unwrap();
+    std::fs::write(&path, broken_ok.render()).unwrap();
+    assert_eq!(answers_in(&path, &task(1)).await.unwrap().as_slice().len(), 1);
+}

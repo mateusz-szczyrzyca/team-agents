@@ -22,7 +22,7 @@ pub(crate) async fn renew(
     if super::control::print_proposed(&reply, out).map_err(ControlError::Output)? {
         return Ok(());
     }
-    let Reply::Applied { tasks } = reply else {
+    let Reply::Applied { tasks, .. } = reply else {
         return Err(unexpected(&reply));
     };
     for task in tasks {

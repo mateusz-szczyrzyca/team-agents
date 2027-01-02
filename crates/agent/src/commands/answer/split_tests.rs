@@ -14,7 +14,13 @@ async fn split_answer_reports_recorded_parts_and_rejection_reasons() {
         let reply = acknowledgement.to_owned();
         let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
             let mut frame = serde_json::to_value(agent_core::protocol::Frame::Response(
-                agent_core::protocol::Response::ok(request.id, Reply::Applied { tasks: vec![task(1)] }),
+                agent_core::protocol::Response::ok(
+                    request.id,
+                    Reply::Applied {
+                        tasks: vec![task(1)],
+                        entry: None,
+                    },
+                ),
             ))
             .unwrap();
             frame["split"] = serde_json::json!(reply);

@@ -9,7 +9,7 @@ use agent_core::protocol::{Client, Command, Frame, Outcome, Reply, Request, Requ
 use agent_core::state::RoomText;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use super::auth;
 
@@ -36,6 +36,10 @@ pub(super) enum AuditError {
     /// The daemon refused the request, or acknowledged another request or command.
     #[error("the daemon did not retain the host action")]
     Refused,
+    /// The host action was sent, but the daemon did not acknowledge it within the deadline. A busy daemon still
+    /// retains an action it has read, so the entry is taken as written.
+    #[error("the daemon read the host action but did not acknowledge it in time")]
+    Unconfirmed,
     /// The blocking credential read task could not be joined.
     #[error("cannot run the host action credential read")]
     Blocking(#[source] tokio::task::JoinError),
@@ -82,30 +86,42 @@ pub(super) async fn record(
     );
     request.token = Some(token);
     let line = request.to_line()?;
-    timeout(AUDIT_TIMEOUT, async {
+    // One deadline for both phases. Once the line is sent, an elapsed deadline means a busy daemon, not a lost entry.
+    let deadline = Instant::now() + AUDIT_TIMEOUT;
+    let elapsed = |_elapsed| io::Error::new(io::ErrorKind::TimedOut, "room audit deadline elapsed");
+    let (reader, writer) = timeout_at(deadline, async {
         let stream = UnixStream::connect(socket).await?;
         let (reader, mut writer) = stream.into_split();
         writer.write_all(line.as_bytes()).await?;
-        let mut answer = String::new();
-        BufReader::new(reader.take(REPLY_LIMIT)).read_line(&mut answer).await?;
-        if !answer.ends_with('\n') {
-            return Err(AuditError::Refused);
-        }
-        match Frame::from_line(&answer)? {
-            Frame::Response(response)
-                if response.id == request.id
-                    && matches!(
-                        response.result,
-                        Outcome::Ok {
-                            reply: Reply::Room { .. }
-                        }
-                    ) =>
-            {
-                Ok(())
-            }
-            _ => Err(AuditError::Refused),
-        }
+        Ok::<_, io::Error>((reader, writer))
     })
     .await
-    .map_err(|_elapsed| io::Error::new(io::ErrorKind::TimedOut, "room audit deadline elapsed"))?
+    .map_err(elapsed)??;
+    let mut answer = String::new();
+    timeout_at(
+        deadline,
+        BufReader::new(reader.take(REPLY_LIMIT)).read_line(&mut answer),
+    )
+    .await
+    .map_err(|_elapsed| AuditError::Unconfirmed)??;
+    drop(writer);
+    if !answer.ends_with('\n') {
+        return Err(AuditError::Refused);
+    }
+    match Frame::from_line(&answer)? {
+        // The daemon acknowledges a retained host action with `Applied`, as every room write; `Room` is kept
+        // for an owner that answers with the room.
+        Frame::Response(response)
+            if response.id == request.id
+                && matches!(
+                    response.result,
+                    Outcome::Ok {
+                        reply: Reply::Applied { .. } | Reply::Room { .. }
+                    }
+                ) =>
+        {
+            Ok(())
+        }
+        _ => Err(AuditError::Refused),
+    }
 }

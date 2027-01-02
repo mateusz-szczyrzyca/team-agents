@@ -135,6 +135,8 @@ pub(crate) fn read_reason(error: &ReadError) -> &'static str {
         ReadError::Newer { .. } => "the history file was written by a newer version",
         ReadError::Query { .. } => "a query of the history file failed",
         ReadError::Value { .. } => "a stored value of the history file is not valid",
+        ReadError::TooLarge { .. } => "the history records exceed the read budget",
+        ReadError::Cancelled => "the history read was cancelled",
     }
 }
 

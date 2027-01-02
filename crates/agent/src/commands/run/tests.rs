@@ -429,6 +429,32 @@ async fn a_task_list_with_an_item_written_as_a_heading_is_refused_with_its_line_
 }
 
 #[tokio::test]
+async fn a_task_list_with_a_bad_produces_line_is_refused_with_its_line_and_the_daemon_is_not_asked() {
+    let (error, requests) = refused_before_asking(
+        Some("https://example.com/org/team-agents.git"),
+        input(
+            &[
+                "claude-1",
+                "1. Research\n[ ] 1.1 Investigate\n    Produces: task-list AGENTS.md\n",
+            ],
+            None,
+        ),
+        true,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &error,
+            RunError::Produced(ProducedError::ProtectedPath { line, .. }) if line.get() == 3
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("line 3"), "{error}");
+    assert_eq!(requests, []);
+}
+
+#[tokio::test]
 async fn a_directory_that_is_in_no_repository_is_refused_and_the_daemon_is_not_asked() {
     let (error, requests) = refused_before_asking(None, input(&["claude-1", "Do it."], None), false).await;
 

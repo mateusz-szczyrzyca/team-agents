@@ -53,7 +53,10 @@ fn server(
                 } => Reply::RoomTurn {
                     assignment: assignment.clone(),
                 },
-                RoomRequest::StartTurn { .. } => Reply::Applied { tasks: Vec::new() },
+                RoomRequest::StartTurn { .. } => Reply::Applied {
+                    tasks: Vec::new(),
+                    entry: None,
+                },
                 _ => panic!("unexpected room request"),
             };
             captured.lock().unwrap().push(room);

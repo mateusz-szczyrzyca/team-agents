@@ -9,6 +9,88 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.517.0 — 01.01.2027 — PR #1355
+
+### New features
+- [agent] Under agreement "lead", the lead's own proposal now runs when its objection time ends without a no vote, once, also after a restart of the daemon; one whose target is gone by then is dropped. Before, it waited for a vote.
+
+## agent 0.516.0 · agent-core 0.434.0 · agent-runtime 0.329.0 · agent-web 0.164.0 — 01.01.2027 — PR #1353
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] [agent-web] A message to the supervisors that the daemon is slow to take is no longer shown as failed, and sending it again does not write it twice.
+
+## agent 0.515.0 · agent-core 0.433.0 · agent-runtime 0.328.0 — 01.01.2027 — PR #1351
+
+### New features
+- [agent] [agent-core] [agent-runtime] A supervisor without a local history reads the --show views and --stats of agent log through the daemon.
+
+## agent-web 0.163.0 — 01.01.2027 — PR #1352
+
+### Enhancements
+- [agent-web] The Supervisor page no longer redraws the whole room every two seconds: it adds only the new entries when the room changes, and an entry you opened stays open.
+
+## agent 0.514.0 · agent-core 0.432.0 · agent-runtime 0.327.0 — 01.01.2027 — PR #1335
+
+### New features
+- [agent] [agent-core] [agent-runtime] A supervisor's proposal that the supervisors cannot agree on by its deadline is sent to you once, with every vote and the command to decide it: `agent vote P-N yes` or `agent vote P-N no`.
+- [agent] [agent-core] A supervisor's vote on a proposal that was sent to you is recorded and runs nothing: you decide it with `agent vote P-N yes` or `agent vote P-N no`.
+- [agent] [agent-core] An agreed proposal runs as its proposer asked; one the supervisors cannot agree on is sent to you, and one whose target is gone is dropped.
+
+## agent 0.513.0 · agent-core 0.431.0 · agent-runtime 0.326.0 — 01.01.2027 — PR #1347
+
+### New features
+- [agent] [agent-core] [agent-runtime] Answering `a` or `run: <agents>` on a post-merge produced-list question starts the produced task list as a new team at or after the merge commit, and re-asks with the reason if the start is refused.
+
+## agent 0.512.0 · agent-core 0.430.0 · agent-runtime 0.325.0 · agent-web 0.162.0 — 01.01.2027 — PR #1331
+
+### New features
+- [agent] [agent-core] [agent-runtime] [agent-web] A supervisor without a local history reads the story of a round or a team (agent log --round/--team) through the daemon.
+
+## agent 0.511.0 — 01.01.2027 — PR #1348
+
+### Bug fixes
+- [agent] A failed stage check's log is read back only when it is a regular file of its own: a link to another file or a named pipe in its place is refused, so a run can no longer make the daemon quote a file it may not read, or hang on the log.
+
+## agent 0.510.0 · agent-core 0.429.0 · agent-runtime 0.324.0 — 01.01.2027 — PR #1341
+
+### New features
+- [agent] [agent-core] [agent-runtime] When the PR of an item that produces a task list merges, you are asked whether to start that list as a new team (`a`, `run: <agents>`, `b`).
+
+## agent-core 0.428.0 · agent-runtime 0.323.0 — 01.01.2027 — PR #1340
+
+### Enhancements
+- [agent-core] [agent-runtime] Add produced-list question types, verdict parser (`a`, `run: <agents>`, `b`), prompt template, and `produced-lists.json` sidecar storage.
+
+## agent 0.509.0 — 31.12.2026 — PR #1333
+
+### New features
+- [agent] A round whose item produces a task list goes back to its team when the list is missing or would be refused by `agent run`.
+
+## agent-core 0.427.0 — 01.01.2027 — PR #1337
+
+### Bug fixes
+- [agent-core] A `STATUS:` line that an agent only quotes inside a code block no longer counts as its status: an answer that showed another agent's `STATUS: SLEEPING` step and ended `STATUS: DONE` was taken as sleeping, and its investigation failed.
+
+## agent 0.508.0 · agent-core 0.426.0 — 31.12.2026 — PR #1327
+
+### New features
+- [agent] [agent-core] An agreed proposal runs as its proposer asked; one the supervisors cannot agree on is sent to you, and one whose target is gone is dropped.
+
+## agent 0.507.0 · agent-core 0.425.0 — 31.12.2026 — PR #1330
+
+### New features
+- [agent] [agent-core] An item can name the task list it produces (`Produces: task-list PATH`); `agent run --check -f FILE` checks a task list without starting it.
+
+## agent 0.506.0 — 31.12.2026 — PR #1332
+
+### Bug fixes
+- [agent] A supervisor's status request that reaches a busy daemon no longer makes a second, identical room entry: the host helper took the daemon's late answer for a lost entry and wrote the next identical status again.
+
+## agent 0.505.0 — 31.12.2026 — PR #1329
+
+### Bug fixes
+- [agent] A supervisor's repeated status requests to the host helper now really write one room entry until the outcome changes; before, the helper took the daemon's acknowledgement for a failure, wrote every request and logged "room audit failed" each time.
+
 ## agent 0.504.0 · agent-core 0.424.0 — 31.12.2026 — PR #1326
 
 ### New features

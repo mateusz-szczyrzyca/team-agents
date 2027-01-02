@@ -1262,7 +1262,8 @@ async fn an_answer_after_a_swap_goes_to_the_new_holder() {
     assert_eq!(
         reply,
         Reply::Applied {
-            tasks: vec![task.clone()]
+            tasks: vec![task.clone()],
+            entry: None,
         }
     );
     rig.state_where("glm-1 holds the solo task", |state| {

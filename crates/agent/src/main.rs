@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use agent_core::config::CheckName;
 use agent_core::ids::{AgentName, InvalidId, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
-use agent_core::protocol::{SayError, Target};
+use agent_core::protocol::{HistoryView, SayError, Target, ViewZone};
 use agent_core::state::MergeMode;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
@@ -425,11 +425,18 @@ where
 #[derive(Debug, Args)]
 struct RunArgs {
     /// The agents to run, then the task unless it is in a file: one agent is a task of its own, more are a team.
-    #[arg(required = true, value_name = "AGENTS... TASK")]
+    #[arg(required_unless_present = "check", value_name = "AGENTS... TASK")]
     words: Vec<String>,
     /// The file with the task list, instead of the last argument.
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     file: Option<PathBuf>,
+    /// Check the task list file and exit without starting a team or talking to the daemon.
+    #[arg(
+        long,
+        requires = "file",
+        conflicts_with_all = ["words", "coordinator", "short_desc", "no_merge", "allow_unpushed_base"]
+    )]
+    check: bool,
     /// The agent that coordinates the team; it wins over the `Coordinator:` line of the task list.
     #[arg(long, value_name = "NAME")]
     coordinator: Option<AgentName>,
@@ -950,6 +957,9 @@ enum CommandError {
     /// `agent stop`, `pause`, `unpause` or `resume` failed.
     #[error(transparent)]
     Control(#[from] ControlError),
+    /// A room command failed beyond its input.
+    #[error(transparent)]
+    Room(#[from] commands::room::RoomError),
     /// `agent swap` failed.
     #[error(transparent)]
     Swap(#[from] commands::swap::SwapError),
@@ -1140,6 +1150,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::Debug(error) => ExitCode::from(error.exit_code()),
                 CommandError::SandboxExec(error) => ExitCode::from(error.exit_code()),
                 CommandError::ResourceRun(error) => ExitCode::from(error.exit_code()),
+                CommandError::Room(error) => ExitCode::from(error.exit_code()),
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
@@ -1425,7 +1436,14 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
                 args.request()?,
                 std::env::var_os(environment::ROOM_TURN_VARIABLE).as_deref(),
             )?;
-            commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await?;
+            let request_id = commands::room::post_request_id(&request).cloned();
+            if let Err(error) = commands::room::run(&mut Connection::connect(&socket).await?, request, mode, out).await
+            {
+                if let (Some(request), ControlError::Client(ClientError::Timeout { .. })) = (request_id, &error) {
+                    return Err(commands::room::RoomError::NotConfirmed { request }.into());
+                }
+                return Err(error.into());
+            }
         }
         Steer::Notify(args) => {
             commands::notify::notify(
@@ -1466,11 +1484,9 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     use agent_core::story::{PromptView, StepView, StoryOptions};
 
     let home = environment.home()?;
-    let local_only = args.models
-        || args.reminders
-        || args.calls
-        || !args.rows.requested() && args.round.is_some() != args.team.is_some();
-    if RunEnvironment::from_process().supervisor.is_some() && !home.history_file().exists() && local_only {
+    let supervisor = RunEnvironment::from_process().supervisor;
+    let local_only = args.models || args.reminders || args.calls;
+    if supervisor.is_some() && !home.history_file().exists() && local_only {
         return Err(LogError::missing_local_history(args.round.as_ref(), args.team.as_ref()).into());
     }
     if args.models {
@@ -1540,13 +1556,53 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             input: local_zone,
             output: zone,
         };
-        args.rows
-            .print(&home.history_file(), &home.socket_file(), scope, format, zones, out)?;
+        args.rows.print(
+            &home.history_file(),
+            &home.socket_file(),
+            scope,
+            commands::log::rows::PrintOptions {
+                format,
+                zones,
+                view_zone: view_zone(environment, args.utc),
+            },
+            out,
+        )?;
+        return Ok(());
+    }
+    if supervisor.is_some() && !home.history_file().exists() {
+        let (view, view_zone) = story_view(environment, &args, format);
+        crate::commands::log::through::print(&home.socket_file(), view, view_zone, out)?;
         return Ok(());
     }
     let request = LogRequest::new(args.round, args.team, format)?;
     log_in(&home.history_file(), &request, zone, out)?;
     Ok(())
+}
+
+/// The `history_view` request of the story form: its scope, its format and where its times are shown.
+///
+/// The zone is the process's own offset, so a time on the other side of a daylight-saving change is shown at today's
+/// offset; `--utc` is exact. A process whose zone is unknown asks for the marked UTC form.
+fn story_view(environment: &Environment, args: &LogArgs, format: commands::log::Format) -> (HistoryView, ViewZone) {
+    let view = HistoryView::Story {
+        round: args.round.clone(),
+        team: args.team.clone(),
+        format: commands::log::view_format(format),
+    };
+    (view, view_zone(environment, args.utc))
+}
+
+/// The zone a view sent to the daemon shows its times in.
+fn view_zone(environment: &Environment, utc: bool) -> ViewZone {
+    if utc {
+        ViewZone::Utc
+    } else if !environment.zone_known() || environment.offset_error().is_some() {
+        ViewZone::Unknown
+    } else {
+        ViewZone::Offset {
+            seconds: environment.local_offset().whole_seconds(),
+        }
+    }
 }
 
 /// Carries out `agent checkpoints`: reads the history in the home and prints the checkpoints; the daemon is not asked.
@@ -1645,6 +1701,14 @@ async fn execute_resource(
 /// # Errors
 /// [`CommandError`].
 async fn execute_run(environment: &Environment, args: RunArgs, out: &mut impl Write) -> Result<(), CommandError> {
+    if args.check {
+        let path = args
+            .file
+            .as_deref()
+            .ok_or(RunError::Words(commands::run::WordsError::NoTask))?;
+        commands::run::check_file(path, out).await?;
+        return Ok(());
+    }
     let directory = environment.directory()?;
     let home = environment.home()?;
     let merge = if args.no_merge {

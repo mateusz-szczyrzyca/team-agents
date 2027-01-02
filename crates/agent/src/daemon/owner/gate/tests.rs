@@ -72,7 +72,10 @@ async fn a_gate_is_queued_with_the_gate_command_the_timeout_and_the_worktree_of_
     );
     assert!(job.answered_at.is_none());
     assert!(!job.cancel.is_cancelled());
-    let told = Reply::Applied { tasks: vec![task(2)] };
+    let told = Reply::Applied {
+        tasks: vec![task(2)],
+        entry: None,
+    };
     job.reply.send(Ok(told.clone())).unwrap();
     assert_eq!(
         answer.await.unwrap().unwrap(),
