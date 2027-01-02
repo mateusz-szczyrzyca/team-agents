@@ -579,6 +579,35 @@ pub enum HistoryView {
     },
     /// The history's database statistics, as JSON.
     Stats,
+    /// The outside calls of the daemon, as lines or JSON, with the cursor for a follow.
+    Calls {
+        /// Only the calls of this task.
+        task: Option<TaskId>,
+        /// Only the calls of this run.
+        run: Option<RunId>,
+        /// Only the calls at or after this time.
+        since: Option<Timestamp>,
+        /// Only the calls at or before this time.
+        until: Option<Timestamp>,
+        /// Maximum calls of the first answer; with `after`, the page size is the follow page.
+        limit: u32,
+        /// Print each call as a JSON object instead of a line.
+        json: bool,
+        /// The cursor of a follow: only calls after this id.
+        after: Option<i64>,
+    },
+    /// Delivery, time, tokens and problems per model and role.
+    Models {
+        /// How many days back to count.
+        days: u32,
+        /// Print each row as a JSON object instead of tables.
+        json: bool,
+    },
+    /// The reminders of the harness, agent by agent.
+    Reminders {
+        /// How many days back to count.
+        days: u32,
+    },
 }
 /// Text with its options, or JSON lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

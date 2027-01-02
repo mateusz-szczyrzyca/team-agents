@@ -274,3 +274,118 @@ fn a_history_before_the_daemon_log_has_no_rows() {
 
     assert_eq!(rows, Vec::new());
 }
+
+#[test]
+fn reminder_rows_since_filters_by_time_and_stops_when_cancelled() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("history.db");
+    let mut db = open(&path);
+    db.write_logs(&[
+        log(
+            LogEvent::CommitReminded,
+            "2026-11-25T10:10:00Z",
+            RUN,
+            json!({"agent": "claude-1", "lines": 400, "minutes": 31}),
+        ),
+        log(
+            LogEvent::ContextReminded,
+            "2026-11-25T11:10:00Z",
+            RUN,
+            json!({"agent": "claude-1", "context": 160_000, "bound": 200_000}),
+        ),
+    ])
+    .expect("the log is written");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let rows = reader
+        .reminder_rows_since(Some(at("2026-11-25T11:00:00Z")), &|| false)
+        .expect("the rows are read");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, ReminderKind::Context);
+
+    let error = reader
+        .reminder_rows_since(None, &|| true)
+        .expect_err("the read is cancelled");
+    assert!(matches!(error, ReadError::Cancelled), "{error:?}");
+}
+
+#[test]
+fn reminder_rows_since_within_returns_the_rows_within_the_budget() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("history.db");
+    let mut db = open(&path);
+    db.write_logs(&[
+        log(
+            LogEvent::CommitReminded,
+            "2026-11-25T10:10:00Z",
+            RUN,
+            json!({"agent": "claude-1", "lines": 400, "minutes": 31}),
+        ),
+        log(
+            LogEvent::ContextReminded,
+            "2026-11-25T11:10:00Z",
+            RUN,
+            json!({"agent": "claude-1", "context": 160_000, "bound": 200_000}),
+        ),
+    ])
+    .expect("the log is written");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let expected = reader.reminder_rows().expect("the rows are read");
+    let rows = reader
+        .reminder_rows_since_within(None, 64 * 1024, &|| false)
+        .expect("the rows fit the budget");
+
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn reminder_rows_within_does_not_load_the_prompt_of_a_reminder_run() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("history.db");
+    let mut db = open(&path);
+    db.write_logs(&[log(
+        LogEvent::CommitReminded,
+        "2026-11-25T10:10:00Z",
+        RUN,
+        json!({"agent": "claude-1", "lines": 400, "minutes": 31}),
+    )])
+    .expect("the log is written");
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "UPDATE runs SET prompt = CAST(zeroblob(4999) || X'80' AS TEXT) WHERE run = ?1",
+        rusqlite::params![RUN],
+    )
+    .expect("the prompt is not decodable as a string");
+    drop(raw);
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let rows = reader
+        .reminder_rows_since_within(None, 2_000, &|| false)
+        .expect("the reminder row does not load its run's prompt");
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].model.as_deref(), Some("sonnet-5-5"));
+}
+
+#[test]
+fn reminder_rows_since_within_refuses_an_oversized_range_before_decoding() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("history.db");
+    let mut db = open(&path);
+    db.write_logs(&[log(
+        LogEvent::CommitReminded,
+        "2026-11-25T10:10:00Z",
+        RUN,
+        json!({"lines": 400}),
+    )])
+    .expect("the log is written");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let error = reader
+        .reminder_rows_since_within(None, 100, &|| false)
+        .expect_err("the row passes the budget before its missing agent is decoded");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 100 }), "{error:?}");
+}

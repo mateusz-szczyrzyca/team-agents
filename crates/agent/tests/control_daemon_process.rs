@@ -2335,6 +2335,73 @@ mod control_daemon_process {
         (task, run)
     }
 
+    /// Inserts three outside calls of `task` into `home`'s history, one a minute apart; the middle one failed.
+    fn seed_outside_calls(home: &Home, task: &agent_core::ids::TaskId) {
+        let connection = rusqlite::Connection::open(home.history_file()).expect("the history opens");
+        let rows = [
+            (
+                "2026-11-21T12:50:00Z",
+                "git",
+                "fetch",
+                r#"["fetch","origin","main"]"#,
+                Some(0_i64),
+                "ok",
+                "",
+            ),
+            (
+                "2026-11-21T12:50:01Z",
+                "git",
+                "ls-tree",
+                r#"["ls-tree","abc123"]"#,
+                Some(128_i64),
+                "failed",
+                "fatal: bad object\nmore",
+            ),
+            (
+                "2026-11-21T12:50:02Z",
+                "agentbus",
+                "board add",
+                r#"["board","add"]"#,
+                Some(0_i64),
+                "ok",
+                "",
+            ),
+        ];
+        for (at, tool, operation, args, code, outcome, stderr) in rows {
+            connection
+                .execute(
+                    "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,\
+                     stdout,stdout_bytes,stderr,stderr_bytes) VALUES(?1,?2,?3,?4,NULL,NULL,?5,NULL,5,?6,?7,'',0,?8,?9)",
+                    rusqlite::params![
+                        at,
+                        tool,
+                        operation,
+                        args,
+                        task.as_str(),
+                        code,
+                        outcome,
+                        stderr,
+                        i64::try_from(stderr.len()).expect("the stderr length fits"),
+                    ],
+                )
+                .expect("the call is written");
+        }
+    }
+
+    /// Inserts one later outside call of `task` into `home`'s history and returns its id.
+    fn insert_later_call(home: &Home, task: &agent_core::ids::TaskId) -> i64 {
+        let connection = rusqlite::Connection::open(home.history_file()).expect("the history opens");
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+                 stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:03Z','git','push',\
+                 '[\"push\",\"origin\",\"main\"]',NULL,NULL,?1,NULL,5,0,'ok','',0,'',0)",
+                rusqlite::params![task.as_str()],
+            )
+            .expect("the later call is written");
+        connection.last_insert_rowid()
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -2493,6 +2560,19 @@ mod control_daemon_process {
     /// Starts the daemon of a home with the named supervisors and waits for its supervisor socket.
     fn supervisor_daemon(names: &[&str]) -> (tempfile::TempDir, Home, Daemon) {
         let (dir, home) = supervisor_home(names);
+        let daemon = start_daemon(&home);
+        let socket = supervisor_socket(&home);
+        eventually("the supervisor socket", || socket.exists());
+        (dir, home, daemon)
+    }
+
+    /// Starts the daemon of a home with the named supervisors and a year of outside-call retention, and waits for its
+    /// supervisor socket.
+    fn supervisor_daemon_keeping_calls(names: &[&str]) -> (tempfile::TempDir, Home, Daemon) {
+        let (dir, home) = supervisor_home(names);
+        let config = std::fs::read_to_string(home.config_file()).expect("the config reads");
+        std::fs::write(home.config_file(), format!("{config}\n[log]\ncalls_keep_days = 365\n"))
+            .expect("the config writes");
         let daemon = start_daemon(&home);
         let socket = supervisor_socket(&home);
         eventually("the supervisor socket", || socket.exists());
@@ -3495,6 +3575,310 @@ mod control_daemon_process {
             "{}",
             String::from_utf8_lossy(&through.stderr)
         );
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn calls_through_the_daemon_match_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
+        let (task, _run) = seed_recorded_run(&home);
+        seed_outside_calls(&home, &task);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args_list = [
+            vec!["--calls", "--task", task.as_str(), "--utc"],
+            vec!["--calls", "--task", task.as_str(), "--json", "-n", "2"],
+            vec![
+                "--calls",
+                "--task",
+                task.as_str(),
+                "--since",
+                "2026-11-21T12:50:01Z",
+                "--utc",
+            ],
+        ];
+        for args in args_list {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_calls_follow_prints_a_later_call_once() {
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
+        let (task, _run) = seed_recorded_run(&home);
+        seed_outside_calls(&home, &task);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let mut follow = supervisor_agent(&home, "alpha");
+        follow
+            .env("AGENTS_HOME", &empty_home)
+            .env("TZ", "UTC0")
+            .arg("log")
+            .args(["--calls", "--task", task.as_str(), "-f", "--utc"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = follow.spawn().expect("the calls follow starts");
+        let stdout = child.stdout.take().expect("the follow stdout is piped");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                let Ok(read) = reader.read_line(&mut line) else {
+                    break;
+                };
+                if read == 0 || sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut lines = Vec::new();
+        let wait_for = |lines: &mut Vec<String>, needle: &str| -> Result<(), String> {
+            let deadline = Instant::now() + PATIENCE;
+            while !lines.iter().any(|line| line.contains(needle)) {
+                let remaining = deadline.checked_duration_since(Instant::now()).unwrap_or_default();
+                match receiver.recv_timeout(remaining) {
+                    Ok(line) => lines.push(line),
+                    Err(
+                        std::sync::mpsc::RecvTimeoutError::Timeout | std::sync::mpsc::RecvTimeoutError::Disconnected,
+                    ) => {
+                        return Err(format!(
+                            "timed out waiting for {needle:?} in the calls follow; got {lines:?}"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        };
+        if let Err(message) = wait_for(&mut lines, "board add") {
+            child.kill().expect("the follow is stopped");
+            let output = child.wait_with_output().expect("the follow ends");
+            panic!("{message}; child stderr: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        insert_later_call(&home, &task);
+        if let Err(message) = wait_for(&mut lines, "push") {
+            child.kill().expect("the follow is stopped");
+            let output = child.wait_with_output().expect("the follow ends");
+            panic!("{message}; child stderr: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        child.kill().expect("the follow is stopped");
+        let output = child.wait_with_output().expect("the follow ends");
+        reader.join().expect("the stdout reader ends");
+        while let Ok(line) = receiver.try_recv() {
+            lines.push(line);
+        }
+        assert!(
+            output.stderr.is_empty(),
+            "the follow wrote to stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for operation in ["fetch", "ls-tree", "board add", "push"] {
+            assert_eq!(
+                lines.iter().filter(|line| line.contains(operation)).count(),
+                1,
+                "the calls follow printed {operation} once: {lines:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn models_and_reminders_through_the_daemon_match_the_file() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        for args in [
+            vec!["--models", "--days", "3650"],
+            vec!["--models", "--days", "3650", "--json"],
+            vec!["--reminders", "--days", "3650"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn no_agent_log_form_of_a_supervisor_names_the_row_form() {
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
+        let (task, _run) = seed_recorded_run(&home);
+        seed_outside_calls(&home, &task);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let forms: [&[&str]; 6] = [
+            &["--utc", "--team", "team-20261121-132909-4qem"],
+            &["--utc", "--team", "team-20261121-132909-4qem", "--show", "runs"],
+            &["--stats"],
+            &["--calls", "--utc"],
+            &["--models", "--days", "3650"],
+            &["--reminders", "--days", "3650"],
+        ];
+        for form in forms {
+            let through = log_as_supervisor(&home, "alpha", &empty_home, form);
+            let stderr = String::from_utf8_lossy(&through.stderr);
+            assert_eq!(through.status.code(), Some(0), "{form:?}: {stderr}");
+            assert!(!stderr.contains("no local history.db"), "{form:?}: {stderr}");
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn calls_models_and_reminders_with_a_local_history_do_not_ask_the_daemon() {
+        let (_dir, home) = supervisor_home(&["alpha"]);
+        let (task, _run) = seed_recorded_run(&home);
+        seed_outside_calls(&home, &task);
+        for args in [
+            vec!["--calls", "--task", task.as_str(), "--utc"],
+            vec!["--models", "--days", "3650"],
+            vec!["--reminders", "--days", "3650"],
+        ] {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", home.root(), &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn calls_through_the_daemon_apply_task_run_and_until_filters() {
+        let (_dir, home, daemon) = supervisor_daemon_keeping_calls(&["alpha"]);
+        let (task, run) = seed_recorded_run(&home);
+        seed_outside_calls(&home, &task);
+        let other_task: agent_core::ids::TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+        let connection = rusqlite::Connection::open(home.history_file()).expect("the history opens");
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,\
+                 stdout,stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:04Z','git','other task',\
+                 '[]',NULL,NULL,?1,NULL,5,0,'ok','',0,'',0)",
+                rusqlite::params![other_task.as_str()],
+            )
+            .expect("the other task's call is written");
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,\
+                 stdout,stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:05Z','git','of the run',\
+                 '[]',NULL,NULL,?1,?2,5,0,'ok','',0,'',0)",
+                rusqlite::params![task.as_str(), run.as_str()],
+            )
+            .expect("the run's call is written");
+        drop(connection);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let args_list = [
+            vec!["--calls", "--task", task.as_str(), "--utc"],
+            vec!["--calls", "--task", task.as_str(), "--run", run.as_str(), "--utc"],
+            vec![
+                "--calls",
+                "--task",
+                task.as_str(),
+                "--until",
+                "2026-11-21T12:50:01Z",
+                "--utc",
+            ],
+            vec!["--calls", "--until", "2026-11-21T12:50:02Z", "--utc"],
+        ];
+        for args in args_list {
+            let direct = log_from_file(&home, &args);
+            assert_eq!(
+                direct.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            let through = log_as_supervisor(&home, "alpha", &empty_home, &args);
+            assert_eq!(
+                through.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&through.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&through.stdout),
+                String::from_utf8_lossy(&direct.stdout),
+                "{args:?}"
+            );
+        }
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    #[test]
+    fn a_supervisor_reminders_with_a_scope_fails_on_the_client() {
+        let (_dir, home, daemon) = supervisor_daemon(&["alpha"]);
+        let (_task, _run) = seed_recorded_run(&home);
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        let empty_home = empty.path().canonicalize().expect("the temporary directory resolves");
+        let through = log_as_supervisor(
+            &home,
+            "alpha",
+            &empty_home,
+            &["--reminders", "--round", "round-20261121-132909-q1w2"],
+        );
+        let stderr = String::from_utf8_lossy(&through.stderr);
+        assert_eq!(through.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("--reminders takes no round, team, row filter or format"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("no local history.db"), "{stderr}");
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
     }

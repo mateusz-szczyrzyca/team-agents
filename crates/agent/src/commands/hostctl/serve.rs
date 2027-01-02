@@ -343,11 +343,12 @@ struct Service {
     files: AtomicU64,
 }
 
-/// The text the report shows for `agent-hostctl`, its own service: the version and its start.
+/// The text the report shows for `agent-hostctl`, its own service: the version of this binary, the agent crate's
+/// (not agent-core's, #1362), and its start.
 fn own_line(service: &Service) -> String {
     format!(
         "agent-hostctl: this service, agent {}, up since {}",
-        agent_core::VERSION,
+        env!("CARGO_PKG_VERSION"),
         service.start
     )
 }
