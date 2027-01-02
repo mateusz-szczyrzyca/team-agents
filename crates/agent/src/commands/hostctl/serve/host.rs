@@ -1,9 +1,47 @@
 //! The `host` verb: the report of the host the service gathers and answers. It reads only, it holds no
 //! service-wide slot, and it runs for one requester at a time on a slot of its own.
 
-use agent_core::hostctl::{HostInstallFacts, HostOutcome, HostReply, HostVerb, host_report_with};
+use agent_core::hostctl::{HostFacts, HostInstallFacts, HostOutcome, HostReply, HostVerb, host_report_with};
 
 use super::{Carried, Service, own_line};
+
+/// Whether anything of the services section of a `host` request could be read: a section of only
+/// unreadable units counts as unreadable; the caller derives that judgement from the facts. An
+/// empty configuration carries nothing to read, so it counts as readable.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServiceFactsRead {
+    /// Nothing of the services could be read.
+    Unreadable,
+    /// Something of the services was read: at least one unit answered, or none is configured.
+    Read,
+}
+
+/// The outcome of a `host` request from its facts: `Failed` when nothing of the host could be read —
+/// the load, the CPU split, the memory, the disk, the process facts and the units — else `Done`.
+#[must_use]
+pub(super) fn host_outcome(facts: &HostFacts, services: ServiceFactsRead) -> HostOutcome {
+    if facts.load.is_err()
+        && facts.cpu.is_err()
+        && facts.memory.is_err()
+        && facts.disk.is_err()
+        && facts.top.is_err()
+        && services == ServiceFactsRead::Unreadable
+    {
+        // Nothing of the host could be read: the report names the reasons and nothing else.
+        HostOutcome::Failed
+    } else {
+        HostOutcome::Done
+    }
+}
+
+/// Whether the `live` section of a `host` report could be read: either half counts, the running image
+/// tag or `origin/main`. `live_facts` always returns `Ok` — each half carries its own reason — so its
+/// outer `Result` alone cannot say whether the section was read.
+#[must_use]
+fn live_readable(install: &HostInstallFacts) -> bool {
+    matches!(&install.live, Ok(live) if live.running.is_ok() || matches!(live.origin, Some(Ok(_))))
+}
 
 /// Carries out a `host` request: one at a time on the host's slot of its own, never holding the
 /// service-wide slot.
@@ -35,9 +73,10 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
     // else can be read and no unit answers is `Failed`; it becomes the section's reason only when
     // every configured unit was unreadable, an empty configuration carries nothing to read. The data
     // stays `Ok`: the unit lines carry their own reasons and are still reported.
-    let services_unreadable = match &facts.services {
-        Ok(lines) => agent_runtime::host_facts::all_unit_lines_unknown(lines),
-        Err(_) => true,
+    let services = match &facts.services {
+        Err(_) => ServiceFactsRead::Unreadable,
+        Ok(lines) if agent_runtime::host_facts::all_unit_lines_unknown(lines) => ServiceFactsRead::Unreadable,
+        Ok(_) => ServiceFactsRead::Read,
     };
     if let Ok(lines) = &mut facts.services {
         lines.push(own_line(service));
@@ -53,19 +92,10 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
             .await,
     };
     let text = host_report_with(&facts, &install);
-    // The `live` fact is always `Ok`: each half (the running tag and `origin/main`) carries its own
-    // reason, so the section is readable when at least one half was read, not from the outer `Result`.
-    // The other two install sections are `Err` exactly when they could not be read.
-    let live_readable = match &install.live {
-        Ok(live) => live.running.is_ok() || matches!(live.origin, Some(Ok(_))),
-        Err(_) => false,
-    };
-    let outcome = if facts.load.is_err()
-        && facts.cpu.is_err()
-        && facts.memory.is_err()
-        && facts.disk.is_err()
-        && services_unreadable
-        && !live_readable
+    // The install sections count too: `Failed` only when even the install sections read nothing — the
+    // `origin/main` half of `live`, the test lock and the sizes all unreadable.
+    let outcome = if host_outcome(&facts, services) == HostOutcome::Failed
+        && !live_readable(&install)
         && install.test_lock.is_err()
         && install.sizes.is_err()
     {

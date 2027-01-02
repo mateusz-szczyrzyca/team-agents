@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report, host_report_with};
+use super::{
+    CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, TopCpuProcess, TopDiskProcess, TopProcesses, host_report,
+    host_report_with,
+};
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
 use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
 use super::{HostInstallFacts, LiveFacts, SizeFacts, SizesFacts, TestLockFacts, TestLockHolder};
@@ -39,6 +42,11 @@ fn base_facts() -> HostFacts {
         services: Ok(vec![
             "team-agents-daemon.service active since 2027-01-01 12:34:56 CET".into(),
         ]),
+        top: Ok(TopProcesses {
+            cpu: vec![],
+            disk: vec![],
+            unreadable: 0,
+        }),
     }
 }
 
@@ -283,6 +291,11 @@ fn host_report_prints_every_section_in_order() {
             "team-agents-web.service active since 2027-01-01 08:01:02 CET".into(),
             "agent-hostctl: this service, agent 1.2.3, up since 2027-01-01 12:00:00 CET".into(),
         ]),
+        top: Ok(TopProcesses {
+            cpu: Vec::new(),
+            disk: Vec::new(),
+            unreadable: 0,
+        }),
     };
     assert_eq!(
         host_report(&facts),
@@ -346,6 +359,11 @@ fn host_report_with_names_a_free_lock_and_a_partial_size() {
         memory: Err("cannot read meminfo".into()),
         disk: Err("cannot statvfs the filesystem of AGENTS_HOME".into()),
         services: Err("systemctl show failed".into()),
+        top: Ok(TopProcesses {
+            cpu: Vec::new(),
+            disk: Vec::new(),
+            unreadable: 0,
+        }),
     };
     let install = HostInstallFacts {
         live: Ok(LiveFacts {
@@ -397,6 +415,11 @@ fn host_report_names_an_unreadable_section_and_keeps_the_others() {
         services: Ok(vec![
             "team-agents-daemon.service active since 2027-01-01 12:00:00 CET".into(),
         ]),
+        top: Ok(TopProcesses {
+            cpu: Vec::new(),
+            disk: Vec::new(),
+            unreadable: 0,
+        }),
     };
     assert_eq!(
         host_report(&facts),
@@ -441,6 +464,11 @@ fn host_report_is_cut_at_4096_bytes() {
             used_percent: 50.0,
         }),
         services: Ok(lines),
+        top: Ok(TopProcesses {
+            cpu: Vec::new(),
+            disk: Vec::new(),
+            unreadable: 0,
+        }),
     };
     let report = host_report(&facts);
     assert!(report.len() <= 4096, "the report is {} bytes", report.len());
@@ -479,6 +507,11 @@ fn the_cut_ends_after_a_whole_line_and_the_notice_is_on_its_own_line() {
             used_percent: 50.0,
         }),
         services: Ok(lines),
+        top: Ok(TopProcesses {
+            cpu: Vec::new(),
+            disk: Vec::new(),
+            unreadable: 0,
+        }),
     };
     let report = host_report(&facts);
     assert!(report.len() <= 4096, "the report is {} bytes", report.len());
@@ -490,6 +523,179 @@ fn the_cut_ends_after_a_whole_line_and_the_notice_is_on_its_own_line() {
     assert!(
         body.lines().last().is_some_and(|line| line.starts_with("unit-")),
         "the last line before the notice is a whole unit line: {body:?}"
+    );
+}
+
+#[test]
+fn the_report_lists_the_top_processes_of_cpu_and_disk() {
+    let top = HostFacts {
+        load: Ok(LoadFacts {
+            one: 50.12,
+            five: 74.5,
+            fifteen: 105.87,
+            cpus: 8,
+        }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 24.7,
+            idle_percent: 13.2,
+            wait_percent: 61.4,
+            blocked: 22,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 40.16,
+            total_gib: 62.71,
+            available_gib: 21.34,
+            swap_used_gib: 0.0,
+            swap_total_gib: 4.0,
+        }),
+        disk: Ok(DiskFacts {
+            free_gib: 512.33,
+            size_gib: 1024.0,
+            used_percent: 49.97,
+        }),
+        services: Ok(vec![
+            "team-agents-daemon.service active since 2027-01-01 12:34:56 CET".into(),
+        ]),
+        top: Ok(TopProcesses {
+            cpu: vec![
+                TopCpuProcess {
+                    comm: "rustc".into(),
+                    cpu_percent: 83.4,
+                    task: Some("task-20270101-010203-ab12".into()),
+                },
+                TopCpuProcess {
+                    comm: "agent".into(),
+                    cpu_percent: 50.0,
+                    task: None,
+                },
+                TopCpuProcess {
+                    comm: "nvidia".into(),
+                    cpu_percent: 3.4,
+                    task: None,
+                },
+            ],
+            disk: vec![
+                TopDiskProcess {
+                    comm: "cargo".into(),
+                    mb_written: 12.35,
+                    task: Some("task-20270101-010203-ab12".into()),
+                },
+                TopDiskProcess {
+                    comm: "agent".into(),
+                    mb_written: 2.0,
+                    task: None,
+                },
+            ],
+            unreadable: 2,
+        }),
+    };
+    assert_eq!(
+        host_report(&top),
+        "load: 1m 50.12 5m 74.50 15m 105.87 · cpus 8\n\
+         cpu over 1 s: busy 24.7% · idle 13.2% · waiting on disk 61.4% · blocked on disk 22 processes\n\
+         top cpu:\n\
+         rustc 83.4% cpu [task task-20270101-010203-ab12]\n\
+         agent 50.0% cpu\n\
+         nvidia 3.4% cpu\n\
+         top disk writes:\n\
+         cargo 12.35 MB/s written [task task-20270101-010203-ab12]\n\
+         agent 2.00 MB/s written\n\
+         processes: 2 not readable\n\
+         memory: 40.16 of 62.71 GiB used, 21.34 GiB available · swap 0.00 of 4.00 GiB used\n\
+         disk: 512.33 GiB free of 1024.00 GiB (50.0% used) on the filesystem of AGENTS_HOME\n\
+         services:\n\
+         team-agents-daemon.service active since 2027-01-01 12:34:56 CET"
+    );
+}
+
+#[test]
+fn the_report_omits_the_processors_line_when_every_process_was_readable() {
+    let facts = HostFacts {
+        load: Ok(LoadFacts {
+            one: 1.0,
+            five: 2.0,
+            fifteen: 3.0,
+            cpus: 4,
+        }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 10.0,
+            idle_percent: 90.0,
+            wait_percent: 0.0,
+            blocked: 0,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 0.0,
+            total_gib: 1.0,
+            available_gib: 1.0,
+            swap_used_gib: 0.0,
+            swap_total_gib: 0.0,
+        }),
+        disk: Ok(DiskFacts {
+            free_gib: 1.0,
+            size_gib: 2.0,
+            used_percent: 50.0,
+        }),
+        services: Ok(vec![]),
+        top: Ok(TopProcesses {
+            cpu: vec![TopCpuProcess {
+                comm: "agent".into(),
+                cpu_percent: 5.0,
+                task: None,
+            }],
+            disk: vec![],
+            unreadable: 0,
+        }),
+    };
+    let report = host_report(&facts);
+    assert!(
+        !report.contains("not readable"),
+        "no unreadable line without skipped processes: {report}"
+    );
+    assert!(report.contains("top cpu:\n"), "the top cpu section is there: {report}");
+    assert!(report.contains("\nagent 5.0% cpu"), "the cpu line is there: {report}");
+}
+
+#[test]
+fn the_report_names_an_unreadable_top_section_and_keeps_the_others() {
+    let facts = HostFacts {
+        load: Ok(LoadFacts {
+            one: 1.0,
+            five: 2.0,
+            fifteen: 3.0,
+            cpus: 4,
+        }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 10.0,
+            idle_percent: 90.0,
+            wait_percent: 0.0,
+            blocked: 0,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 0.0,
+            total_gib: 1.0,
+            available_gib: 1.0,
+            swap_used_gib: 0.0,
+            swap_total_gib: 0.0,
+        }),
+        disk: Ok(DiskFacts {
+            free_gib: 1.0,
+            size_gib: 2.0,
+            used_percent: 50.0,
+        }),
+        services: Ok(vec![]),
+        top: Err("clock ticks per second unavailable: no such file".into()),
+    };
+    assert_eq!(
+        host_report(&facts),
+        "load: 1m 1.00 5m 2.00 15m 3.00 · cpus 4\n\
+         cpu over 1 s: busy 10.0% · idle 90.0% · waiting on disk 0.0% · blocked on disk 0 processes\n\
+         top processes: not readable (clock ticks per second unavailable: no such file)\n\
+         memory: 0.00 of 1.00 GiB used, 1.00 GiB available · swap 0.00 of 0.00 GiB used\n\
+         disk: 1.00 GiB free of 2.00 GiB (50.0% used) on the filesystem of AGENTS_HOME\n\
+         services:"
     );
 }
 

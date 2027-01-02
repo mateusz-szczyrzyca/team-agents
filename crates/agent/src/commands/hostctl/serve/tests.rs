@@ -177,3 +177,36 @@ fn a_status_signature_compares_the_outcome_and_only_the_first_text_line() {
     assert_ne!(StatusSignature::of(&first), StatusSignature::of(&changed_line));
     assert_ne!(StatusSignature::of(&first), StatusSignature::of(&changed_outcome));
 }
+
+#[test]
+fn a_host_of_readable_process_facts_alone_is_done() {
+    let unreadable = Result::<agent_core::hostctl::LoadFacts, String>::Err("cannot read loadavg".to_owned());
+    let mut facts = agent_core::hostctl::HostFacts {
+        load: unreadable,
+        cpu: Err("cannot read stat".to_owned()),
+        memory: Err("cannot read meminfo".to_owned()),
+        disk: Err("cannot statvfs".to_owned()),
+        services: Ok(vec!["u.service unknown since - (cannot run systemctl show)".to_owned()]),
+        top: Ok(agent_core::hostctl::TopProcesses {
+            cpu: vec![],
+            disk: vec![],
+            unreadable: 1,
+        }),
+    };
+    // The process rankings were read, so the report still names something of the host.
+    assert_eq!(
+        super::host::host_outcome(&facts, super::host::ServiceFactsRead::Unreadable),
+        HostOutcome::Done
+    );
+    // Unreadable process facts too: nothing of the host could be read.
+    facts.top = Err("cannot scan the processes".to_owned());
+    assert_eq!(
+        super::host::host_outcome(&facts, super::host::ServiceFactsRead::Unreadable),
+        HostOutcome::Failed
+    );
+    // A services section that was read counts as readable: the outcome is `Done` again.
+    assert_eq!(
+        super::host::host_outcome(&facts, super::host::ServiceFactsRead::Read),
+        HostOutcome::Done
+    );
+}
