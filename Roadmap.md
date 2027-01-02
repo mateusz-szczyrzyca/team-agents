@@ -61,7 +61,7 @@ the bug fixes, report to the human — without becoming a hole:
 
 | Task | What | State |
 |---|---|---|
-| pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon; it wrote the task file of team t40m and started it | in progress: live since 30.12; since 02.01 with a second supervisor, `astra` (Codex on another subscription, `agreement = "lead"`, owner 01.01): the pilot leads, astra may object to each of its proposals; the first ten proposals ran from proposal to vote to execution (answers and team removals); next: a duplicate proposal must not reach the human (#1366), and rebuilds that wait behind working teams (#1328) |
+| pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon; it wrote the task file of team t40m and started it | in progress: live since 30.12; since 02.01 with a second supervisor, `astra` (Codex on another subscription, `agreement = "lead"`, owner 01.01): the pilot leads, astra may object to each of its proposals; the first ten proposals ran from proposal to vote to execution (answers and team removals); next: a duplicate proposal must not reach the human (#1366), and rebuilds that wait behind working teams (#1328, team nki9) |
 
 ## What the host looks like, for a supervisor
 
@@ -70,6 +70,13 @@ the bug fixes, report to the human — without becoming a hole:
   free disk and the daemon's services, also while a rebuild waits;
 - in work: the busiest processes by name and task (PR #1360), and whether the live image matches `main`, the test lock
   and the big directories (PR #1361).
+
+## Restarts that drain the daemon; reviews keep their head
+
+- task file: `task-bugs-1328-1364-drain-and-review-head.md` (3 items); team nki9 since 02.01;
+- item 1.1 is in `WhatsNew.md` (PR #1371): a reviewer whose run was cut is told the pull request's head again;
+- in work: a restart asks the daemon to start no new run while it waits, so a rebuild behind working teams lands
+  (#1328, item 2.1); then one deadline for a rebuild across its start-overs (item 3.1).
 
 # Planned
 
@@ -135,8 +142,8 @@ the bug fixes, report to the human — without becoming a hole:
 | Rounds | #462, #418, #407, #466, #202, #204, #454, #1074, #1079 |
 | Questions | #211 (two parts), #298, #199 |
 | Found 01.01 | #1339 (the owner loop waits on GitHub calls), #1342 (a `hostctl` request is logged only when it ends), #1345 (a sleeping team's wake count survives review cycles), #1349 (a security checker that has settled is named the round's only hold), #1350 (`agent run` says nothing while the team's start check runs, so a retry makes a second team) |
-| Found 02.01 | #1364 (a reviewer's next run names its worktree's HEAD as the PR head), #1365 (a flaky history test under load), #1366 (a duplicate proposal goes to the human after the first one ran), #1368 (`agent status` in a supervisor's run opens `history.db` for the draft-PR line), #1369 (`agent log --models` through the daemon is refused beyond one day) |
-| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
+| Found 02.01 | #1365 (a flaky history test under load), #1366 (a duplicate proposal goes to the human after the first one ran), #1368 (`agent status` in a supervisor's run opens `history.db` for the draft-PR line), #1369 (`agent log --models` through the daemon is refused beyond one day) |
+| To close after a live check | #1364 (PR #1371), #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
 

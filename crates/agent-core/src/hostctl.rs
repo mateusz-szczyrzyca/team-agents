@@ -535,6 +535,40 @@ pub struct DiskFacts {
     pub used_percent: f64,
 }
 
+/// One of the processes of the host that used the most CPU over the sample window, largest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopCpuProcess {
+    /// The program name, from `/proc/<pid>/comm`, trimmed.
+    pub comm: String,
+    /// CPU time over the window, in per cent of one processor, like `top`.
+    pub cpu_percent: f64,
+    /// The task the process works for, when its command line or working directory names one.
+    pub task: Option<String>,
+}
+
+/// One of the processes of the host that wrote the most to disk over the sample window, largest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopDiskProcess {
+    /// The program name, from `/proc/<pid>/comm`, trimmed.
+    pub comm: String,
+    /// Bytes written over the window, in MB per second.
+    pub mb_written: f64,
+    /// The task the process works for, when its command line or working directory names one.
+    pub task: Option<String>,
+}
+
+/// The processes of the host that used the most CPU and wrote the most to disk over the sample window,
+/// and how many other processes could not be read and were skipped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopProcesses {
+    /// The processes with the most CPU ticks, at most five and largest first.
+    pub cpu: Vec<TopCpuProcess>,
+    /// The processes that wrote the most bytes to disk, at most five and largest first.
+    pub disk: Vec<TopDiskProcess>,
+    /// How many processes were skipped because their stat, io or comm could not be read.
+    pub unreadable: u32,
+}
+
 /// The facts of the host, one [`Result`] per section: `Ok` is readable, `Err` names what could not be read.
 ///
 /// It is plain data on purpose: [`host_report`] turns it into the answer's text, and every value comes
@@ -551,6 +585,9 @@ pub struct HostFacts {
     pub disk: Result<DiskFacts, String>,
     /// One ready-to-print line per unit, `agent-hostctl` included, or why the services could not be read.
     pub services: Result<Vec<String>, String>,
+    /// The processes with the most CPU and disk writes over the same sample window, or why they could
+    /// not be read.
+    pub top: Result<TopProcesses, String>,
 }
 
 /// The answer's text is at most this many bytes: the room keeps it as a host action's detail, and that keeps more.
@@ -586,6 +623,28 @@ pub fn host_report(facts: &HostFacts) -> String {
         )),
         Err(reason) => lines.push(not_readable("cpu", reason)),
     }
+    match &facts.top {
+        Ok(top) => {
+            if !top.cpu.is_empty() {
+                lines.push("top cpu:".into());
+                for process in &top.cpu {
+                    let task = task_part(process.task.as_deref());
+                    lines.push(format!("{} {:.1}% cpu{task}", process.comm, process.cpu_percent));
+                }
+            }
+            if !top.disk.is_empty() {
+                lines.push("top disk writes:".into());
+                for process in &top.disk {
+                    let task = task_part(process.task.as_deref());
+                    lines.push(format!("{} {:.2} MB/s written{task}", process.comm, process.mb_written));
+                }
+            }
+            if top.unreadable > 0 {
+                lines.push(format!("processes: {} not readable", top.unreadable));
+            }
+        }
+        Err(reason) => lines.push(not_readable("top processes", reason)),
+    }
     match &facts.memory {
         Ok(facts) => lines.push(format!(
             "memory: {:.2} of {:.2} GiB used, {:.2} GiB available · swap {:.2} of {:.2} GiB used",
@@ -608,6 +667,11 @@ pub fn host_report(facts: &HostFacts) -> String {
         Err(reason) => lines.push(not_readable("services", reason)),
     }
     cut_to_bound(lines.join("\n"))
+}
+
+/// Builds the ` [task <id>]` part of a top line, empty without a task.
+fn task_part(task: Option<&str>) -> String {
+    task.map(|task| format!(" [task {task}]")).unwrap_or_default()
 }
 
 /// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes at the end of the last whole line that fits, with
