@@ -906,7 +906,9 @@ fn write_fake_getconf(bin: &Path) -> Result<(), TestError> {
 
 /// A mutator in the background: each 250 ms it adds 25 ticks to the cargo's stat and 1.5 MB to the
 /// writer's io, until `stop` is set. A one-second window always sees more than no step, so the two
-/// top sections are filled whatever the request's exact phase in the 250 ms of the mutator.
+/// top sections are filled whatever the request's exact phase in the 250 ms of the mutator. A
+/// rewrite that fails ends the print of the delta, and the test then fails on its missing section —
+/// the fixture's fakes are its own files, so a write only fails with the test's directory gone.
 fn start_mutator(procfs: PathBuf, stop: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut ticks = 0u64;
@@ -915,13 +917,16 @@ fn start_mutator(procfs: PathBuf, stop: Arc<AtomicBool>) {
             std::thread::sleep(Duration::from_millis(250));
             ticks += 25;
             bytes += 1_500_000;
-            std::fs::write(
+            let wrote_stat = std::fs::write(
                 procfs.join("100").join("stat"),
                 format!("100 (cargo) R 1 1 1 1 1 0 1 1 1 1 {ticks} 0\n"),
-            )
-            .expect("the working process's stat is rewritten");
-            std::fs::write(procfs.join("200").join("io"), format!("write_bytes {bytes}\n"))
-                .expect("the writing process's io is rewritten");
+            );
+            let wrote_io = std::fs::write(procfs.join("200").join("io"), format!("write_bytes {bytes}\n"));
+            if wrote_stat.is_err() || wrote_io.is_err() {
+                // The directory of the fixture is gone: the deltas stop, and the test fails on the
+                // missing sections rather than on a lost fixture write.
+                break;
+            }
         }
     });
 }
@@ -955,10 +960,10 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
     let cpu = report.find("top cpu:");
     let writes = report.find("top disk writes:");
     let held = report.find("processes: 1 not readable").is_some();
-    let (Some(cpu), Some(writes)) = (cpu, writes) else {
+    let (Some(cpu), Some(disk)) = (cpu, writes) else {
         panic!("there are the two top sections: {report}");
     };
-    assert!(cpu < writes, "the cpu top comes before the disk top: {report}");
+    assert!(cpu < disk, "the cpu top comes before the disk top: {report}");
     assert!(held, "the unreadable process is counted: {report}");
     let cargo = report
         .lines()
