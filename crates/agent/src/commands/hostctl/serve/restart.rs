@@ -426,6 +426,9 @@ pub(super) async fn notify_human(
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 /// The mode as the notice and the client's help write it.
 fn mode_name(mode: RestartMode) -> &'static str {
     match mode {
