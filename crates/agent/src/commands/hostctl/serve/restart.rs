@@ -24,6 +24,9 @@ use crate::commands::restart_check;
 const SYSTEMCTL: &str = "systemctl";
 /// How long a restart waits between two checks of the blockers.
 const RESTART_POLL: Duration = Duration::from_secs(10);
+/// The lease a waiting restart asks for on each poll: long enough to cover the next poll and the check, so the drain
+/// ends by itself within this time if the helper stops asking.
+const DRAIN_LEASE_SECONDS: u64 = 6 * RESTART_POLL.as_secs();
 /// How long the daemon may take to answer after its units are restarted.
 const DAEMON_BACK_WITHIN: Duration = Duration::from_secs(60);
 /// How long a restart waits between two asks of the daemon after its restart.
@@ -278,7 +281,20 @@ pub(super) async fn restart_in_order(
 async fn wait_for_blockers(service: &Service, mut watch: Option<&mut MainWatch>) -> Result<Option<String>, Stop> {
     let minutes = service.restart.wait_minutes;
     let deadline = Instant::now() + Duration::from_secs(60 * u64::from(minutes));
+    let mut older_noted = false;
     loop {
+        // The drain is best effort: the restart check that follows decides whether the daemon answers, and an older
+        // daemon's refusal is told once and then waited for as before.
+        if let Err(error) = status::drain_for_restart(&service.daemon_socket, DRAIN_LEASE_SECONDS).await
+            && !older_noted
+            && status::older_daemon(&error)
+        {
+            older_noted = true;
+            tracing::warn!(
+                error = %agent_runtime::process::error_chain(&error),
+                "the daemon does not know drain_for_restart; waiting for the blockers as before"
+            );
+        }
         let waiting = match status::check_restart(&service.daemon_socket)
             .await
             .map_err(|error| Stop::Failed(RestartError::Probe(error)))?

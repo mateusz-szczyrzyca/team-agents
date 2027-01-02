@@ -393,6 +393,9 @@ async fn serve_daemon_connection(
                     }
                 }
             }
+            DaemonCommand::DrainForRestart { .. } => Reply::DrainForRestart {
+                until: agent_core::state::Timestamp::EPOCH,
+            },
             other => return Err(format!("unexpected fake-daemon command: {other:?}").into()),
         };
         writer

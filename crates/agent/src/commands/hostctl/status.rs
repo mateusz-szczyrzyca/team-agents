@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
-use agent_core::protocol::{Command, Reply, StatusRequest, Versions};
+use agent_core::protocol::{Command, Failure, FailureKind, Reply, RequestId, StatusRequest, Versions};
 
 use super::HostctlError;
 use crate::client::{ClientError, Connection};
@@ -25,6 +25,23 @@ pub(crate) enum QueryError {
     /// The daemon answered with something else than what was asked.
     #[error(transparent)]
     Control(#[from] ControlError),
+}
+
+/// Whether the daemon refused `drain_for_restart` as an older daemon that does not know the command: its decoder
+/// rejects the command before it reads the request's ID, so the error answers request 0 or is an invalid refusal.
+pub(crate) fn older_daemon(error: &QueryError) -> bool {
+    matches!(
+        error,
+        QueryError::Client(
+            ClientError::WrongAnswer {
+                found: RequestId(0),
+                ..
+            } | ClientError::Refused(Failure {
+                kind: FailureKind::Invalid,
+                ..
+            })
+        )
+    )
 }
 
 /// What the daemon said when it was asked.
@@ -196,6 +213,21 @@ fn slow(error: &ClientError) -> bool {
         error,
         ClientError::ConnectTimeout { .. } | ClientError::Timeout { .. } | ClientError::Connect { .. }
     )
+}
+
+/// Asks the daemon at `socket` to start no new run for `lease_seconds`; a new ask renews the lease from now.
+///
+/// # Errors
+/// [`QueryError`] when the daemon cannot be reached or answers with another reply than the acknowledgement.
+pub(crate) async fn drain_for_restart(socket: &Path, lease_seconds: u64) -> Result<(), QueryError> {
+    let mut connection = Connection::connect(socket).await?;
+    let reply = connection
+        .request(CLIENT, Command::DrainForRestart { lease_seconds })
+        .await?;
+    if !matches!(reply, Reply::DrainForRestart { .. }) {
+        return Err(unexpected(&reply).into());
+    }
+    Ok(())
 }
 
 /// Asks the daemon at `socket` for what a restart would cut.

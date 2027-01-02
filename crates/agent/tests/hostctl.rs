@@ -72,6 +72,12 @@ fn answer(request: &Request, blockers: &[RestartBlocker]) -> Result<Response, Te
                 blockers: blockers.to_vec(),
             },
         )),
+        Command::DrainForRestart { .. } => Ok(Response::ok(
+            request.id,
+            Reply::DrainForRestart {
+                until: agent_core::state::Timestamp::EPOCH,
+            },
+        )),
         other => Err(format!("the fake daemon was not asked for this command: {other:?}").into()),
     }
 }
@@ -140,6 +146,9 @@ async fn serve_replies(listener: UnixListener, status: Reply, restart: Reply) ->
             let reply = match &request.command {
                 Command::Status(_) => status.clone(),
                 Command::RestartCheck => restart.clone(),
+                Command::DrainForRestart { .. } => Reply::DrainForRestart {
+                    until: agent_core::state::Timestamp::EPOCH,
+                },
                 other => return Err(format!("the fake daemon was not asked for this command: {other:?}").into()),
             };
             let text = Frame::Response(Response::ok(request.id, reply)).to_line_for(format)?;
