@@ -359,7 +359,7 @@ async fn a_task_id_is_taken_from_the_command_line_and_nothing_else() {
     let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
             std::fs::write(root.join("9").join("stat"), "9 (cargo) R 1 1 1 1 1 0 1 1 1 1 4 1\n")
-                .and_then(|_| std::fs::write(root.join("9").join("io"), "write_bytes 5000000\n"))
+                .and_then(|()| std::fs::write(root.join("9").join("io"), "write_bytes 5000000\n"))
                 .expect("the second stat is written");
         })
     };
@@ -427,7 +427,7 @@ async fn a_task_id_may_come_from_the_working_directory_when_the_command_line_has
     let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
             std::fs::write(root.join("8").join("stat"), "8 (writer) R 1 1 1 1 1 0 1 1 1 1 500 0\n")
-                .and_then(|_| std::fs::write(root.join("8").join("io"), "write_bytes 0\n"))
+                .and_then(|()| std::fs::write(root.join("8").join("io"), "write_bytes 0\n"))
                 .expect("the second stat is written");
         })
     };
@@ -454,7 +454,7 @@ async fn a_process_that_ends_in_the_window_is_left_out() {
         Box::pin(async move {
             std::fs::remove_dir_all(root.join("40")).expect("a process that ended; the files are gone");
             std::fs::write(root.join("41").join("stat"), "41 (long) R 1 1 1 1 1 0 1 1 1 1 100 0\n")
-                .and_then(|_| std::fs::write(root.join("41").join("io"), "write_bytes 0\n"))
+                .and_then(|()| std::fs::write(root.join("41").join("io"), "write_bytes 0\n"))
                 .expect("the second stat is written");
         })
     };
@@ -485,7 +485,7 @@ async fn an_unreadable_process_is_counted_and_skipped() {
         Box::pin(async move {
             std::fs::remove_file(root.join("50").join("comm")).expect("the comm is unreadable now");
             std::fs::write(root.join("51").join("stat"), "51 (clear) R 1 1 1 1 1 0 1 1 1 1 100 0\n")
-                .and_then(|_| std::fs::write(root.join("51").join("io"), "write_bytes 0\n"))
+                .and_then(|()| std::fs::write(root.join("51").join("io"), "write_bytes 0\n"))
                 .expect("the second stat is written");
         })
     };
