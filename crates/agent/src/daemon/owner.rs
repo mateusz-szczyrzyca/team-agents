@@ -2266,12 +2266,8 @@ impl Owner {
         if let Err(problem) = self.renew_for_account(&task) {
             return self.fail_to_start(&task, error_chain(&problem)).await;
         }
-        // The run works on the branch of its item, whichever branch the worktree was left on.
-        if let Err(problem) = self.checkout_item_branch(&task).await {
-            return self.fail_to_start(&task, error_chain(&problem)).await;
-        }
-        // A reviewer's next run reviews the head its review was asked for, not a commit its worktree was left at.
-        if let Err(problem) = self.restore_reviewer_head(&task).await {
+        // The run works on the branch of its item, and a reviewer's run at the head its review was asked for.
+        if let Err(problem) = self.prepare_worktree_for_run(&task).await {
             return self.fail_to_start(&task, error_chain(&problem)).await;
         }
         let briefing = match self.briefing_facts(&task).await {

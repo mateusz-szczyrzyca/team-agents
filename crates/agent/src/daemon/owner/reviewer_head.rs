@@ -51,6 +51,16 @@ fn pending_review_branch(team: &Team, task: &TaskId) -> Option<BranchName> {
 }
 
 impl Owner {
+    /// Puts the worktree of `task` on the branch its run works on and, for a reviewer, back at the head its pending review
+    /// was asked for.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when `task` is not in the state.
+    pub(super) async fn prepare_worktree_for_run(&mut self, task: &TaskId) -> Result<(), OwnerError> {
+        self.checkout_item_branch(task).await?;
+        self.restore_reviewer_head(task).await
+    }
+
     /// Before a run of `task`, puts a reviewer's clean worktree back at the head its pending review was asked for when the
     /// worktree was left at another commit. A worktree with uncommitted changes, or one git cannot read or move, is left
     /// as it is and the run starts; the review prompt still names the asked head.
