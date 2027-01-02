@@ -68,15 +68,16 @@ the bug fixes, report to the human — without becoming a hole:
 - task file: `task-hostctl-host-facts.md` (3 items); team e4ac since 01.01;
 - item 1.1 is in `WhatsNew.md` (PR #1359): `agent hostctl host` shows load, CPU busy/idle/disk wait, memory and swap,
   free disk and the daemon's services, also while a rebuild waits;
-- in work: the busiest processes by name and task (PR #1360), and whether the live image matches `main`, the test lock
-  and the big directories (PR #1361).
+- item 2.1 is in `WhatsNew.md` (PR #1360): it also lists the busiest processes by CPU and disk writes, with their task;
+- in work: whether the live image matches `main`, the test lock and the big directories (item 3.1).
 
 ## Restarts that drain the daemon; reviews keep their head
 
 - task file: `task-bugs-1328-1364-drain-and-review-head.md` (3 items); team nki9 since 02.01;
-- item 1.1 is in `WhatsNew.md` (PR #1371): a reviewer whose run was cut is told the pull request's head again;
+- items 1.1 and 3.1 are in `WhatsNew.md` (PR #1371: a reviewer whose run was cut is told the pull request's head
+  again; PR #1375: a rebuild keeps one deadline across its start-overs);
 - in work: a restart asks the daemon to start no new run while it waits, so a rebuild behind working teams lands
-  (#1328, item 2.1); then one deadline for a rebuild across its start-overs (item 3.1).
+  (#1328, item 2.1, PR #1374).
 
 # Planned
 
@@ -85,6 +86,21 @@ the bug fixes, report to the human — without becoming a hole:
 - **The human:** is asked only through question files.
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
+
+## The Supervisor page: Markdown, links, unread count, who is writing
+
+- the owner's request of 02.01 (D887); task files drafted by the supervisor pilot, waiting for the owner's review;
+  no team yet;
+- `task-room-markdown.md` (3 items): the room renders full Markdown with `pulldown-cmark` and GitHub tables (1.1),
+  the old subset renderer goes (1.2), code blocks and inline code get their own style with a copy button, no syntax
+  colours (2.1);
+- `task-room-links.md` (4 items): task, round and team IDs and their short forms link to their pages, `M-N` and `P-N`
+  to their room entries, repository paths, commits and `#N` to GitHub, config keys to `docs/configuration.md`;
+- `task-supervisor-unread.md` (1 item): the Supervisor menu link shows how many room messages are unread;
+- `task-supervisor-writing.md` (1 item): while a room turn is open, the page shows which supervisor is writing and
+  who waits, from the daemon's turn;
+- still to be written: a read-only preview of local Markdown files from an allow-list of directories, and images
+  pasted into the room (its size is estimated in the room first).
 
 ## Changing a running team's task list
 
@@ -142,7 +158,7 @@ the bug fixes, report to the human — without becoming a hole:
 | Rounds | #462, #418, #407, #466, #202, #204, #454, #1074, #1079 |
 | Questions | #211 (two parts), #298, #199 |
 | Found 01.01 | #1339 (the owner loop waits on GitHub calls), #1342 (a `hostctl` request is logged only when it ends), #1345 (a sleeping team's wake count survives review cycles), #1349 (a security checker that has settled is named the round's only hold), #1350 (`agent run` says nothing while the team's start check runs, so a retry makes a second team) |
-| Found 02.01 | #1365 (a flaky history test under load), #1366 (a duplicate proposal goes to the human after the first one ran), #1368 (`agent status` in a supervisor's run opens `history.db` for the draft-PR line), #1369 (`agent log --models` through the daemon is refused beyond one day) |
+| Found 02.01 | #1365 (a flaky history test under load), #1366 (a duplicate proposal goes to the human after the first one ran), #1368 (`agent status` in a supervisor's run opens `history.db` for the draft-PR line), #1369 (`agent log --models` through the daemon is refused beyond one day), #1373 (`agent status` shows a member's previous round's stages under its new round) |
 | To close after a live check | #1364 (PR #1371), #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future

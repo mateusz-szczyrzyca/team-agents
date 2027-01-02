@@ -128,6 +128,86 @@ fn service(dir: &Path) -> Service {
     }
 }
 
+/// A service like [`service`] with the given wait for the blockers, for one verb without a running service loop.
+pub(super) fn service_with_wait(dir: &Path, wait_minutes: u32) -> Service {
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).expect("create home");
+    let text = format!(
+        "socket = {socket:?}\n\
+         agents_home = {home:?}\n\
+         units = [\"team-agents-daemon.service\"]\n\
+         image = \"localhost/team-agents\"\n\
+         build = [\"true\"]\n\
+         notify = [\"true\"]\n\
+         wait_minutes = {wait_minutes}\n\
+         restarts_per_hour = 4\n\
+         allow_force = false\n",
+        socket = dir.join("service").join("hostctl.sock").to_string_lossy().into_owned(),
+        home = home.to_string_lossy().into_owned(),
+    );
+    let config = HostConfig::from_toml_str(&text, None).expect("valid hostctl configuration");
+    let restart = super::restart::Settings::from_config(&config).expect("valid restart settings");
+    let rebuild = super::rebuild::Settings::from_config(&config);
+    Service {
+        agents_home: home.clone(),
+        daemon_socket: home.join("agent.sock"),
+        log: dir.join("hostctl.log"),
+        slot: Slot::new(),
+        host_slot: Slot::new(),
+        units: config.units().to_vec(),
+        procfs: PathBuf::from("/proc"),
+        sample: std::time::Duration::from_secs(1),
+        disk_target: home.clone(),
+        start: String::from("2027-01-01 12:00:00 UTC"),
+        statuses: Mutex::new(super::StatusState::default()),
+        notify: config.notify().to_vec(),
+        restart,
+        rebuild,
+        stuck: super::rebuild::StuckUnit::default(),
+        directory: dir.to_path_buf(),
+        limit: Mutex::new(RateLimit::new(NOTIFY_PER_HOUR, HOUR)),
+        refusal_notices: Mutex::new(RateLimit::new(super::RESTART_REFUSAL_NOTICES_PER_HOUR, HOUR)),
+        outcome_notices: Mutex::new(RateLimit::new(super::RESTART_OUTCOME_NOTICES_PER_HOUR, HOUR)),
+        files: AtomicU64::new(0),
+    }
+}
+
+/// The task of the run that blocks a restart in the unit tests.
+const BLOCKING_TASK: &str = "task-20261111-153001-k3x9";
+
+/// Serves the control protocol on `socket` for a unit test: every restart check reports a run of [`BLOCKING_TASK`],
+/// so the blockers never clear, until the returned task is aborted.
+pub(super) fn spawn_blocking_daemon(socket: &Path) -> tokio::task::JoinHandle<()> {
+    use agent_core::decide::restart::RestartBlocker;
+    use agent_core::protocol::{Command, Frame, Reply, Request, Response};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::UnixListener::bind(socket).expect("bind the fake daemon socket");
+    let blocker = RestartBlocker::Run {
+        task: BLOCKING_TASK.parse().expect("valid task id"),
+    };
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.expect("accept a restart check");
+            let (reader, mut writer) = stream.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            let Some(line) = lines.next_line().await.expect("read the request") else {
+                continue;
+            };
+            let (request, format) = Request::from_line_negotiated(&line).expect("read the request");
+            let reply = match &request.command {
+                Command::RestartCheck => Reply::RestartCheck {
+                    blockers: vec![blocker.clone()],
+                },
+                other => panic!("the fake daemon was not asked for this command: {other:?}"),
+            };
+            let response = Response::ok(request.id, reply);
+            let text = Frame::Response(response).to_line_for(format).expect("encode the reply");
+            writer.write_all(text.as_bytes()).await.expect("write the reply");
+        }
+    })
+}
+
 /// The status verb answers a daemon that never answers as done, with the busy text.
 #[tokio::test(start_paused = true)]
 async fn the_status_verb_answers_a_busy_daemon_as_done() {
