@@ -161,6 +161,9 @@ async fn start_service(fixture: &mut Fixture) -> Result<Child, TestError> {
         // the one the fake's two equal reads give, and every number in the report is the fixture's,
         // not the real host's (the review's request on this file).
         .env("AGENT_HOSTCTL_PROCFS", fixture.procfs.to_string_lossy().into_owned())
+        // The service connects to its own daemon socket: a supervisor redirect in the environment would send
+        // the fixtures' service somewhere else entirely.
+        .env_remove("AGENT_SUPERVISOR_DIR")
         .env("AGENT_HOSTCTL_SAMPLE_SECONDS", "0")
         .current_dir(&fixture.root)
         .kill_on_drop(true)
@@ -667,6 +670,9 @@ async fn start_service_with(fixture: &mut Fixture, envs: &[(&'static str, String
     for (name, value) in envs {
         command.env(name, value);
     }
+    // The service connects to its own daemon socket: a supervisor redirect in the environment would send
+    // the fixtures' service somewhere else entirely.
+    command.env_remove("AGENT_SUPERVISOR_DIR");
     let child = command.spawn()?;
     timeout(IO_TIMEOUT, async {
         while !serves_privately(&fixture.socket).await {
