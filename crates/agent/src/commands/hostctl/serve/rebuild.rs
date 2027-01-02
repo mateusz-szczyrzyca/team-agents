@@ -5,6 +5,7 @@
 //! log and the notice only.
 
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostV
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command as ProcessCommand};
 
-use super::restart::{self, Asked, CLIENT_MARGIN, Stop};
+use super::restart::{self, Asked, CLIENT_MARGIN, MainMoved, Stop};
 use super::{self as serve, Carried, RestartNotice, Service};
 use agent_runtime::process::error_chain;
 
@@ -810,7 +811,7 @@ pub(super) struct MainWatch {
     /// The commit the rebuild stands on.
     target: String,
     /// The instant from which origin is asked again.
-    next_ask: Instant,
+    next_ask: tokio::time::Instant,
 }
 
 impl MainWatch {
@@ -820,17 +821,17 @@ impl MainWatch {
             mirror,
             origin,
             target,
-            next_ask: Instant::now() + MAIN_POLL,
+            next_ask: tokio::time::Instant::now() + MAIN_POLL,
         }
     }
 
     /// Whether `origin/main` is no longer the commit of the rebuild. Asks origin only when a minute has passed since the
     /// last ask. A failed ask is logged and counts as not moved: the rebuild goes on, and the next ask comes a minute later.
     pub(super) async fn moved(&mut self) -> bool {
-        if Instant::now() < self.next_ask {
+        if tokio::time::Instant::now() < self.next_ask {
             return false;
         }
-        self.next_ask = Instant::now() + MAIN_POLL;
+        self.next_ask = tokio::time::Instant::now() + MAIN_POLL;
         match fetch_main(&self.mirror, &self.origin).await {
             Ok(head) => head != self.target,
             Err(error) => {
@@ -838,6 +839,12 @@ impl MainWatch {
                 false
             }
         }
+    }
+}
+
+impl MainMoved for MainWatch {
+    async fn moved(&mut self) -> bool {
+        MainWatch::moved(self).await
     }
 }
 
@@ -861,22 +868,44 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
     };
     let state = state_dir()?;
     let mirror = prepare_mirror(&state).await?;
-    let mut pass = Pass::First;
-    let mut passes = 0_u32;
-    loop {
-        passes = passes.saturating_add(1);
-        let target = fetch_main(&mirror, origin).await?;
+    let stuck = &service.stuck;
+    let mirror_ref = mirror.as_path();
+    let state_ref = state.as_path();
+    rebuild_passes(settings, service, move |pass| async move {
+        let target = fetch_main(mirror_ref, origin).await?;
         let short = short_sha(&target);
-        let export = export(&mirror, &target, &state).await?;
-        let built = build(settings, &export, &short, &service.stuck).await;
+        let export = export(mirror_ref, &target, state_ref).await?;
+        let built = build(settings, &export, &short, stuck).await;
         // A unit whose stop failed may still write into the export: the export stays until its stop is confirmed.
-        if service.stuck.recorded().is_none() {
+        if stuck.recorded().is_none() {
             remove_export(&export).await;
         }
         built?;
         tag(settings, &short, pass).await?;
-        let mut watch = MainWatch::new(mirror.clone(), origin.to_owned(), target);
-        match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch)).await {
+        let watch = MainWatch::new(mirror_ref.to_path_buf(), origin.to_owned(), target);
+        Ok((short, watch))
+    })
+    .await
+}
+
+/// Builds and restarts the passes of a rebuild, starting over while `origin/main` moves; gives the text of the reply
+/// when the restart is done. `build_pass` builds one pass and gives the short sha of its image and its watch on origin.
+///
+/// # Errors
+/// [`Halt`] for a failed pass, a refusal, or a restart that stops.
+async fn rebuild_passes<W, F, Fut>(settings: &Settings, service: &Service, mut build_pass: F) -> Result<String, Halt>
+where
+    W: MainMoved,
+    F: FnMut(Pass) -> Fut,
+    Fut: Future<Output = Result<(String, W), Halt>>,
+{
+    let mut pass = Pass::First;
+    let mut passes = 0_u32;
+    loop {
+        passes = passes.saturating_add(1);
+        let (short, mut watch) = build_pass(pass).await?;
+        let deadline = service.restart.wait_deadline();
+        match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch), deadline).await {
             Ok(restarted) => {
                 let pruned = prune(settings).await;
                 return Ok(format!(

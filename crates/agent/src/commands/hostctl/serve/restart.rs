@@ -2,6 +2,7 @@
 //! restarts at once when the daemon does not answer, runs `systemctl --user restart` for each unit in order, waits for
 //! the daemon to answer again, and tells the human how it ended. The client sends the mode and waits for the answer.
 
+use std::future::Future;
 use std::io;
 use std::io::Write;
 use std::num::TryFromIntError;
@@ -93,10 +94,22 @@ impl Settings {
         )
     }
 
+    /// The deadline of a wait for the blockers that starts now: `wait_minutes` from now.
+    pub(super) fn wait_deadline(&self) -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_secs(60 * u64::from(self.wait_minutes))
+    }
+
     /// Charges the hourly limit with the restart that runs at `now`; false when the window is full.
     fn charge(&self, now: Instant) -> bool {
         self.limit.lock().unwrap_or_else(PoisonError::into_inner).admit(now)
     }
+}
+
+/// A watch on `origin/main` while a rebuild waits for the blockers: says whether `main` moved away from the commit of
+/// the rebuild.
+pub(super) trait MainMoved {
+    /// Whether `origin/main` is no longer the commit of the rebuild.
+    fn moved(&mut self) -> impl Future<Output = bool> + Send;
 }
 
 /// Why a restart could not be carried out: a refusal for now, or a failure. A rebuild also gets [`Stop::Moved`] while
@@ -224,7 +237,8 @@ async fn refuse(mode: RestartMode, from: &str, outcome: HostOutcome, text: Strin
 
 /// Waits for the blockers as `mode` asks, restarts the units and waits for the daemon; the reply says how it ended.
 async fn restart_units(mode: RestartMode, service: &Service) -> HostReply {
-    match restart_in_order(mode, service, None).await {
+    let deadline = service.restart.wait_deadline();
+    match restart_in_order::<MainWatch>(mode, service, None, deadline).await {
         Ok(text) => HostReply {
             outcome: HostOutcome::Done,
             text,
@@ -243,14 +257,15 @@ async fn restart_units(mode: RestartMode, service: &Service) -> HostReply {
 }
 
 /// The steps of a restart: the wait for the blockers (not in force mode), the restart of each unit, the wait for the daemon.
-pub(super) async fn restart_in_order(
+pub(super) async fn restart_in_order<W: MainMoved>(
     mode: RestartMode,
     service: &Service,
-    watch: Option<&mut MainWatch>,
+    watch: Option<&mut W>,
+    deadline: tokio::time::Instant,
 ) -> Result<String, Stop> {
     let settings = &service.restart;
     let silence = match mode {
-        RestartMode::Wait => wait_for_blockers(service, watch).await?,
+        RestartMode::Wait => wait_for_blockers(service, watch, deadline).await?,
         RestartMode::Force => None,
     };
     // The hourly limit is charged when the restart runs, so a wait for the blockers does not use up the window.
@@ -275,9 +290,12 @@ pub(super) async fn restart_in_order(
 /// # Errors
 /// [`Stop::Refused`] when the blockers are still there when the wait ends, [`Stop::Failed`] when the daemon answers the
 /// check with another reply.
-async fn wait_for_blockers(service: &Service, mut watch: Option<&mut MainWatch>) -> Result<Option<String>, Stop> {
+async fn wait_for_blockers<W: MainMoved>(
+    service: &Service,
+    mut watch: Option<&mut W>,
+    deadline: tokio::time::Instant,
+) -> Result<Option<String>, Stop> {
     let minutes = service.restart.wait_minutes;
-    let deadline = Instant::now() + Duration::from_secs(60 * u64::from(minutes));
     loop {
         let waiting = match status::check_restart(&service.daemon_socket)
             .await
@@ -292,7 +310,7 @@ async fn wait_for_blockers(service: &Service, mut watch: Option<&mut MainWatch>)
             // A daemon that is slow to answer may be busy, not dead: it is asked again, and not restarted.
             Check::Unknown(reason) => reason,
         };
-        if Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             return Err(Stop::Refused(format!(
                 "refused: still blocked after {minutes} minutes: {waiting}; ask again when they are done"
             )));
