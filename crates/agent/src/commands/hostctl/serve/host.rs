@@ -1,18 +1,9 @@
 //! The `host` verb: the report of the host the service gathers and answers. It reads only, it holds no
 //! service-wide slot, and it runs for one requester at a time on a slot of its own.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use agent_core::hostctl::{HostOutcome, HostReply, HostVerb, host_report};
-use agent_runtime::debug::machine::{StatvfsProvider, default_statvfs};
 
-use super::{Carried, Service};
-
-/// The sample window of the CPU split, in seconds: one read of `stat`, a second of waiting.
-const SAMPLE_SECONDS: u64 = 1;
-
-use super::own_line;
+use super::{Carried, Service, own_line};
 
 /// Carries out a `host` request: one at a time on the host's slot of its own, never holding the
 /// service-wide slot.
@@ -34,31 +25,34 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
     };
     let mut facts = agent_runtime::host_facts::gather(
         service.procfs.as_path(),
-        service.agents_home.as_path(),
-        provider(),
-        Duration::from_secs(SAMPLE_SECONDS),
+        service.disk_target.as_path(),
+        agent_runtime::host_facts::default_statvfs(),
+        service.sample,
         &service.units,
     )
     .await;
+    // A services section of only unreadable units counts as unreadable, so that a host where nothing
+    // else can be read and no unit answers is `Failed`; it becomes the section's reason only when
+    // every configured unit was unreadable, an empty configuration carries nothing to read. The data
+    // stays `Ok`: the unit lines carry their own reasons and are still reported.
+    let services_unreadable = match &facts.services {
+        Ok(lines) => agent_runtime::host_facts::all_unit_lines_unknown(lines),
+        Err(_) => true,
+    };
     if let Ok(lines) = &mut facts.services {
-        lines.push(own_line());
+        lines.push(own_line(service));
     }
     let text = host_report(&facts);
     let outcome = if facts.load.is_err()
         && facts.cpu.is_err()
         && facts.memory.is_err()
         && facts.disk.is_err()
-        && facts.services.is_err()
+        && services_unreadable
     {
-        // Nothing of the host could be read: the report names five reasons and nothing else.
+        // Nothing of the host could be read: the report names the reasons and nothing else.
         HostOutcome::Failed
     } else {
         HostOutcome::Done
     };
     Carried::unlogged(HostReply { outcome, text })
-}
-
-/// The system statvfs provider, for the filesystem that holds the agent home.
-fn provider() -> Arc<dyn StatvfsProvider> {
-    default_statvfs()
 }

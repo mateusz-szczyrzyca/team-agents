@@ -149,6 +149,13 @@ pub(crate) enum HostctlError {
     /// `commands/hostctl/tests.rs` match; the message covers every request the client sends.
     #[error("cannot send the request to the hostctl service")]
     Notify(#[source] notify::NotifyError),
+    /// `agent hostctl host` ran with no credential to ask with: no host token in the `AGENTS_HOME` (the host service
+    /// has not made one yet) and no supervisor directory either.
+    #[error(
+        "no host credential: the host service has not written hostctl.token in the AGENTS_HOME, and no \
+         AGENT_SUPERVISOR_DIR is set"
+    )]
+    NoHostCredential,
 }
 
 /// Carries out `verb`, writing its report to `out`, and gives the exit status it earns.
@@ -224,9 +231,7 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 notify::ANSWER_TIMEOUT,
             ))
         }
-        // The stub of the RED commit: the host service covers the human-only fallback; `agent hostctl host` needs
-        // credentials.
-        HostctlVerb::Host(_) => Ok(ExitCode::FAILURE),
+        HostctlVerb::Host(_) => Err(HostctlError::NoHostCredential),
     }
 }
 

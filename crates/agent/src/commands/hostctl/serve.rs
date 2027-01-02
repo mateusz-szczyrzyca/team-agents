@@ -53,6 +53,8 @@ const NO_REQUESTER: &str = "-";
 const RESTART_REFUSAL_NOTICES_PER_HOUR: usize = 30;
 /// The most notices of restarts that ran in an hour, apart from the refusals so that these cannot use it up.
 const RESTART_OUTCOME_NOTICES_PER_HOUR: usize = 30;
+/// The window of the host's CPU split that a live service reads its `stat` in.
+const DEFAULT_SAMPLE_SECONDS: u64 = 1;
 
 /// Which budget of restart notices a notice is charged to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,8 +294,19 @@ struct Service {
     host_slot: Slot,
     /// The units of `hostctl.toml`, which the `host` verbs' services section shows.
     units: Vec<String>,
-    /// Where the procfs root is, usually `/proc`; the tests read a fake one.
+    /// Where the procfs root is, usually `/proc`; the tests read a fake one. A live service reads no
+    /// environment for it: `AGENT_HOSTCTL_PROCFS` is read once here at boot, only for the tests of the
+    /// spawned service.
     procfs: PathBuf,
+    /// The window the CPU split takes its two reads of `stat` in, live one second; the tests inject
+    /// about 0 through `AGENT_HOSTCTL_SAMPLE_SECONDS`, read once here at boot.
+    sample: Duration,
+    /// The path whose filesystem the disk section shows, live the `AGENTS_HOME`; the tests point it
+    /// at a target of their own through `AGENT_HOSTCTL_STATVFS_PATH`, read once here at boot.
+    disk_target: PathBuf,
+    /// The moment the service started, stamped once at boot: the `own` service line shows it, not the
+    /// moment of the request.
+    start: String,
     /// The last room-written and in-flight status signatures per supervisor; a mutex that is never held across an
     /// await.
     statuses: Mutex<StatusState>,
@@ -318,20 +331,20 @@ struct Service {
 }
 
 /// The text the report shows for `agent-hostctl`, its own service: the version and its start.
-fn own_line() -> String {
+fn own_line(service: &Service) -> String {
     format!(
         "agent-hostctl: this service, agent {}, up since {}",
         agent_core::VERSION,
-        agent_start()
+        service.start
     )
 }
 
-/// The moment this process started, as the zone of the host reads it (`2027-01-01 12:00:00`); UTC, marked, when the
-/// zone cannot be found.
-fn agent_start() -> String {
+/// The moment `at`, as the zone of the host reads it (`2027-01-01 12:00:00`); UTC, marked, when the zone cannot be
+/// found. The service stamps its start with this once at boot, and the report prints whatever that stamped.
+fn stamped_start(at: time::UtcDateTime) -> String {
     let zone = Zone::Lookup(offset_at);
     // A clock of year 0 to 9999 is always in range; the fallback names the epoch as UTC if the clock says otherwise.
-    match agent_core::state::Timestamp::from_utc(time::UtcDateTime::now()) {
+    match agent_core::state::Timestamp::from_utc(at) {
         Ok(moment) => zone.stamp(moment),
         Err(_too_far) => String::from("1970-01-01 00:00:00 UTC"),
     }
@@ -371,7 +384,18 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         slot: Slot::new(),
         host_slot: Slot::new(),
         units: config.units().to_vec(),
-        procfs: PathBuf::from("/proc"),
+        procfs: std::env::var_os("AGENT_HOSTCTL_PROCFS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/proc")),
+        sample: std::env::var("AGENT_HOSTCTL_SAMPLE_SECONDS")
+            .ok()
+            .and_then(|seconds| seconds.parse::<u64>().ok())
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(DEFAULT_SAMPLE_SECONDS)),
+        disk_target: std::env::var_os("AGENT_HOSTCTL_STATVFS_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config.agents_home().to_path_buf()),
+        start: stamped_start(time::UtcDateTime::now()),
         statuses: Mutex::new(StatusState::default()),
         notify: config.notify().to_vec(),
         restart,
@@ -704,7 +728,12 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }
     };
     match request {
-        HostRequest::Host { .. } => host::carry_out(service).await,
+        // A host request returned above, before the service-wide slot was taken: this arm is only
+        // here so the match covers every verb of the request type. Its text names the invariant.
+        HostRequest::Host { .. } => Carried::unlogged(HostReply {
+            outcome: HostOutcome::Failed,
+            text: String::from("a host request never waits for the service-wide slot"),
+        }),
         HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
             status::Answer::Answering(text) | status::Answer::Busy(text) => HostReply {
                 outcome: HostOutcome::Done,

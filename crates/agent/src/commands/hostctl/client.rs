@@ -14,8 +14,6 @@ pub(crate) fn supervisor_token(directory: &Path) -> Result<ControlToken, Hostctl
     Ok(auth::private_token(&directory.join("token"))?.ok_or(auth::AuthError::Denied)?)
 }
 
-/// Use the host socket when credentials exist; old hosts without them retain direct status reporting. A human's
-/// status invocation always asks the daemon directly, while a supervisor's status goes through the audited service.
 /// The `from` of a host request the client sends for the human or supervisor who runs it.
 const HOST_FROM: &str = "human";
 
