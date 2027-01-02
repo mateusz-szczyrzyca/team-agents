@@ -1,6 +1,7 @@
 //! The drain asked by a waiting restart: a lease in memory holds queued tasks and pool requests, and ends by itself.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -11,16 +12,19 @@ use agent_core::status::TaskStatus;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::fixture::{Daemon, reviewed_pair_state};
+use super::teams::Served;
 use crate::fixtures::{LIST, at, member, normal, repo, task, team_id};
 
 use crate::fixtures::{investigator, pr, review, team_state};
 use agent_core::decide::restart::RestartBlocker;
 use agent_core::decide::wait::Obligation;
+use agent_core::ids::AgentName;
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::protocol::Command;
 use agent_core::state::{ItemPhase, SecurityCheckState, SecurityState};
 use agent_core::status::ReviewVerdict;
+use agent_runtime::agentbus::RequestId;
 
 /// The structured fields of the events a test looks at, as the subscriber receives them.
 #[derive(Clone, Default)]
@@ -421,6 +425,39 @@ async fn a_drain_keeps_a_running_security_checker_as_a_blocker() {
         answered_blockers(&owner).await,
         vec![RestartBlocker::Run { task: task(20) }],
         "the running checker is a blocker of its own during the drain"
+    );
+}
+
+/// A pool worker that runs a request still blocks a drained restart: the drain holds only the queued work.
+#[tokio::test]
+async fn a_drain_keeps_a_running_pool_worker_as_a_blocker() {
+    let (state, _round) = assigned_round();
+    let daemon = Daemon::new(&state, None);
+    with_github_account(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = pulls_of(&owner).await;
+    let worker: AgentName = "claude-pool".parse().unwrap();
+    owner.serving.insert(
+        task(30),
+        Served {
+            request: RequestId::new(NonZeroU64::MIN),
+            requester: "claude-1".parse().unwrap(),
+            requester_task: task(2),
+            worker: worker.clone(),
+            started: at(10),
+            base: None,
+        },
+    );
+
+    owner.drain_for_restart(120).unwrap();
+
+    assert_eq!(
+        answered_blockers(&owner).await,
+        vec![RestartBlocker::PoolWorker {
+            worker,
+            team: team_id(0),
+        }],
+        "the running pool worker is a blocker of its own during the drain"
     );
 }
 
