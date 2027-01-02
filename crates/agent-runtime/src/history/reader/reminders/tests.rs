@@ -308,3 +308,54 @@ fn reminder_rows_since_filters_by_time_and_stops_when_cancelled() {
         .expect_err("the read is cancelled");
     assert!(matches!(error, ReadError::Cancelled), "{error:?}");
 }
+
+#[test]
+fn reminder_rows_since_within_returns_the_rows_within_the_budget() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("history.db");
+    let mut db = open(&path);
+    db.write_logs(&[
+        log(
+            LogEvent::CommitReminded,
+            "2026-11-25T10:10:00Z",
+            RUN,
+            json!({"agent": "claude-1", "lines": 400, "minutes": 31}),
+        ),
+        log(
+            LogEvent::ContextReminded,
+            "2026-11-25T11:10:00Z",
+            RUN,
+            json!({"agent": "claude-1", "context": 160_000, "bound": 200_000}),
+        ),
+    ])
+    .expect("the log is written");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let expected = reader.reminder_rows().expect("the rows are read");
+    let rows = reader
+        .reminder_rows_since_within(None, 64 * 1024, &|| false)
+        .expect("the rows fit the budget");
+
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn reminder_rows_since_within_refuses_an_oversized_range_before_decoding() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("history.db");
+    let mut db = open(&path);
+    db.write_logs(&[log(
+        LogEvent::CommitReminded,
+        "2026-11-25T10:10:00Z",
+        RUN,
+        json!({"lines": 400}),
+    )])
+    .expect("the log is written");
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let error = reader
+        .reminder_rows_since_within(None, 100, &|| false)
+        .expect_err("the row passes the budget before its missing agent is decoded");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 100 }), "{error:?}");
+}

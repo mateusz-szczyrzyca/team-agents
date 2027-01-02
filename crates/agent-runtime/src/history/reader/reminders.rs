@@ -69,6 +69,21 @@ impl Reader {
         Ok(rows)
     }
 
+    /// The rows of the log events of [`reminder_rows`](Self::reminder_rows) at or after `since`, within `limit`
+    /// bytes and stopping when `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError::TooLarge`] when the rows pass the budget; [`ReadError::Cancelled`] when `cancelled` is true;
+    /// otherwise as [`reminder_rows`](Self::reminder_rows).
+    pub fn reminder_rows_since_within(
+        &self,
+        _since: Option<Timestamp>,
+        _limit: usize,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<ReminderRow>, ReadError> {
+        Ok(Vec::new())
+    }
+
     /// The model of `run`, read once for each run: `models` keeps what was read. None for an entry of no run.
     fn cached_model_of(
         &self,

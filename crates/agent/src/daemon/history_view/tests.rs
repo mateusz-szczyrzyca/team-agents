@@ -1308,3 +1308,127 @@ fn a_cancelled_models_and_reminders_view_is_interrupted() {
     assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
     assert!(error.message.contains("cancelled"), "{error:?}");
 }
+
+/// Inserts `count` ended runs of one agent and role at 2026-12-08 into `path`.
+fn seed_many_profile_runs(path: &std::path::Path, count: usize) {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    for index in 0..count {
+        let run = format!("run-20261208-000000-{index:04x}");
+        raw.execute(
+            "INSERT INTO runs (run,team,task,at,agent,tier,cli,role,why,prompt,worktree,branch,cut) VALUES (?1,\
+             'team-20261208-000000-aaaa','task-20261208-000000-aaaa','2026-12-08T10:00:00Z','model-aaaa','normal',\
+             'codex','member','first_run','p','/w','b','')",
+            [&run],
+        )
+        .expect("the run is written");
+        raw.execute(
+            "INSERT INTO run_ends (run,at,how,outcome,cut) VALUES (?1,'2026-12-08T11:00:00Z','reported','DONE','')",
+            [&run],
+        )
+        .expect("the run end is written");
+    }
+}
+
+/// Inserts `count` commit reminders of one agent at 2026-12-08 into `path`.
+fn seed_many_reminders(path: &std::path::Path, count: usize) {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    for _ in 0..count {
+        raw.execute(
+            "INSERT INTO daemon_logs(first_at,at,level,module,event,team,task,run,message,fields,count,cut) VALUES \
+             ('2026-12-08T10:00:00Z','2026-12-08T10:00:00Z','info','agent::daemon','commit_reminded',NULL,NULL,NULL,\
+             'a reminder','{\"agent\":\"claude-1\",\"lines\":1,\"minutes\":1}',1,'')",
+            [],
+        )
+        .expect("the reminder is written");
+    }
+}
+
+#[tokio::test]
+async fn models_and_reminders_are_refused_before_materializing_unbounded_history() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    seed_many_profile_runs(&path, 100);
+    seed_many_reminders(&path, 100);
+    let budget = 8 * 1024;
+    for view in [
+        HistoryView::Models { days: 3650, json: false },
+        HistoryView::Models { days: 3650, json: true },
+        HistoryView::Reminders { days: 3650 },
+    ] {
+        let request = HistoryViewRequest {
+            view,
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, budget)
+            .await
+            .expect_err("the input passes the read budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("--days") && !error.message.contains("--round"),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn over_budget_models_and_reminders_leave_the_work_pool_responsive() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    seed_many_profile_runs(&path, 100);
+    seed_many_reminders(&path, 100);
+    let budget = 8 * 1024;
+    let work = HistoryWork::shared();
+    let request = |view| HistoryViewRequest {
+        view,
+        zone: ViewZone::Utc,
+    };
+
+    let (first, second, third, fourth) = tokio::join!(
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Models { days: 3650, json: false }),
+            budget
+        ),
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Models { days: 3650, json: true }),
+            budget
+        ),
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Reminders { days: 3650 }),
+            budget
+        ),
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Reminders { days: 3650 }),
+            budget
+        ),
+    );
+    for result in [first, second, third, fourth] {
+        let error = result.expect_err("the input passes the read budget");
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    }
+
+    let reply = super::answer_within(
+        &work,
+        Some(&path),
+        request(HistoryView::Models { days: 0, json: false }),
+        budget,
+    )
+    .await
+    .expect("a later small view is served");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = reply else {
+        panic!("the models answer is history text");
+    };
+    assert_eq!(text, "No runs in the last 0 days.\n");
+    assert_eq!(cursor, None);
+}

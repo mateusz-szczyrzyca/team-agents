@@ -1264,6 +1264,22 @@ impl Reader {
         run_facts::read_rows(self, from, to)
     }
 
+    /// Closed rounds and ended runs in the half-open interval, bounded by `limit` bytes and stopping when
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be read, a selected row is invalid, the facts pass the budget, or the
+    /// read is cancelled.
+    pub fn model_facts_between_within(
+        &self,
+        _from: Timestamp,
+        _to: Timestamp,
+        _limit: usize,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<agent_core::model_profile::RoundFacts>, Vec<agent_core::model_profile::RunFact>), ReadError> {
+        Ok((Vec::new(), Vec::new()))
+    }
+
     /// The checkpoints of `round`, oldest first.
     ///
     /// # Errors
