@@ -291,7 +291,7 @@ async fn the_top_cpu_processes_are_the_five_with_the_most_ticks() {
                 let ticks = pid * 100;
                 std::fs::write(
                     root.join(pid.to_string()).join("stat"),
-                    format!("{pid} (proc) R 1 1 1 1 1 0 1 1 1 1 {ticks} 0 0 0 0 0 0 0\n"),
+                    format!("{pid} (proc) R 1 1 1 1 1 0 1 1 1 1 {ticks} 0 0 0 0 0 0 0 0\n"),
                 )
                 .expect("the second stat is written");
             }
@@ -748,10 +748,11 @@ async fn a_process_that_appears_in_the_window_is_left_out() {
     .await
     .top
     .expect("the process facts are read");
+    let names: Vec<String> = top.cpu.iter().map(|process| process.comm.clone()).collect();
     assert_eq!(
-        top.cpu,
-        vec![],
-        "a process that appeared inside the window is left out: {top:?}"
+        names,
+        vec!["held".to_owned()],
+        "the process that appeared inside the window is left out: {top:?}"
     );
     assert_eq!(top.disk, vec![]);
     assert_eq!(top.unreadable, 0);
@@ -849,35 +850,37 @@ async fn processes_with_equal_ticks_are_ranked_by_the_ascending_pid() {
 #[tokio::test]
 async fn a_process_of_another_user_is_neither_ranked_nor_counted() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let root = dir.path().to_path_buf();
     write_pid(dir.path(), 81, "mine", 0, 0, 0, None);
     write_pid(dir.path(), 82, "theirs", 0, 0, 0, None);
-    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        Box::pin(async move {
-            write_second_stat(&root, 81, "mine", 100, 0, 0);
-            write_second_stat(&root, 82, "theirs", 100, 0, 0);
-        })
-    };
+    // The two readings of the sampler write new ticks, each call of its own amount, so the two
+    // windows each see a growing counter.
+    let second_reading =
+        |root: std::path::PathBuf, ticks: u64| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(async move {
+                write_second_stat(&root, 81, "mine", ticks, 0, 0);
+                write_second_stat(&root, 82, "theirs", ticks, 0, 0);
+            })
+        };
     // A uid of its own: the fake's pid dirs belong to the test's user, so the other one owns nothing
     // of the fake, and the sampler counts and ranks nothing of it.
     let stranger = test_uid(dir.path()).wrapping_add(1);
-    let top = sample_window(dir.path(), Some(test_ticks()), stranger, ONE_SECOND, rewrite.clone())
-        .await
-        .top
-        .expect("the process facts are read");
+    let top = sample_window(dir.path(), Some(test_ticks()), stranger, ONE_SECOND, {
+        let root = dir.path().to_path_buf();
+        move |_: std::time::Duration| second_reading(root, 100)
+    })
+    .await
+    .top
+    .expect("the process facts are read");
     assert_eq!(top.cpu, vec![]);
     assert_eq!(top.disk, vec![]);
     assert_eq!(
         top.unreadable, 0,
         "another user's unreadable process is not ours to count"
     );
-    let top = sample_window(
-        dir.path(),
-        Some(test_ticks()),
-        test_uid(dir.path()),
-        ONE_SECOND,
-        rewrite,
-    )
+    let top = sample_window(dir.path(), Some(test_ticks()), test_uid(dir.path()), ONE_SECOND, {
+        let root = dir.path().to_path_buf();
+        move |_: std::time::Duration| second_reading(root, 300)
+    })
     .await
     .top
     .expect("the process facts are read");
