@@ -881,7 +881,10 @@ async fn the_service_line_names_the_version_of_the_agent_binary() -> Result<(), 
 
     let line =
         line_starting_with(&answer.text, "agent-hostctl: this service, agent ").expect("a service line in the report");
-    let expected = format!("agent-hostctl: this service, agent {}, up since ", env!("CARGO_PKG_VERSION"));
+    let expected = format!(
+        "agent-hostctl: this service, agent {}, up since ",
+        env!("CARGO_PKG_VERSION")
+    );
     assert!(line.starts_with(&expected), "{line}");
     Ok(())
 }
