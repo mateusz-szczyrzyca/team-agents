@@ -420,6 +420,50 @@ fn model_facts_between_within_refuses_an_oversized_range_before_decoding() {
 }
 
 #[test]
+fn model_facts_between_within_refuses_oversized_round_event_payloads_before_decoding() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         DROP TRIGGER history_search_update;",
+    )
+    .unwrap();
+    raw.execute(
+        "UPDATE history_records SET payload = CAST(?1 AS TEXT) WHERE payload IS NOT NULL",
+        rusqlite::params![vec![0xffu8; 100_000]],
+    )
+    .unwrap();
+    drop(raw);
+    let reader = Reader::open(&path).unwrap();
+
+    let error = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 50_000, &|| false)
+        .expect_err("the round event payloads pass the budget before decoding");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 50_000 }), "{error:?}");
+}
+
+#[test]
+fn model_facts_between_within_refuses_oversized_handover_fields_before_decoding() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON").unwrap();
+    raw.execute(
+        "UPDATE daemon_logs SET fields = CAST(?1 AS TEXT) WHERE event = 'task_handed_over'",
+        rusqlite::params![vec![0xffu8; 100_000]],
+    )
+    .unwrap();
+    drop(raw);
+    let reader = Reader::open(&path).unwrap();
+
+    let error = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 50_000, &|| false)
+        .expect_err("the handover fields pass the budget before decoding");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 50_000 }), "{error:?}");
+}
+
+#[test]
 fn model_facts_between_within_stops_when_cancelled() {
     let (_dir, path, _db) = profile_history();
     let reader = Reader::open(&path).unwrap();
