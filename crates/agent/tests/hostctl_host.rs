@@ -238,6 +238,7 @@ async fn run_host_client_in(fixture: &Fixture, supervisor: Option<&str>) -> Resu
         .arg(fixture.root.join("hostctl.toml"))
         .arg("--socket")
         .arg(&fixture.socket)
+        .env_remove("AGENT_SUPERVISOR_DIR")
         .current_dir(&fixture.root)
         .kill_on_drop(true);
     if let Some(supervisor) = supervisor {
@@ -699,9 +700,11 @@ fn line_starting_with(output: &str, start: &str) -> Option<String> {
 #[tokio::test]
 async fn the_service_line_shows_the_start_the_service_recorded() -> Result<(), TestError> {
     // Without the injected window the sample is its one second, so the two host requests are more
-    // than a second apart: with the start read per request the two service lines differ.
+    // than a second apart: with the start read per request the two service lines differ. The procfs
+    // root is the fixture's fake one; only the window stays the live default.
     let mut fixture = fixture()?;
-    let mut service = start_service_with(&mut fixture, &[]).await?;
+    let procfs = fixture.procfs.to_string_lossy().into_owned();
+    let mut service = start_service_with(&mut fixture, &[("AGENT_HOSTCTL_PROCFS", procfs)]).await?;
     let first = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
     let second = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
     service.start_kill()?;
@@ -838,6 +841,7 @@ async fn run_tokenless_host_client(fixture: &Fixture) -> Result<(Option<i32>, St
         .arg("host")
         .arg("--config")
         .arg(fixture.root.join("hostctl.toml"))
+        .env_remove("AGENT_SUPERVISOR_DIR")
         .current_dir(&fixture.root)
         .kill_on_drop(true);
     let output = timeout(IO_TIMEOUT, command.output()).await??;
