@@ -1,6 +1,7 @@
 //! The facts of the host for `agent hostctl host`: load, CPU, memory, disk and the services.
 //!
-//! It reuses the readers of [`crate::debug::machine`], from an injectable procfs root, an injectable
+//! It reuses the readers of `crate::debug::machine` (kept `pub(crate)`; the statvfs provider and its
+//! system default are re-exported here), from an injectable procfs root, an injectable
 //! statvfs provider and an injectable sample window, so that tests read a fake procfs and never the
 //! real machine's numbers. A section that cannot be read comes back as the reason for its
 //! `not readable` line; the other sections are still given.
@@ -11,7 +12,10 @@ use std::time::Duration;
 
 use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
 
-use crate::debug::machine::StatvfsProvider;
+/// The statvfs provider and its system default: `debug::machine` keeps the items `pub(crate)`, this
+/// module is the one public way in for the callers that gather facts (`agent`'s service) and their
+/// tests.
+pub use crate::debug::machine::{StatvfsProvider, StatvfsStats, default_statvfs};
 use crate::process::error_chain;
 
 /// A GiB in bytes, for the GiB the report shows.
@@ -96,12 +100,19 @@ pub(crate) async fn memory_facts(procfs: &Path) -> Result<MemoryFacts, String> {
 /// When the provider fails, or the filesystem's block size is 0 (no GiB can be computed).
 pub(crate) async fn disk_facts(home: &Path, provider: Arc<dyn StatvfsProvider>) -> Result<DiskFacts, String> {
     let task = crate::debug::machine::query_statvfs(provider, home.to_path_buf());
-    let bytes = task
-        .await
-        .map_err(|error| format!("cannot statvfs {}: {}", home.display(), error_chain(&error)))?;
+    let bytes = task.await.map_err(|error| {
+        // The reply names no path under a home directory, so the section's reason does not either:
+        // the full detail (the path and the report of the system call) stays in the log.
+        tracing::debug!(
+            home = %home.display(),
+            reason = %error_chain(&error),
+            "the statvfs of the filesystem of AGENTS_HOME failed"
+        );
+        "cannot statvfs the filesystem of AGENTS_HOME: the system call failed".to_owned()
+    })?;
     let fragment = bytes.fragment_size;
     if fragment == 0 {
-        return Err(format!("statvfs of {} has a block size of 0", home.display()));
+        return Err("statvfs of the filesystem of AGENTS_HOME has a block size of 0".to_owned());
     }
     let used_bytes = bytes
         .total_blocks
@@ -110,10 +121,16 @@ pub(crate) async fn disk_facts(home: &Path, provider: Arc<dyn StatvfsProvider>) 
     let free_bytes = bytes.available_blocks.checked_mul(fragment);
     let size_bytes = bytes.total_blocks.checked_mul(fragment);
     let (Some(used), Some(free), Some(size)) = (used_bytes, free_bytes, size_bytes) else {
-        return Err(format!("the byte counts of {} do not fit u64", home.display()));
+        tracing::debug!(
+            home = %home.display(),
+            blocks = bytes.total_blocks,
+            fragment,
+            "the byte counts of the filesystem of AGENTS_HOME do not fit u64"
+        );
+        return Err("the byte counts of the filesystem of AGENTS_HOME do not fit u64".to_owned());
     };
     if size == 0 {
-        return Err(format!("statvfs of {} reports no blocks", home.display()));
+        return Err("statvfs of the filesystem of AGENTS_HOME reports no blocks".to_owned());
     }
     Ok(DiskFacts {
         free_gib: bytes_in_gib(free),
@@ -202,7 +219,8 @@ async fn read_stat(path: &Path) -> Result<StatCounts, String> {
             if numbers.len() < 7 {
                 return Err(format!("{} names less than 7 cpu ticks", path.display()));
             }
-            // user, nice, system are work; 3 is idle, 4 waits on disk; irq, softirq and steal are work again.
+            // user, nice, system are work; 3 is idle, 4 waits on disk; irq, softirq and steal are
+            // work again. `steal` is the 8th field: 0 when an older kernel names fewer fields.
             let Some(seven) = numbers.get(..7) else {
                 // The length check above keeps this out; the pattern is here for the compiler.
                 return Err(format!("{} names less than 7 cpu ticks", path.display()));
@@ -211,7 +229,8 @@ async fn read_stat(path: &Path) -> Result<StatCounts, String> {
                 // The slice above is exactly seven numbers long; the pattern is here for the compiler.
                 return Err(format!("{} names less than 7 cpu ticks", path.display()));
             };
-            let ticks = [user, nice, system, irq, softirq];
+            let steal = numbers.get(7).copied().unwrap_or(0);
+            let ticks = [user, nice, system, irq, softirq, steal];
             work = Some(ticks.into_iter().sum());
             idle = Some(at_rest);
             iowait = Some(waiting);
@@ -246,6 +265,16 @@ pub(crate) async fn unit_lines(units: &[String]) -> Vec<String> {
     lines
 }
 
+/// Whether every line of `lines` is a unit line that could not be read. With no unit configured the
+/// services section is empty, and the caller decides from its configured units how to count that; an
+/// empty `lines` here names no unread unit.
+///
+/// The service uses this to count the services section for its `Failed` outcome: a services section of
+/// only unreadable units counts as unreadable.
+pub(crate) fn all_unit_lines_unknown(lines: &[String]) -> bool {
+    !lines.is_empty() && lines.iter().all(|line| line.contains(" unknown since - ("))
+}
+
 /// One unit's line, from `systemctl --user show` with its fixed arguments.
 async fn unit_line(unit: &str) -> String {
     let mut command = tokio::process::Command::new("systemctl");
@@ -274,9 +303,15 @@ async fn unit_line(unit: &str) -> String {
             Err(reason) => unknown_line(unit, &reason),
         }
     } else {
-        // The message shows what the program wrote; bytes that are not text show as replacement characters.
+        // The program's own output stays out of the reply: it may name paths the report shows no one.
+        // The stderr is logged instead; bytes that are not text show as replacement characters there.
         let stderr = String::from_utf8_lossy(&output.stderr);
-        unknown_line(unit, &format!("systemctl show of {unit} failed: {}", stderr.trim()))
+        tracing::debug!(
+            unit,
+            stderr = %stderr.trim(),
+            "systemctl show of {unit} failed"
+        );
+        unknown_line(unit, &format!("systemctl show of {unit} failed"))
     }
 }
 
@@ -303,6 +338,8 @@ fn into_lines(unit: &str, stdout: &str) -> Result<String, String> {
             "systemctl show named no ActiveState and no ActiveEnterTimestamp",
         ));
     };
+    // A unit that was never active has no `ActiveEnterTimestamp`: the line shows the dash, not a bare end.
+    let since = if since.is_empty() { "-" } else { since.as_str() };
     Ok(format!("{unit} {state} since {since}"))
 }
 
