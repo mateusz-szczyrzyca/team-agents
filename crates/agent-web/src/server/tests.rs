@@ -2362,3 +2362,15 @@ async fn a_choice_post_during_daemon_outage_keeps_the_choice_form_with_radios_an
     );
     assert!(fallback_body.contains(">Send again</button>"), "{fallback_body}");
 }
+
+#[tokio::test]
+async fn the_css_defines_sr_only_for_visually_hidden_legends() {
+    let (_, _, css) = get("/static/app.css").await;
+    let after = css
+        .split(".sr-only")
+        .nth(1)
+        .expect("the .sr-only utility rule exists for visually hidden choice legends");
+    let body = after.split('}').next().expect("the .sr-only rule body exists");
+    assert!(body.contains("position: absolute"), "{body}");
+    assert!(body.contains("overflow: hidden"), "{body}");
+}
