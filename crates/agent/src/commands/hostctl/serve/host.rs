@@ -1,7 +1,7 @@
 //! The `host` verb: the report of the host the service gathers and answers. It reads only, it holds no
 //! service-wide slot, and it runs for one requester at a time on a slot of its own.
 
-use agent_core::hostctl::{HostFacts, HostOutcome, HostReply, HostVerb, host_report};
+use agent_core::hostctl::{HostFacts, HostInstallFacts, HostOutcome, HostReply, HostVerb, host_report_with};
 
 use super::{Carried, Service, own_line};
 
@@ -33,6 +33,14 @@ pub(super) fn host_outcome(facts: &HostFacts, services: ServiceFactsRead) -> Hos
     } else {
         HostOutcome::Done
     }
+}
+
+/// Whether the `live` section of a `host` report could be read: either half counts, the running image
+/// tag or `origin/main`. `live_facts` always returns `Ok` — each half carries its own reason — so its
+/// outer `Result` alone cannot say whether the section was read.
+#[must_use]
+fn live_readable(install: &HostInstallFacts) -> bool {
+    matches!(&install.live, Ok(live) if live.running.is_ok() || matches!(live.origin, Some(Ok(_))))
 }
 
 /// Carries out a `host` request: one at a time on the host's slot of its own, never holding the
@@ -73,9 +81,28 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
     if let Ok(lines) = &mut facts.services {
         lines.push(own_line(service));
     }
-    let text = host_report(&facts);
-    // The process facts count too: readable top sections are readable parts of the report, so a host
-    // whose only readable facts are the process rankings is still `Done`, not `Failed`.
-    let outcome = host_outcome(&facts, services);
+    // The three install sections read the running image, the test lock and the sizes; the sizes walk
+    // is cached in the service, so it runs at most once every ten minutes.
+    let install = HostInstallFacts {
+        live: Ok(agent_runtime::host_facts::live_facts(&service.image, service.origin.as_deref()).await),
+        test_lock: agent_runtime::host_facts::test_lock_facts(&service.test_lock).await,
+        sizes: service
+            .sizes
+            .sizes(std::time::Instant::now(), &service.agents_home)
+            .await,
+    };
+    let text = host_report_with(&facts, &install);
+    // The install sections count too: `Failed` only when even the install sections read nothing — the
+    // `origin/main` half of `live`, the test lock and the sizes all unreadable.
+    let outcome = if host_outcome(&facts, services) == HostOutcome::Failed
+        && !live_readable(&install)
+        && install.test_lock.is_err()
+        && install.sizes.is_err()
+    {
+        // No section of the report could be read: the report names the reasons and nothing else.
+        HostOutcome::Failed
+    } else {
+        HostOutcome::Done
+    };
     Carried::unlogged(HostReply { outcome, text })
 }
