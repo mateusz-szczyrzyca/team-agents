@@ -311,9 +311,9 @@ async fn the_top_writers_come_from_write_bytes() {
     write_pid(dir.path(), 50, "fast", 0, 0, 8_000_000, None);
     let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
-            std::fs::write(root.join("24").join("io"), "write_bytes 10_000_000\n").ok();
-            std::fs::write(root.join("12").join("io"), "write_bytes 10_000_000\n").ok();
-            std::fs::write(root.join("50").join("io"), "write_bytes 20_345_000\n").ok();
+            std::fs::write(root.join("24").join("io"), "write_bytes 10000000\n").ok();
+            std::fs::write(root.join("12").join("io"), "write_bytes 10000000\n").ok();
+            std::fs::write(root.join("50").join("io"), "write_bytes 20345000\n").ok();
         })
     };
     let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
@@ -328,12 +328,12 @@ async fn the_top_writers_come_from_write_bytes() {
                 task: None
             },
             TopDiskProcess {
-                comm: "twice".into(),
+                comm: "once".into(),
                 mb_written: 1.0,
                 task: None
             },
             TopDiskProcess {
-                comm: "once".into(),
+                comm: "twice".into(),
                 mb_written: 1.0,
                 task: None
             },
@@ -358,8 +358,8 @@ async fn a_task_id_is_taken_from_the_command_line_and_nothing_else() {
     );
     let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
-            std::fs::write(root.join("9").join("stat"), "9 (cargo) R 1 1 1 1 1 0 1 1 1 1 400 100\n")
-                .and_then(|_| std::fs::write(root.join("9").join("io"), "write_bytes 5_000_000\n"))
+            std::fs::write(root.join("9").join("stat"), "9 (cargo) R 1 1 1 1 1 0 1 1 1 1 4 1\n")
+                .and_then(|_| std::fs::write(root.join("9").join("io"), "write_bytes 5000000\n"))
                 .expect("the second stat is written");
         })
     };
@@ -418,9 +418,12 @@ async fn a_task_id_may_come_from_the_working_directory_when_the_command_line_has
     write_pid(dir.path(), 8, "writer", 0, 0, 0, None);
     // The reader looks in /proc/<pid>/cwd, which is a symlink; the fake procfs holds the same symlink,
     // so `read_link` answers with the working directory of the process.
-    let target = dir.path().join("tasks/task-20270101-010203-ab12/work");
-    std::fs::create_dir_all(&target).expect("the task's work directory is made");
-    std::os::unix::fs::symlink(&target, dir.path().join("8").join("cwd")).expect("cwd is the task's directory");
+    // The target of the symlink is relative on purpose: `read_link` answers with the symlink's raw
+    // text, so the task id comes from the fake's own directory, never from this run's temp dir.
+    let workdir = dir.path().join("tasks/task-20270101-010203-ab12/work");
+    std::fs::create_dir_all(&workdir).expect("the task's work directory is made");
+    let target = std::path::Path::new("tasks/task-20270101-010203-ab12/work");
+    std::os::unix::fs::symlink(target, dir.path().join("8").join("cwd")).expect("cwd is the task's directory");
     let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
             std::fs::write(root.join("8").join("stat"), "8 (writer) R 1 1 1 1 1 0 1 1 1 1 500 0\n")
