@@ -4,12 +4,14 @@ use agent_core::hostctl::{
     HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit,
 };
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 
-use super::{Service, Slot, StatusSignature, carry_out, clone_notice};
+use super::{Service, Slot, StatusSignature, carry_out, clone_notice, sample_window};
 
 #[test]
 fn a_second_request_is_refused_with_the_verb_that_runs() {
@@ -51,6 +53,18 @@ fn there_is_no_start_notice_when_the_file_has_no_clone_key() {
     let config = HostConfig::from_toml_str(&text, Some(Path::new("/run/user/1000"))).expect("the file is read");
 
     assert_eq!(clone_notice(&config), None);
+}
+
+#[test]
+fn the_sample_window_is_whole_seconds_or_the_default() {
+    assert_eq!(sample_window(None).expect("unset means the default"), None);
+    assert_eq!(
+        sample_window(Some(OsStr::new("0"))).expect("0 is a whole count"),
+        Some(Duration::from_secs(0))
+    );
+    let err = sample_window(Some(OsStr::new("soon"))).expect_err("soon is not a count");
+    assert!(err.to_string().contains("soon"), "{err}");
+    assert!(err.to_string().contains("AGENT_HOSTCTL_SAMPLE_SECONDS"), "{err}");
 }
 
 /// A service whose daemon socket and files live under `dir`, for one verb without a running service loop.

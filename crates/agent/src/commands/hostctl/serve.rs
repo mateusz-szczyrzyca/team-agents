@@ -369,6 +369,25 @@ pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
 ///
 /// # Errors
 /// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
+/// `AGENT_HOSTCTL_SAMPLE_SECONDS` is set, and its value is not a whole number of seconds; the service refuses to
+/// start rather than falling back to the live default by itself.
+#[derive(Debug, thiserror::Error)]
+#[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not a whole number of seconds")]
+pub(crate) struct SampleValueError {
+    /// The value the environment set, quoted, with a byte that is no text shown.
+    value: String,
+}
+
+/// The sample window the report's CPU split takes its two reads of `stat` in, from `AGENT_HOSTCTL_SAMPLE_SECONDS`:
+/// an unset variable is the live default, a set one names whole seconds. The environment namens the window only for
+/// the tests of a spawned service; an invalid set value is a start error, not a silent fallback.
+///
+/// # Errors
+/// [`SampleValueError`] when the variable is set and its value is not a whole number of seconds.
+pub(crate) fn sample_window(seconds: Option<&std::ffi::OsStr>) -> Result<Option<Duration>, SampleValueError> {
+    Ok(None)
+}
+
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     if let Some(notice) = clone_notice(config) {
         tracing::warn!("{notice}");

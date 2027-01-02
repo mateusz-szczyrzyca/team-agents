@@ -626,6 +626,55 @@ async fn run_service_to_end(root: &Path, text: &str) -> Result<std::process::Out
     Ok(output)
 }
 
+/// Runs `agent hostctl serve` with the configuration `text` in `root` and `envs` set, until it ends by itself, and
+/// returns its output.
+async fn run_service_with_envs(
+    root: &Path,
+    text: &str,
+    envs: &[(&'static str, String)],
+) -> Result<std::process::Output, TestError> {
+    let config = root.join("hostctl-once.toml");
+    std::fs::write(&config, text)?;
+    let mut command = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"));
+    command
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .kill_on_drop(true);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = tokio::time::timeout(IO_TIMEOUT, command.output()).await??;
+    Ok(output)
+}
+
+/// A set `AGENT_HOSTCTL_SAMPLE_SECONDS` that is not a whole number of seconds stops the service with a named error,
+/// not a silent fallback to the live default.
+#[tokio::test]
+async fn an_unparsable_sample_seconds_stops_the_service_with_a_named_error() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let service = root.join("service");
+    std::fs::create_dir(&service)?;
+    let output = run_service_with_envs(
+        &root,
+        &configuration(&service, &home),
+        &[("AGENT_HOSTCTL_SAMPLE_SECONDS", "not-a-count".to_owned())],
+    )
+    .await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("AGENT_HOSTCTL_SAMPLE_SECONDS") && stderr.contains("not-a-count"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_stale_socket_left_by_a_stopped_service_is_replaced() -> Result<(), TestError> {
     let dir = tempfile::tempdir()?;
