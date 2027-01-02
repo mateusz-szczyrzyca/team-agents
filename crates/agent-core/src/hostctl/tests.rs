@@ -332,6 +332,54 @@ fn host_report_is_cut_at_4096_bytes() {
 }
 
 #[test]
+fn the_cut_ends_after_a_whole_line_and_the_notice_is_on_its_own_line() {
+    let lines = (0..500)
+        .map(|n| format!("unit-{n:03}.service active since 2027-01-01 12:00:00 CET"))
+        .collect::<Vec<_>>();
+    let facts = HostFacts {
+        load: Ok(LoadFacts {
+            one: 1.0,
+            five: 2.0,
+            fifteen: 3.0,
+            cpus: 4,
+        }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 0.0,
+            idle_percent: 100.0,
+            wait_percent: 0.0,
+            blocked: 0,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 0.0,
+            total_gib: 1.0,
+            available_gib: 1.0,
+            swap_used_gib: 0.0,
+            swap_total_gib: 0.0,
+        }),
+        disk: Ok(DiskFacts {
+            free_gib: 1.0,
+            size_gib: 2.0,
+            used_percent: 50.0,
+        }),
+        services: Ok(lines),
+    };
+    let report = host_report(&facts);
+    assert!(report.len() <= 4096, "the report is {} bytes", report.len());
+    let body = report
+        .strip_suffix("… (cut at 4096 bytes)")
+        .expect("the report is cut");
+    assert!(
+        body.ends_with('\n'),
+        "the text before the notice ends in a whole line: {body:?}"
+    );
+    assert!(
+        body.lines().last().is_some_and(|line| line.starts_with("unit-")),
+        "the last line before the notice is a whole unit line: {body:?}"
+    );
+}
+
+#[test]
 fn a_notification_with_a_line_break_in_the_title_is_refused() {
     let err = check_notification("two\nlines", "a text").expect_err("a title is one line");
 
