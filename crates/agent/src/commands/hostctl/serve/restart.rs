@@ -55,6 +55,11 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    /// Whether the configuration accepts `force` (`allow_force`), for a restart and for the restart of a rebuild.
+    pub(super) fn allows_force(&self) -> bool {
+        self.allow_force
+    }
+
     /// The settings of `config`.
     ///
     /// # Errors

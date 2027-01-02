@@ -218,7 +218,12 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .enable_all()
                 .build()
                 .map_err(HostctlError::Runtime)?;
-            runtime.block_on(serve::rebuild::send(&socket, config.wait_minutes(), out))
+            let mode = if args.force {
+                RestartMode::Force
+            } else {
+                RestartMode::Wait
+            };
+            runtime.block_on(serve::rebuild::send(&socket, mode, config.wait_minutes(), out))
         }
         HostctlVerb::Notify(args) => {
             let config = read_config(&args.config)?;

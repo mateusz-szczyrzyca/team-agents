@@ -846,7 +846,7 @@ impl MainWatch {
 ///
 /// # Errors
 /// [`Halt`] for a refusal, a failed step or a restart that stops.
-async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<String, Halt> {
+async fn rebuild_in_order(settings: &Settings, mode: RestartMode, service: &Service) -> Result<String, Halt> {
     release_stuck(&service.stuck).await.map_err(|error| {
         Halt::Refused(format!(
             "refused: a build unit may still run, because its stop failed: {}; stop the unit by hand and ask again",
@@ -876,7 +876,8 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
         built?;
         tag(settings, &short, pass).await?;
         let mut watch = MainWatch::new(mirror.clone(), origin.to_owned(), target);
-        match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch)).await {
+        // A forced rebuild restarts at once after its build: no blocker is waited for, so the watch is never read.
+        match restart::restart_in_order(mode, service, Some(&mut watch)).await {
             Ok(restarted) => {
                 let pruned = prune(settings).await;
                 return Ok(format!(
@@ -913,9 +914,19 @@ fn halt_reply(halt: Halt) -> HostReply {
     }
 }
 
-/// Carries out a rebuild asked by `from`: admits it by the hourly limit of the restarts and of the rebuilds, logs it when admitted (and again
+/// Carries out a rebuild asked by `from` in `mode` (force is refused unless the configuration allows it): admits it by the hourly limit of the restarts and of the rebuilds, logs it when admitted (and again
 /// when it does not end done), and notifies the human with how it ended.
-pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
+pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) -> Carried {
+    // Refused before anything is fetched or built, and before the hourly limit is charged, as a forced restart is.
+    if mode == RestartMode::Force && !service.restart.allows_force() {
+        let reply = HostReply {
+            outcome: HostOutcome::Failed,
+            text: "refused: force is not allowed: the configuration says allow_force = false; rebuild without force"
+                .to_owned(),
+        };
+        restart::notify_human(Asked::Rebuild, from, &reply, RestartNotice::Refusal, service).await;
+        return Carried::unlogged(reply);
+    }
     if !service.restart.admit_rebuild(Instant::now()) {
         let reply = HostReply {
             outcome: HostOutcome::Refused,
@@ -928,7 +939,7 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
     if let Err(error) = service.record(HostVerb::Rebuild.name(), from, HostOutcome::Done).await {
         return Carried::unlogged(serve::failure(&error));
     }
-    let reply = match rebuild_in_order(&service.rebuild, service).await {
+    let reply = match rebuild_in_order(&service.rebuild, mode, service).await {
         Ok(text) => HostReply {
             outcome: HostOutcome::Done,
             text,
@@ -951,7 +962,7 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
     Carried::logged(reply)
 }
 
-/// Sends a rebuild to the service at `socket`, writes its answer to `out` and gives the exit status it earns. The answer
+/// Sends a rebuild in `mode` (a forced one restarts at once after its build) to the service at `socket`, writes its answer to `out` and gives the exit status it earns. The answer
 /// may take as long as the build, the configured wait for the blockers, and the restart take.
 ///
 /// # Errors
@@ -959,11 +970,12 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
 /// cannot be written.
 pub(in crate::commands::hostctl) async fn send(
     socket: &Path,
+    mode: RestartMode,
     wait_minutes: u32,
     out: &mut impl std::io::Write,
 ) -> Result<std::process::ExitCode, HostctlError> {
     let request = HostRequest::Rebuild {
-        mode: RestartMode::Wait,
+        mode,
         from: FROM.to_owned(),
     };
     notify::send_request(socket, &request, out, answer_within(wait_minutes)).await

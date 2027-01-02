@@ -790,7 +790,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }),
         HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
         HostRequest::Restart { mode, from } => restart::carry_out(*mode, from, service).await,
-        HostRequest::Rebuild { from, .. } => rebuild::carry_out(from, service).await,
+        HostRequest::Rebuild { mode, from } => rebuild::carry_out(*mode, from, service).await,
     }
 }
 
