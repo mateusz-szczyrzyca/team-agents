@@ -470,14 +470,21 @@ pub async fn test_lock_facts(path: &Path) -> Result<TestLockFacts, String> {
     let Some(text) = read_test_lock(path).await? else {
         return Ok(TestLockFacts { holder: None });
     };
-    let label = field(&text, "label").unwrap_or_else(|| String::from("unknown"));
-    let task = field(&text, "dir").and_then(|dir| task_id(&dir));
-    Ok(TestLockFacts {
-        holder: Some(TestLockHolder {
-            label,
-            task,
-            minutes: age_minutes(path).await.unwrap_or(0),
-        }),
+    let holder = lock_holder(&text, age_minutes(path).await)?;
+    Ok(TestLockFacts { holder: Some(holder) })
+}
+
+/// The holder of the lock, from the text of the lock file and the age of the file.
+///
+/// # Errors
+/// When the lock file's age could not be read: the report invents no age for the holder.
+fn lock_holder(text: &str, minutes: Option<u64>) -> Result<TestLockHolder, String> {
+    let label = field(text, "label").unwrap_or_else(|| String::from("unknown"));
+    let task = field(text, "dir").and_then(|dir| task_id(&dir));
+    Ok(TestLockHolder {
+        label,
+        task,
+        minutes: minutes.unwrap_or(0),
     })
 }
 

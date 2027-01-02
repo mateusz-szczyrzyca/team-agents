@@ -305,6 +305,101 @@ async fn an_oversized_lock_is_not_readable() {
 }
 
 #[tokio::test]
+async fn a_lock_without_a_label_shows_unknown() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    std::fs::write(&lock, "dir=/home/u/x/task-20261231-120000-abcd/22/verify\npid=42\n")
+        .expect("the fake lock is written");
+    let facts = test_lock_facts(&lock).await.expect("the lock is read");
+    let holder = facts.holder.as_ref().expect("a holder");
+    assert_eq!(holder.label, "unknown");
+    assert_eq!(holder.task.as_deref(), Some("task-20261231-120000-abcd"));
+}
+
+#[test]
+fn a_long_label_is_bounded() {
+    let long = "y".repeat(200);
+    let text = format!("label={long}\ndir=/x\n");
+    let holder = super::lock_holder(&text, Some(0)).expect("the lock text is read");
+    assert_eq!(
+        holder.label.chars().count(),
+        64,
+        "the label is bounded: {}",
+        holder.label
+    );
+    assert!(
+        !holder.label.contains(&long),
+        "the whole label never reaches the report: {}",
+        holder.label
+    );
+}
+
+#[test]
+fn a_label_of_odd_characters_keeps_only_printable_ones() {
+    let holder = super::lock_holder("label=ok\u{7}bad\ndir=/x\n", Some(0)).expect("the lock text is read");
+    assert_eq!(holder.label, "okbad");
+}
+
+#[test]
+fn a_lock_of_only_odd_label_characters_shows_unknown() {
+    let holder = super::lock_holder("label=\u{7}\u{1b}\ndir=/x\n", Some(0)).expect("the lock text is read");
+    assert_eq!(holder.label, "unknown");
+}
+
+#[test]
+fn a_lock_without_a_readable_age_is_not_readable() {
+    let error = super::lock_holder("label=x\n", None).expect_err("the age of the lock is unknown");
+    assert!(error.contains("modification time"), "{error}");
+}
+
+#[test]
+fn task_ids_are_read_only_in_the_exact_shape() {
+    let cases = [
+        ("task-20261231-120000-abcd", Some("task-20261231-120000-abcd")),
+        (
+            "/home/u/x/task-20261231-120000-abcd/22/verify",
+            Some("task-20261231-120000-abcd"),
+        ),
+        ("task-20261231-120000-ABCD", None),
+        ("task-2026123-120000-abcd", None),
+        ("task-20261231-12000-abcd", None),
+        ("task-20261231_120000-abcd", None),
+        ("/home/u/x/build/22", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(super::task_id(text).as_deref(), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_lock_of_exactly_the_bound_is_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    let head = "label=x\n";
+    // Exactly the reader's 4 KiB bound is still read; one byte more is refused.
+    std::fs::write(&lock, format!("{head}{}", "y".repeat(4096 - head.len()))).expect("the lock is written");
+    let facts = test_lock_facts(&lock).await.expect("a lock of the bound is read");
+    assert!(facts.holder.is_some());
+
+    std::fs::write(&lock, format!("{head}{}", "y".repeat(4097 - head.len()))).expect("the lock is written");
+    let error = test_lock_facts(&lock)
+        .await
+        .expect_err("a lock one byte over the bound is refused");
+    assert!(error.contains("larger than"), "{error}");
+}
+
+#[tokio::test]
+async fn a_lock_that_is_not_text_is_not_readable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    std::fs::write(&lock, b"label=\xff\xfe\n").expect("the lock is written");
+    let error = test_lock_facts(&lock)
+        .await
+        .expect_err("bytes that are not text are refused");
+    assert!(error.contains("not text"), "{error}");
+}
+
+#[tokio::test]
 async fn sizes_are_measured_once_in_ten_minutes() {
     let home = tempfile::tempdir().expect("temp dir");
     let verify = home.path().join("verify");
