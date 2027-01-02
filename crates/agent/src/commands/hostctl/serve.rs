@@ -73,6 +73,9 @@ pub(crate) enum ServeError {
     /// Persistent host recovery authority could not be prepared.
     #[error(transparent)]
     Authentication(#[from] auth::AuthError),
+    /// `AGENT_HOSTCTL_SAMPLE_SECONDS` is set, and its value is not a whole number of seconds.
+    #[error(transparent)]
+    SampleSeconds(#[from] SampleValueError),
     /// An I/O step on the socket, its directory or the log failed.
     #[error("cannot {action} {path:?}")]
     Socket {
@@ -294,15 +297,15 @@ struct Service {
     host_slot: Slot,
     /// The units of `hostctl.toml`, which the `host` verbs' services section shows.
     units: Vec<String>,
-    /// Where the procfs root is, usually `/proc`; the tests read a fake one. A live service reads no
-    /// environment for it: `AGENT_HOSTCTL_PROCFS` is read once here at boot, only for the tests of the
-    /// spawned service.
+    /// Where the procfs root is, usually `/proc`; the tests read a fake one. `run` reads it once at boot from
+    /// `AGENT_HOSTCTL_PROCFS`, a variable meant for the tests of a spawned service; a live service has it unset.
     procfs: PathBuf,
     /// The window the CPU split takes its two reads of `stat` in, live one second; the tests inject
-    /// about 0 through `AGENT_HOSTCTL_SAMPLE_SECONDS`, read once here at boot.
+    /// about 0 through `AGENT_HOSTCTL_SAMPLE_SECONDS`, which `run` reads once here at boot.
     sample: Duration,
     /// The path whose filesystem the disk section shows, live the `AGENTS_HOME`; the tests point it
-    /// at a target of their own through `AGENT_HOSTCTL_STATVFS_PATH`, read once here at boot.
+    /// at a target of their own through `AGENT_HOSTCTL_STATVFS_PATH`, which `run` reads once at boot.
+    /// A live service has it unset.
     disk_target: PathBuf,
     /// The moment the service started, stamped once at boot: the `own` service line shows it, not the
     /// moment of the request.
@@ -374,18 +377,28 @@ pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
 #[derive(Debug, thiserror::Error)]
 #[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not a whole number of seconds")]
 pub(crate) struct SampleValueError {
-    /// The value the environment set, quoted, with a byte that is no text shown.
+    /// The value the environment set, as text; a byte that is no text shows as the replacement character.
     value: String,
 }
 
 /// The sample window the report's CPU split takes its two reads of `stat` in, from `AGENT_HOSTCTL_SAMPLE_SECONDS`:
 /// an unset variable is the live default, a set one names whole seconds. The environment namens the window only for
-/// the tests of a spawned service; an invalid set value is a start error, not a silent fallback.
+/// the tests of a spawned service; a live service never has it set. An invalid set value is a start error, not a
+/// silent fallback.
 ///
 /// # Errors
 /// [`SampleValueError`] when the variable is set and its value is not a whole number of seconds.
 pub(crate) fn sample_window(seconds: Option<&std::ffi::OsStr>) -> Result<Option<Duration>, SampleValueError> {
-    Ok(None)
+    let Some(seconds) = seconds else { return Ok(None) };
+    // The displayed value is the error's text and no data the service keeps: a byte that is no text shows as the
+    // replacement character, and the variable carries no secret.
+    let value = seconds.to_string_lossy().into_owned();
+    seconds
+        .to_str()
+        .ok_or_else(|| SampleValueError { value: value.clone() })?
+        .parse::<u64>()
+        .map(|count| Some(Duration::from_secs(count)))
+        .map_err(|_parse: std::num::ParseIntError| SampleValueError { value })
 }
 
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
@@ -396,6 +409,11 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     let listener = bind(socket).await?;
     auth::prepare(config.agents_home())?;
     let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
+    // The sample environment is read once here at boot and only for the tests of a spawned service; a value the
+    // tests did not mean to set stops the service, so it cannot answer with wrong numbers.
+    let sample = sample_window(std::env::var_os("AGENT_HOSTCTL_SAMPLE_SECONDS").as_deref())
+        .map_err(ServeError::SampleSeconds)?
+        .unwrap_or(Duration::from_secs(DEFAULT_SAMPLE_SECONDS));
     let service = Arc::new(Service {
         agents_home: config.agents_home().to_path_buf(),
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
@@ -404,10 +422,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         host_slot: Slot::new(),
         units: config.units().to_vec(),
         procfs: std::env::var_os("AGENT_HOSTCTL_PROCFS").map_or_else(|| PathBuf::from("/proc"), PathBuf::from),
-        sample: std::env::var("AGENT_HOSTCTL_SAMPLE_SECONDS")
-            .ok()
-            .and_then(|seconds| seconds.parse::<u64>().ok())
-            .map_or(Duration::from_secs(DEFAULT_SAMPLE_SECONDS), Duration::from_secs),
+        sample,
         disk_target: std::env::var_os("AGENT_HOSTCTL_STATVFS_PATH")
             .map_or_else(|| config.agents_home().to_path_buf(), PathBuf::from),
         start: stamped_start(time::UtcDateTime::now()),

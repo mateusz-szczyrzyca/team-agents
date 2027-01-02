@@ -2734,7 +2734,9 @@ binary first; and a new host service writes its room audit for a supervisor's `h
 an older daemon refuses — a supervisor's `host` audit in the room is lost until the daemon is upgraded too. The report
 of a spawned service can read a fake procfs root, sample window and statvfs target instead of the living ones, through
 `AGENT_HOSTCTL_PROCFS`, `AGENT_HOSTCTL_SAMPLE_SECONDS` and `AGENT_HOSTCTL_STATVFS_PATH`, which `run` reads once at
-boot and the tests set; a live service reads none of them. When a human runs it and no host token exists yet (the
+boot and the tests set; they are meant for the tests of a spawned service, and a live service has none of them set. A
+`AGENT_HOSTCTL_SAMPLE_SECONDS` that is set but not a whole number of seconds stops the service with a named error
+instead of a silent fallback to the live one second. When a human runs it and no host token exists yet (the
 service has not written `hostctl.token`), the command fails with exit `1` and names what is missing.
 
 ### Snapshots, restarts and disk
