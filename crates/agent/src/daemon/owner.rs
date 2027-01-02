@@ -83,6 +83,7 @@ mod restart_check;
 #[cfg(test)]
 mod restart_check_tests;
 mod returned;
+mod reviewer_head;
 mod room;
 mod round_limit;
 mod round_state;
@@ -2267,6 +2268,10 @@ impl Owner {
         }
         // The run works on the branch of its item, whichever branch the worktree was left on.
         if let Err(problem) = self.checkout_item_branch(&task).await {
+            return self.fail_to_start(&task, error_chain(&problem)).await;
+        }
+        // A reviewer's next run reviews the head its review was asked for, not a commit its worktree was left at.
+        if let Err(problem) = self.restore_reviewer_head(&task).await {
             return self.fail_to_start(&task, error_chain(&problem)).await;
         }
         let briefing = match self.briefing_facts(&task).await {
