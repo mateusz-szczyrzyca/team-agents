@@ -366,9 +366,7 @@ fn the_cut_ends_after_a_whole_line_and_the_notice_is_on_its_own_line() {
     };
     let report = host_report(&facts);
     assert!(report.len() <= 4096, "the report is {} bytes", report.len());
-    let body = report
-        .strip_suffix("… (cut at 4096 bytes)")
-        .expect("the report is cut");
+    let body = report.strip_suffix("… (cut at 4096 bytes)").expect("the report is cut");
     assert!(
         body.ends_with('\n'),
         "the text before the notice ends in a whole line: {body:?}"
