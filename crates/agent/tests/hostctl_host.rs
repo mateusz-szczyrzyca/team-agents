@@ -970,13 +970,13 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
         .find(|line| line.starts_with("cargo "))
         .expect("a cargo line in the top cpu section");
     assert!(cargo.ends_with("% cpu [task task-20270101-010203-ab12]"), "{cargo}");
-    let writer = report
+    let disk_write_line = report
         .lines()
         .find(|line| line.starts_with("writer "))
         .expect("a writer line in the top disk writes section");
     assert!(
-        writer.ends_with(" MB/s written [task task-20270101-010203-ab12]"),
-        "{writer}"
+        disk_write_line.ends_with(" MB/s written [task task-20270101-010203-ab12]"),
+        "{disk_write_line}"
     );
     assert!(!report.contains("/home/u"), "the report carries no home path: {report}");
     assert!(
