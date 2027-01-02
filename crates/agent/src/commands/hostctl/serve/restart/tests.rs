@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
-use agent_core::hostctl::{HOUR, HostConfig, NOTIFY_PER_HOUR, RateLimit, RestartMode};
 use agent_core::hostctl::HostOutcome;
+use agent_core::hostctl::{HOUR, HostConfig, NOTIFY_PER_HOUR, RateLimit, RestartMode};
 use agent_core::protocol::{Command, Failure, FailureKind, Frame, Reply, Request, RequestId, Response, Versions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -20,8 +20,8 @@ use tokio::time::Instant;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::{Service, Slot, StatusState, rebuild};
-use super::{restart_in_order, wait_for_blockers};
 use super::restart_units;
+use super::{restart_in_order, wait_for_blockers};
 use crate::commands::hostctl::serve::tests::{service_with_wait, spawn_blocking_daemon};
 use crate::fixtures::{at, task};
 
@@ -370,7 +370,9 @@ async fn a_waiting_restart_fires_when_the_running_run_ends_and_starts_none_in_be
     let listener = UnixListener::bind(&service.daemon_socket)?;
     let fake = Arc::new(Mutex::new(FakeState::new(Mode::chain(Duration::from_secs(25)))));
     let server = tokio::spawn(serve(listener, Arc::clone(&fake)));
-    let result = restart_in_order::<rebuild::MainWatch>(RestartMode::Wait, &service, None, service.restart.wait_deadline()).await;
+    let result =
+        restart_in_order::<rebuild::MainWatch>(RestartMode::Wait, &service, None, service.restart.wait_deadline())
+            .await;
     stop(server).await?;
     assert!(
         result.is_ok(),
@@ -437,7 +439,9 @@ async fn a_force_restart_sends_no_drain() -> Result<(), TestError> {
     let listener = UnixListener::bind(&service.daemon_socket)?;
     let fake = Arc::new(Mutex::new(FakeState::new(Mode::Clear)));
     let server = tokio::spawn(serve(listener, Arc::clone(&fake)));
-    let waited = restart_in_order::<rebuild::MainWatch>(RestartMode::Wait, &service, None, service.restart.wait_deadline()).await;
+    let waited =
+        restart_in_order::<rebuild::MainWatch>(RestartMode::Wait, &service, None, service.restart.wait_deadline())
+            .await;
     assert!(waited.is_ok(), "the waiting restart ends when nothing blocks");
     let waited_drains = fake.lock().unwrap().drain_requests.len();
     assert_eq!(
@@ -449,7 +453,9 @@ async fn a_force_restart_sends_no_drain() -> Result<(), TestError> {
         state.drain_requests.clear();
         state.drain_until = None;
     }
-    let forced = restart_in_order::<rebuild::MainWatch>(RestartMode::Force, &service, None, service.restart.wait_deadline()).await;
+    let forced =
+        restart_in_order::<rebuild::MainWatch>(RestartMode::Force, &service, None, service.restart.wait_deadline())
+            .await;
     stop(server).await?;
     assert!(forced.is_ok(), "a forced restart runs at once");
     let state = fake.lock().unwrap();
