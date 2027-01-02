@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
 use agent_core::hostctl::{HOUR, HostConfig, NOTIFY_PER_HOUR, RateLimit, RestartMode};
-use agent_core::protocol::{
-    Command, Failure, FailureKind, Frame, Reply, Request, RequestId, Response, Versions,
-};
+use agent_core::protocol::{Command, Failure, FailureKind, Frame, Reply, Request, RequestId, Response, Versions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
@@ -409,7 +407,10 @@ async fn an_older_daemon_without_drain_is_waited_for_as_before() -> Result<(), T
         vec![60, 60],
         "a drain is asked before each restart check"
     );
-    assert_eq!(state.restart_checks, 2, "the wait checked the blocker again after the poll");
+    assert_eq!(
+        state.restart_checks, 2,
+        "the wait checked the blocker again after the poll"
+    );
     let messages = events.messages();
     let logged = messages
         .iter()
