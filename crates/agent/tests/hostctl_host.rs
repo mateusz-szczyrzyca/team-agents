@@ -752,6 +752,11 @@ async fn the_report_is_failed_when_no_section_is_readable() -> Result<(), TestEr
 
     // The statvfs target never exists, so the disk section fails through the real provider.
     let statvfs_target = fixture.root.join("statvfs-target-never-created");
+    // The fixture feeds the service a test lock that is a directory and a `verify/` that is a file, so
+    // neither the test lock nor the sizes section can be read and the test reads no real lock.
+    let lock = fixture.root.join("lock-directory");
+    std::fs::create_dir_all(&lock)?;
+    std::fs::write(fixture.home.join("verify"), b"not a directory")?;
     let mut service = start_service_with(
         &mut fixture,
         &[
@@ -761,6 +766,7 @@ async fn the_report_is_failed_when_no_section_is_readable() -> Result<(), TestEr
                 "AGENT_HOSTCTL_STATVFS_PATH",
                 statvfs_target.to_string_lossy().into_owned(),
             ),
+            ("TEST_LOCK_FILE", lock.to_string_lossy().into_owned()),
         ],
     )
     .await?;

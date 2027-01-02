@@ -53,12 +53,19 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
             .await,
     };
     let text = host_report_with(&facts, &install);
+    // The `live` fact is always `Ok`: each half (the running tag and `origin/main`) carries its own
+    // reason, so the section is readable when at least one half was read, not from the outer `Result`.
+    // The other two install sections are `Err` exactly when they could not be read.
+    let live_readable = match &install.live {
+        Ok(live) => live.running.is_ok() || matches!(live.origin, Some(Ok(_))),
+        Err(_) => false,
+    };
     let outcome = if facts.load.is_err()
         && facts.cpu.is_err()
         && facts.memory.is_err()
         && facts.disk.is_err()
         && services_unreadable
-        && install.live.is_err()
+        && !live_readable
         && install.test_lock.is_err()
         && install.sizes.is_err()
     {
