@@ -158,8 +158,8 @@ the bug fixes, report to the human — without becoming a hole:
 | Rounds | #462, #418, #407, #466, #202, #204, #454, #1074, #1079 |
 | Questions | #211 (two parts), #298, #199 |
 | Found 01.01 | #1339 (the owner loop waits on GitHub calls), #1342 (a `hostctl` request is logged only when it ends), #1345 (a sleeping team's wake count survives review cycles), #1349 (a security checker that has settled is named the round's only hold), #1350 (`agent run` says nothing while the team's start check runs, so a retry makes a second team) |
-| Found 02.01 | #1365 (a flaky history test under load), #1366 (a duplicate proposal goes to the human after the first one ran), #1368 (`agent status` in a supervisor's run opens `history.db` for the draft-PR line), #1369 (`agent log --models` through the daemon is refused beyond one day), #1373 (`agent status` shows a member's previous round's stages under its new round) |
-| To close after a live check | #1364 (PR #1371), #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
+| Found 02.01 | #1365 (a flaky history test under load), #1366 (a duplicate proposal goes to the human after the first one ran), #1368 (`agent status` in a supervisor's run opens `history.db` for the draft-PR line), #1369 (`agent log --models` through the daemon is refused beyond one day), #1373 (`agent status` shows a member's previous round's stages under its new round), #1376 (a supervisor's `hostctl status` takes the one request slot, so another supervisor's rebuild is refused) |
+| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
 
