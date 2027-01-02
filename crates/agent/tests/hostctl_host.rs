@@ -928,14 +928,7 @@ async fn a_report_is_done_when_only_origin_main_is_readable() -> Result<(), Test
     let lock = fixture.root.join("lock-directory");
     std::fs::create_dir_all(&lock)?;
     std::fs::write(fixture.home.join("verify"), b"not a directory")?;
-    let reply = partial_report_reply(
-        &mut fixture,
-        Some(LIVE_ORIGIN),
-        "#!/bin/sh\nexit 1\n",
-        GIT_MAIN,
-        &lock,
-    )
-    .await?;
+    let reply = partial_report_reply(&mut fixture, Some(LIVE_ORIGIN), "#!/bin/sh\nexit 1\n", GIT_MAIN, &lock).await?;
 
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     assert!(
