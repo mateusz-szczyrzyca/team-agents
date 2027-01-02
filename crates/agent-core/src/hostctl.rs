@@ -360,6 +360,8 @@ pub enum HostVerb {
     Restart,
     /// Fetches `main` of the pinned origin, builds and tags the image, then restarts the daemon and prunes old images.
     Rebuild,
+    /// Shows the host: load, CPU, memory, disk and the services. It reads only, and it takes no slot.
+    Host,
 }
 
 impl HostVerb {
@@ -371,6 +373,8 @@ impl HostVerb {
             Self::Notify => "notify",
             Self::Restart => "restart",
             Self::Rebuild => "rebuild",
+            // The stub of the RED commit: the GREEN commit gives the host verb its name.
+            Self::Host => "status",
         }
     }
 }
@@ -411,6 +415,12 @@ pub enum HostRequest {
         #[serde(default)]
         from: String,
     },
+    /// Asks for the host report: load, CPU, memory, disk and the services. It changes nothing on the host.
+    Host {
+        /// Who asks, as free text: the service logs it and does nothing else with it.
+        #[serde(default)]
+        from: String,
+    },
 }
 
 /// How a restart treats the blockers: it waits for them to clear, or it restarts at once.
@@ -433,6 +443,7 @@ impl HostRequest {
             Self::Notify { .. } => HostVerb::Notify,
             Self::Restart { .. } => HostVerb::Restart,
             Self::Rebuild { .. } => HostVerb::Rebuild,
+            Self::Host { .. } => HostVerb::Host,
         }
     }
 
@@ -443,6 +454,8 @@ impl HostRequest {
             Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } | Self::Rebuild { from } => {
                 from
             }
+            // The stub of the RED commit: the GREEN commit routes the host verb through here.
+            Self::Host { .. } => "",
         }
     }
 }

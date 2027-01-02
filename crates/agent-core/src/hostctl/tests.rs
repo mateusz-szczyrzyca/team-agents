@@ -198,6 +198,23 @@ fn every_verb_has_its_name_as_it_is_written_in_a_request() {
 }
 
 #[test]
+fn the_host_request_round_trips_on_the_wire() {
+    let json = r#"{"verb":"host","from":"x"}"#;
+    let request: HostRequest = serde_json::from_str(json).expect("a host request reads");
+    assert_eq!(request, HostRequest::Host { from: "x".into() });
+    assert_eq!(serde_json::to_string(&request).expect("a host request writes"), json);
+    assert_eq!(request.verb(), HostVerb::Host);
+    assert_eq!(HostVerb::Host.name(), "host");
+    assert_eq!(request.from(), "x");
+}
+
+#[test]
+fn a_host_request_without_from_has_an_empty_from() {
+    let request: HostRequest = serde_json::from_str(r#"{"verb":"host"}"#).expect("a host request");
+    assert_eq!(request, HostRequest::Host { from: String::new() });
+}
+
+#[test]
 fn a_notification_with_a_line_break_in_the_title_is_refused() {
     let err = check_notification("two\nlines", "a text").expect_err("a title is one line");
 
