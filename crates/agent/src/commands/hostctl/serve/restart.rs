@@ -498,3 +498,6 @@ pub(in crate::commands::hostctl) async fn send_authenticated(
     };
     notify::send_authenticated(socket, &request, Some(token), out, answer_within(wait_minutes)).await
 }
+
+#[cfg(test)]
+mod tests;
