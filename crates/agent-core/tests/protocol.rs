@@ -69,6 +69,7 @@ mod protocol_lines {
                 Command::Add(_) => "add",
                 Command::Accept(_) => "accept",
                 Command::RestartCheck => "restart_check",
+                Command::DrainForRestart { .. } => "drain_for_restart",
                 Command::ResourceRun(_) => "resource_run",
                 Command::Unhold(_) => "unhold",
                 Command::Notify(_) => "notify",

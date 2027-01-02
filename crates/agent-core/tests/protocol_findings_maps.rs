@@ -272,6 +272,7 @@ mod protocol_findings_maps {
                 | Reply::Added { .. }
                 | Reply::Accepted { .. }
                 | Reply::RestartCheck { .. }
+                | Reply::DrainForRestart { .. }
                 | Reply::ResourceRun { .. }
                 | Reply::WorkerRequests { .. }
                 | Reply::Unheld { .. }

@@ -415,6 +415,11 @@ pub enum Reply {
         /// One blocker for each run, pool worker, harness-owed round or stage job in progress.
         blockers: Vec<RestartBlocker>,
     },
+    /// `drain_for_restart`: the daemon starts no new run until the lease ends; the acknowledgement carries its end.
+    DrainForRestart {
+        /// When the lease the daemon recorded ends.
+        until: Timestamp,
+    },
 }
 
 /// Why a request was not carried out.

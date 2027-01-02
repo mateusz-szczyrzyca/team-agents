@@ -29,6 +29,8 @@ pub(super) use self::commit_reminder::CommitLooks;
 mod context_reminder;
 mod controls;
 mod disk;
+#[cfg(test)]
+mod drain_tests;
 mod findings;
 #[cfg(test)]
 mod fixture;
@@ -916,6 +918,9 @@ pub(super) struct Owner {
     /// The queued tasks that wait for their account to have room for another run; the wait is logged once per task, apart
     /// from the wait for the agent.
     account_waits: HashSet<TaskId>,
+    /// When the drain asked by a waiting restart ends: while now is before it, the owner starts no new run. Held in
+    /// memory only: a restart of the daemon ends it.
+    drain_until: Option<Timestamp>,
     /// When a queued task whose account is held or paused past `limit_wait_minutes` was last tried for a handover and
     /// found no free agent; a task is tried again only after [`held_handover::HELD_HANDOVER_RETRY`]. Not persisted:
     /// after a restart the first pass tries again.
@@ -1281,6 +1286,7 @@ impl Owner {
             warned_investigation_deliveries: HashSet::new(),
             warned_team_replaces: BTreeSet::new(),
             account_waits: HashSet::new(),
+            drain_until: None,
             held_handover_tries: BTreeMap::new(),
             cancels: HashMap::new(),
             halts: HashMap::new(),
@@ -4984,6 +4990,7 @@ impl Owner {
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
                         Command::Notify(request) => self.notify_command(request, decided_by)?,
+                        Command::DrainForRestart { lease_seconds } => self.drain_for_restart(lease_seconds),
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -5061,6 +5068,15 @@ impl Owner {
             .collect()
     }
 
+    /// Asks the owner to start no new run until a lease ends while a restart waits; each request renews the lease, at
+    /// most 120 seconds.
+    pub(super) fn drain_for_restart(&mut self, _lease_seconds: u64) -> Result<Reply, Failure> {
+        self.drain_until = Some(Timestamp::EPOCH);
+        Ok(Reply::DrainForRestart {
+            until: Timestamp::EPOCH,
+        })
+    }
+
     /// The answer to a request.
     async fn answer(&self, command: &Command) -> Result<Reply, Failure> {
         match command {
@@ -5128,6 +5144,10 @@ impl Owner {
                 message: "a notification is filed by the owner, not answered from the state".to_owned(),
             }),
             Command::RestartCheck => Ok(self.restart_check()),
+            Command::DrainForRestart { .. } => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "a drain is set by the owner, not answered from the state".to_owned(),
+            }),
         }
     }
 

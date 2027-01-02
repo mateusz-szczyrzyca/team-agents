@@ -303,6 +303,12 @@ pub enum Command {
     Accept(AcceptRequest),
     /// List what a restart of the daemon would cut now, and send nothing else.
     RestartCheck,
+    /// Ask the daemon to start no new run for `lease_seconds` while a restart waits for the runs in progress; each
+    /// request renews the lease, capped at 120 seconds.
+    DrainForRestart {
+        /// How long the drain should last, in seconds; the daemon caps it at 120 seconds.
+        lease_seconds: u64,
+    },
     /// Lift the hold of an agent, or of every agent of an account, that its provider refused.
     Unhold(UnholdRequest),
     /// A supervisor reports to the human: the daemon files it as a notification of that supervisor.
@@ -885,6 +891,7 @@ impl Command {
             Command::Add(_) => "add",
             Command::Accept(_) => "accept",
             Command::RestartCheck => "restart_check",
+            Command::DrainForRestart { .. } => "drain_for_restart",
             Command::Gate(_) => "gate",
             Command::WorkerRequests(_) => "worker_requests",
             Command::ResourceRun(_) => "resource_run",

@@ -237,6 +237,7 @@ impl Owner {
             | Command::History(_)
             | Command::HistoryView(_)
             | Command::RestartCheck
+            | Command::DrainForRestart { .. }
             | Command::Room(_)
             | Command::Gate(_)
             | Command::WorkerRequests(_)

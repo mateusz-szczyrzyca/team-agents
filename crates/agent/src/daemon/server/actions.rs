@@ -32,6 +32,7 @@ impl Action {
             | Command::History(_)
             | Command::HistoryView(_)
             | Command::RestartCheck
+            | Command::DrainForRestart { .. }
             | Command::Room(_)
             | Command::Vote { .. }
             | Command::Proposals => return None,
