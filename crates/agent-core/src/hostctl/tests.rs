@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report};
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
 use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
-use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report};
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -218,7 +218,12 @@ fn a_host_request_without_from_has_an_empty_from() {
 #[test]
 fn host_report_prints_every_section_in_order() {
     let facts = HostFacts {
-        load: Ok(LoadFacts { one: 50.12, five: 74.5, fifteen: 105.87, cpus: 8 }),
+        load: Ok(LoadFacts {
+            one: 50.12,
+            five: 74.5,
+            fifteen: 105.87,
+            cpus: 8,
+        }),
         cpu: Ok(CpuFacts {
             busy_percent: 24.7,
             idle_percent: 13.2,
@@ -233,7 +238,11 @@ fn host_report_prints_every_section_in_order() {
             swap_used_gib: 0.0,
             swap_total_gib: 4.0,
         }),
-        disk: Ok(DiskFacts { free_gib: 512.33, size_gib: 1024.0, used_percent: 49.97 }),
+        disk: Ok(DiskFacts {
+            free_gib: 512.33,
+            size_gib: 1024.0,
+            used_percent: 49.97,
+        }),
         services: Ok(vec![
             "team-agents-daemon.service active since 2027-01-01 12:34:56 CET".into(),
             "team-agents-web.service active since 2027-01-01 08:01:02 CET".into(),
@@ -253,15 +262,25 @@ fn host_report_prints_every_section_in_order() {
     );
 }
 
-
 #[test]
 fn host_report_names_an_unreadable_section_and_keeps_the_others() {
     let facts = HostFacts {
-        load: Ok(LoadFacts { one: 1.0, five: 2.0, fifteen: 3.0, cpus: 4 }),
+        load: Ok(LoadFacts {
+            one: 1.0,
+            five: 2.0,
+            fifteen: 3.0,
+            cpus: 4,
+        }),
         cpu: Err("cannot read /proc/stat: permission denied".into()),
         memory: Err("cannot read /proc/meminfo: no such file".into()),
-        disk: Ok(DiskFacts { free_gib: 1.0, size_gib: 2.0, used_percent: 50.0 }),
-        services: Ok(vec!["team-agents-daemon.service active since 2027-01-01 12:00:00 CET".into()]),
+        disk: Ok(DiskFacts {
+            free_gib: 1.0,
+            size_gib: 2.0,
+            used_percent: 50.0,
+        }),
+        services: Ok(vec![
+            "team-agents-daemon.service active since 2027-01-01 12:00:00 CET".into(),
+        ]),
     };
     assert_eq!(
         host_report(&facts),
@@ -274,14 +293,18 @@ fn host_report_names_an_unreadable_section_and_keeps_the_others() {
     );
 }
 
-
 #[test]
 fn host_report_is_cut_at_4096_bytes() {
     let lines = (0..500)
         .map(|n| format!("unit-{n:03}.service active since 2027-01-01 12:00:00 CET"))
         .collect::<Vec<_>>();
     let facts = HostFacts {
-        load: Ok(LoadFacts { one: 1.0, five: 2.0, fifteen: 3.0, cpus: 4 }),
+        load: Ok(LoadFacts {
+            one: 1.0,
+            five: 2.0,
+            fifteen: 3.0,
+            cpus: 4,
+        }),
         cpu: Ok(CpuFacts {
             busy_percent: 0.0,
             idle_percent: 100.0,
@@ -296,7 +319,11 @@ fn host_report_is_cut_at_4096_bytes() {
             swap_used_gib: 0.0,
             swap_total_gib: 0.0,
         }),
-        disk: Ok(DiskFacts { free_gib: 1.0, size_gib: 2.0, used_percent: 50.0 }),
+        disk: Ok(DiskFacts {
+            free_gib: 1.0,
+            size_gib: 2.0,
+            used_percent: 50.0,
+        }),
         services: Ok(lines),
     };
     let report = host_report(&facts);
