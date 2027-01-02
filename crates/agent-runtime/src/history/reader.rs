@@ -1272,12 +1272,29 @@ impl Reader {
     /// read is cancelled.
     pub fn model_facts_between_within(
         &self,
-        _from: Timestamp,
-        _to: Timestamp,
-        _limit: usize,
-        _cancelled: &dyn Fn() -> bool,
-    ) -> Result<(Vec<agent_core::model_profile::RoundFacts>, Vec<agent_core::model_profile::RunFact>), ReadError> {
-        Ok((Vec::new(), Vec::new()))
+        from: Timestamp,
+        to: Timestamp,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<
+        (
+            Vec<agent_core::model_profile::RoundFacts>,
+            Vec<agent_core::model_profile::RunFact>,
+        ),
+        ReadError,
+    > {
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let used = Cell::new(0usize);
+        let bound = Some(Bound {
+            used: &used,
+            limit,
+            probe: cancelled,
+        });
+        let rounds = profile::read_within(self, from, to, bound)?;
+        let runs = run_facts::read_within(self, from, to, bound)?;
+        Ok((rounds, runs))
     }
 
     /// The checkpoints of `round`, oldest first.

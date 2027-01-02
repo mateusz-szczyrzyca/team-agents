@@ -1,6 +1,7 @@
 //! The rows of the reminders for `agent log --reminders`: the daemon's log events about reminding a run to commit or
 //! telling a session its context is large, each with the model of its run.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::str::FromStr;
 
@@ -10,7 +11,7 @@ use agent_core::log::{LogEntry, LogEvent};
 use agent_core::state::Timestamp;
 
 use super::query::{LogFilter, LogWindow};
-use super::{ReadError, Reader, Row_};
+use super::{Bound, ReadError, Reader, Row_, take};
 
 /// The log events that make rows of the table, and the kind of row each makes.
 const EVENTS: [(LogEvent, ReminderKind); 4] = [
@@ -45,6 +46,40 @@ impl Reader {
         since: Option<Timestamp>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<ReminderRow>, ReadError> {
+        self.reminder_rows_since_limit(since, None, cancelled)
+    }
+
+    /// The rows of the log events of [`reminder_rows`](Self::reminder_rows) at or after `since`, within `limit`
+    /// bytes and stopping when `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError::TooLarge`] when the rows pass the budget; [`ReadError::Cancelled`] when `cancelled` is true;
+    /// otherwise as [`reminder_rows`](Self::reminder_rows).
+    pub fn reminder_rows_since_within(
+        &self,
+        since: Option<Timestamp>,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<ReminderRow>, ReadError> {
+        self.reminder_rows_since_limit(since, Some(limit), cancelled)
+    }
+
+    /// The rows of the reminder events at or after `since`, within `limit` bytes when given.
+    fn reminder_rows_since_limit(
+        &self,
+        since: Option<Timestamp>,
+        limit: Option<usize>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<ReminderRow>, ReadError> {
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let used = Cell::new(0usize);
+        let bound = limit.map(|limit| Bound {
+            used: &used,
+            limit,
+            probe: cancelled,
+        });
         let mut models: HashMap<RunId, Option<String>> = HashMap::new();
         let mut rows = Vec::new();
         for (event, kind) in EVENTS {
@@ -57,31 +92,21 @@ impl Reader {
                 ..LogFilter::default()
             };
             let window = LogWindow::After { id: 0, limit: u32::MAX };
-            for entry in self.log_rows(&filter, window)? {
+            for entry in self.log_rows_within(&filter, window, bound)? {
                 if cancelled() {
                     return Err(ReadError::Cancelled);
                 }
                 let model = self.cached_model_of(entry.run(), &mut models)?;
-                rows.push(row_of(&entry, kind, model)?);
+                let row = row_of(&entry, kind, model)?;
+                if bound.is_some() {
+                    let bytes = 128 + row.agent.as_str().len() + row.model.as_deref().map_or(0, str::len) + 32;
+                    take(bound, bytes)?;
+                }
+                rows.push(row);
             }
         }
         rows.sort_by_key(|row| row.at);
         Ok(rows)
-    }
-
-    /// The rows of the log events of [`reminder_rows`](Self::reminder_rows) at or after `since`, within `limit`
-    /// bytes and stopping when `cancelled` is true.
-    ///
-    /// # Errors
-    /// [`ReadError::TooLarge`] when the rows pass the budget; [`ReadError::Cancelled`] when `cancelled` is true;
-    /// otherwise as [`reminder_rows`](Self::reminder_rows).
-    pub fn reminder_rows_since_within(
-        &self,
-        _since: Option<Timestamp>,
-        _limit: usize,
-        _cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<ReminderRow>, ReadError> {
-        Ok(Vec::new())
     }
 
     /// The model of `run`, read once for each run: `models` keeps what was read. None for an entry of no run.

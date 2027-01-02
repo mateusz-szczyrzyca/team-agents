@@ -24,18 +24,20 @@ const GAP: &str = "  ";
 /// [`LogError::Read`] when the history cannot be read, [`LogError::Output`] when `out` refuses the text.
 pub(crate) fn print_reminders(history: &Path, days: u32, now: Timestamp, out: &mut impl Write) -> Result<(), LogError> {
     let reader = Reader::open(history)?;
-    print_reminders_from_reader(&reader, days, now, out, &|| false)
+    print_reminders_from_reader(&reader, days, now, out, None, &|| false)
 }
 
-/// Prints the reminders read from `reader`, stopping when `cancelled` is true.
+/// Prints the reminders read from `reader`, within `limit` bytes when given, stopping when `cancelled` is true.
 ///
 /// # Errors
-/// As [`print_reminders`], and [`LogError::Cancelled`] when `cancelled` is true.
+/// As [`print_reminders`], [`LogError::Cancelled`] when `cancelled` is true, and [`LogError::Read`] when the rows
+/// pass the read budget.
 pub(crate) fn print_reminders_from_reader(
     reader: &Reader,
     days: u32,
     now: Timestamp,
     out: &mut impl Write,
+    limit: Option<usize>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), LogError> {
     if cancelled() {
@@ -46,12 +48,14 @@ pub(crate) fn print_reminders_from_reader(
         .as_utc()
         .checked_sub(time::Duration::days(i64::from(days)))
         .and_then(|at| Timestamp::from_utc(at).ok());
-    let rows = reader
-        .reminder_rows_since(cutoff, cancelled)
-        .map_err(|error| match error {
-            ReadError::Cancelled => LogError::Cancelled,
-            error => LogError::Read(error),
-        })?;
+    let rows = match limit {
+        Some(limit) => reader.reminder_rows_since_within(cutoff, limit, cancelled),
+        None => reader.reminder_rows_since(cutoff, cancelled),
+    }
+    .map_err(|error| match error {
+        ReadError::Cancelled => LogError::Cancelled,
+        error => LogError::Read(error),
+    })?;
     let text = render(&reminder_table(&rows, now, days), days);
     out.write_all(text.as_bytes()).map_err(LogError::Output)?;
     out.flush().map_err(LogError::Output)

@@ -108,73 +108,88 @@ async fn answer_within(
             let reader = Reader::open(&path).map_err(|error| view_failure(&LogError::Read(error)))?;
             cancel.attach(reader.interrupt_handle());
             cancel.check()?;
-            let cancelled = cancel.probe();
-            let (text, cursor) = match view {
-                HistoryView::Story { round, team, format } => {
-                    let log_request =
-                        LogRequest::new(round, team, print_format(format)).map_err(|error| view_failure(&error))?;
-                    let text = log_from_reader_within(&reader, &log_request, zone, max_bytes, cancel.probe())
-                        .map_err(|error| view_failure(&error))?
-                        .into_bytes();
-                    (text, None)
-                }
-                HistoryView::Show {
-                    subject,
-                    round,
-                    team,
-                    task,
-                    run,
-                    agent,
-                    format,
-                } => {
-                    let selection = RunSelection {
-                        task: task.as_ref(),
-                        run: run.as_ref(),
-                        agent: agent.as_ref(),
-                    };
-                    let text = views::print_bounded(
-                        &reader,
-                        round,
-                        team.as_ref(),
-                        selection,
-                        subject,
-                        print_format(format),
-                        zone,
-                        max_bytes,
-                        &cancelled,
-                    )
-                    .map_err(|error| view_failure(&error))?
-                    .into_bytes();
-                    (text, None)
-                }
-                HistoryView::Stats => (render_stats(&reader)?, None),
-                HistoryView::Calls {
-                    task,
-                    run,
-                    since,
-                    until,
-                    limit,
-                    json,
-                    after,
-                } => {
-                    let query = CallQuery {
-                        task,
-                        run,
-                        since,
-                        until,
-                        window: CallWindow::Newest(limit),
-                    };
-                    let (text, cursor) = render_calls(&reader, &query, json, after, zone, max_bytes, &cancelled)?;
-                    (text, Some(cursor))
-                }
-                HistoryView::Models { days, json } => (render_models(&reader, days, json, zone, &cancelled)?, None),
-                HistoryView::Reminders { days } => (render_reminders(&reader, days, &cancelled)?, None),
-            };
+            let (text, cursor) = render_view(&reader, view, zone, max_bytes, cancel)?;
             cancel.check()?;
             finish_reply(text, cursor, refusal, max_bytes, cancel)
         })
         .await?;
     Ok(reply)
+}
+
+/// Renders one `agent log` view from `reader` within `max_bytes`, returning its text and cursor.
+fn render_view(
+    reader: &Reader,
+    view: HistoryView,
+    zone: Zone,
+    max_bytes: usize,
+    cancel: &Cancel,
+) -> Res<(Vec<u8>, Option<i64>)> {
+    let cancelled = cancel.probe();
+    let rendered = match view {
+        HistoryView::Story { round, team, format } => {
+            let log_request =
+                LogRequest::new(round, team, print_format(format)).map_err(|error| view_failure(&error))?;
+            let text = log_from_reader_within(reader, &log_request, zone, max_bytes, cancel.probe())
+                .map_err(|error| view_failure(&error))?
+                .into_bytes();
+            (text, None)
+        }
+        HistoryView::Show {
+            subject,
+            round,
+            team,
+            task,
+            run,
+            agent,
+            format,
+        } => {
+            let selection = RunSelection {
+                task: task.as_ref(),
+                run: run.as_ref(),
+                agent: agent.as_ref(),
+            };
+            let text = views::print_bounded(
+                reader,
+                round,
+                team.as_ref(),
+                selection,
+                subject,
+                print_format(format),
+                zone,
+                max_bytes,
+                &cancelled,
+            )
+            .map_err(|error| view_failure(&error))?
+            .into_bytes();
+            (text, None)
+        }
+        HistoryView::Stats => (render_stats(reader)?, None),
+        HistoryView::Calls {
+            task,
+            run,
+            since,
+            until,
+            limit,
+            json,
+            after,
+        } => {
+            let query = CallQuery {
+                task,
+                run,
+                since,
+                until,
+                window: CallWindow::Newest(limit),
+            };
+            let (text, cursor) = render_calls(reader, &query, json, after, zone, max_bytes, &cancelled)?;
+            (text, Some(cursor))
+        }
+        HistoryView::Models { days, json } => (
+            render_models_within(reader, days, json, zone, max_bytes, &cancelled)?,
+            None,
+        ),
+        HistoryView::Reminders { days } => (render_reminders_within(reader, days, max_bytes, &cancelled)?, None),
+    };
+    Ok(rendered)
 }
 
 /// Fits the rendered text and cursor into a `HistoryText` reply within the answer budget.
@@ -262,23 +277,114 @@ fn calls_failure(error: ReadError) -> Failure {
     }
 }
 
+/// A text buffer that stops growing at `max` bytes and records that it did.
+struct CappedText {
+    /// The bytes written so far.
+    bytes: Vec<u8>,
+    /// The most bytes the view may hold.
+    max: usize,
+    /// Whether a write was refused for passing `max`.
+    exceeded: bool,
+}
+
+impl CappedText {
+    /// An empty buffer that holds at most `max` bytes.
+    fn new(max: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            max,
+            exceeded: false,
+        }
+    }
+
+    /// Whether a write was refused for passing the cap.
+    fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+
+    /// The bytes written, which fit the cap.
+    fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl io::Write for CappedText {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > self.max {
+            self.exceeded = true;
+            return Err(io::Error::other("the view passes the answer budget"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Renders the model profiles of `reader` with the daemon clock and `zone`.
+#[cfg(test)]
 fn render_models(reader: &Reader, days: u32, json: bool, zone: Zone, cancelled: &dyn Fn() -> bool) -> Res<Vec<u8>> {
+    render_models_within(
+        reader,
+        days,
+        json,
+        zone,
+        MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES,
+        cancelled,
+    )
+}
+
+/// Renders the model profiles of `reader` within `max_bytes` with the daemon clock and `zone`.
+fn render_models_within(
+    reader: &Reader,
+    days: u32,
+    json: bool,
+    zone: Zone,
+    max_bytes: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Res<Vec<u8>> {
     let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
     let format = if json { CallFormat::Json } else { CallFormat::Lines };
-    let mut text = Vec::new();
-    models::print_from_reader(reader, days, now, zone, format, &mut text, cancelled)
-        .map_err(|error| view_failure(&error))?;
-    Ok(text)
+    let mut text = CappedText::new(max_bytes);
+    let result = models::print_from_reader(
+        reader,
+        days,
+        now,
+        zone,
+        format,
+        &mut text,
+        models::ModelRead {
+            limit: Some(max_bytes),
+            cancelled,
+        },
+    );
+    finish_table(result, text)
 }
 
 /// Renders the reminders of `reader` with the daemon clock.
+#[cfg(test)]
 fn render_reminders(reader: &Reader, days: u32, cancelled: &dyn Fn() -> bool) -> Res<Vec<u8>> {
+    render_reminders_within(reader, days, MAX_HISTORY_ANSWER_BYTES - CONTINUATION_BYTES, cancelled)
+}
+
+/// Renders the reminders of `reader` within `max_bytes` with the daemon clock.
+fn render_reminders_within(reader: &Reader, days: u32, max_bytes: usize, cancelled: &dyn Fn() -> bool) -> Res<Vec<u8>> {
     let now = Timestamp::now(&SystemClock).map_err(|error| view_failure(&LogError::from(error)))?;
-    let mut text = Vec::new();
-    reminders::print_reminders_from_reader(reader, days, now, &mut text, cancelled)
-        .map_err(|error| view_failure(&error))?;
-    Ok(text)
+    let mut text = CappedText::new(max_bytes);
+    let result = reminders::print_reminders_from_reader(reader, days, now, &mut text, Some(max_bytes), cancelled);
+    finish_table(result, text)
+}
+
+/// Turns a table printer result into its text or the view's failure.
+fn finish_table(result: Result<(), LogError>, text: CappedText) -> Res<Vec<u8>> {
+    match result {
+        Ok(()) => Ok(text.into_bytes()),
+        Err(_) if text.exceeded() => Err(days_too_large()),
+        Err(LogError::Read(ReadError::TooLarge { .. })) => Err(days_too_large()),
+        Err(error) => Err(view_failure(&error)),
+    }
 }
 
 /// Checks that the encoded `HistoryText` reply and its response frame fit `max` bytes.
