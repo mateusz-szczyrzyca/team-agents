@@ -361,6 +361,15 @@ impl ClockTicksProvider for DefaultClockTicks {
     }
 }
 
+/// The clock ticks per second the process top counts its percentages by, from the default provider
+/// (`getconf CLK_TCK`, the same fixed program the machine observation uses).
+///
+/// # Errors
+/// [`MachineError`] when the query helper cannot run, or its answer is not a count.
+pub(crate) async fn clock_ticks_per_second() -> Result<std::num::NonZeroU64, MachineError> {
+    query_clock_ticks_from(Path::new("getconf"), "CLK_TCK").await
+}
+
 /// Collects machine metrics using an injected statvfs provider (for tests).
 #[cfg(test)]
 pub(super) async fn observe_with_statvfs<F>(params: MachineParams<'_>, statvfs: F) -> MachineObservation

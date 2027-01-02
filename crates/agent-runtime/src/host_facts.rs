@@ -368,18 +368,222 @@ fn share(part: u64, total: u64) -> f64 {
     part / total * 100.0
 }
 
-/// The process sampling: stub of the RED commit, answers an empty top.
+/// The most processes a top section lists.
+const TOP_LINES: usize = 5;
+
+/// How many bytes are one MB for the write rates: a decimal megabyte.
+const BYTES_PER_MB: f64 = 1_000_000.0;
+
+/// How long a task id is: `task-`, 8 digits, `-`, 6 digits, `-`, 4 lowercase-alphanumeric marks.
+const TASK_ID_LEN: usize = 25;
+
+/// The first `task-\d{8}-\d{6}-[a-z0-9]{4}` id in `text`, if there is one; the caller keeps nothing
+/// else of the text the id came from.
+fn task_id_in(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    for (start, window) in bytes.windows(TASK_ID_LEN).enumerate() {
+        if !text.is_char_boundary(start) {
+            continue;
+        }
+        if &window[..5] != b"task-" {
+            continue;
+        }
+        if !window[5..13].iter().all(u8::is_ascii_digit) || window[13] != b'-' {
+            continue;
+        }
+        if !window[14..20].iter().all(u8::is_ascii_digit) || window[20] != b'-' {
+            continue;
+        }
+        if !window[21..25]
+            .iter()
+            .all(|mark| mark.is_ascii_lowercase() || mark.is_ascii_digit())
+        {
+            continue;
+        }
+        // The window above is exactly the checked slice of the text at the same range.
+        return Some(text[start..start + TASK_ID_LEN].to_owned());
+    }
+    None
+}
+
+/// One complete reading of a process's cpu and io files over a sample window.
+struct ProcessReading {
+    /// `utime + stime`, in clock ticks.
+    work_ticks: u64,
+    /// Bytes the process wrote, from the `write_bytes` line of `/proc/<pid>/io`.
+    write_bytes: u64,
+    /// The program name, from `/proc/<pid>/comm`, trimmed.
+    comm: String,
+    /// The task id named by the command line, else by the working directory.
+    task: Option<String>,
+}
+
+/// Reads one process's procfs files. `None` when any of the stat, io or comm files cannot be read:
+/// the caller skips such a process and counts it, which the process line of the answer names. An
+/// unreadable command line or working directory is not that: only the task id is lost.
+async fn read_process(procfs: &Path, pid: u32) -> Option<ProcessReading> {
+    let dir = procfs.join(pid.to_string());
+    let stat = crate::debug::machine::read_proc_string_bounded(&dir.join("stat"), PROCFS_READ_LIMIT)
+        .await
+        .ok()?;
+    // The first two fields are `<pid> (<comm>)`, and a comm itself may hold parens and spaces: the
+    // numbered fields begin after the first `) `. State and the counters are before utime, so utime
+    // sits at the 11th place and stime at the 12th, both after the single state field.
+    let closing = stat.find(") ")?;
+    let fields = stat[closing + 2..].split_whitespace().collect::<Vec<&str>>();
+    let utime = fields.get(11).and_then(|field| field.parse::<u64>().ok())?;
+    let stime = fields.get(12).and_then(|field| field.parse::<u64>().ok())?;
+    let io = crate::debug::machine::read_proc_string_bounded(&dir.join("io"), PROCFS_READ_LIMIT)
+        .await
+        .ok()?;
+    let write_bytes = io
+        .lines()
+        .find_map(|line| line.strip_prefix("write_bytes "))
+        .and_then(|rest| rest.trim().parse::<u64>().ok())?;
+    let comm = crate::debug::machine::read_proc_string_bounded(&dir.join("comm"), PROCFS_READ_LIMIT)
+        .await
+        .ok()?;
+    // A comm is at most 15 characters, but the line is cut at the report's bound anyway.
+    let comm_text = comm.trim();
+    Some(ProcessReading {
+        work_ticks: utime.saturating_add(stime),
+        write_bytes,
+        comm: comm_text
+            .char_indices()
+            .nth(15)
+            .map_or(comm_text, |(cut, _)| &comm_text[..cut])
+            .to_owned(),
+        task: task_of(&dir).await,
+    })
+}
+
+/// The task id of a process: the first one in its command line, else the first one in the target of
+/// its working directory; without a task when neither names one. An unreadable command line falls
+/// back to the working directory, which is the contracted order of the two sources.
+async fn task_of(dir: &Path) -> Option<String> {
+    if let Ok(cmdline) = crate::debug::machine::read_proc_string_bounded(&dir.join("cmdline"), PROCFS_READ_LIMIT).await
+    {
+        if let Some(task) = task_id_in(&cmdline) {
+            return Some(task);
+        }
+    }
+    let cwd = tokio::fs::read_link(dir.join("cwd")).await.ok()?;
+    let target = cwd.to_string_lossy().into_owned();
+    task_id_in(&target)
+}
+
+/// Every process directory of `procfs`, each with its complete reading or the mark that it could not
+/// be read. The pid order the map keeps is the one ties are resolved by.
+async fn snapshot(procfs: &Path) -> Result<std::collections::BTreeMap<u32, Option<ProcessReading>>, String> {
+    let mut processes = std::collections::BTreeMap::new();
+    let entries = std::fs::read_dir(procfs)
+        .map_err(|source| format!("cannot read the process list of {}: {}", procfs.display(), source))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|source| format!("a process entry of {} cannot be read: {}", procfs.display(), source))?;
+        let name = entry.file_name().into_string();
+        let Ok(name) = name else { continue }; // not a pid, no part of the answer
+        let Ok(pid) = name.parse::<u32>() else { continue };
+        processes.insert(pid, read_process(procfs, pid).await);
+    }
+    Ok(processes)
+}
+
+/// The process sampling of the same sample window the cpu split is taken in: two scans of `procfs`
+/// a `window` apart, their difference per process, the top five by cpu ticks and by bytes written
+/// (ties by pid) and how many processes were skipped because theirs could not be read. A process that
+/// appears or ends inside the window carries no comparable pair and is left out without an error.
 pub(crate) async fn top_processes(
     procfs: &Path,
     ticks_per_second: std::num::NonZeroU64,
     window: std::time::Duration,
     wait: impl FnOnce(std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 ) -> Result<agent_core::hostctl::TopProcesses, String> {
-    std::hint::black_box((procfs, ticks_per_second, window, wait));
+    // The percentages attribute ticks to whole seconds of the window; a shorter window says nothing.
+    if window.as_secs_f64() <= 0.0 {
+        return Err("the sample window lasts no second".to_owned());
+    }
+    let first = snapshot(procfs).await?;
+    wait(window).await;
+    let second = snapshot(procfs).await?;
+
+    let mut ticks: Vec<(u32, u64)> = Vec::new();
+    let mut written: Vec<(u32, u64)> = Vec::new();
+    let mut unreadable = 0u32;
+    for (pid, now) in &second {
+        let Some(before) = first.get(pid) else {
+            // Not in the first scan at all: it appeared inside the window, so it is left out.
+            continue;
+        };
+        match before.as_ref().zip(now.as_ref()) {
+            Some((before, after)) => {
+                // A counter that went backwards carries no comparable pair: the reading is skipped.
+                if let (Some(work), Some(bytes)) = (
+                    after.work_ticks.checked_sub(before.work_ticks),
+                    after.write_bytes.checked_sub(before.write_bytes),
+                ) {
+                    // A process that wrote nothing in the window is no writer; one that used no cpu
+                    // time is no user: a zero section would only ever be a full list of zeros in
+                    // order.
+                    if bytes > 0 {
+                        written.push((*pid, bytes));
+                    }
+                    if work > 0 {
+                        ticks.push((*pid, work));
+                    }
+                } else {
+                    unreadable = unreadable.saturating_add(1);
+                }
+            }
+            // In the first scan's directory but partly unreadable, now or before: skipped and counted.
+            None => unreadable = unreadable.saturating_add(1),
+        }
+    }
+    // Largest first, ties by the ascending pid; at most [`TOP_LINES`] lines each.
+    ticks.sort_unstable_by(|(pid_a, step_a), (pid_b, step_b)| step_b.cmp(step_a).then(pid_a.cmp(pid_b)));
+    written.sort_unstable_by(|(pid_a, step_a), (pid_b, step_b)| step_b.cmp(step_a).then(pid_a.cmp(pid_b)));
+    ticks.truncate(TOP_LINES);
+    written.truncate(TOP_LINES);
+
+    let seconds = window.as_secs_f64();
+    let per_second = ticks_per_second.get() as f64;
+    let lines_cpu = ticks
+        .iter()
+        .filter_map(|(pid, work)| {
+            let ProcessReading {
+                work_ticks: _,
+                write_bytes: _,
+                comm,
+                task,
+            } = second.get(pid)?.as_ref()?;
+            Some(agent_core::hostctl::TopCpuProcess {
+                comm: comm.clone(),
+                // Per cent of one processor over the window, like `top` (a process may hold more).
+                cpu_percent: *work as f64 / (per_second * seconds) * 100.0,
+                task: task.clone(),
+            })
+        })
+        .collect();
+    let lines_writes = written
+        .iter()
+        .filter_map(|(pid, bytes)| {
+            let ProcessReading {
+                work_ticks: _,
+                write_bytes: _,
+                comm,
+                task,
+            } = second.get(pid)?.as_ref()?;
+            Some(agent_core::hostctl::TopDiskProcess {
+                comm: comm.clone(),
+                mb_written: (*bytes as f64 / seconds) / BYTES_PER_MB,
+                task: task.clone(),
+            })
+        })
+        .collect();
     Ok(agent_core::hostctl::TopProcesses {
-        cpu: Vec::new(),
-        disk: Vec::new(),
-        unreadable: 0,
+        cpu: lines_cpu,
+        disk: lines_writes,
+        unreadable,
     })
 }
 
@@ -394,6 +598,18 @@ pub async fn gather(
     window: Duration,
     units: &[String],
 ) -> agent_core::hostctl::HostFacts {
+    // The top percentages count their ticks by the same ticks-per-second the other cpu numbers use;
+    // the two scans run in the same window as the cpu split's two reads.
+    let top = match crate::debug::machine::clock_ticks_per_second().await {
+        Ok(per_second) => {
+            top_processes(procfs, per_second, window, |_| {
+                Box::pin(async move { tokio::time::sleep(window).await })
+            })
+            .await
+        }
+        Err(error) => Err(format!("clock ticks per second unavailable: {}", error_chain(&error))),
+    };
+
     agent_core::hostctl::HostFacts {
         load: load_facts(procfs).await,
         cpu: cpu_split(procfs, window, |window| {
@@ -404,11 +620,7 @@ pub async fn gather(
         disk: disk_facts(home, provider).await,
         // The service's own line is appended by the caller, which knows its version and its start.
         services: Ok(unit_lines(units).await),
-        top: Ok(agent_core::hostctl::TopProcesses {
-            cpu: Vec::new(),
-            disk: Vec::new(),
-            unreadable: 0,
-        }),
+        top,
     }
 }
 
