@@ -978,6 +978,7 @@ of a task (`answer`, `question_asked`, `question_answered`) to `number`.
 | `gate` | `task` | `gate_recorded` |
 | `worker_requests` | `task` (a run may ask for its own task only) | `worker_requests` (`requests`, empty when none) |
 | `restart_check` | — | `restart_check` (`blockers`: a list of `{"kind": "run" \| "pool_worker" \| "harness" \| "stage_job", …}`; empty when a restart would cut nothing) |
+| `drain_for_restart` | `lease_seconds` (seconds, at most 120; a new request renews the lease but never shortens the lease in force) | `drain_for_restart` (`until`: the end of the lease); while it lasts the daemon starts no new run and pool requests stay queued; the lease is kept in memory only, so a restart of the daemon ends it |
 | `subscribe` | `team?` | `subscribed`, then events |
 | `history` | `query`: the row filters of `agent log` (`grep?`, `team?`, `round?`, `task?`, `run?`, `agent?`, `level?`, `event?`, `since?`, `until?`, `supervisor?`), `window` (`{"kind":"newest"|"after"|"before","id?":N,"limit":N}`), `steps` (per-run last step cursor, absent when none are wanted) and `after?` (first run not served by an earlier page, from its `continuation`) | `history` (`rows`, `runs`, `steps` and `usage` of their scope, and `continuation?` for the first run not served, read-only from `history.db`; always allowed to a supervisor) |
 
