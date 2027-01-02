@@ -90,3 +90,33 @@ fn choice_length_bounds_and_non_ascii_are_enforced() {
     let no_space = "Choose one:\na)Tight\nb) Ok\n";
     assert_eq!(choices(no_space), None);
 }
+
+#[test]
+fn five_choices_a_through_e_are_all_parsed() {
+    let text = "\
+Pick the release path:
+
+Choose one:
+a) Ship now
+b) Wait for CI
+c) Split PR
+d) Pause team
+e) Ask owner
+";
+    let parsed = choices(text).expect("five choices a) through e) should be accepted");
+    let pairs: Vec<(char, &str)> = parsed
+        .items()
+        .iter()
+        .map(|choice| (choice.letter(), choice.text()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ('a', "Ship now"),
+            ('b', "Wait for CI"),
+            ('c', "Split PR"),
+            ('d', "Pause team"),
+            ('e', "Ask owner"),
+        ]
+    );
+}
