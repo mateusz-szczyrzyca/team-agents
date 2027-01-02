@@ -2,7 +2,9 @@
 //! service. Read-only: it changes nothing.
 
 use agent_core::decide::restart::{RestartFacts, RoundWait, ServingWorker, blockers};
+use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::TaskId;
+use agent_core::state::Timestamp;
 use agent_core::protocol::Reply;
 use agent_core::state::{Participant, Team};
 use agent_core::status::TaskStatus;
@@ -10,11 +12,37 @@ use agent_core::status::TaskStatus;
 use super::Owner;
 use super::teams::Served;
 
+/// Whether queued runs start now. While a restart drain holds them, a round that waits only for a queued run is no
+/// blocker: nothing of it runs, and a restart cuts none of its queued work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueuedRuns {
+    /// No drain: a queued run starts at the next look, so its round waits for it.
+    Start,
+    /// A drain holds the queued runs until its lease ends.
+    Held,
+}
+
 impl Owner {
+    /// Whether queued runs are held at the present time: [`QueuedRuns::Held`] while the restart drain's lease is in force.
+    ///
+    /// # Errors
+    /// [`OwnerError`](super::OwnerError) when the clock cannot be read.
+    pub(super) fn queued_runs(&self) -> Result<QueuedRuns, super::OwnerError> {
+        let now = Timestamp::now(&self.parts.clock)?;
+        Ok(if self.draining(now) { QueuedRuns::Held } else { QueuedRuns::Start })
+    }
+
     /// The blockers of a restart now: the runs in progress, the pool workers serving a team, the idle rounds that wait
     /// for the harness, and the rounds whose stage job is queued or running. A stage job of no round, before its task
     /// starts, is not listed (see `RestartBlocker::StageJob`).
+    #[cfg(test)]
     pub(super) fn restart_check(&self) -> Reply {
+        self.restart_check_with(QueuedRuns::Start)
+    }
+
+    /// The blockers of a restart now, as [`Owner::restart_check`] lists them; `queued` says whether a drain holds the
+    /// queued runs, which then block no restart.
+    pub(super) fn restart_check_with(&self, queued: QueuedRuns) -> Reply {
         let mut facts = RestartFacts::default();
         if let Some(gate) = self.gate.as_ref() {
             facts.stage_jobs = gate.stage_ledger().rounds();
@@ -23,6 +51,11 @@ impl Owner {
             self.collect_team(team, &mut facts);
         }
         self.collect_serving(&mut facts);
+        if queued == QueuedRuns::Held {
+            facts
+                .round_waits
+                .retain(|wait| wait.waiting != Waiting::For(Obligation::QueuedRun));
+        }
         Reply::RestartCheck {
             blockers: blockers(&facts),
         }

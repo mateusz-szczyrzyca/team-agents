@@ -127,6 +127,23 @@ fn idle_round(assigned: bool) -> (State, RoundId) {
     (state, round)
 }
 
+/// A drain holds the queued task of an idle round: the round waits for a run that does not start during the restart,
+/// so it is no blocker, and the restart that waits for the drain can fire.
+#[tokio::test]
+async fn a_drain_holds_the_queued_run_of_an_idle_round_without_blocking_the_restart() {
+    let (state, _round) = idle_round(true);
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.drain_for_restart(120).unwrap();
+    owner.start_queued().await.unwrap();
+
+    let Reply::RestartCheck { blockers } = owner.restart_check_with(owner.queued_runs().unwrap()) else {
+        panic!("the restart check answers with its blockers");
+    };
+
+    assert_eq!(blockers, Vec::<RestartBlocker>::new(), "a held queued run blocks no restart");
+}
+
 #[tokio::test]
 async fn an_idle_round_with_a_queued_task_is_a_harness_blocker() {
     let (state, round) = idle_round(true);

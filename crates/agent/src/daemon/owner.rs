@@ -5109,15 +5109,17 @@ impl Owner {
             .collect()
     }
 
-    /// Asks the owner to start no new run until a lease ends while a restart waits; each request renews the lease, at
-    /// most 120 seconds.
+    /// Asks the owner to start no new run until a lease ends while a restart waits; each request lasts `lease_seconds`
+    /// from now, at most 120 seconds, and extends the lease in force but never shortens it.
     ///
     /// # Errors
     /// [`OwnerError`] when the clock cannot be read or the end of the lease does not fit a timestamp.
     pub(super) fn drain_for_restart(&mut self, lease_seconds: u64) -> Result<Reply, OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
         let lease = lease_seconds.min(DRAIN_MAX_SECONDS);
-        let until = Timestamp::from_utc(now.as_utc() + time::Duration::seconds(lease.cast_signed()))?;
+        let asked = Timestamp::from_utc(now.as_utc() + time::Duration::seconds(lease.cast_signed()))?;
+        // A renewal never shortens the lease in force: a shorter or zero lease keeps the later end.
+        let until = self.drain_until.map_or(asked, |current| current.max(asked));
         self.drain_until = Some(until);
         self.resources.set_drain(until);
         Ok(Reply::DrainForRestart { until })
@@ -5189,7 +5191,13 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a notification is filed by the owner, not answered from the state".to_owned(),
             }),
-            Command::RestartCheck => Ok(self.restart_check()),
+            Command::RestartCheck => match self.queued_runs() {
+                Ok(queued) => Ok(self.restart_check_with(queued)),
+                Err(error) => Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!("the restart check cannot read the clock: {error}"),
+                }),
+            },
             Command::DrainForRestart { .. } => Err(Failure {
                 kind: FailureKind::Internal,
                 message: "a drain is set by the owner, not answered from the state".to_owned(),
