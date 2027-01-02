@@ -368,6 +368,21 @@ fn share(part: u64, total: u64) -> f64 {
     part / total * 100.0
 }
 
+/// The process sampling: stub of the RED commit, answers an empty top.
+pub(crate) async fn top_processes(
+    procfs: &Path,
+    ticks_per_second: std::num::NonZeroU64,
+    window: std::time::Duration,
+    wait: impl FnOnce(std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+) -> Result<agent_core::hostctl::TopProcesses, String> {
+    std::hint::black_box((procfs, ticks_per_second, window, wait));
+    Ok(agent_core::hostctl::TopProcesses {
+        cpu: Vec::new(),
+        disk: Vec::new(),
+        unreadable: 0,
+    })
+}
+
 /// Gathers every section of the host report in one struct: the readers run one after another.
 ///
 /// The CPU split is taken live: two reads of `/proc/stat` a `window` apart. A section that cannot be
@@ -389,6 +404,11 @@ pub async fn gather(
         disk: disk_facts(home, provider).await,
         // The service's own line is appended by the caller, which knows its version and its start.
         services: Ok(unit_lines(units).await),
+        top: Ok(agent_core::hostctl::TopProcesses {
+            cpu: Vec::new(),
+            disk: Vec::new(),
+            unreadable: 0,
+        }),
     }
 }
 

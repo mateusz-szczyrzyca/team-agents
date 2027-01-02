@@ -4,12 +4,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
+use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts, TopCpuProcess, TopDiskProcess, TopProcesses};
 
 use crate::debug::machine::{StatvfsProvider, StatvfsStats};
 
 use super::into_lines;
-use super::{cpu_split, disk_facts, load_facts, memory_facts};
+use super::{cpu_split, disk_facts, load_facts, memory_facts, top_processes};
 
 /// Writes a procfs file with `content` in `root`.
 fn write(root: &Path, name: &str, content: &str) {
@@ -210,4 +210,293 @@ fn a_unit_never_active_prints_since_dash() {
     let line =
         into_lines("u.service", "ActiveState=inactive\nActiveEnterTimestamp=\n").expect("the unit's line is filled in");
     assert_eq!(line, "u.service inactive since -");
+}
+
+/// Writes the procfs files of one process under `root/<pid>/`: its `comm`, `stat`, `io` and, when given,
+/// its `cmdline`. The `cwd` target is written only when a test wants one; the reader takes `utime` and
+/// `stime` from the two fields after `majflt cmajflt`.
+fn write_pid(root: &Path, pid: u32, comm: &str, utime: u64, stime: u64, write_bytes: u64, cmdline: Option<&str>) {
+    let dir = root.join(pid.to_string());
+    std::fs::create_dir_all(&dir).expect("the process directory is made");
+    std::fs::write(dir.join("comm"), format!("{comm}\n")).expect("comm is written");
+    std::fs::write(
+        dir.join("stat"),
+        format!("{pid} ({comm}) R 1 1 1 1 1 0 1 1 1 1 {utime} {stime}\n"),
+    )
+    .expect("stat is written");
+    std::fs::write(
+        dir.join("io"),
+        format!("rchar 0\nwchar 0\nsyscr 0\nsyscw 0\nread_bytes 0\nwrite_bytes {write_bytes}\n"),
+    )
+    .expect("io is written");
+    if let Some(cmdline) = cmdline {
+        // The file's arguments are separated by NULs, as the kernel writes them.
+        std::fs::write(dir.join("cmdline"), cmdline.replace(' ', "\u{0}") + "\u{0}").expect("cmdline is written");
+    }
+}
+
+/// The window of the process tests: whole seconds, so the percentages are plain divisions.
+const ONE_SECOND: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The clock ticks per second the tests assume: 100, like the common live value.
+fn test_ticks() -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(100).expect("100 ticks is not zero")
+}
+
+#[tokio::test]
+async fn the_top_cpu_processes_are_the_five_with_the_most_ticks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().to_path_buf();
+    // Seven processes of one whole CPU count: each works pid×100 ticks over the second.
+    for pid in [1, 2, 3, 4, 5, 6, 7] {
+        write_pid(dir.path(), pid, "proc", 0, 0, 0, None);
+    }
+    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            for pid in [1, 2, 3, 4, 5, 6, 7] {
+                std::fs::write(
+                    root.join(pid.to_string()).join("stat"),
+                    format!("{pid} (proc) R 1 1 1 1 1 0 1 1 1 1 {} 0\n", pid * 100),
+                )
+                .expect("the second stat is written");
+            }
+        })
+    };
+    let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
+        .await
+        .expect("the process facts are read");
+    assert_eq!(
+        top,
+        TopProcesses {
+            cpu: vec![
+                TopCpuProcess {
+                    comm: "proc".into(),
+                    cpu_percent: 700.0,
+                    task: None
+                },
+                TopCpuProcess {
+                    comm: "proc".into(),
+                    cpu_percent: 600.0,
+                    task: None
+                },
+                TopCpuProcess {
+                    comm: "proc".into(),
+                    cpu_percent: 500.0,
+                    task: None
+                },
+                TopCpuProcess {
+                    comm: "proc".into(),
+                    cpu_percent: 400.0,
+                    task: None
+                },
+                TopCpuProcess {
+                    comm: "proc".into(),
+                    cpu_percent: 300.0,
+                    task: None
+                },
+            ],
+            disk: vec![],
+            unreadable: 0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_top_writers_come_from_write_bytes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().to_path_buf();
+    // Two tie by pid (24 before 12), one is a fast writer of exactly 12.345 MB/s.
+    write_pid(dir.path(), 24, "twice", 0, 0, 9_000_000, None);
+    write_pid(dir.path(), 12, "once", 0, 0, 9_000_000, None);
+    write_pid(dir.path(), 50, "fast", 0, 0, 8_000_000, None);
+    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::write(root.join("24").join("io"), "write_bytes 10_000_000\n").ok();
+            std::fs::write(root.join("12").join("io"), "write_bytes 10_000_000\n").ok();
+            std::fs::write(root.join("50").join("io"), "write_bytes 20_345_000\n").ok();
+        })
+    };
+    let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
+        .await
+        .expect("the write rates are read");
+    assert_eq!(
+        top.disk,
+        vec![
+            TopDiskProcess {
+                comm: "fast".into(),
+                mb_written: 12.345,
+                task: None
+            },
+            TopDiskProcess {
+                comm: "twice".into(),
+                mb_written: 1.0,
+                task: None
+            },
+            TopDiskProcess {
+                comm: "once".into(),
+                mb_written: 1.0,
+                task: None
+            },
+        ]
+    );
+    assert_eq!(top.cpu, vec![]);
+    assert_eq!(top.unreadable, 0);
+}
+
+#[tokio::test]
+async fn a_task_id_is_taken_from_the_command_line_and_nothing_else() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().to_path_buf();
+    write_pid(
+        dir.path(),
+        9,
+        "cargo",
+        0,
+        0,
+        0,
+        Some("/usr/bin/cargo test --x /home/u/agents/tasks/task-20270101-010203-ab12/x SECRET=1"),
+    );
+    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::write(root.join("9").join("stat"), "9 (cargo) R 1 1 1 1 1 0 1 1 1 1 400 100\n")
+                .and_then(|_| std::fs::write(root.join("9").join("io"), "write_bytes 5_000_000\n"))
+                .expect("the second stat is written");
+        })
+    };
+    let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
+        .await
+        .expect("the process facts are read");
+    assert_eq!(
+        top.cpu,
+        vec![TopCpuProcess {
+            comm: "cargo".into(),
+            cpu_percent: 5.0,
+            task: Some("task-20270101-010203-ab12".into()),
+        }]
+    );
+    // Nothing else of the command line is kept: the text of the section names the program and the task only.
+    let report = agent_core::hostctl::host_report(&agent_core::hostctl::HostFacts {
+        load: Ok(agent_core::hostctl::LoadFacts {
+            one: 0.0,
+            five: 0.0,
+            fifteen: 0.0,
+            cpus: 1,
+        }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 0.0,
+            idle_percent: 100.0,
+            wait_percent: 0.0,
+            blocked: 0,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 0.0,
+            total_gib: 1.0,
+            available_gib: 1.0,
+            swap_used_gib: 0.0,
+            swap_total_gib: 0.0,
+        }),
+        disk: Ok(DiskFacts {
+            free_gib: 1.0,
+            size_gib: 1.0,
+            used_percent: 0.0,
+        }),
+        services: Ok(vec![]),
+        top: Ok(top),
+    });
+    assert!(!report.contains("/home/u"), "no home path in the report: {report}");
+    assert!(
+        !report.contains("SECRET"),
+        "no command line detail in the report: {report}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_id_may_come_from_the_working_directory_when_the_command_line_has_none() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().to_path_buf();
+    write_pid(dir.path(), 8, "writer", 0, 0, 0, None);
+    // The reader looks in /proc/<pid>/cwd, which is a symlink; the fake procfs holds the same symlink,
+    // so `read_link` answers with the working directory of the process.
+    let target = dir.path().join("tasks/task-20270101-010203-ab12/work");
+    std::fs::create_dir_all(&target).expect("the task's work directory is made");
+    std::os::unix::fs::symlink(&target, dir.path().join("8").join("cwd")).expect("cwd is the task's directory");
+    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::write(root.join("8").join("stat"), "8 (writer) R 1 1 1 1 1 0 1 1 1 1 500 0\n")
+                .and_then(|_| std::fs::write(root.join("8").join("io"), "write_bytes 0\n"))
+                .expect("the second stat is written");
+        })
+    };
+    let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
+        .await
+        .expect("the process facts are read");
+    assert_eq!(
+        top.cpu,
+        vec![TopCpuProcess {
+            comm: "writer".into(),
+            cpu_percent: 500.0,
+            task: Some("task-20270101-010203-ab12".into()),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_process_that_ends_in_the_window_is_left_out() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().to_path_buf();
+    write_pid(dir.path(), 40, "short", 0, 0, 0, None);
+    write_pid(dir.path(), 41, "long", 0, 0, 0, None);
+    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::remove_dir_all(root.join("40")).expect("a process that ended; the files are gone");
+            std::fs::write(root.join("41").join("stat"), "41 (long) R 1 1 1 1 1 0 1 1 1 1 100 0\n")
+                .and_then(|_| std::fs::write(root.join("41").join("io"), "write_bytes 0\n"))
+                .expect("the second stat is written");
+        })
+    };
+    let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
+        .await
+        .expect("the process facts are read");
+    assert_eq!(
+        top,
+        TopProcesses {
+            cpu: vec![TopCpuProcess {
+                comm: "long".into(),
+                cpu_percent: 100.0,
+                task: None
+            }],
+            disk: vec![],
+            unreadable: 0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_process_is_counted_and_skipped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().to_path_buf();
+    write_pid(dir.path(), 50, "opaque", 0, 0, 0, None);
+    write_pid(dir.path(), 51, "clear", 0, 0, 0, None);
+    let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::remove_file(root.join("50").join("comm")).expect("the comm is unreadable now");
+            std::fs::write(root.join("51").join("stat"), "51 (clear) R 1 1 1 1 1 0 1 1 1 1 100 0\n")
+                .and_then(|_| std::fs::write(root.join("51").join("io"), "write_bytes 0\n"))
+                .expect("the second stat is written");
+        })
+    };
+    let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
+        .await
+        .expect("the process facts are read");
+    assert_eq!(
+        top.cpu,
+        vec![TopCpuProcess {
+            comm: "clear".into(),
+            cpu_percent: 100.0,
+            task: None
+        }]
+    );
+    assert_eq!(top.disk, vec![]);
+    assert_eq!(top.unreadable, 1);
 }
