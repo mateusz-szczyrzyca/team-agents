@@ -5,11 +5,12 @@ use std::num::NonZeroU64;
 use agent_core::decide::restart::RestartBlocker;
 use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::RoundId;
-use agent_core::protocol::Reply;
+use agent_core::protocol::{Command, Reply};
 use agent_core::state::{ItemPhase, NewRun, RunEnd, State};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::RequestId;
 
+use super::Owner;
 use super::fixture::{Daemon, pair_state};
 use super::teams::Served;
 use crate::fixtures::{at, task, team_id};
@@ -174,4 +175,38 @@ async fn an_idle_round_waiting_for_the_human_is_not_a_blocker() {
     );
 
     assert_eq!(blockers_of(&state).await, Vec::new());
+}
+
+/// The blockers the daemon answers to `Command::RestartCheck`, through the `answer` the socket command reaches.
+async fn answered_blockers(owner: &Owner) -> Vec<RestartBlocker> {
+    let Reply::RestartCheck { blockers } = owner.answer(&Command::RestartCheck).await.unwrap() else {
+        panic!("the restart check answers with its blockers");
+    };
+    blockers
+}
+
+/// The socket's restart check honours a drain: the queued run of an idle round blocks without one and no restart
+/// once a drain holds it, so a drain renewed while the restart waits lets the restart fire.
+#[tokio::test]
+async fn the_restart_check_command_reads_the_drain_of_a_queued_run() {
+    let (state, round) = idle_round(true);
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(
+        answered_blockers(&owner).await,
+        vec![RestartBlocker::Harness {
+            round: round.clone(),
+            obligation: Obligation::QueuedRun,
+        }],
+        "without a drain the queued run blocks the restart"
+    );
+
+    owner.drain_for_restart(120).unwrap();
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(
+        answered_blockers(&owner).await,
+        Vec::<RestartBlocker>::new(),
+        "a drain-held queued run blocks no restart, as the command answers it"
+    );
 }
