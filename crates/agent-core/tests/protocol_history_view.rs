@@ -65,6 +65,7 @@ fn a_history_text_reply_round_trips_and_is_never_stripped() {
         RequestId(7),
         Reply::HistoryText {
             text: "the story".to_owned(),
+            cursor: None,
         },
     ));
     let line = frame.to_line().expect("the reply encodes");
@@ -153,4 +154,68 @@ fn the_show_and_stats_views_have_their_wire_form() -> Result<(), InvalidId> {
         assert_eq!(view.to_string(), name);
     }
     Ok(())
+}
+
+#[test]
+fn the_calls_models_and_reminders_views_have_their_wire_form() -> Result<(), InvalidId> {
+    let calls = HistoryView::Calls {
+        task: Some("task-20261121-132909-0001".parse()?),
+        run: Some("run-20261121-132909-0001".parse()?),
+        since: Some("2026-11-21T12:50:00Z".parse().expect("a literal time is valid")),
+        until: Some("2026-11-21T12:51:00Z".parse().expect("a literal time is valid")),
+        limit: 50,
+        json: true,
+        after: Some(42),
+    };
+    let calls_json = serde_json::to_string(&calls).expect("the calls view encodes");
+    assert_eq!(
+        calls_json,
+        "{\"kind\":\"calls\",\"task\":\"task-20261121-132909-0001\",\"run\":\"run-20261121-132909-0001\",\"since\":\"2026-11-21T12:50:00Z\",\"until\":\"2026-11-21T12:51:00Z\",\"limit\":50,\"json\":true,\"after\":42}"
+    );
+    assert_eq!(
+        serde_json::from_str::<HistoryView>(&calls_json).expect("the calls view reads"),
+        calls
+    );
+
+    let models = HistoryView::Models { days: 7, json: false };
+    let models_json = serde_json::to_string(&models).expect("the models view encodes");
+    assert_eq!(models_json, "{\"kind\":\"models\",\"days\":7,\"json\":false}");
+    assert_eq!(
+        serde_json::from_str::<HistoryView>(&models_json).expect("the models view reads"),
+        models
+    );
+
+    let reminders = HistoryView::Reminders { days: 7 };
+    let reminders_json = serde_json::to_string(&reminders).expect("the reminders view encodes");
+    assert_eq!(reminders_json, "{\"kind\":\"reminders\",\"days\":7}");
+    assert_eq!(
+        serde_json::from_str::<HistoryView>(&reminders_json).expect("the reminders view reads"),
+        reminders
+    );
+    Ok(())
+}
+
+#[test]
+fn a_history_text_without_a_cursor_reads_as_before() {
+    let old = "{\"kind\":\"history_text\",\"text\":\"x\"}";
+    let reply: Reply = serde_json::from_str(old).expect("the old reply reads");
+    assert_eq!(
+        reply,
+        Reply::HistoryText {
+            text: "x".to_owned(),
+            cursor: None,
+        }
+    );
+    assert_eq!(serde_json::to_string(&reply).expect("the reply encodes"), old);
+
+    let with_cursor = Reply::HistoryText {
+        text: "x".to_owned(),
+        cursor: Some(9),
+    };
+    let json = serde_json::to_string(&with_cursor).expect("the reply encodes");
+    assert_eq!(json, "{\"kind\":\"history_text\",\"text\":\"x\",\"cursor\":9}");
+    assert_eq!(
+        serde_json::from_str::<Reply>(&json).expect("the reply reads"),
+        with_cursor
+    );
 }

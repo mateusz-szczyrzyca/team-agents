@@ -13,7 +13,7 @@ use agent_core::status::RunOutcome;
 use rusqlite::{Transaction, params};
 use serde::Deserialize;
 
-use super::{ReadError, Reader, Row_, query};
+use super::{Limit, ReadError, Reader, Row_, check_sql, query, take};
 use crate::history::codec::{parse_time, time_key, time_key_sql};
 use crate::history::migrate::version_of;
 use crate::history::schema::DAEMON_LOGS_VERSION;
@@ -76,12 +76,26 @@ struct Closure {
 
 /// Reads the related tables once each while the same transaction holds the snapshot.
 pub(super) fn read(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Vec<RoundFacts>, ReadError> {
+    read_within(reader, from, to, None)
+}
+
+/// Reads the related tables once each within `limit` bytes when given, while the same transaction holds the
+/// snapshot.
+pub(super) fn read_within(
+    reader: &Reader,
+    from: Timestamp,
+    to: Timestamp,
+    limit: Limit<'_>,
+) -> Result<Vec<RoundFacts>, ReadError> {
+    if limit.is_some_and(|bound| (bound.probe)()) {
+        return Err(ReadError::Cancelled);
+    }
     let tx = reader.snapshot("rounds")?;
     let bounds = [time_key(from), time_key(to)];
-    let mut rounds = openings(&tx, &bounds)?;
-    runs(&tx, &bounds, &mut rounds)?;
-    events(&tx, &bounds, &mut rounds)?;
-    handovers(&tx, &bounds, &mut rounds)?;
+    let mut rounds = openings(&tx, &bounds, limit)?;
+    runs(&tx, &bounds, &mut rounds, limit)?;
+    events(&tx, &bounds, &mut rounds, limit)?;
+    handovers(&tx, &bounds, &mut rounds, limit)?;
     let mut facts = rounds
         .into_iter()
         .filter_map(|(id, round)| finish(id, &round))
@@ -91,8 +105,17 @@ pub(super) fn read(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Ve
 }
 
 /// Loads candidate openings without requiring a closure or an owner yet.
-fn openings(tx: &Transaction<'_>, bounds: &[String; 2]) -> Result<BTreeMap<RoundId, Round>, ReadError> {
+fn openings(
+    tx: &Transaction<'_>,
+    bounds: &[String; 2],
+    limit: Limit<'_>,
+) -> Result<BTreeMap<RoundId, Round>, ReadError> {
     let sql = format!("SELECT r.round, r.at FROM rounds r WHERE {WINDOW}");
+    let bytes_sql = format!(
+        "SELECT COALESCE(SUM(128 + octet_length(r.round) + octet_length(r.at)), 0) \
+         FROM rounds r WHERE {WINDOW}"
+    );
+    check_sql(tx, "rounds", &bytes_sql, params![bounds[0], bounds[1]], limit)?;
     let mut statement = tx.prepare(&sql).map_err(query("rounds"))?;
     let mut rows = statement
         .query(params![bounds[0], bounds[1]])
@@ -101,6 +124,7 @@ fn openings(tx: &Transaction<'_>, bounds: &[String; 2]) -> Result<BTreeMap<Round
     while let Some(row) = rows.next().map_err(query("rounds"))? {
         let id: String = row.get(0).map_err(query("rounds"))?;
         let at: String = row.get(1).map_err(query("rounds"))?;
+        take(limit, 128 + id.len() + at.len())?;
         let here = Row_::of("rounds", &id);
         rounds.insert(
             here.value("round", id.parse())?,
@@ -116,7 +140,12 @@ fn openings(tx: &Transaction<'_>, bounds: &[String; 2]) -> Result<BTreeMap<Round
 }
 
 /// Loads runs and optional usage in start order, retaining unfinished spans.
-fn runs(tx: &Transaction<'_>, bounds: &[String; 2], rounds: &mut BTreeMap<RoundId, Round>) -> Result<(), ReadError> {
+fn runs(
+    tx: &Transaction<'_>,
+    bounds: &[String; 2],
+    rounds: &mut BTreeMap<RoundId, Round>,
+    limit: Limit<'_>,
+) -> Result<(), ReadError> {
     let (cost, join) = if has_table(tx)? {
         ("u.cost_usd", "LEFT JOIN run_usage u ON u.run = s.run")
     } else {
@@ -128,23 +157,48 @@ fn runs(tx: &Transaction<'_>, bounds: &[String; 2], rounds: &mut BTreeMap<RoundI
         LEFT JOIN run_ends e ON e.run = s.run {join} WHERE {WINDOW} ORDER BY {}, s.run",
         time_key_sql!("s.at")
     );
+    let bytes_sql = format!(
+        "SELECT COALESCE(SUM(256 + octet_length(r.round) + octet_length(s.run) + octet_length(s.task) \
+         + octet_length(s.agent) + octet_length(s.role) + octet_length(s.cli) + octet_length(s.at) \
+         + COALESCE(octet_length(e.at), 0) + COALESCE(octet_length(e.outcome), 0)), 0) \
+         FROM rounds r JOIN run_rounds rr ON rr.round = r.round JOIN runs s ON s.run = rr.run \
+         LEFT JOIN run_ends e ON e.run = s.run {join} WHERE {WINDOW}"
+    );
+    check_sql(tx, "runs", &bytes_sql, params![bounds[0], bounds[1]], limit)?;
     let mut statement = tx.prepare(&sql).map_err(query("runs"))?;
     let mut rows = statement.query(params![bounds[0], bounds[1]]).map_err(query("runs"))?;
     while let Some(row) = rows.next().map_err(query("runs"))? {
-        let round: String = row.get(0).map_err(query("runs"))?;
+        let round_raw: String = row.get(0).map_err(query("runs"))?;
         let id: String = row.get(1).map_err(query("runs"))?;
-        let here = Row_::of("runs", id);
-        let round = here.value("round", round.parse::<RoundId>())?;
         let text = |n| row.get::<_, String>(n).map_err(query("runs"));
+        let task_raw = text(2)?;
+        let agent_raw = text(3)?;
+        let role_raw = text(4)?;
+        let cli_raw = text(5)?;
+        let start_raw = text(6)?;
         let ended: Option<String> = row.get(7).map_err(query("runs"))?;
         let outcome: Option<String> = row.get(8).map_err(query("runs"))?;
+        take(
+            limit,
+            256 + round_raw.len()
+                + id.len()
+                + task_raw.len()
+                + agent_raw.len()
+                + role_raw.len()
+                + cli_raw.len()
+                + start_raw.len()
+                + ended.as_ref().map_or(0, String::len)
+                + outcome.as_ref().map_or(0, String::len),
+        )?;
+        let here = Row_::of("runs", id);
+        let round = here.value("round", round_raw.parse::<RoundId>())?;
         let run = OwnerRun {
-            agent: here.value("agent", text(3)?.parse())?,
-            task: here.value("task", text(2)?.parse())?,
-            role: here.value("role", text(4)?.parse())?,
-            cli: here.value("cli", text(5)?.parse())?,
+            agent: here.value("agent", agent_raw.parse())?,
+            task: here.value("task", task_raw.parse())?,
+            role: here.value("role", role_raw.parse())?,
+            cli: here.value("cli", cli_raw.parse())?,
             span: RunSpan {
-                started: here.value("at", parse_time(&text(6)?))?,
+                started: here.value("at", parse_time(&start_raw))?,
                 ended: ended.map(|at| here.value("at", parse_time(&at))).transpose()?,
             },
             done: outcome
@@ -161,38 +215,50 @@ fn runs(tx: &Transaction<'_>, bounds: &[String; 2], rounds: &mut BTreeMap<RoundI
 }
 
 /// Reads linked event payloads, omitting malformed daemon output as the profile contract requires.
-fn events(tx: &Transaction<'_>, bounds: &[String; 2], rounds: &mut BTreeMap<RoundId, Round>) -> Result<(), ReadError> {
+fn events(
+    tx: &Transaction<'_>,
+    bounds: &[String; 2],
+    rounds: &mut BTreeMap<RoundId, Round>,
+    limit: Limit<'_>,
+) -> Result<(), ReadError> {
     let sql = format!(
         "SELECT r.round, h.sequence, h.at, h.kind, h.payload FROM rounds r \
         JOIN history_record_rounds hr ON hr.round = r.round JOIN history_records h ON h.sequence = hr.sequence \
         WHERE {WINDOW} AND h.payload IS NOT NULL ORDER BY {}, h.sequence",
         time_key_sql!("h.at")
     );
+    let bytes_sql = format!(
+        "SELECT COALESCE(SUM(128 + octet_length(r.round) + octet_length(h.kind) + octet_length(h.at) \
+         + octet_length(h.payload)), 0) FROM rounds r JOIN history_record_rounds hr ON hr.round = r.round \
+         JOIN history_records h ON h.sequence = hr.sequence WHERE {WINDOW} AND h.payload IS NOT NULL"
+    );
+    check_sql(tx, "history_records", &bytes_sql, params![bounds[0], bounds[1]], limit)?;
     let mut statement = tx.prepare(&sql).map_err(query("history_records"))?;
     let mut rows = statement
         .query(params![bounds[0], bounds[1]])
         .map_err(query("history_records"))?;
     while let Some(row) = rows.next().map_err(query("history_records"))? {
         let sequence: i64 = row.get(1).map_err(query("history_records"))?;
-        let here = Row_::of("history_records", sequence.to_string());
-        let id: String = row.get(0).map_err(query("history_records"))?;
-        let id = here.value("round", id.parse::<RoundId>())?;
+        let id_raw: String = row.get(0).map_err(query("history_records"))?;
+        let at_raw: String = row.get(2).map_err(query("history_records"))?;
         let kind: String = row.get(3).map_err(query("history_records"))?;
         let payload: String = row.get(4).map_err(query("history_records"))?;
+        take(limit, 128 + id_raw.len() + kind.len() + at_raw.len() + payload.len())?;
+        let here = Row_::of("history_records", sequence.to_string());
+        let id = here.value("round", id_raw.parse::<RoundId>())?;
         if kind == EventKind::RoundClosed.to_string() {
             // Unknown end keywords are incompatible data; other malformed payloads merely omit a fact.
             if let Ok(closure) = serde_json::from_str::<Closure>(&payload)
                 && closure.event == EventKind::RoundClosed.to_string()
             {
                 let end = here.value("payload", closure.end.parse())?;
-                if closure.round == id {
-                    let at: String = row.get(2).map_err(query("history_records"))?;
-                    if let Some(round) = rounds.get_mut(&id) {
-                        round.events.push((
-                            here.value("at", parse_time(&at))?,
-                            HistoryEvent::RoundClosed { round: id, end },
-                        ));
-                    }
+                if closure.round == id
+                    && let Some(round) = rounds.get_mut(&id)
+                {
+                    round.events.push((
+                        here.value("at", parse_time(&at_raw))?,
+                        HistoryEvent::RoundClosed { round: id, end },
+                    ));
                 }
             }
             continue;
@@ -201,9 +267,8 @@ fn events(tx: &Transaction<'_>, bounds: &[String; 2], rounds: &mut BTreeMap<Roun
         let Ok(event) = serde_json::from_str::<HistoryEvent>(&payload) else {
             continue;
         };
-        let at: String = row.get(2).map_err(query("history_records"))?;
         if let Some(round) = rounds.get_mut(&id) {
-            round.events.push((here.value("at", parse_time(&at))?, event));
+            round.events.push((here.value("at", parse_time(&at_raw))?, event));
         }
     }
     Ok(())
@@ -214,6 +279,7 @@ fn handovers(
     tx: &Transaction<'_>,
     bounds: &[String; 2],
     rounds: &mut BTreeMap<RoundId, Round>,
+    limit: Limit<'_>,
 ) -> Result<(), ReadError> {
     if version_of(tx).map_err(query("daemon_logs"))? < DAEMON_LOGS_VERSION {
         return Ok(());
@@ -224,26 +290,38 @@ fn handovers(
         WHERE {WINDOW} AND l.event = ?3 ORDER BY {}, l.id",
         time_key_sql!("l.at")
     );
+    let bytes_sql = format!(
+        "SELECT COALESCE(SUM(128 + octet_length(r.round) + octet_length(l.at) + octet_length(l.task) \
+         + octet_length(l.fields)), 0) FROM rounds r JOIN daemon_logs l \
+         ON EXISTS (SELECT 1 FROM run_rounds rr JOIN runs s ON s.run = rr.run WHERE rr.round = r.round AND s.task = l.task) \
+         WHERE {WINDOW} AND l.event = ?3"
+    );
+    let arguments = params![bounds[0], bounds[1], LogEvent::TaskHandedOver.as_str()];
+    check_sql(tx, "daemon_logs", &bytes_sql, arguments, limit)?;
     let mut statement = tx.prepare(&sql).map_err(query("daemon_logs"))?;
     let mut rows = statement
         .query(params![bounds[0], bounds[1], LogEvent::TaskHandedOver.as_str()])
         .map_err(query("daemon_logs"))?;
     while let Some(row) = rows.next().map_err(query("daemon_logs"))? {
-        let fields: String = row.get(4).map_err(query("daemon_logs"))?;
+        let id_raw: String = row.get(0).map_err(query("daemon_logs"))?;
+        let key: i64 = row.get(1).map_err(query("daemon_logs"))?;
+        let at_raw: String = row.get(2).map_err(query("daemon_logs"))?;
+        let task_raw: String = row.get(3).map_err(query("daemon_logs"))?;
+        let fields_raw: String = row.get(4).map_err(query("daemon_logs"))?;
+        take(
+            limit,
+            128 + id_raw.len() + at_raw.len() + task_raw.len() + fields_raw.len(),
+        )?;
         // Log fields are daemon output too: an unreadable handover is omitted, without a warning.
-        let Ok(fields) = serde_json::from_str::<Handover>(&fields) else {
+        let Ok(fields) = serde_json::from_str::<Handover>(&fields_raw) else {
             continue;
         };
-        let key: i64 = row.get(1).map_err(query("daemon_logs"))?;
         let here = Row_::of("daemon_logs", key.to_string());
-        let id: String = row.get(0).map_err(query("daemon_logs"))?;
-        let task: String = row.get(3).map_err(query("daemon_logs"))?;
-        let at: String = row.get(2).map_err(query("daemon_logs"))?;
-        let id = here.value("round", id.parse::<RoundId>())?;
+        let id = here.value("round", id_raw.parse::<RoundId>())?;
         if let Some(round) = rounds.get_mut(&id) {
             round.handovers.push((
-                here.value("at", parse_time(&at))?,
-                here.value("task", task.parse())?,
+                here.value("at", parse_time(&at_raw))?,
+                here.value("task", task_raw.parse())?,
                 fields,
             ));
         }

@@ -1364,7 +1364,10 @@ pub(super) async fn review_request(
         .ok_or_else(|| SectionError::RepoGone {
             repo: team.repo().clone(),
         })?;
-    let head = head_of(ctx, task_git, found, working).await?;
+    let head = match git_of(ctx, task_git, found, working)?.reviewed_tip(&pr.branch).await? {
+        Some(tip) => tip,
+        None => head_of(ctx, task_git, found, working).await?,
+    };
     let record = gate_record_at(ctx, team, &head).await?;
     let verification = verification_of(&items);
     let values = Variables::new()

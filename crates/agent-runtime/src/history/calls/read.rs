@@ -172,6 +172,21 @@ pub(in super::super) fn read_rows_of_tasks(
     read_matching(snapshot, query, Some(tasks), None)
 }
 
+/// Reads the rows of `query` from `snapshot`, within `limit` payload bytes and stopping when `cancelled` is true.
+/// The payload bytes of the rows are summed before they are retrieved.
+///
+/// # Errors
+/// [`ReadError`] when the query fails, a stored value does not parse, the payload passes the budget, or the read is
+/// cancelled.
+pub(in super::super) fn read_rows_within(
+    snapshot: &rusqlite::Transaction<'_>,
+    query: &CallQuery,
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<CallRow>, ReadError> {
+    read_matching(snapshot, query, None, Some(CallBound { limit, cancelled }))
+}
+
 /// Reads the rows of `query` from `snapshot` whose task is one of `tasks`, within `limit` payload bytes and stopping
 /// when `cancelled` is true. The payload bytes of the rows are summed before they are retrieved.
 ///

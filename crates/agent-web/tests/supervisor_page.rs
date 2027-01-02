@@ -1264,3 +1264,68 @@ async fn an_incremental_fragment_updates_an_answered_choice_without_resyncing_th
     assert!(!fragment.contains("type=\"radio\""), "{fragment}");
     Ok(())
 }
+
+/// The owner (02.01): the daemon's entries in the room ("action · daemon · …", e.g. "proposal P-9 opened by astra:
+/// remove") stand out in their own colour, green, apart from the supervisors' yellow.
+#[tokio::test]
+async fn daemon_entries_are_highlighted_in_green() -> Result<(), Box<dyn std::error::Error>> {
+    let action = entry_at(
+        "M-2",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Action,
+        RoomAuthor::Daemon,
+        "proposal P-9 opened by astra: remove",
+    )?;
+    let (_directory, home, _daemon) =
+        home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &[action])?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+    let (status, css) = body(&home, "/static/app.css").await?;
+
+    assert!(html.contains("data-kind=\"action\" data-author=\"daemon\""), "{html}");
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let rule = css
+        .split(".room-entry[data-author=\"daemon\"] {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .ok_or("no rule for the daemon's entries in app.css")?;
+    assert!(
+        rule.contains("#16a34a"),
+        "the daemon's entries have a green border: {rule}"
+    );
+    Ok(())
+}
+
+/// The owner (02.01): "my messages should be moved to right side (supervisors + daemon on left side) like in any
+/// messenger" — the room is a column, the human's entries sit on its right, everyone else's on its left.
+#[tokio::test]
+async fn the_humans_entries_sit_on_the_right_of_the_room() -> Result<(), Box<dyn std::error::Error>> {
+    let said = entry_at(
+        "M-2",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "Is the rebuild done?",
+    )?;
+    let (_directory, home, _daemon) = home_with_questions("## 1. Done?\n\n**ANSWERED**\n", "## 1. Split?\n", &[said])?;
+
+    let (_status, html) = body(&home, "/supervisor").await?;
+    let (status, css) = body(&home, "/static/app.css").await?;
+
+    assert!(html.contains("data-kind=\"message\" data-author=\"human\""), "{html}");
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let rule_of = |selector: &str| {
+        css.split(&format!("{selector} {{"))
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .map(str::to_owned)
+    };
+    let room = rule_of(".room").ok_or("no rule for .room in app.css")?;
+    assert!(room.contains("flex-direction: column"), "the room is a column: {room}");
+    let human = rule_of(".room-entry[data-author^=\"human\"]").ok_or("no rule for the human's entries in app.css")?;
+    assert!(
+        human.contains("align-self: flex-end"),
+        "the human's entries sit on the right: {human}"
+    );
+    Ok(())
+}

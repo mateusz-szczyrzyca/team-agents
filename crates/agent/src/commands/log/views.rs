@@ -91,7 +91,7 @@ impl io::Write for LimitedOut<'_> {
 }
 
 /// The most history record bytes one bounded view may read for an answer budget of `max_bytes`.
-fn record_limit(max_bytes: usize) -> usize {
+pub(crate) fn record_limit(max_bytes: usize) -> usize {
     max_bytes
         .saturating_mul(super::RECORD_READ_FACTOR)
         .max(super::MIN_RECORD_READ_BYTES)

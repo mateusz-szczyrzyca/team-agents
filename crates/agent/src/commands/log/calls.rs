@@ -27,7 +27,7 @@ pub(super) enum Follow {
 pub(super) const CALLS_PAGE: u32 = 500;
 
 /// The most rows one follow read takes; a longer backlog is taken over several reads.
-const FOLLOW_PAGE: u32 = 1000;
+pub(crate) const FOLLOW_PAGE: u32 = 1000;
 
 /// Prints the calls that `query` asks for in the history at `path`, oldest first: one line each, or with `format`
 /// one JSON object each. With `follow`, the calls recorded after them follow, as they are written.
@@ -78,7 +78,7 @@ pub(super) fn print(
 ///
 /// # Errors
 /// [`LogError::Read`] when the history cannot be read.
-pub(super) fn next_page(
+pub(crate) fn next_page(
     reader: &Reader,
     query: &CallQuery,
     cursor: &mut i64,
@@ -101,7 +101,7 @@ pub(super) fn next_page(
 ///
 /// # Errors
 /// [`LogError::Read`] when the history cannot be read.
-fn newest_id(reader: &Reader) -> Result<i64, LogError> {
+pub(crate) fn newest_id(reader: &Reader) -> Result<i64, LogError> {
     let newest = reader.outside_calls(&CallQuery {
         task: None,
         run: None,
@@ -117,7 +117,7 @@ fn newest_id(reader: &Reader) -> Result<i64, LogError> {
 ///
 /// # Errors
 /// [`LogError::Output`] when `out` refuses the text.
-pub(super) fn write_row(row: &CallRow, format: CallFormat, zone: Zone, out: &mut impl Write) -> Result<(), LogError> {
+pub(crate) fn write_row(row: &CallRow, format: CallFormat, zone: Zone, out: &mut impl Write) -> Result<(), LogError> {
     if format == CallFormat::Json {
         return writeln!(out, "{}", row.to_json()).map_err(LogError::Output);
     }

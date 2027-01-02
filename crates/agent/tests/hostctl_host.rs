@@ -1025,3 +1025,24 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_service_line_names_the_version_of_the_agent_binary() -> Result<(), TestError> {
+    // #1362: the line said "agent <agent-core's version>"; the word `agent` must carry the version
+    // of the agent crate, the one `agent --version` prints first.
+    let mut fixture = fixture()?;
+    let procfs = fixture.procfs.to_string_lossy().into_owned();
+    let mut service = start_service_with(&mut fixture, &[("AGENT_HOSTCTL_PROCFS", procfs)]).await?;
+    let answer = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+
+    let line =
+        line_starting_with(&answer.text, "agent-hostctl: this service, agent ").expect("a service line in the report");
+    let expected = format!(
+        "agent-hostctl: this service, agent {}, up since ",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(line.starts_with(&expected), "{line}");
+    Ok(())
+}

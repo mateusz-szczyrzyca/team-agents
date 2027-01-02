@@ -9,6 +9,26 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.522.0 — 02.01.2027 — PR #1371
+
+### Bug fixes
+- [agent] A reviewer whose run was cut is told the pull request's head again when it goes on, not the commit it had checked out itself, and its worktree is put back at that head.
+
+## agent-web 0.166.0 — 02.01.2027 — PR #1367
+
+### Enhancements
+- [agent-web] The room on `/supervisor` reads like a messenger: the human's messages sit on the right, the supervisors' and the daemon's on the left, and the daemon's entries (proposals, votes, actions) are green.
+
+## agent 0.521.0 — 02.01.2027 — PR #1363
+
+### Bug fixes
+- [agent] `agent hostctl host` names the version of the agent binary on its agent-hostctl line; before, it showed agent-core's version after the word "agent".
+
+## agent 0.520.0 · agent-core 0.437.0 · agent-runtime 0.331.0 — 02.01.2027 — PR #1356
+
+### New features
+- [agent] [agent-core] [agent-runtime] A supervisor without a local history reads --calls (also -f), --models and --reminders through the daemon; agent log never sends it to the row form.
+
 ## agent 0.519.0 · agent-core 0.436.0 · agent-runtime 0.330.0 — 02.01.2027 — PR #1359
 
 ### New features

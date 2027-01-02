@@ -6,7 +6,7 @@ use agent_core::model_profile::RunFact;
 use agent_core::state::Timestamp;
 use rusqlite::{Row, Transaction, params};
 
-use super::{ReadError, Reader, Row_, RunFactRow, STEP_RESULTS_VERSION, count, query};
+use super::{Limit, ReadError, Reader, Row_, RunFactRow, STEP_RESULTS_VERSION, check_sql, count, query, take};
 use crate::history::codec::{parse_time, time_key, time_key_sql};
 use crate::history::migrate::version_of;
 use crate::history::schema::DAEMON_LOGS_VERSION;
@@ -17,23 +17,43 @@ use crate::history::usage::{has_table, read_count};
 /// # Errors
 /// [`ReadError`] when the snapshot, query or a selected value cannot be read.
 pub(super) fn read(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Vec<RunFact>, ReadError> {
-    read_with(reader, from, to, decode)
+    read_with(reader, from, to, decode, None)
+}
+
+/// Loads the ended-run facts within `limit` bytes when given.
+///
+/// # Errors
+/// [`ReadError`] when the snapshot, query or a selected value cannot be read, the facts pass the budget, or the read
+/// is cancelled.
+pub(super) fn read_within(
+    reader: &Reader,
+    from: Timestamp,
+    to: Timestamp,
+    limit: Limit<'_>,
+) -> Result<Vec<RunFact>, ReadError> {
+    read_with(reader, from, to, decode, limit)
 }
 
 /// Reads the same facts with the dimensions needed for historical profile filters.
 pub(super) fn read_rows(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Vec<RunFactRow>, ReadError> {
-    read_with(reader, from, to, |row| {
-        let id: String = row.get(0).map_err(query("runs"))?;
-        let here = Row_::of("runs", &id);
-        let at: String = row.get(3).map_err(query("runs"))?;
-        let cli: String = row.get(14).map_err(query("runs"))?;
-        Ok(RunFactRow {
-            run: here.value("run", id.parse())?,
-            at: here.value("at", parse_time(&at))?,
-            cli: here.value("cli", cli.parse())?,
-            fact: decode(row)?,
-        })
-    })
+    read_with(
+        reader,
+        from,
+        to,
+        |row| {
+            let id: String = row.get(0).map_err(query("runs"))?;
+            let here = Row_::of("runs", &id);
+            let at: String = row.get(3).map_err(query("runs"))?;
+            let cli: String = row.get(14).map_err(query("runs"))?;
+            Ok(RunFactRow {
+                run: here.value("run", id.parse())?,
+                at: here.value("at", parse_time(&at))?,
+                cli: here.value("cli", cli.parse())?,
+                fact: decode(row)?,
+            })
+        },
+        None,
+    )
 }
 
 /// Keeps both public views on the same query without changing legacy decoding.
@@ -42,8 +62,22 @@ fn read_with<T>(
     from: Timestamp,
     to: Timestamp,
     decode: impl Fn(&Row<'_>) -> Result<T, ReadError>,
+    limit: Limit<'_>,
 ) -> Result<Vec<T>, ReadError> {
+    if limit.is_some_and(|bound| (bound.probe)()) {
+        return Err(ReadError::Cancelled);
+    }
     let tx = reader.snapshot("runs")?;
+    let (_, _, usage) = usage_parts(&tx)?;
+    let bytes_sql = format!(
+        "SELECT COALESCE(SUM(256 + octet_length(r.run) + octet_length(r.agent) + octet_length(r.role) \
+         + octet_length(r.at) + octet_length(r.task) + octet_length(r.cli) + octet_length(e.at) \
+         + octet_length(e.how)), 0) FROM runs r JOIN run_ends e ON e.run = r.run {usage} \
+         WHERE ({}) >= ?1 AND ({}) < ?2",
+        time_key_sql!("r.at"),
+        time_key_sql!("r.at"),
+    );
+    check_sql(&tx, "runs", &bytes_sql, params![time_key(from), time_key(to)], limit)?;
     let sql = statement(&tx)?;
     let mut statement = tx.prepare(&sql).map_err(query("runs"))?;
     let mut rows = statement
@@ -51,23 +85,41 @@ fn read_with<T>(
         .map_err(query("runs"))?;
     let mut facts = Vec::new();
     while let Some(row) = rows.next().map_err(query("runs"))? {
+        if limit.is_some() {
+            let id: String = row.get(0).map_err(query("runs"))?;
+            let agent: String = row.get(1).map_err(query("runs"))?;
+            let role: String = row.get(2).map_err(query("runs"))?;
+            let at: String = row.get(3).map_err(query("runs"))?;
+            let ended: String = row.get(4).map_err(query("runs"))?;
+            let how: String = row.get(5).map_err(query("runs"))?;
+            let cli: String = row.get(14).map_err(query("runs"))?;
+            take(
+                limit,
+                256 + id.len() + agent.len() + role.len() + at.len() + ended.len() + how.len() + cli.len(),
+            )?;
+        }
         facts.push(decode(row)?);
     }
     Ok(facts)
 }
 
-/// The same statement supports historical schemas without usage, results or daemon logs.
-fn statement(tx: &Transaction<'_>) -> Result<String, ReadError> {
-    let version = version_of(tx).map_err(query("runs"))?;
-    let (tokens, context, usage) = if has_table(tx)? {
-        (
+/// The usage columns and join of the current schema.
+fn usage_parts(tx: &Transaction<'_>) -> Result<(&'static str, &'static str, &'static str), ReadError> {
+    if has_table(tx)? {
+        Ok((
             "u.tokens_written",
             "u.last_context",
             "LEFT JOIN run_usage u ON u.run = r.run",
-        )
+        ))
     } else {
-        ("NULL", "NULL", "")
-    };
+        Ok(("NULL", "NULL", ""))
+    }
+}
+
+/// The same statement supports historical schemas without usage, results or daemon logs.
+fn statement(tx: &Transaction<'_>) -> Result<String, ReadError> {
+    let version = version_of(tx).map_err(query("runs"))?;
+    let (tokens, context, usage) = usage_parts(tx)?;
     let outcome = if version >= STEP_RESULTS_VERSION {
         "s.outcome"
     } else {

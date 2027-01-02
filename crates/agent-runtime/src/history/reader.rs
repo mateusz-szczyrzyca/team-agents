@@ -764,6 +764,22 @@ impl Reader {
         super::calls::read_rows_of_tasks(&snapshot, query, tasks)
     }
 
+    /// The rows of `outside_calls` that `query` asks for, refused when their payload passes `limit` bytes or
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the query fails, a stored value does not parse, the payload passes the budget, or the read is
+    /// cancelled.
+    pub fn outside_calls_within(
+        &self,
+        query: &super::calls::CallQuery,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows_within(&snapshot, query, limit, cancelled)
+    }
+
     /// The rows of `outside_calls` of `tasks` that `query` asks for, refused when their payload passes `limit` bytes or
     /// `cancelled` is true.
     ///
@@ -1246,6 +1262,39 @@ impl Reader {
     /// [`ReadError`] when a selected row or the database cannot be read.
     pub fn run_fact_rows_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<RunFactRow>, ReadError> {
         run_facts::read_rows(self, from, to)
+    }
+
+    /// Closed rounds and ended runs in the half-open interval, bounded by `limit` bytes and stopping when
+    /// `cancelled` is true.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be read, a selected row is invalid, the facts pass the budget, or the
+    /// read is cancelled.
+    pub fn model_facts_between_within(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<
+        (
+            Vec<agent_core::model_profile::RoundFacts>,
+            Vec<agent_core::model_profile::RunFact>,
+        ),
+        ReadError,
+    > {
+        if cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let used = Cell::new(0usize);
+        let bound = Some(Bound {
+            used: &used,
+            limit,
+            probe: cancelled,
+        });
+        let rounds = profile::read_within(self, from, to, bound)?;
+        let runs = run_facts::read_within(self, from, to, bound)?;
+        Ok((rounds, runs))
     }
 
     /// The checkpoints of `round`, oldest first.
