@@ -482,5 +482,96 @@ pub struct HostReply {
     pub text: String,
 }
 
+/// A section of host facts that a reader could not read, with the reason for the answer.
+type Unread = String;
+
+/// The load averages of the host in units of "runnable tasks", and its CPU count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadFacts {
+    /// The load average of the last minute.
+    pub one: f64,
+    /// The load average of the last five minutes.
+    pub five: f64,
+    /// The load average of the last fifteen minutes.
+    pub fifteen: f64,
+    /// How many CPUs the host has (`std::thread::available_parallelism`).
+    pub cpus: u32,
+}
+
+/// A split of the CPU time over one sample window, in per cent, and the processes blocked on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpuFacts {
+    /// Work, IRQ and stolen time together, in per cent of the window.
+    pub busy_percent: f64,
+    /// Idle time, in per cent of the window.
+    pub idle_percent: f64,
+    /// Time waiting on disk, in per cent of the window.
+    pub wait_percent: f64,
+    /// Processes that were blocked on disk when the window ended.
+    pub blocked: u32,
+    /// How long the sample window was, in whole seconds, for the headline.
+    pub sample_seconds: u32,
+}
+
+/// The memory of the host in GiB.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryFacts {
+    /// Memory in use.
+    pub used_gib: f64,
+    /// Memory installed.
+    pub total_gib: f64,
+    /// Memory that allocation can still take without swapping.
+    pub available_gib: f64,
+    /// Swap in use.
+    pub swap_used_gib: f64,
+    /// Swap configured.
+    pub swap_total_gib: f64,
+}
+
+/// The filesystem that holds `AGENTS_HOME`, in GiB and per cent of use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiskFacts {
+    /// Space still free on the filesystem.
+    pub free_gib: f64,
+    /// The size of the filesystem.
+    pub size_gib: f64,
+    /// How much of the filesystem is in use, in per cent.
+    pub used_percent: f64,
+}
+
+/// A unit line of the services section, ready to print; an unread one is in [`HostFacts`]'s reason.
+type ServiceLines = Vec<String>;
+
+/// The facts of the host, one [`Result`] per section: `Ok` is readable, `Err` names what could not be read.
+///
+/// It is plain data on purpose: [`host_report`] turns it into the answer's text, and every value comes
+/// from the readers of `agent-runtime`'s `host_facts` module.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostFacts {
+    /// Load averages and CPU count.
+    pub load: Result<LoadFacts, Unread>,
+    /// CPU time split and blocked processes over the sample window.
+    pub cpu: Result<CpuFacts, Unread>,
+    /// Memory and swap.
+    pub memory: Result<MemoryFacts, Unread>,
+    /// The filesystem of `AGENTS_HOME`.
+    pub disk: Result<DiskFacts, Unread>,
+    /// One ready-to-print line per unit, `agent-hostctl` included, or why the services could not be read.
+    pub services: Result<ServiceLines, Unread>,
+}
+
+/// Formats the host facts into the answer's text: the sections in their order, an unread section named
+/// and the others kept, cut at [`HOST_REPORT_MAX_BYTES`] bytes.
+///
+/// # Errors
+/// Never returns an error: a section that cannot be read is named in the text.
+#[must_use]
+pub fn host_report(facts: &HostFacts) -> String {
+    String::new()
+}
+
+/// The answer's text is at most this many bytes: the room keeps it as a host action's detail, and that keeps more.
+pub const HOST_REPORT_MAX_BYTES: usize = 4096;
+
 #[cfg(test)]
 mod tests;

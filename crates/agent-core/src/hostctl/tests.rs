@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
 use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
+use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report};
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -212,6 +213,95 @@ fn the_host_request_round_trips_on_the_wire() {
 fn a_host_request_without_from_has_an_empty_from() {
     let request: HostRequest = serde_json::from_str(r#"{"verb":"host"}"#).expect("a host request");
     assert_eq!(request, HostRequest::Host { from: String::new() });
+}
+
+#[test]
+fn host_report_prints_every_section_in_order() {
+    let facts = HostFacts {
+        load: Ok(LoadFacts { one: 50.12, five: 74.5, fifteen: 105.87, cpus: 8 }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 24.7,
+            idle_percent: 13.2,
+            wait_percent: 61.4,
+            blocked: 22,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 40.16,
+            total_gib: 62.71,
+            available_gib: 21.34,
+            swap_used_gib: 0.0,
+            swap_total_gib: 4.0,
+        }),
+        disk: Ok(DiskFacts { free_gib: 512.33, size_gib: 1024.0, used_percent: 49.97 }),
+        services: Ok(vec![
+            "team-agents-daemon.service active since 2027-01-01 12:34:56 CET".into(),
+            "team-agents-web.service active since 2027-01-01 08:01:02 CET".into(),
+            "agent-hostctl: this service, agent 1.2.3, up since 2027-01-01 12:00:00 CET".into(),
+        ]),
+    };
+    assert_eq!(
+        host_report(&facts),
+        "load: 1m 50.12 5m 74.50 15m 105.87 · cpus 8\n\
+         cpu over 1 s: busy 24.7% · idle 13.2% · waiting on disk 61.4% · blocked on disk 22 processes\n\
+         memory: 40.16 of 62.71 GiB used, 21.34 GiB available · swap 0.00 of 4.00 GiB used\n\
+         disk: 512.33 GiB free of 1024.00 GiB (50.0% used) on the filesystem of AGENTS_HOME\n\
+         services:\n\
+         team-agents-daemon.service active since 2027-01-01 12:34:56 CET\n\
+         team-agents-web.service active since 2027-01-01 08:01:02 CET\n\
+         agent-hostctl: this service, agent 1.2.3, up since 2027-01-01 12:00:00 CET"
+    );
+}
+
+
+#[test]
+fn host_report_names_an_unreadable_section_and_keeps_the_others() {
+    let facts = HostFacts {
+        load: Ok(LoadFacts { one: 1.0, five: 2.0, fifteen: 3.0, cpus: 4 }),
+        cpu: Err("cannot read /proc/stat: permission denied".into()),
+        memory: Err("cannot read /proc/meminfo: no such file".into()),
+        disk: Ok(DiskFacts { free_gib: 1.0, size_gib: 2.0, used_percent: 50.0 }),
+        services: Ok(vec!["team-agents-daemon.service active since 2027-01-01 12:00:00 CET".into()]),
+    };
+    assert_eq!(
+        host_report(&facts),
+        "load: 1m 1.00 5m 2.00 15m 3.00 · cpus 4\n\
+         cpu: not readable (cannot read /proc/stat: permission denied)\n\
+         memory: not readable (cannot read /proc/meminfo: no such file)\n\
+         disk: 1.00 GiB free of 2.00 GiB (50.0% used) on the filesystem of AGENTS_HOME\n\
+         services:\n\
+         team-agents-daemon.service active since 2027-01-01 12:00:00 CET"
+    );
+}
+
+
+#[test]
+fn host_report_is_cut_at_4096_bytes() {
+    let lines = (0..500)
+        .map(|n| format!("unit-{n:03}.service active since 2027-01-01 12:00:00 CET"))
+        .collect::<Vec<_>>();
+    let facts = HostFacts {
+        load: Ok(LoadFacts { one: 1.0, five: 2.0, fifteen: 3.0, cpus: 4 }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 0.0,
+            idle_percent: 100.0,
+            wait_percent: 0.0,
+            blocked: 0,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 0.0,
+            total_gib: 1.0,
+            available_gib: 1.0,
+            swap_used_gib: 0.0,
+            swap_total_gib: 0.0,
+        }),
+        disk: Ok(DiskFacts { free_gib: 1.0, size_gib: 2.0, used_percent: 50.0 }),
+        services: Ok(lines),
+    };
+    let report = host_report(&facts);
+    assert!(report.len() <= 4096, "the report is {} bytes", report.len());
+    assert!(report.ends_with("… (cut at 4096 bytes)"));
 }
 
 #[test]
