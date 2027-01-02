@@ -311,9 +311,9 @@ async fn the_top_writers_come_from_write_bytes() {
     write_pid(dir.path(), 50, "fast", 0, 0, 8_000_000, None);
     let rewrite = move |_: std::time::Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
-            std::fs::write(root.join("24").join("io"), "write_bytes 10000000\n").ok();
-            std::fs::write(root.join("12").join("io"), "write_bytes 10000000\n").ok();
-            std::fs::write(root.join("50").join("io"), "write_bytes 20345000\n").ok();
+            std::fs::write(root.join("24").join("io"), "write_bytes 10000000\n").expect("the second io is written");
+            std::fs::write(root.join("12").join("io"), "write_bytes 10000000\n").expect("the second io is written");
+            std::fs::write(root.join("50").join("io"), "write_bytes 20345000\n").expect("the second io is written");
         })
     };
     let top = top_processes(dir.path(), test_ticks(), ONE_SECOND, rewrite)
