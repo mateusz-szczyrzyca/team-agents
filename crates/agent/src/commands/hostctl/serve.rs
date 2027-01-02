@@ -562,7 +562,9 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     if let Some((name, request)) = audit_request {
         let result = match &request {
             HostRequest::Status { .. } => audit_status(&service, name, &request, &reply).await,
-            HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. }
+            HostRequest::Notify { .. }
+            | HostRequest::Restart { .. }
+            | HostRequest::Rebuild { .. }
             | HostRequest::Host { .. } => {
                 audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
             }

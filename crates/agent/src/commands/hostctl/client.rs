@@ -16,12 +16,14 @@ pub(crate) fn supervisor_token(directory: &Path) -> Result<ControlToken, Hostctl
 
 /// Use the host socket when credentials exist; old hosts without them retain direct status reporting. A human's
 /// status invocation always asks the daemon directly, while a supervisor's status goes through the audited service.
-
 /// The `from` of a host request the client sends for the human or supervisor who runs it.
 const HOST_FROM: &str = "human";
 
 /// How long a host request waits for the service's answer: the service gathers for a second and shows for `systemctl`.
 const HOST_ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Use the host socket when credentials exist; old hosts without them retain direct status reporting. A human's
+/// status invocation always asks the daemon directly, while a supervisor's status goes through the audited service.
 pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result<ExitCode, HostctlError>> {
     let path = match verb {
         HostctlVerb::Status(args) => &args.config,

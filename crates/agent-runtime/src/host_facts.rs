@@ -37,7 +37,7 @@ pub(crate) async fn load_facts(procfs: &Path) -> Result<LoadFacts, String> {
     })?;
     let cpus = std::thread::available_parallelism()
         .map_err(|error| format!("cannot count the CPUs: {}", error_chain(&error)))?;
-    let cpus = u32::try_from(cpus.get()).map_err(|_| "the CPU count does not fit into u32".to_owned())?;
+    let cpus = u32::try_from(cpus.get()).map_err(|_conversion| "the CPU count does not fit into u32".to_owned())?;
     Ok(LoadFacts {
         one,
         five,
@@ -70,8 +70,7 @@ pub(crate) async fn memory_facts(procfs: &Path) -> Result<MemoryFacts, String> {
     let used_bytes = total_bytes.checked_sub(available_bytes);
     let Some(used_bytes) = used_bytes else {
         return Err(format!(
-            "MemAvailable {} is above MemTotal {} in meminfo",
-            available_bytes, total_bytes
+            "MemAvailable {available_bytes} is above MemTotal {total_bytes} in meminfo"
         ));
     };
     let (swap_used_bytes, swap_total_bytes) = match (bytes.swap_total, bytes.swap_free) {
@@ -166,7 +165,7 @@ pub(crate) async fn cpu_split(
         wait_percent: share(wait_ticks, total),
         blocked: second.blocked,
         sample_seconds: u32::try_from(window.as_secs())
-            .map_err(|_| "the sample window does not fit u32 seconds".to_owned())?,
+            .map_err(|_conversion| "the sample window does not fit u32 seconds".to_owned())?,
     })
 }
 
@@ -197,19 +196,25 @@ async fn read_stat(path: &Path) -> Result<StatCounts, String> {
         if let Some(rest) = line.strip_prefix("cpu  ") {
             let numbers = rest
                 .split_whitespace()
-                .map(|number| number.parse::<u64>())
+                .map(str::parse::<u64>)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|source| format!("a cpu tick of {} is not a count: {}", path.display(), source))?;
             if numbers.len() < 7 {
                 return Err(format!("{} names less than 7 cpu ticks", path.display()));
             }
-            // user nice system |(0..3) irq softirq steal |(5..7): everything that is not rest.
-            let ticks = (0..3)
-                .chain(5..7)
-                .map(|i| numbers[usize::try_from(i).expect("range fits usize")]);
-            work = Some(ticks.clone().sum());
-            idle = Some(numbers[3]);
-            iowait = Some(numbers[4]);
+            // user, nice, system are work; 3 is idle, 4 waits on disk; irq, softirq and steal are work again.
+            let Some(seven) = numbers.get(..7) else {
+                // The length check above keeps this out; the pattern is here for the compiler.
+                return Err(format!("{} names less than 7 cpu ticks", path.display()));
+            };
+            let &[user, nice, system, at_rest, waiting, irq, softirq] = seven else {
+                // The slice above is exactly seven numbers long; the pattern is here for the compiler.
+                return Err(format!("{} names less than 7 cpu ticks", path.display()));
+            };
+            let ticks = [user, nice, system, irq, softirq];
+            work = Some(ticks.into_iter().sum());
+            idle = Some(at_rest);
+            iowait = Some(waiting);
         }
         if let Some(rest) = line.strip_prefix("procs_blocked ") {
             let blocked = rest
@@ -278,7 +283,7 @@ async fn unit_line(unit: &str) -> String {
 /// `systemctl show`'s output into the unit's line.
 ///
 /// # Errors
-/// When the output names no state and no timestamp, or its PropertiesEnd is not last.
+/// When the output names no state and no timestamp, or its `PropertiesEnd` is not last.
 fn into_lines(unit: &str, stdout: &str) -> Result<String, String> {
     let mut state = None;
     let mut since = None;
@@ -338,13 +343,9 @@ pub async fn gather(
 ) -> agent_core::hostctl::HostFacts {
     agent_core::hostctl::HostFacts {
         load: load_facts(procfs).await,
-        cpu: cpu_split(
-            procfs,
-            window,
-            |window| {
-                Box::pin(async move { tokio::time::sleep(window).await })
-            },
-        )
+        cpu: cpu_split(procfs, window, |window| {
+            Box::pin(async move { tokio::time::sleep(window).await })
+        })
         .await,
         memory: memory_facts(procfs).await,
         disk: disk_facts(home, provider).await,

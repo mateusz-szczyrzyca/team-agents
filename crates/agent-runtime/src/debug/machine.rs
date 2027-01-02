@@ -220,6 +220,9 @@ struct FsFact {
 /// Provider of statvfs statistics.
 pub trait StatvfsProvider: Send + Sync + 'static {
     /// Queries statvfs for `path`.
+    ///
+    /// # Errors
+    /// [`rustix::io::Errno`] when the filesystem of `path` cannot be read.
     fn statvfs(&self, path: &Path) -> Result<StatvfsStats, rustix::io::Errno>;
 }
 
@@ -236,6 +239,7 @@ where
 struct DefaultStatvfs;
 
 /// The system's statvfs: the provider the service measures the agent home's filesystem with.
+#[must_use]
 pub fn default_statvfs() -> std::sync::Arc<dyn StatvfsProvider> {
     std::sync::Arc::new(DefaultStatvfs)
 }
@@ -313,7 +317,8 @@ async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineEr
 }
 
 /// Bounded read of a procfs file converted to UTF-8 string up to `limit` bytes.
-pub(crate) async fn read_proc_string_bounded(path: &Path, limit: u64) -> Result<String, MachineError> {    let bytes = read_proc_bounded(path, limit).await?;
+pub(crate) async fn read_proc_string_bounded(path: &Path, limit: u64) -> Result<String, MachineError> {
+    let bytes = read_proc_bounded(path, limit).await?;
     String::from_utf8(bytes).map_err(|source| MachineError::Utf8 {
         path: path.to_path_buf(),
         source,

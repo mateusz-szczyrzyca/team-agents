@@ -616,11 +616,14 @@ fn cut_to_bound(text: String) -> String {
         return text;
     }
     let budget = HOST_REPORT_MAX_BYTES - CUT_SUFFIX.len();
-    let mut end = budget;
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let mut head = String::new();
+    for (index, character) in text.char_indices() {
+        if index + character.len_utf8() > budget {
+            break;
+        }
+        head.push(character);
     }
-    format!("{}{CUT_SUFFIX}", &text[..end])
+    format!("{head}{CUT_SUFFIX}")
 }
 
 #[cfg(test)]
