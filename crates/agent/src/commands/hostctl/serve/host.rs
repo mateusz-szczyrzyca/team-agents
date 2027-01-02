@@ -46,8 +46,11 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
     // is cached in the service, so it runs at most once every ten minutes.
     let install = HostInstallFacts {
         live: Ok(agent_runtime::host_facts::live_facts(&service.image, service.origin.as_deref()).await),
-        test_lock: Ok(agent_runtime::host_facts::test_lock_facts(&service.test_lock).await),
-        sizes: service.sizes.sizes(std::time::Instant::now(), &service.agents_home).await,
+        test_lock: agent_runtime::host_facts::test_lock_facts(&service.test_lock).await,
+        sizes: service
+            .sizes
+            .sizes(std::time::Instant::now(), &service.agents_home)
+            .await,
     };
     let text = host_report_with(&facts, &install);
     let outcome = if facts.load.is_err()
