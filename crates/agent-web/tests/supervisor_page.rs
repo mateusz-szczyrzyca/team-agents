@@ -1090,3 +1090,177 @@ async fn an_empty_room_with_matching_questions_signature_returns_no_content() ->
     assert!(resync.contains("First entry"), "{resync}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_choice_text_with_markup_is_rendered_as_text() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [entry_at(
+        "M-1",
+        "2026-11-11T19:40:00Z",
+        RoomKind::Message,
+        RoomAuthor::Supervisor("rex".parse()?),
+        "Pick one:\n\nChoose one:\na) <script>x</script>\nb) Keep it",
+    )?];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(!html.contains("<script>x</script>"), "{html}");
+    assert!(
+        html.contains("value=\"a) &lt;script&gt;x&lt;/script&gt;\""),
+        "radio value must escape markup: {html}"
+    );
+    assert!(
+        html.contains("<span>a) &lt;script&gt;x&lt;/script&gt;</span>"),
+        "radio label must escape markup: {html}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_with_choices_shows_a_radio_form_posting_reply_to_and_to() -> Result<(), Box<dyn std::error::Error>> {
+    let entries = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Supervisor("rex".parse()?),
+            "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate",
+        )?,
+        entry_at(
+            "M-2",
+            "2026-11-11T19:41:00Z",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Choose one:\na) Human option one\nb) Human option two",
+        )?,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (_, after_m1) = html.split_once("data-id=\"M-1\"").ok_or("M-1 missing")?;
+    let (m1, after_m2) = after_m1.split_once("data-id=\"M-2\"").ok_or("M-2 missing")?;
+    let (m2, _) = after_m2.split_once("</article>").ok_or("M-2 closing tag missing")?;
+
+    assert!(m1.contains("hx-post=\"/supervisor/say\""), "{m1}");
+    assert!(m1.contains("action=\"/supervisor/say\""), "{m1}");
+    assert!(m1.contains("name=\"to\" value=\"rex\""), "{m1}");
+    assert!(m1.contains("name=\"reply_to\" value=\"M-1\""), "{m1}");
+    assert!(m1.contains("name=\"request\" value=\""), "{m1}");
+    assert!(
+        m1.contains("type=\"radio\" name=\"choice\" value=\"a) Merge now\""),
+        "{m1}"
+    );
+    assert!(
+        m1.contains("type=\"radio\" name=\"choice\" value=\"b) Wait for gate\""),
+        "{m1}"
+    );
+    assert!(m1.contains("name=\"note\""), "{m1}");
+    assert!(m1.contains(">Send</button>"), "{m1}");
+
+    // Human messages never get choice buttons.
+    assert!(!m2.contains("type=\"radio\""), "{m2}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_replied_choice_shows_what_was_chosen_and_no_buttons() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reply = entry_at(
+        "M-2",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "b) Wait for gate\n\nWait until CI is green.",
+    )?;
+    reply.reply_to = Some("M-1".parse()?);
+    let entries = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Supervisor("rex".parse()?),
+            "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate",
+        )?,
+        reply,
+    ];
+    let (_directory, home) = home_with(&entries, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (status, html) = body(&home, "/supervisor").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (_, after_m1) = html.split_once("data-id=\"M-1\"").ok_or("M-1 missing")?;
+    let (m1, _) = after_m1.split_once("data-id=\"M-2\"").ok_or("M-2 missing")?;
+
+    assert!(m1.contains("You chose b) Wait for gate"), "{m1}");
+    assert!(!m1.contains("type=\"radio\""), "{m1}");
+    assert!(!m1.contains("name=\"choice\""), "{m1}");
+    assert!(!m1.contains(">Send</button>"), "{m1}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incremental_fragment_updates_an_answered_choice_without_resyncing_the_room()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut reply = entry_at(
+        "M-3",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "b) Wait for gate\n\nWait until CI is green.",
+    )?;
+    reply.reply_to = Some("M-1".parse()?);
+    let initial = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Supervisor("rex".parse()?),
+            "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate",
+        )?,
+        entry_at(
+            "M-2",
+            "2026-11-11T19:41:00Z",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Unrelated earlier message",
+        )?,
+    ];
+    let (_directory, home) = home_with(&initial, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (page_status, page_html) = body(&home, "/supervisor").await?;
+    assert_eq!(page_status, reqwest::StatusCode::OK);
+    assert!(
+        page_html.contains("id=\"choice-M-1\""),
+        "choice form carries a stable slot id for targeted updates: {page_html}"
+    );
+
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        state.record_room(reply, 200.try_into()?);
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
+
+    let (status, headers, fragment) = response_with_headers(&home, "/fragment/supervisor-room?after=M-2").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{fragment}");
+    assert_eq!(
+        headers.get("hx-retarget"),
+        None,
+        "answering an older choice must not trigger a whole-room resync: {fragment}"
+    );
+    assert_eq!(
+        headers.get("hx-reswap"),
+        None,
+        "answering an older choice must not trigger a whole-room resync: {fragment}"
+    );
+    assert!(!fragment.contains("id=\"supervisor-room\""), "{fragment}");
+    assert!(!fragment.contains("Unrelated earlier message"), "{fragment}");
+    assert!(fragment.contains("data-id=\"M-3\""), "{fragment}");
+    assert!(fragment.contains("id=\"choice-M-1\""), "{fragment}");
+    assert!(fragment.contains("hx-swap-oob=\"outerHTML\""), "{fragment}");
+    assert!(fragment.contains("You chose b) Wait for gate"), "{fragment}");
+    assert!(!fragment.contains("type=\"radio\""), "{fragment}");
+    Ok(())
+}

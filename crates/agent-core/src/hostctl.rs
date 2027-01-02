@@ -360,6 +360,8 @@ pub enum HostVerb {
     Restart,
     /// Fetches `main` of the pinned origin, builds and tags the image, then restarts the daemon and prunes old images.
     Rebuild,
+    /// Shows the host: load, CPU, memory, disk and the services. It reads only, and it takes no slot.
+    Host,
 }
 
 impl HostVerb {
@@ -371,6 +373,7 @@ impl HostVerb {
             Self::Notify => "notify",
             Self::Restart => "restart",
             Self::Rebuild => "rebuild",
+            Self::Host => "host",
         }
     }
 }
@@ -411,6 +414,12 @@ pub enum HostRequest {
         #[serde(default)]
         from: String,
     },
+    /// Asks for the host report: load, CPU, memory, disk and the services. It changes nothing on the host.
+    Host {
+        /// Who asks, as free text: the service logs it and does nothing else with it.
+        #[serde(default)]
+        from: String,
+    },
 }
 
 /// How a restart treats the blockers: it waits for them to clear, or it restarts at once.
@@ -433,6 +442,7 @@ impl HostRequest {
             Self::Notify { .. } => HostVerb::Notify,
             Self::Restart { .. } => HostVerb::Restart,
             Self::Rebuild { .. } => HostVerb::Rebuild,
+            Self::Host { .. } => HostVerb::Host,
         }
     }
 
@@ -440,9 +450,11 @@ impl HostRequest {
     #[must_use]
     pub fn from(&self) -> &str {
         match self {
-            Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } | Self::Rebuild { from } => {
-                from
-            }
+            Self::Status { from }
+            | Self::Notify { from, .. }
+            | Self::Restart { from, .. }
+            | Self::Rebuild { from }
+            | Self::Host { from } => from,
         }
     }
 }
@@ -467,6 +479,156 @@ pub struct HostReply {
     pub outcome: HostOutcome,
     /// What the client prints: the result, or the reason for a refusal or a failure.
     pub text: String,
+}
+
+/// The load averages of the host in units of "runnable tasks", and its CPU count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadFacts {
+    /// The load average of the last minute.
+    pub one: f64,
+    /// The load average of the last five minutes.
+    pub five: f64,
+    /// The load average of the last fifteen minutes.
+    pub fifteen: f64,
+    /// How many CPUs the host has (`std::thread::available_parallelism`).
+    pub cpus: u32,
+}
+
+/// A split of the CPU time over one sample window, in per cent, and the processes blocked on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CpuFacts {
+    /// Work, IRQ and stolen time together, in per cent of the window.
+    pub busy_percent: f64,
+    /// Idle time, in per cent of the window.
+    pub idle_percent: f64,
+    /// Time waiting on disk, in per cent of the window.
+    pub wait_percent: f64,
+    /// Processes that were blocked on disk when the window ended.
+    pub blocked: u32,
+    /// How long the sample window was, in whole seconds, for the headline.
+    pub sample_seconds: u32,
+}
+
+/// The memory of the host in GiB.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryFacts {
+    /// Memory in use.
+    pub used_gib: f64,
+    /// Memory installed.
+    pub total_gib: f64,
+    /// Memory that allocation can still take without swapping.
+    pub available_gib: f64,
+    /// Swap in use.
+    pub swap_used_gib: f64,
+    /// Swap configured.
+    pub swap_total_gib: f64,
+}
+
+/// The filesystem that holds `AGENTS_HOME`, in GiB and per cent of use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiskFacts {
+    /// Space still free on the filesystem.
+    pub free_gib: f64,
+    /// The size of the filesystem.
+    pub size_gib: f64,
+    /// How much of the filesystem is in use, in per cent.
+    pub used_percent: f64,
+}
+
+/// The facts of the host, one [`Result`] per section: `Ok` is readable, `Err` names what could not be read.
+///
+/// It is plain data on purpose: [`host_report`] turns it into the answer's text, and every value comes
+/// from the readers of `agent-runtime`'s `host_facts` module.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostFacts {
+    /// Load averages and CPU count.
+    pub load: Result<LoadFacts, String>,
+    /// CPU time split and blocked processes over the sample window.
+    pub cpu: Result<CpuFacts, String>,
+    /// Memory and swap.
+    pub memory: Result<MemoryFacts, String>,
+    /// The filesystem of `AGENTS_HOME`.
+    pub disk: Result<DiskFacts, String>,
+    /// One ready-to-print line per unit, `agent-hostctl` included, or why the services could not be read.
+    pub services: Result<Vec<String>, String>,
+}
+
+/// The answer's text is at most this many bytes: the room keeps it as a host action's detail, and that keeps more.
+pub const HOST_REPORT_MAX_BYTES: usize = 4096;
+
+/// What a cut text ends with, so the reader knows the answer is not complete.
+const CUT_SUFFIX: &str = "… (cut at 4096 bytes)";
+
+/// The line of a section that could not be read: what failed, and the reason in one line.
+fn not_readable(section: &str, reason: &str) -> String {
+    format!("{section}: not readable ({reason})")
+}
+
+/// Formats the host facts into the answer's text: the sections in their order, an unread section named
+/// and the others kept, cut at [`HOST_REPORT_MAX_BYTES`] bytes.
+///
+/// # Errors
+/// Never returns an error: a section that cannot be read is named in the text.
+#[must_use]
+pub fn host_report(facts: &HostFacts) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    match &facts.load {
+        Ok(facts) => lines.push(format!(
+            "load: 1m {:.2} 5m {:.2} 15m {:.2} · cpus {}",
+            facts.one, facts.five, facts.fifteen, facts.cpus
+        )),
+        Err(reason) => lines.push(not_readable("load", reason)),
+    }
+    match &facts.cpu {
+        Ok(facts) => lines.push(format!(
+            "cpu over {} s: busy {:.1}% · idle {:.1}% · waiting on disk {:.1}% · blocked on disk {} processes",
+            facts.sample_seconds, facts.busy_percent, facts.idle_percent, facts.wait_percent, facts.blocked
+        )),
+        Err(reason) => lines.push(not_readable("cpu", reason)),
+    }
+    match &facts.memory {
+        Ok(facts) => lines.push(format!(
+            "memory: {:.2} of {:.2} GiB used, {:.2} GiB available · swap {:.2} of {:.2} GiB used",
+            facts.used_gib, facts.total_gib, facts.available_gib, facts.swap_used_gib, facts.swap_total_gib
+        )),
+        Err(reason) => lines.push(not_readable("memory", reason)),
+    }
+    match &facts.disk {
+        Ok(facts) => lines.push(format!(
+            "disk: {:.2} GiB free of {:.2} GiB ({:.1}% used) on the filesystem of AGENTS_HOME",
+            facts.free_gib, facts.size_gib, facts.used_percent
+        )),
+        Err(reason) => lines.push(not_readable("disk", reason)),
+    }
+    match &facts.services {
+        Ok(units) => {
+            lines.push("services:".into());
+            lines.extend(units.iter().cloned());
+        }
+        Err(reason) => lines.push(not_readable("services", reason)),
+    }
+    cut_to_bound(lines.join("\n"))
+}
+
+/// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes at the end of the last whole line that fits, with
+/// [`CUT_SUFFIX`] on a line of its own.
+fn cut_to_bound(text: String) -> String {
+    if text.len() <= HOST_REPORT_MAX_BYTES {
+        return text;
+    }
+    let budget = HOST_REPORT_MAX_BYTES - CUT_SUFFIX.len();
+    // The whole lines that fit the budget, each with its newline: the head before the notice ends in
+    // a whole line, so the notice stands on a line of its own. A text with no whole line inside the
+    // budget is cut to the notice alone.
+    let mut body = String::new();
+    for line in text.lines() {
+        if body.len() + line.len() + 1 > budget {
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    format!("{body}{CUT_SUFFIX}")
 }
 
 #[cfg(test)]

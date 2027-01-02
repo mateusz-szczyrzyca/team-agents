@@ -200,6 +200,9 @@ pub enum RoomRequest {
         supervisor: Option<SupervisorName>,
         /// The human's bounded message.
         text: RoomText,
+        /// An optional earlier entry being answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<RoomId>,
         /// The post's request id: a repeated send with the same author and id is answered with the
         /// entry its first send wrote, instead of writing a second entry.
         #[serde(default, skip_serializing_if = "Option::is_none")]

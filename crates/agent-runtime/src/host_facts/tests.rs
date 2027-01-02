@@ -1,0 +1,213 @@
+//! Unit tests of the host facts readers, against a fake procfs and a fake statvfs provider.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
+
+use crate::debug::machine::{StatvfsProvider, StatvfsStats};
+
+use super::into_lines;
+use super::{cpu_split, disk_facts, load_facts, memory_facts};
+
+/// Writes a procfs file with `content` in `root`.
+fn write(root: &Path, name: &str, content: &str) {
+    std::fs::write(root.join(name), content).expect("the fake procfs file is written");
+}
+
+#[tokio::test]
+async fn cpu_split_comes_from_two_reads_of_proc_stat() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let stat = dir.path().join("stat");
+    write(
+        dir.path(),
+        "stat",
+        "cpu  100 0 0 0 0 0 0 0 0 0\nprocs_running 4\nprocs_blocked 1\n",
+    );
+    // The window is 0, so the wait is the only place where the fake's cpu line can change between the reads.
+    let rewrite = move |_: Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::write(
+                stat,
+                "cpu  300 0 0 700 100 0 0 0 0 0\nprocs_running 7\nprocs_blocked 3\n",
+            )
+            .expect("the second stat is written");
+        })
+    };
+    let facts = cpu_split(dir.path(), Duration::ZERO, rewrite)
+        .await
+        .expect("the cpu facts are read");
+    assert_eq!(
+        facts,
+        CpuFacts {
+            busy_percent: 20.0,
+            idle_percent: 70.0,
+            wait_percent: 10.0,
+            blocked: 3,
+            sample_seconds: 0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_load_averages_come_from_loadavg() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write(dir.path(), "loadavg", "50.12 74.50 105.87 5/918 21999\n");
+    assert_eq!(
+        load_facts(dir.path()).await.expect("the load averages are read"),
+        LoadFacts {
+            one: 50.12,
+            five: 74.5,
+            fifteen: 105.87,
+            cpus: u32::try_from(std::thread::available_parallelism().expect("cpu count").get())
+                .expect("cpu count in u32"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_load_averages_name_an_unreadable_loadavg() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_facts(dir.path()).await.expect_err("loadavg is missing");
+    assert!(error.contains("loadavg"), "the reason names the file: {error}");
+}
+
+#[tokio::test]
+async fn the_memory_facts_come_from_meminfo() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write(
+        dir.path(),
+        "meminfo",
+        "MemTotal:        65720320 kB\nMemAvailable:    22385000 kB\nSwapTotal:         4194304 kB\nSwapFree:          4194304 kB\n",
+    );
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    assert_eq!(
+        memory_facts(dir.path()).await.expect("the memory facts are read"),
+        MemoryFacts {
+            used_gib: (65_720_320.0 - 22_385_000.0) * 1024.0 / gib,
+            total_gib: 65_720_320.0 * 1024.0 / gib,
+            available_gib: 22_385_000.0 * 1024.0 / gib,
+            swap_used_gib: 0.0,
+            swap_total_gib: 4.0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_swap_facts_stay_empty_without_swap_in_meminfo() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write(
+        dir.path(),
+        "meminfo",
+        "MemTotal:        65720320 kB\nMemAvailable:    22385000 kB\n",
+    );
+    let facts = memory_facts(dir.path()).await.expect("the memory facts are read");
+    assert_eq!(facts.swap_used_gib, 0.0);
+    assert_eq!(facts.swap_total_gib, 0.0);
+}
+
+#[tokio::test]
+async fn the_disk_facts_come_from_the_statvfs_provider() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let statvfs: Arc<dyn StatvfsProvider> = Arc::new(|_: &Path| {
+        Ok(StatvfsStats {
+            fragment_size: 4096,
+            block_size: 4096,
+            total_blocks: 250_000_000,
+            available_blocks: 125_000_000,
+            total_inodes: 1,
+            available_inodes: 1,
+        })
+    });
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    let free = 125_000_000.0 * 4096.0 / gib;
+    let size = 250_000_000.0 * 4096.0 / gib;
+    assert_eq!(
+        disk_facts(home.path(), statvfs).await.expect("the disk facts are read"),
+        DiskFacts {
+            free_gib: free,
+            size_gib: size,
+            used_percent: 50.0
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_failed_statvfs_names_the_filesystem_of_the_home() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let statvfs: Arc<dyn StatvfsProvider> = Arc::new(|_: &Path| Err(rustix::io::Errno::NOENT));
+    let error = disk_facts(home.path(), statvfs)
+        .await
+        .expect_err("the filesystem is unreadable");
+    assert!(error.contains("statvfs"), "the reason names the source: {error}");
+}
+
+#[tokio::test]
+async fn a_failed_statvfs_reason_names_no_path() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let statvfs: Arc<dyn StatvfsProvider> = Arc::new(|_: &Path| Err(rustix::io::Errno::NOENT));
+    let error = disk_facts(home.path(), statvfs)
+        .await
+        .expect_err("the filesystem is unreadable");
+    assert!(
+        !error.contains(&home.path().to_string_lossy().into_owned()),
+        "the reason carries no path: {error}"
+    );
+    assert!(error.contains("AGENTS_HOME"), "the reason names the home: {error}");
+}
+
+#[tokio::test]
+async fn a_zero_block_size_reason_names_no_path() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let statvfs: Arc<dyn StatvfsProvider> = Arc::new(|_: &Path| {
+        Ok(StatvfsStats {
+            fragment_size: 0,
+            block_size: 0,
+            total_blocks: 10,
+            available_blocks: 5,
+            total_inodes: 1,
+            available_inodes: 1,
+        })
+    });
+    let error = disk_facts(home.path(), statvfs)
+        .await
+        .expect_err("the filesystem is unreadable");
+    assert!(
+        !error.contains(&home.path().to_string_lossy().into_owned()),
+        "the reason carries no path: {error}"
+    );
+    assert!(error.contains("AGENTS_HOME"), "the reason names the home: {error}");
+}
+
+#[tokio::test]
+async fn the_cpu_split_counts_steal_as_work() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let stat = dir.path().join("stat");
+    write(dir.path(), "stat", "cpu  0 0 0 0 0 0 0 0 0 0\nprocs_blocked 0\n");
+    // The window is 0, so the wait is the only place where the fake's cpu line can change between the reads.
+    // `steal` (the 8th cpu field) grows by 400: busy is user 100 + steal 400 of the 1000 ticks.
+    let rewrite = move |_: Duration| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            std::fs::write(
+                stat,
+                "cpu  100 0 0 500 0 0 0 400 0 0\nprocs_running 5\nprocs_blocked 2\n",
+            )
+            .expect("the second stat is written");
+        })
+    };
+    let facts = cpu_split(dir.path(), Duration::ZERO, rewrite)
+        .await
+        .expect("the cpu facts are read");
+    assert_eq!(facts.busy_percent, 50.0, "{facts:?}");
+    assert_eq!(facts.idle_percent, 50.0);
+    assert_eq!(facts.wait_percent, 0.0);
+    assert_eq!(facts.blocked, 2);
+}
+
+#[test]
+fn a_unit_never_active_prints_since_dash() {
+    let line =
+        into_lines("u.service", "ActiveState=inactive\nActiveEnterTimestamp=\n").expect("the unit's line is filled in");
+    assert_eq!(line, "u.service inactive since -");
+}

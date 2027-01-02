@@ -46,6 +46,20 @@ pub(crate) enum HostctlVerb {
     /// 0 when it is done, 75 when it is refused for now (a dirty clone, the hourly limit, blockers still there, or a
     /// request already running in the service), 1 when it failed.
     Rebuild(RebuildArgs),
+    /// Asks the service for the host report and prints it; exits 0 when done, 75 when refused for now (a host request
+    /// already running in the service), 1 when it failed.
+    Host(HostArgs),
+}
+
+/// The arguments of `agent hostctl host`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct HostArgs {
+    /// The configuration file, `hostctl.toml`, whose socket the service listens on.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
+    /// The socket of the service, instead of the one the configuration names.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
 }
 
 /// The arguments of `agent hostctl rebuild`.
@@ -135,6 +149,13 @@ pub(crate) enum HostctlError {
     /// `commands/hostctl/tests.rs` match; the message covers every request the client sends.
     #[error("cannot send the request to the hostctl service")]
     Notify(#[source] notify::NotifyError),
+    /// `agent hostctl host` ran with no credential to ask with: no host token in the `AGENTS_HOME` (the host service
+    /// has not made one yet) and no supervisor directory either.
+    #[error(
+        "no host credential: the host service has not written hostctl.token in the AGENTS_HOME, and no \
+         AGENT_SUPERVISOR_DIR is set"
+    )]
+    NoHostCredential,
 }
 
 /// Carries out `verb`, writing its report to `out`, and gives the exit status it earns.
@@ -210,6 +231,7 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 notify::ANSWER_TIMEOUT,
             ))
         }
+        HostctlVerb::Host(_) => Err(HostctlError::NoHostCredential),
     }
 }
 

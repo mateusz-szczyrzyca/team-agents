@@ -83,6 +83,7 @@ pub mod release_plan;
 pub mod repo_path;
 pub mod review_findings;
 pub mod review_response;
+pub mod room;
 pub mod round_work;
 pub mod sandbox;
 pub mod security_verdict;

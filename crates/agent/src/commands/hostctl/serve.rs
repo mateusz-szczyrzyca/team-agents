@@ -15,6 +15,7 @@ use agent_core::hostctl::{
     HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit, check_notification,
 };
 use agent_core::ids::SupervisorName;
+use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
@@ -22,9 +23,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
+pub(super) mod host;
 pub(super) mod rebuild;
 pub(super) mod restart;
-
 use super::{audit, auth, status};
 use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
@@ -52,6 +53,8 @@ const NO_REQUESTER: &str = "-";
 const RESTART_REFUSAL_NOTICES_PER_HOUR: usize = 30;
 /// The most notices of restarts that ran in an hour, apart from the refusals so that these cannot use it up.
 const RESTART_OUTCOME_NOTICES_PER_HOUR: usize = 30;
+/// The window of the host's CPU split that a live service reads its `stat` in.
+const DEFAULT_SAMPLE_SECONDS: u64 = 1;
 
 /// Which budget of restart notices a notice is charged to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +73,9 @@ pub(crate) enum ServeError {
     /// Persistent host recovery authority could not be prepared.
     #[error(transparent)]
     Authentication(#[from] auth::AuthError),
+    /// `AGENT_HOSTCTL_SAMPLE_SECONDS` is set, and its value is not a whole number of seconds.
+    #[error(transparent)]
+    SampleSeconds(#[from] SampleValueError),
     /// An I/O step on the socket, its directory or the log failed.
     #[error("cannot {action} {path:?}")]
     Socket {
@@ -286,6 +292,24 @@ struct Service {
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
+    /// The slot that a `host` request holds while it gathers: the report answers without the service-wide slot,
+    /// and it runs alone.
+    host_slot: Slot,
+    /// The units of `hostctl.toml`, which the `host` verbs' services section shows.
+    units: Vec<String>,
+    /// Where the procfs root is, usually `/proc`; the tests read a fake one. `run` reads it once at boot from
+    /// `AGENT_HOSTCTL_PROCFS`, a variable meant for the tests of a spawned service; a live service has it unset.
+    procfs: PathBuf,
+    /// The window the CPU split takes its two reads of `stat` in, live one second; the tests inject
+    /// about 0 through `AGENT_HOSTCTL_SAMPLE_SECONDS`, which `run` reads once here at boot.
+    sample: Duration,
+    /// The path whose filesystem the disk section shows, live the `AGENTS_HOME`; the tests point it
+    /// at a target of their own through `AGENT_HOSTCTL_STATVFS_PATH`, which `run` reads once at boot.
+    /// A live service has it unset.
+    disk_target: PathBuf,
+    /// The moment the service started, stamped once at boot: the `own` service line shows it, not the
+    /// moment of the request.
+    start: String,
     /// The last room-written and in-flight status signatures per supervisor; a mutex that is never held across an
     /// await.
     statuses: Mutex<StatusState>,
@@ -309,6 +333,31 @@ struct Service {
     files: AtomicU64,
 }
 
+/// The text the report shows for `agent-hostctl`, its own service: the version and its start.
+fn own_line(service: &Service) -> String {
+    format!(
+        "agent-hostctl: this service, agent {}, up since {}",
+        agent_core::VERSION,
+        service.start
+    )
+}
+
+/// The moment `at`, as the zone of the host reads it (`2027-01-01 12:00:00`); UTC, marked, when the zone cannot be
+/// found. The service stamps its start with this once at boot, and the report prints whatever that stamped.
+fn stamped_start(at: time::UtcDateTime) -> String {
+    let zone = Zone::Lookup(offset_at);
+    // A clock of year 0 to 9999 is always in range; the fallback names the epoch as UTC if the clock says otherwise.
+    match agent_core::state::Timestamp::from_utc(at) {
+        Ok(moment) => zone.stamp(moment),
+        Err(_too_far) => String::from("1970-01-01 00:00:00 UTC"),
+    }
+}
+/// The machine's offset from UTC at `at`, or nothing when the machine cannot tell it: the zone then shows UTC, marked.
+fn offset_at(at: time::OffsetDateTime) -> Option<time::UtcOffset> {
+    // A failure is the specified fallback of `Zone::Lookup`, which marks the time as UTC; the reason is not kept.
+    time::UtcOffset::local_offset_at(at).ok()
+}
+
 /// The notice `serve` logs once at its start when the file still has the removed `clone` key; `None` when it has none.
 pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
     config.ignored_clone().map(|clone| {
@@ -317,6 +366,48 @@ pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
              `origin` only; remove the key from hostctl.toml"
         )
     })
+}
+
+/// Why the sample window of `AGENT_HOSTCTL_SAMPLE_SECONDS` was refused.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SampleValueError {
+    /// The value is no text, so no whole number can be read from it; its bytes show as replacement characters.
+    #[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not text")]
+    NotText {
+        /// The value the environment set, as lossy text of it; the variable carries no secret.
+        value: String,
+    },
+    /// The value is text that is not a whole number of seconds: overflow, invalid digits and the empty value say
+    /// why by their cause; the message carries only the value and not the cause again.
+    #[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not a whole number of seconds")]
+    NotCount {
+        /// The value the environment set, as text; the variable carries no secret.
+        value: String,
+        /// Why the count could not be parsed: overflow or invalid digits, kept as the cause, never repeated.
+        #[source]
+        source: std::num::ParseIntError,
+    },
+}
+
+/// The sample window the report's CPU split takes its two reads of `stat` in, from `AGENT_HOSTCTL_SAMPLE_SECONDS`:
+/// an unset variable is the live default, a set one names whole seconds. The environment names the window only for
+/// the tests of a spawned service; a live service never has it set. An invalid set value is a start error, not a
+/// silent fallback.
+///
+/// # Errors
+/// [`SampleValueError`] when the variable is set and its value is not a whole number of seconds.
+pub(crate) fn sample_window(seconds: Option<&std::ffi::OsStr>) -> Result<Option<Duration>, SampleValueError> {
+    let Some(seconds) = seconds else { return Ok(None) };
+    // The displayed value is the error's text and no data the service keeps: a byte that is no text shows as the
+    // replacement character, and the variable carries no secret.
+    let value = seconds.to_string_lossy().into_owned();
+    match seconds.to_str() {
+        None => Err(SampleValueError::NotText { value }),
+        Some(text) => match text.parse::<u64>() {
+            Ok(count) => Ok(Some(Duration::from_secs(count))),
+            Err(source) => Err(SampleValueError::NotCount { value, source }),
+        },
+    }
 }
 
 /// Serves the socket of `config` until an error stops the service.
@@ -331,11 +422,23 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     let listener = bind(socket).await?;
     auth::prepare(config.agents_home())?;
     let restart = RestartSettings::from_config(config).map_err(ServeError::RestartLimit)?;
+    // The sample environment is read once here at boot and only for the tests of a spawned service; a value the
+    // tests did not mean to set stops the service, so it cannot answer with wrong numbers.
+    let sample = sample_window(std::env::var_os("AGENT_HOSTCTL_SAMPLE_SECONDS").as_deref())
+        .map_err(ServeError::SampleSeconds)?
+        .unwrap_or(Duration::from_secs(DEFAULT_SAMPLE_SECONDS));
     let service = Arc::new(Service {
         agents_home: config.agents_home().to_path_buf(),
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
+        host_slot: Slot::new(),
+        units: config.units().to_vec(),
+        procfs: std::env::var_os("AGENT_HOSTCTL_PROCFS").map_or_else(|| PathBuf::from("/proc"), PathBuf::from),
+        sample,
+        disk_target: std::env::var_os("AGENT_HOSTCTL_STATVFS_PATH")
+            .map_or_else(|| config.agents_home().to_path_buf(), PathBuf::from),
+        start: stamped_start(time::UtcDateTime::now()),
         statuses: Mutex::new(StatusState::default()),
         notify: config.notify().to_vec(),
         restart,
@@ -472,7 +575,8 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
                             HostRequest::Status { from }
                             | HostRequest::Notify { from, .. }
                             | HostRequest::Restart { from, .. }
-                            | HostRequest::Rebuild { from } => {
+                            | HostRequest::Rebuild { from }
+                            | HostRequest::Host { from } => {
                                 *from = name.to_string();
                             }
                         }
@@ -525,7 +629,10 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     if let Some((name, request)) = audit_request {
         let result = match &request {
             HostRequest::Status { .. } => audit_status(&service, name, &request, &reply).await,
-            HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. } => {
+            HostRequest::Notify { .. }
+            | HostRequest::Restart { .. }
+            | HostRequest::Rebuild { .. }
+            | HostRequest::Host { .. } => {
                 audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
             }
         };
@@ -636,6 +743,11 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             text: error.to_string(),
         });
     }
+    // A host request takes no service-wide slot: it is answered while a restart or rebuild waits, and it runs
+    // alone on the host's slot of its own.
+    if let HostRequest::Host { .. } = request {
+        return host::carry_out(service).await;
+    }
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
@@ -650,7 +762,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             let asked = match request {
                 HostRequest::Restart { mode, from } => Some((restart::Asked::Restart(*mode), from)),
                 HostRequest::Rebuild { from } => Some((restart::Asked::Rebuild, from)),
-                HostRequest::Status { .. } | HostRequest::Notify { .. } => None,
+                HostRequest::Status { .. } | HostRequest::Notify { .. } | HostRequest::Host { .. } => None,
             };
             if let Some((asked, from)) = asked {
                 restart::notify_human(asked, from, &reply, RestartNotice::Refusal, service).await;
@@ -659,6 +771,12 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }
     };
     match request {
+        // A host request returned above, before the service-wide slot was taken: this arm is only
+        // here so the match covers every verb of the request type. Its text names the invariant.
+        HostRequest::Host { .. } => Carried::unlogged(HostReply {
+            outcome: HostOutcome::Failed,
+            text: String::from("a host request never waits for the service-wide slot"),
+        }),
         HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
             status::Answer::Answering(text) | status::Answer::Busy(text) => HostReply {
                 outcome: HostOutcome::Done,

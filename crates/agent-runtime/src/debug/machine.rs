@@ -22,7 +22,7 @@ const PROC_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// Errors during machine observation.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum MachineError {
+pub(crate) enum MachineError {
     /// An I/O error occurred reading a path.
     #[error("cannot read {}", path.display())]
     Io {
@@ -134,7 +134,7 @@ pub(super) enum MachineError {
 
 /// Raw statistics from a statvfs call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StatvfsStats {
+pub struct StatvfsStats {
     /// Fundamental file system block size.
     pub fragment_size: u64,
     /// Block size.
@@ -193,17 +193,17 @@ struct DescendantProcess {
 
 /// Memory and swap facts observed from procfs meminfo.
 #[derive(Debug, Default)]
-struct MemoryFacts {
+pub(crate) struct MemoryFacts {
     /// Total usable physical memory in bytes.
-    total_bytes: Option<u64>,
+    pub(crate) total_bytes: Option<u64>,
     /// Available memory in bytes.
-    available_bytes: Option<u64>,
+    pub(crate) available_bytes: Option<u64>,
     /// Total swap in bytes.
-    swap_total: Option<u64>,
+    pub(crate) swap_total: Option<u64>,
     /// Free swap in bytes.
-    swap_free: Option<u64>,
+    pub(crate) swap_free: Option<u64>,
     /// Whether swap fields were present and readable in meminfo.
-    swap_available: bool,
+    pub(crate) swap_available: bool,
 }
 
 /// Diagnostic filesystem statistics for assessment and summary.
@@ -218,8 +218,11 @@ struct FsFact {
 }
 
 /// Provider of statvfs statistics.
-pub(super) trait StatvfsProvider: Send + Sync + 'static {
+pub trait StatvfsProvider: Send + Sync + 'static {
     /// Queries statvfs for `path`.
+    ///
+    /// # Errors
+    /// [`rustix::io::Errno`] when the filesystem of `path` cannot be read.
     fn statvfs(&self, path: &Path) -> Result<StatvfsStats, rustix::io::Errno>;
 }
 
@@ -234,6 +237,12 @@ where
 
 /// Default production provider delegating to `rustix::fs::statvfs`.
 struct DefaultStatvfs;
+
+/// The system's statvfs: the provider the service measures the agent home's filesystem with.
+#[must_use]
+pub fn default_statvfs() -> std::sync::Arc<dyn StatvfsProvider> {
+    std::sync::Arc::new(DefaultStatvfs)
+}
 
 impl StatvfsProvider for DefaultStatvfs {
     fn statvfs(&self, path: &Path) -> Result<StatvfsStats, rustix::io::Errno> {
@@ -256,7 +265,7 @@ impl StatvfsProvider for DefaultStatvfs {
 }
 
 /// Default non-blocking statvfs query running on a blocking thread.
-async fn query_statvfs(
+pub(crate) async fn query_statvfs(
     provider: std::sync::Arc<dyn StatvfsProvider>,
     path: PathBuf,
 ) -> Result<StatvfsStats, MachineError> {
@@ -308,7 +317,7 @@ async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineEr
 }
 
 /// Bounded read of a procfs file converted to UTF-8 string up to `limit` bytes.
-async fn read_proc_string_bounded(path: &Path, limit: u64) -> Result<String, MachineError> {
+pub(crate) async fn read_proc_string_bounded(path: &Path, limit: u64) -> Result<String, MachineError> {
     let bytes = read_proc_bounded(path, limit).await?;
     String::from_utf8(bytes).map_err(|source| MachineError::Utf8 {
         path: path.to_path_buf(),
@@ -764,7 +773,7 @@ async fn observe_dir_sizes(home_path: &Path, unreadable: &mut Vec<ReadFailure>) 
     (tasks_dir_bytes, worktrees_dir_bytes)
 }
 
-async fn read_loadavg(procfs: &Path) -> Result<(f64, f64, f64), MachineError> {
+pub(crate) async fn read_loadavg(procfs: &Path) -> Result<(f64, f64, f64), MachineError> {
     let path = procfs.join("loadavg");
     let content = read_proc_string_bounded(&path, 4096).await?;
     let mut parts = content.split_whitespace();
@@ -804,7 +813,7 @@ async fn read_loadavg(procfs: &Path) -> Result<(f64, f64, f64), MachineError> {
     Ok((one, five, fifteen))
 }
 
-async fn read_meminfo(procfs: &Path) -> Result<MemoryFacts, MachineError> {
+pub(crate) async fn read_meminfo(procfs: &Path) -> Result<MemoryFacts, MachineError> {
     let path = procfs.join("meminfo");
     let content = read_proc_string_bounded(&path, 1024 * 1024).await?;
 
