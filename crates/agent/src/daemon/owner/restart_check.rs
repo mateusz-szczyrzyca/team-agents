@@ -12,14 +12,25 @@ use agent_core::status::TaskStatus;
 use super::Owner;
 use super::teams::Served;
 
-/// Whether queued runs start now. While a restart drain holds them, a round that waits only for a queued run is no
-/// blocker: nothing of it runs, and a restart cuts none of its queued work.
+/// Whether queued runs start now. While a restart drain holds them, a round that waits only for a queued run, for a
+/// pool request it has not been served, or for a queued security check is no blocker: nothing of it runs, and a restart
+/// cuts none of its queued work. A pool worker or a checker that runs is still a blocker of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueuedRuns {
     /// No drain: a queued run starts at the next look, so its round waits for it.
     Start,
-    /// A drain holds the queued runs until its lease ends.
+    /// A drain holds the queued runs, the pool requests and the queued security checks until its lease ends.
     Held,
+}
+
+/// Whether a round waiting for `waiting` is held by a restart drain: it waits only for work the drain keeps queued. A
+/// worker or a checker that runs is not among them: it is a blocker of its own (`RestartBlocker::PoolWorker` or
+/// `RestartBlocker::Run`).
+fn held_by_drain(waiting: &Waiting) -> bool {
+    matches!(
+        waiting,
+        Waiting::For(Obligation::QueuedRun | Obligation::Worker | Obligation::Security)
+    )
 }
 
 impl Owner {
@@ -56,9 +67,7 @@ impl Owner {
         }
         self.collect_serving(&mut facts);
         if queued == QueuedRuns::Held {
-            facts
-                .round_waits
-                .retain(|wait| wait.waiting != Waiting::For(Obligation::QueuedRun));
+            facts.round_waits.retain(|wait| !held_by_drain(&wait.waiting));
         }
         Reply::RestartCheck {
             blockers: blockers(&facts),
