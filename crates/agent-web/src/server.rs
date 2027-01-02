@@ -739,7 +739,7 @@ async fn supervisor_say_route(
             let mut html = Html::new();
             match kind {
                 crate::say::FormKind::Choice => {
-                    crate::supervisor::choice_answered(&mut html, &first_line);
+                    crate::supervisor::choice_answered(&mut html, reply_to.as_ref(), &first_line);
                 }
                 crate::say::FormKind::Write => {
                     let names = crate::supervisor::configured_names(&home).await;

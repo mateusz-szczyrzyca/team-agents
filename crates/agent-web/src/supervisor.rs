@@ -129,26 +129,31 @@ pub(crate) fn fragment_after(view: &View<'_>, after: &RoomId) -> RoomDelta {
     if newer.is_empty() {
         return RoomDelta::UpToDate;
     }
-    let answers_older_choice = newer.iter().any(|entry| {
-        matches!(entry.from, RoomAuthor::Human { .. })
-            && entry.reply_to.as_ref().is_some_and(|target| {
-                older.iter().any(|prior| {
-                    prior.id == *target
-                        && prior.kind == RoomKind::Message
-                        && matches!(prior.from, RoomAuthor::Supervisor(_))
-                        && agent_core::room::choices(prior.text.as_str()).is_some()
-                })
-            })
-    });
-    if answers_older_choice {
-        return RoomDelta::Resync(fragment_markup(view));
-    }
     let mut html = Html::new();
     for entry in newer {
         match room_questions::answer_action(entry) {
             Some(action) => room_questions::render_answer(&mut html, view, entry, &action),
             None => render_entry(&mut html, view, entry),
         }
+    }
+    for prior in older {
+        if prior.kind != RoomKind::Message
+            || !matches!(prior.from, RoomAuthor::Supervisor(_))
+            || agent_core::room::choices(prior.text.as_str()).is_none()
+        {
+            continue;
+        }
+        let answered_in_newer = newer
+            .iter()
+            .any(|entry| matches!(entry.from, RoomAuthor::Human { .. }) && entry.reply_to.as_ref() == Some(&prior.id));
+        if !answered_in_newer {
+            continue;
+        }
+        let Some(reply) = human_reply_to(view, &prior.id) else {
+            continue;
+        };
+        let first_line = reply.text.as_str().lines().next().unwrap_or_default().trim();
+        choice_answered_oob(&mut html, &prior.id, first_line);
     }
     RoomDelta::Append(html.finish())
 }
@@ -362,13 +367,13 @@ fn render_choices(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     };
     if let Some(reply) = human_reply_to(view, &entry.id) {
         let first_line = reply.text.as_str().lines().next().unwrap_or_default().trim();
-        choice_answered(html, first_line);
+        choice_answered(html, Some(&entry.id), first_line);
         return;
     }
     let request = room_request_id::fresh();
-    html.raw(
-        "<form class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
-         hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
+    html.raw("<form id=\"").attr(&choice_slot_id(&entry.id)).raw(
+        "\" class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
+             hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
     );
     html.raw("<input type=\"hidden\" name=\"to\" value=\"")
         .attr(supervisor.as_str())
@@ -393,9 +398,28 @@ fn render_choices(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     html.raw("<button type=\"submit\">Send</button><span class=\"sending\">Sending…</span></form>");
 }
 
+/// The stable DOM id for the choice slot under room entry `entry_id`.
+fn choice_slot_id(entry_id: &RoomId) -> String {
+    format!("choice-{entry_id}")
+}
+
 /// Renders the `You chose <first_line>` confirmation that replaces a choice form once answered.
-pub(crate) fn choice_answered(html: &mut Html, first_line: &str) {
-    html.raw("<p class=\"choice-answered\">")
+pub(crate) fn choice_answered(html: &mut Html, entry_id: Option<&RoomId>, first_line: &str) {
+    html.raw("<p");
+    if let Some(id) = entry_id {
+        html.raw(" id=\"").attr(&choice_slot_id(id)).raw("\"");
+    }
+    html.raw(" class=\"choice-answered\">")
+        .text(&format!("You chose {first_line}"))
+        .raw("</p>");
+}
+
+/// Renders an out-of-band `You chose <first_line>` update for `#choice-<entry_id>` so an
+/// incremental append replaces only that prior entry's choice form without resyncing the room.
+fn choice_answered_oob(html: &mut Html, entry_id: &RoomId, first_line: &str) {
+    html.raw("<p id=\"")
+        .attr(&choice_slot_id(entry_id))
+        .raw("\" class=\"choice-answered\" hx-swap-oob=\"outerHTML\">")
         .text(&format!("You chose {first_line}"))
         .raw("</p>");
 }
@@ -409,8 +433,12 @@ pub(crate) fn choice_retry_form(
     text: &str,
     request: &RoomRequestId,
 ) {
+    html.raw("<form");
+    if let Some(id) = reply_to {
+        html.raw(" id=\"").attr(&choice_slot_id(id)).raw("\"");
+    }
     html.raw(
-        "<form class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
+        " class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
          hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
     );
     if let Some(name) = supervisor {
