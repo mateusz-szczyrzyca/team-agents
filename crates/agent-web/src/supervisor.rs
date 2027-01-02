@@ -123,7 +123,7 @@ pub(crate) fn fragment_after(view: &View<'_>, after: &RoomId) -> RoomDelta {
     let Some(index) = entries.iter().position(|entry| entry.id == *after) else {
         return RoomDelta::Resync(fragment_markup(view));
     };
-    let Some((_, newer)) = entries.split_at_checked(index.saturating_add(1)) else {
+    let Some((older, newer)) = entries.split_at_checked(index.saturating_add(1)) else {
         return RoomDelta::UpToDate;
     };
     if newer.is_empty() {
@@ -135,6 +135,25 @@ pub(crate) fn fragment_after(view: &View<'_>, after: &RoomId) -> RoomDelta {
             Some(action) => room_questions::render_answer(&mut html, view, entry, &action),
             None => render_entry(&mut html, view, entry),
         }
+    }
+    for prior in older {
+        if prior.kind != RoomKind::Message
+            || !matches!(prior.from, RoomAuthor::Supervisor(_))
+            || agent_core::room::choices(prior.text.as_str()).is_none()
+        {
+            continue;
+        }
+        let answered_in_newer = newer
+            .iter()
+            .any(|entry| matches!(entry.from, RoomAuthor::Human { .. }) && entry.reply_to.as_ref() == Some(&prior.id));
+        if !answered_in_newer {
+            continue;
+        }
+        let Some(reply) = human_reply_to(view, &prior.id) else {
+            continue;
+        };
+        let first_line = reply.text.as_str().lines().next().unwrap_or_default().trim();
+        choice_answered_oob(&mut html, &prior.id, first_line);
     }
     RoomDelta::Append(html.finish())
 }
@@ -323,7 +342,160 @@ fn render_entry(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
     }
     html.raw("</p>");
     html.trusted(&crate::markdown::render(entry.text.as_str()));
+    render_choices(html, view, entry);
     html.raw("</article>");
+}
+
+/// First human entry in `view` that replies to `entry_id`, if any.
+fn human_reply_to<'a>(view: &'a View<'_>, entry_id: &RoomId) -> Option<&'a RoomEntry> {
+    view.entries()
+        .iter()
+        .find(|other| matches!(other.from, RoomAuthor::Human { .. }) && other.reply_to.as_ref() == Some(entry_id))
+}
+
+/// Renders either the one-click choice radio form or the `You chose …` summary under a supervisor's
+/// `message` entry that ends with a valid `Choose one:` block.
+fn render_choices(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
+    if entry.kind != RoomKind::Message {
+        return;
+    }
+    let RoomAuthor::Supervisor(supervisor) = &entry.from else {
+        return;
+    };
+    let Some(choices) = agent_core::room::choices(entry.text.as_str()) else {
+        return;
+    };
+    if let Some(reply) = human_reply_to(view, &entry.id) {
+        let first_line = reply.text.as_str().lines().next().unwrap_or_default().trim();
+        choice_answered(html, Some(&entry.id), first_line);
+        return;
+    }
+    let request = room_request_id::fresh();
+    choice_form(
+        html,
+        &ChoiceForm {
+            entry_id: &entry.id,
+            supervisor,
+            choices: &choices,
+            request: &request,
+            selected: None,
+            note: "",
+        },
+    );
+}
+
+/// Inputs for rendering a radio-button choice form under a supervisor's `Choose one:` entry.
+#[derive(Debug)]
+pub(crate) struct ChoiceForm<'a> {
+    /// Room entry id being answered.
+    pub(crate) entry_id: &'a RoomId,
+    /// Target supervisor named in `to`.
+    pub(crate) supervisor: &'a SupervisorName,
+    /// Parsed choice options to render as radio buttons.
+    pub(crate) choices: &'a agent_core::room::Choices,
+    /// Request id carried in the hidden `request` input.
+    pub(crate) request: &'a RoomRequestId,
+    /// Previously selected choice line (`<letter>) <text>`), pre-checked when re-rendering after failure.
+    pub(crate) selected: Option<&'a str>,
+    /// Previously entered optional note, preserved when re-rendering after failure.
+    pub(crate) note: &'a str,
+}
+
+/// Renders the radio-button choice form for a supervisor's `Choose one:` entry.
+pub(crate) fn choice_form(html: &mut Html, form: &ChoiceForm<'_>) {
+    html.raw("<form id=\"").attr(&choice_slot_id(form.entry_id)).raw(
+        "\" class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
+             hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
+    );
+    html.raw("<input type=\"hidden\" name=\"to\" value=\"")
+        .attr(form.supervisor.as_str())
+        .raw("\">");
+    html.raw("<input type=\"hidden\" name=\"reply_to\" value=\"")
+        .attr(&form.entry_id.to_string())
+        .raw("\">");
+    html.raw("<input type=\"hidden\" name=\"request\" value=\"")
+        .text(form.request.as_str())
+        .raw("\">");
+    html.raw("<fieldset><legend class=\"sr-only\">Choose one</legend>");
+    for choice in form.choices.items() {
+        let line = choice.line();
+        html.raw("<label class=\"choice-option\"><input type=\"radio\" name=\"choice\" value=\"")
+            .attr(&line)
+            .raw("\"");
+        if form.selected == Some(line.as_str()) {
+            html.raw(" checked");
+        }
+        html.raw(" required><span>").text(&line).raw("</span></label>");
+    }
+    html.raw("</fieldset>");
+    html.raw("<input type=\"text\" name=\"note\"");
+    if !form.note.is_empty() {
+        html.raw(" value=\"").attr(form.note).raw("\"");
+    }
+    html.raw(" placeholder=\"Optional note\" maxlength=\"4000\">");
+    html.raw("<button type=\"submit\">Send</button><span class=\"sending\">Sending…</span></form>");
+}
+
+/// The stable DOM id for the choice slot under room entry `entry_id`.
+fn choice_slot_id(entry_id: &RoomId) -> String {
+    format!("choice-{entry_id}")
+}
+
+/// Renders the `You chose <first_line>` confirmation that replaces a choice form once answered.
+pub(crate) fn choice_answered(html: &mut Html, entry_id: Option<&RoomId>, first_line: &str) {
+    html.raw("<p");
+    if let Some(id) = entry_id {
+        html.raw(" id=\"").attr(&choice_slot_id(id)).raw("\"");
+    }
+    html.raw(" class=\"choice-answered\">")
+        .text(&format!("You chose {first_line}"))
+        .raw("</p>");
+}
+
+/// Renders an out-of-band `You chose <first_line>` update for `#choice-<entry_id>` so an
+/// incremental append replaces only that prior entry's choice form without resyncing the room.
+fn choice_answered_oob(html: &mut Html, entry_id: &RoomId, first_line: &str) {
+    html.raw("<p id=\"")
+        .attr(&choice_slot_id(entry_id))
+        .raw("\" class=\"choice-answered\" hx-swap-oob=\"outerHTML\">")
+        .text(&format!("You chose {first_line}"))
+        .raw("</p>");
+}
+
+/// Renders a retry form for a choice post whose confirmation timed out, keeping the same request id
+/// so a repeat send cannot write a second entry.
+pub(crate) fn choice_retry_form(
+    html: &mut Html,
+    supervisor: Option<&SupervisorName>,
+    reply_to: Option<&RoomId>,
+    text: &str,
+    request: &RoomRequestId,
+) {
+    html.raw("<form");
+    if let Some(id) = reply_to {
+        html.raw(" id=\"").attr(&choice_slot_id(id)).raw("\"");
+    }
+    html.raw(
+        " class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
+         hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
+    );
+    if let Some(name) = supervisor {
+        html.raw("<input type=\"hidden\" name=\"to\" value=\"")
+            .attr(name.as_str())
+            .raw("\">");
+    }
+    if let Some(id) = reply_to {
+        html.raw("<input type=\"hidden\" name=\"reply_to\" value=\"")
+            .attr(&id.to_string())
+            .raw("\">");
+    }
+    html.raw("<input type=\"hidden\" name=\"request\" value=\"")
+        .text(request.as_str())
+        .raw("\">");
+    html.raw("<input type=\"hidden\" name=\"text\" value=\"")
+        .attr(text)
+        .raw("\">");
+    html.raw("<button type=\"submit\">Send again</button><span class=\"sending\">Sending…</span></form>");
 }
 
 /// The kind of `entry` as a trusted attribute value, snake case as the state writes it.

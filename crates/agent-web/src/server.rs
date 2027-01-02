@@ -722,18 +722,70 @@ async fn supervisor_say_route(
         Ok(identity) => identity,
         Err(_invalid_login) => return PostRefusal::NoTailscaleLogin.into_response(),
     };
-    let say = match crate::say::SupervisorSay::parse(&fields) {
+    let mut say = match crate::say::SupervisorSay::parse(&fields) {
         Ok(say) => say,
         Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
     };
+    let submitted_request = say
+        .request
+        .clone()
+        .unwrap_or_else(agent_runtime::room_request_id::fresh);
+    say.request = Some(submitted_request.clone());
+    let kind = say.kind.clone();
+    let submitted_text = say.text.as_str().to_owned();
+    let first_line = say.text.as_str().lines().next().unwrap_or_default().trim().to_owned();
+    let supervisor = say.supervisor.clone();
+    let reply_to = say.reply_to.clone();
     // Every post is an htmx swap of the form itself, so an answer comes as HTML with the form: a
     // refusal keeps the form with the daemon's reason, an outage with the daemon-down wording, and
     // a successful post with the note. As with the answers route, these are 200 responses; htmx
     // swaps no non-2xx answer, and a plain-text one would leave the form without a word on the page.
+    let failure = ChoiceFailure {
+        supervisor: supervisor.as_ref(),
+        reply_to: reply_to.as_ref(),
+        text: &submitted_text,
+        request: &submitted_request,
+    };
     match crate::say::send(&home, identity, say, say_timeout).await {
         Ok(crate::say::Posting::Posted) => {
-            let names = crate::supervisor::configured_names(&home).await;
-            let mut html = Html::new();
+            say_posted_response(&home, &kind, &login, reply_to.as_ref(), &first_line).await
+        }
+        Ok(crate::say::Posting::NotConfirmed { request, text }) => {
+            tracing::warn!("the write form's post was not confirmed within the deadline");
+            say_not_confirmed_response(
+                &home,
+                &kind,
+                supervisor.as_ref(),
+                reply_to.as_ref(),
+                text.as_str(),
+                &request,
+            )
+            .await
+        }
+        Ok(crate::say::Posting::Refused(message)) => say_failure_response(&home, &kind, &message, &failure).await,
+        Err(error) => {
+            tracing::warn!(%error, "the write form could not reach the daemon");
+            let outage = "the daemon does not answer: the room cannot be read or written now";
+            say_failure_response(&home, &kind, outage, &failure).await
+        }
+    }
+}
+
+/// Renders the confirmation HTML after the daemon accepted a room post.
+async fn say_posted_response(
+    home: &Home,
+    kind: &crate::say::FormKind,
+    login: &str,
+    reply_to: Option<&agent_core::state::RoomId>,
+    first_line: &str,
+) -> Response {
+    let mut html = Html::new();
+    match kind {
+        crate::say::FormKind::Choice { .. } => {
+            crate::supervisor::choice_answered(&mut html, reply_to, first_line);
+        }
+        crate::say::FormKind::Write => {
+            let names = crate::supervisor::configured_names(home).await;
             html.raw("<p class=\"answered\">").text(&format!("Posted by {login}"));
             if let Some(now) = page_clock() {
                 html.raw(" at ")
@@ -741,29 +793,121 @@ async fn supervisor_say_route(
             }
             html.raw(".</p>");
             crate::supervisor::write_form(&mut html, &names);
-            ResponseHtml(html.finish().into_string()).into_response()
-        }
-        Ok(crate::say::Posting::NotConfirmed { request, text }) => {
-            tracing::warn!("the write form's post was not confirmed within the deadline");
-            let names = crate::supervisor::configured_names(&home).await;
-            let mut html = Html::new();
-            html.raw("<p class=\"error\">").text(
-                "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice.",
-            );
-            html.raw("</p>");
-            crate::supervisor::write_form_kept(&mut html, &names, text.as_str(), &request);
-            ResponseHtml(html.finish().into_string()).into_response()
-        }
-        Ok(crate::say::Posting::Refused(message)) => refused_form(&home, &message).await,
-        Err(error) => {
-            tracing::warn!(%error, "the write form could not reach the daemon");
-            refused_form(
-                &home,
-                "the daemon does not answer: the room cannot be read or written now",
-            )
-            .await
         }
     }
+    ResponseHtml(html.finish().into_string()).into_response()
+}
+
+/// Renders the not-confirmed warning and a retry form keeping the posted text and request id.
+async fn say_not_confirmed_response(
+    home: &Home,
+    kind: &crate::say::FormKind,
+    supervisor: Option<&agent_core::ids::SupervisorName>,
+    reply_to: Option<&agent_core::state::RoomId>,
+    text: &str,
+    request: &agent_core::ids::RoomRequestId,
+) -> Response {
+    let mut html = Html::new();
+    html.raw("<p class=\"error\">").text(
+        "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice.",
+    );
+    html.raw("</p>");
+    match kind {
+        crate::say::FormKind::Choice { .. } => {
+            crate::supervisor::choice_retry_form(&mut html, supervisor, reply_to, text, request);
+        }
+        crate::say::FormKind::Write => {
+            let names = crate::supervisor::configured_names(home).await;
+            crate::supervisor::write_form_kept(&mut html, &names, text, request);
+        }
+    }
+    ResponseHtml(html.finish().into_string()).into_response()
+}
+
+/// Submitted fields of a choice post that failed (daemon refusal or outage), kept so the form can
+/// be re-rendered in place with its radio buttons, note and request id.
+struct ChoiceFailure<'a> {
+    /// Target supervisor from the submitted form, if any.
+    supervisor: Option<&'a agent_core::ids::SupervisorName>,
+    /// Target room entry id from the submitted form, if any.
+    reply_to: Option<&'a agent_core::state::RoomId>,
+    /// Full composed message text, used by the retry-form fallback when the original entry is unavailable.
+    text: &'a str,
+    /// Request id of the failed post, kept across retries.
+    request: &'a agent_core::ids::RoomRequestId,
+}
+
+/// Renders the failure response for either the write form or a choice form, keeping a usable form
+/// after the error message.
+async fn say_failure_response(
+    home: &Home,
+    kind: &crate::say::FormKind,
+    reason: &str,
+    failure: &ChoiceFailure<'_>,
+) -> Response {
+    match kind {
+        crate::say::FormKind::Choice { selected, note } => {
+            refused_choice_form(home, reason, failure, selected.as_deref(), note).await
+        }
+        crate::say::FormKind::Write => refused_form(home, reason).await,
+    }
+}
+
+/// Renders the error message followed by a usable choice form: the original radio buttons and
+/// preserved note when `reply_to` is still in `state.json`, or a retry form with the submitted
+/// fields otherwise so `outerHTML` never strands the human without a form.
+async fn refused_choice_form(
+    home: &Home,
+    reason: &str,
+    failure: &ChoiceFailure<'_>,
+    selected: Option<&str>,
+    note: &str,
+) -> Response {
+    let mut html = Html::new();
+    html.raw("<p class=\"error\">").text(reason).raw("</p>");
+    let state = match read_state(home).await {
+        Ok(state) => Some(state),
+        Err(error) => {
+            tracing::debug!(
+                error = %agent_runtime::process::error_chain(&error),
+                "cannot read state to rebuild choice radios; falling back to retry form"
+            );
+            None
+        }
+    };
+    let rebuilt = failure.reply_to.and_then(|id| {
+        let entry = state.as_ref()?.room().iter().find(|entry| entry.id == *id)?;
+        if entry.kind != agent_core::state::RoomKind::Message {
+            return None;
+        }
+        let agent_core::state::RoomAuthor::Supervisor(entry_supervisor) = &entry.from else {
+            return None;
+        };
+        let choices = agent_core::room::choices(entry.text.as_str())?;
+        Some((id, failure.supervisor.unwrap_or(entry_supervisor), choices))
+    });
+    if let Some((entry_id, supervisor, choices)) = rebuilt {
+        crate::supervisor::choice_form(
+            &mut html,
+            &crate::supervisor::ChoiceForm {
+                entry_id,
+                supervisor,
+                choices: &choices,
+                request: failure.request,
+                selected,
+                note,
+            },
+        );
+    } else {
+        crate::supervisor::choice_retry_form(
+            &mut html,
+            failure.supervisor,
+            failure.reply_to,
+            failure.text,
+            failure.request,
+        );
+    }
+    ResponseHtml(html.finish().into_string()).into_response()
 }
 
 /// The write form, above it the reason the last post was not kept: one `ResponseHtml` answer for a

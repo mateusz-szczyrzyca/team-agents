@@ -278,6 +278,7 @@ async fn actions_preserve_an_open_turn_and_apply_room_retention() -> io::Result<
             Command::Room(RoomRequest::Say {
                 supervisor: None,
                 text: "please inspect".to_owned().try_into().map_err(io::Error::other)?,
+                reply_to: None,
                 request: None,
             })
         )
@@ -481,6 +482,7 @@ async fn dashboard_say(
     let action = RoomRequest::Say {
         supervisor: None,
         text: text.to_owned().try_into().map_err(io::Error::other)?,
+        reply_to: None,
         request: id.map(RoomRequestId::from_str).transpose().map_err(io::Error::other)?,
     };
     let mut request = Request::new(
