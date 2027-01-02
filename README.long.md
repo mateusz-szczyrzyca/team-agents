@@ -2729,7 +2729,9 @@ order:
   arguments and a 10-second bound. With no configured origin the line says `origin not set`.
 - `test lock: free` or `test lock: held by <label> [task <task>] for <minutes> min` — reads the machine's test lock
   (`TEST_LOCK_FILE`, or `/tmp/.make.command.lck` when unset), without exposing the lock path or the holder's working
-  directory. A missing lock file means it is free; an unreadable lock is reported as not readable.
+  directory. A missing lock file means it is free; the label is cut to 64 printable characters (`unknown` when the
+  file names none of them); an unreadable lock, or one whose modification time cannot be read, is reported as not
+  readable.
 - `sizes: verify <GiB> GiB · history <GiB> GiB · measured <minutes> min ago` — the sizes of `AGENTS_HOME/verify/`
   and `history.db` plus `history.db-wal`; if the verify walk reaches its bound, it says `more than <GiB> GiB (not all
   counted)`. The service caches this measurement and walks again at most once every ten minutes.
