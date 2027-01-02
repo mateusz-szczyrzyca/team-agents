@@ -1,9 +1,28 @@
 //! The `host` verb: the report of the host the service gathers and answers. It reads only, it holds no
 //! service-wide slot, and it runs for one requester at a time on a slot of its own.
 
-use agent_core::hostctl::{HostOutcome, HostReply, HostVerb, host_report};
+use agent_core::hostctl::{HostFacts, HostOutcome, HostReply, HostVerb, host_report};
 
 use super::{Carried, Service, own_line};
+
+/// The outcome of a `host` request from its facts: `Failed` when nothing of the host could be read —
+/// the load, the CPU split, the memory, the disk, the process facts and the units — else `Done`. A
+/// services section of only unreadable units counts as unreadable; the caller has that judgement.
+#[must_use]
+pub(super) fn host_outcome(facts: &HostFacts, services_unreadable: bool) -> HostOutcome {
+    if facts.load.is_err()
+        && facts.cpu.is_err()
+        && facts.memory.is_err()
+        && facts.disk.is_err()
+        && facts.top.is_err()
+        && services_unreadable
+    {
+        // Nothing of the host could be read: the report names the reasons and nothing else.
+        HostOutcome::Failed
+    } else {
+        HostOutcome::Done
+    }
+}
 
 /// Carries out a `host` request: one at a time on the host's slot of its own, never holding the
 /// service-wide slot.
@@ -43,16 +62,8 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
         lines.push(own_line(service));
     }
     let text = host_report(&facts);
-    let outcome = if facts.load.is_err()
-        && facts.cpu.is_err()
-        && facts.memory.is_err()
-        && facts.disk.is_err()
-        && services_unreadable
-    {
-        // Nothing of the host could be read: the report names the reasons and nothing else.
-        HostOutcome::Failed
-    } else {
-        HostOutcome::Done
-    };
+    // The process facts count too: readable top sections are readable parts of the report, so a host
+    // whose only readable facts are the process rankings is still `Done`, not `Failed`.
+    let outcome = host_outcome(&facts, services_unreadable);
     Carried::unlogged(HostReply { outcome, text })
 }
