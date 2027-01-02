@@ -22,7 +22,7 @@ use agent_core::hostctl::{
 /// module is the one public way in for the callers that gather facts (`agent`'s service) and their
 /// tests.
 pub use crate::debug::machine::{StatvfsProvider, StatvfsStats, default_statvfs};
-use crate::process::error_chain;
+use crate::process::{CaptureError, CaptureLimits, capture, error_chain};
 
 /// A GiB in bytes, for the GiB the report shows.
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -673,6 +673,11 @@ const LABEL_MAX_CHARS: usize = 64;
 /// The most seconds `podman image inspect` or `git ls-remote` may take.
 const LIVE_SECONDS: u64 = 10;
 
+/// The most bytes of a helper command's output the host report keeps. `podman image inspect` and
+/// `git ls-remote` print a few lines; a command that prints more comes back as its reason rather than
+/// filling the report with its output.
+const HELPER_MAX_BYTES: u64 = 64 * 1024;
+
 /// How long a measurement of the `sizes` section is kept before it is measured again.
 pub const SIZES_REMEASURE: Duration = Duration::from_mins(10);
 
@@ -730,28 +735,39 @@ async fn origin_main(url: &str) -> Result<String, String> {
     Err("git ls-remote printed no refs/heads/main".to_owned())
 }
 
-/// Runs `program` with `args` — never through a shell — and returns its stdout, bounded to `seconds`.
+/// Runs `program` with `args` — never through a shell — and returns its stdout, bounded to `seconds`
+/// and to [`HELPER_MAX_BYTES`].
 ///
 /// # Errors
-/// When the program cannot run, fails, or runs past `seconds`. The program's own stderr is logged
-/// and kept out of the reason.
+/// When the program cannot run, fails, prints more than the byte cap, or runs past `seconds`; a
+/// program that runs past its bound is killed with its whole process group. The program's own stderr
+/// is logged and kept out of the reason.
 async fn run_bounded(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
     let mut command = tokio::process::Command::new(program);
-    command.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let output = match tokio::time::timeout(Duration::from_secs(seconds), command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(source)) => return Err(format!("cannot run {program}: {source}")),
-        Err(_elapsed) => return Err(format!("{program} took more than {seconds} seconds")),
+    command.args(args);
+    let limits = CaptureLimits {
+        timeout: Duration::from_secs(seconds),
+        max_bytes: HELPER_MAX_BYTES,
     };
-    if !output.status.success() {
+    let captured = match capture(command, limits).await {
+        Ok(captured) => captured,
+        Err(CaptureError::Timeout { .. }) => {
+            return Err(format!("{program} took more than {seconds} seconds"));
+        }
+        Err(source) => return Err(format!("cannot run {program}: {}", error_chain(&source))),
+    };
+    if captured.stdout.dropped > 0 || captured.stderr.dropped > 0 {
+        return Err(format!("{program} printed more than {HELPER_MAX_BYTES} bytes"));
+    }
+    if !captured.exit.succeeded() {
         tracing::debug!(
             program,
-            stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+            stderr = %String::from_utf8_lossy(&captured.stderr.bytes).trim(),
             "the helper command of the host report failed"
         );
         return Err(format!("{program} failed"));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&captured.stdout.bytes).into_owned())
 }
 
 /// The holder of the machine's test lock, from the lock file at `path`: its label, the task id its
