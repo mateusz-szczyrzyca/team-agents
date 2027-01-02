@@ -31,6 +31,9 @@ pub(crate) struct Board {
     missing: BTreeMap<CheckName, String>,
     /// The bounded pool of history reads shared by every connection.
     pub(super) history: HistoryWork,
+    /// The end of the restart drain the owner last asked for; `None` before any restart asked, and never saved so a
+    /// restart ends it. The status answers tell it while it has not passed.
+    drain: Mutex<Option<Timestamp>>,
 }
 
 /// Why the board refuses a use of a resource before it touches the lock.
@@ -60,6 +63,7 @@ impl Board {
             devices: BTreeMap::new(),
             missing,
             history: HistoryWork::shared(),
+            drain: Mutex::new(None),
         }
     }
 
@@ -102,6 +106,16 @@ impl Board {
     pub(crate) fn release(&self, name: &CheckName, task: &TaskId, at: Timestamp) -> Result<Release, Refusal> {
         let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(lock.release(name, task, at)?)
+    }
+
+    /// Notes that the owner drains for a waiting restart until `until`; the owner still decides which runs are held.
+    pub(crate) fn set_drain(&self, until: Timestamp) {
+        *self.drain.lock().unwrap_or_else(PoisonError::into_inner) = Some(until);
+    }
+
+    /// The end of the restart drain last asked for, if any; whether it has passed is for the reader to decide.
+    pub(crate) fn drain_until(&self) -> Option<Timestamp> {
+        *self.drain.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The state of each resource, in name order: its holder and waiting callers, and the missing path when unusable.

@@ -2393,6 +2393,11 @@ impl Owner {
                 Box::pin(self.stage_agent_wait_expired(*request)).await?;
             }
         }
+        // While a restart waits, no new run starts: the requests stay queued and are not claimed from the bus until the
+        // lease ends.
+        if self.draining(Timestamp::now(&self.parts.clock)?) {
+            return Ok(());
+        }
         for req in open_requests {
             if req.status != DelegationStatus::Queued || returned.contains(&req.id) {
                 continue;

@@ -29,6 +29,8 @@ pub(super) use self::commit_reminder::CommitLooks;
 mod context_reminder;
 mod controls;
 mod disk;
+#[cfg(test)]
+mod drain_tests;
 mod findings;
 #[cfg(test)]
 mod fixture;
@@ -227,6 +229,10 @@ pub(super) const EVENT_BACKLOG: usize = 1024;
 
 /// Seconds in a minute, for the notice of a hang.
 const SECS_PER_MINUTE: u64 = 60;
+
+/// The longest lease a waiting restart can ask for: at most two minutes, so a helper that stops asking ends the drain by
+/// itself.
+const DRAIN_MAX_SECONDS: u64 = 120;
 
 /// What a connection asks of the owner.
 #[derive(Debug)]
@@ -917,6 +923,12 @@ pub(super) struct Owner {
     /// The queued tasks that wait for their account to have room for another run; the wait is logged once per task, apart
     /// from the wait for the agent.
     account_waits: HashSet<TaskId>,
+    /// When the drain asked by a waiting restart ends: while now is before it, the owner starts no new run. Held in
+    /// memory only: a restart of the daemon ends it.
+    drain_until: Option<Timestamp>,
+    /// The queued tasks whose wait for a restart drain was logged, so that it is told once per task, apart from the
+    /// waits for an agent and an account.
+    drain_waits: HashSet<TaskId>,
     /// When a queued task whose account is held or paused past `limit_wait_minutes` was last tried for a handover and
     /// found no free agent; a task is tried again only after [`held_handover::HELD_HANDOVER_RETRY`]. Not persisted:
     /// after a restart the first pass tries again.
@@ -1282,6 +1294,8 @@ impl Owner {
             warned_investigation_deliveries: HashSet::new(),
             warned_team_replaces: BTreeSet::new(),
             account_waits: HashSet::new(),
+            drain_until: None,
+            drain_waits: HashSet::new(),
             held_handover_tries: BTreeMap::new(),
             cancels: HashMap::new(),
             halts: HashMap::new(),
@@ -1914,6 +1928,8 @@ impl Owner {
             .retain(|task| waiting.iter().any(|item| item.task == *task));
         self.account_waits
             .retain(|task| waiting.iter().any(|item| item.task == *task));
+        self.drain_waits
+            .retain(|task| waiting.iter().any(|item| item.task == *task));
         self.held_handover_tries
             .retain(|task, _| waiting.iter().any(|item| item.task == *task));
         // Fresh assignments must wait even when a reused task has earlier runs. Incumbent retries
@@ -1951,6 +1967,13 @@ impl Owner {
     /// judged with the agent it has then.
     async fn start_if_room(&mut self, item: Queued, going: &mut Vec<Going>) -> Result<(), OwnerError> {
         let task = item.task;
+        // While a restart waits, no new run starts: the task stays queued and starts at the first look after the lease
+        // ends.
+        let now = Timestamp::now(&self.parts.clock)?;
+        if self.draining(now) {
+            self.note_drain_wait(&task)?;
+            return Ok(());
+        }
         // An agent has its limit of runs over all teams: a task whose agent holds it waits, queued, for that run.
         let limit = limit_for(self.parts.settings.config.limits(), item.tier);
         if let Some(holder) = busy_run(&item.agent, limit, going).cloned() {
@@ -1984,6 +2007,7 @@ impl Owner {
         });
         self.agent_waits.remove(&task);
         self.account_waits.remove(&task);
+        self.drain_waits.remove(&task);
         Box::pin(self.start(task)).await
     }
 
@@ -2146,6 +2170,28 @@ impl Owner {
             );
         }
         Ok(())
+    }
+
+    /// Notes that the queued `task` waits for a restart of the daemon; the log says so once, not at every look of the
+    /// loop.
+    fn note_drain_wait(&mut self, task: &TaskId) -> Result<(), OwnerError> {
+        if self.drain_waits.insert(task.clone()) {
+            let located = self.locate(task)?;
+            tracing::info!(
+                event = LogEvent::DecisionTaken.as_str(),
+                decision = "drain_for_restart",
+                team = %located.team,
+                task = %task,
+                result = "wait",
+                "the task waits: it waits for a restart of the daemon"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a restart drain holds new runs at `now`: the lease is still in force.
+    fn draining(&self, now: Timestamp) -> bool {
+        self.drain_until.is_some_and(|until| now < until)
     }
 
     /// Notes that the queued `task` waits because its account has its most runs going; the log says so once, not at every
@@ -4985,6 +5031,7 @@ impl Owner {
                         Command::Accept(request) => self.accept_reply(request, decided_by).await?,
                         Command::Unhold(request) => self.unhold_request(request).await?,
                         Command::Notify(request) => self.notify_command(request, decided_by)?,
+                        Command::DrainForRestart { lease_seconds } => Ok(self.drain_for_restart(lease_seconds)?),
                         other => self.answer(&other).await,
                     };
                     deliver_answer(reply, answer);
@@ -5062,6 +5109,22 @@ impl Owner {
             .collect()
     }
 
+    /// Asks the owner to start no new run until a lease ends while a restart waits; each request lasts `lease_seconds`
+    /// from now, at most 120 seconds, and extends the lease in force but never shortens it.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the clock cannot be read or the end of the lease does not fit a timestamp.
+    pub(super) fn drain_for_restart(&mut self, lease_seconds: u64) -> Result<Reply, OwnerError> {
+        let now = Timestamp::now(&self.parts.clock)?;
+        let lease = lease_seconds.min(DRAIN_MAX_SECONDS);
+        let asked = Timestamp::from_utc(now.as_utc() + time::Duration::seconds(lease.cast_signed()))?;
+        // A renewal never shortens the lease in force: a shorter or zero lease keeps the later end.
+        let until = self.drain_until.map_or(asked, |current| current.max(asked));
+        self.drain_until = Some(until);
+        self.resources.set_drain(until);
+        Ok(Reply::DrainForRestart { until })
+    }
+
     /// The answer to a request.
     async fn answer(&self, command: &Command) -> Result<Reply, Failure> {
         match command {
@@ -5128,7 +5191,17 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "a notification is filed by the owner, not answered from the state".to_owned(),
             }),
-            Command::RestartCheck => Ok(self.restart_check()),
+            Command::RestartCheck => match self.queued_runs() {
+                Ok(queued) => Ok(self.restart_check_with(queued)),
+                Err(error) => Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!("the restart check cannot read the clock: {error}"),
+                }),
+            },
+            Command::DrainForRestart { .. } => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "a drain is set by the owner, not answered from the state".to_owned(),
+            }),
         }
     }
 

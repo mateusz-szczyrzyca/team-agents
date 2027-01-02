@@ -25,6 +25,9 @@ use crate::commands::restart_check;
 const SYSTEMCTL: &str = "systemctl";
 /// How long a restart waits between two checks of the blockers.
 const RESTART_POLL: Duration = Duration::from_secs(10);
+/// The lease a waiting restart asks for on each poll: long enough to cover the next poll and the check, so the drain
+/// ends by itself within this time if the helper stops asking.
+const DRAIN_LEASE_SECONDS: u64 = 6 * RESTART_POLL.as_secs();
 /// How long the daemon may take to answer after its units are restarted.
 const DAEMON_BACK_WITHIN: Duration = Duration::from_secs(60);
 /// How long a restart waits between two asks of the daemon after its restart.
@@ -301,7 +304,28 @@ async fn wait_for_blockers<W: MainMoved>(
     deadline: tokio::time::Instant,
 ) -> Result<Option<String>, Stop> {
     let minutes = service.restart.wait_minutes;
+    // The error chains of the drain failures already logged by this wait: each kind is told once, not at every poll.
+    let mut noted: Vec<String> = Vec::new();
     loop {
+        // The drain is best effort: the restart check that follows decides whether the daemon answers. A failure is
+        // logged once per kind; an older daemon's refusal says that the wait goes on as before.
+        if let Err(error) = status::drain_for_restart(&service.daemon_socket, DRAIN_LEASE_SECONDS).await {
+            let chain = agent_runtime::process::error_chain(&error);
+            if !noted.contains(&chain) {
+                if status::older_daemon(&error) {
+                    tracing::warn!(
+                        error = %chain,
+                        "the daemon does not know drain_for_restart; waiting for the blockers as before"
+                    );
+                } else {
+                    tracing::warn!(
+                        error = %chain,
+                        "the daemon did not take drain_for_restart; waiting for the blockers without the drain"
+                    );
+                }
+                noted.push(chain);
+            }
+        }
         let waiting = match status::check_restart(&service.daemon_socket)
             .await
             .map_err(|error| Stop::Failed(RestartError::Probe(error)))?
@@ -449,6 +473,9 @@ pub(super) async fn notify_human(
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 /// The mode as the notice and the client's help write it.
 fn mode_name(mode: RestartMode) -> &'static str {
     match mode {
@@ -503,6 +530,3 @@ pub(in crate::commands::hostctl) async fn send_authenticated(
     };
     notify::send_authenticated(socket, &request, Some(token), out, answer_within(wait_minutes)).await
 }
-
-#[cfg(test)]
-mod tests;

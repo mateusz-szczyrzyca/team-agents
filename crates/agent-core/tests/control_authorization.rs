@@ -66,6 +66,7 @@ fn command_index(command: &Command) -> usize {
         Command::Vote { .. } => 23,
         Command::Proposals => 24,
         Command::HistoryView(_) => 25,
+        Command::DrainForRestart { .. } => 26,
     }
 }
 
@@ -560,6 +561,7 @@ fn rule_of(command: &Command) -> Rule {
         Command::Gate(_)
         | Command::ResourceRun(_)
         | Command::RestartCheck
+        | Command::DrainForRestart { .. }
         | Command::WorkerRequests(_)
         | Command::Unhold(_) => Rule::Never,
         Command::Room(request) => match request {

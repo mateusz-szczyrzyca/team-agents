@@ -207,6 +207,9 @@ pub(super) fn spawn_blocking_daemon(socket: &Path) -> tokio::task::JoinHandle<()
                 Command::RestartCheck => Reply::RestartCheck {
                     blockers: vec![blocker.clone()],
                 },
+                Command::DrainForRestart { .. } => Reply::DrainForRestart {
+                    until: agent_core::state::Timestamp::EPOCH,
+                },
                 other => panic!("the fake daemon was not asked for this command: {other:?}"),
             };
             let response = Response::ok(request.id, reply);
