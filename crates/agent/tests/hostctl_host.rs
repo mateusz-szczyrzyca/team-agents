@@ -749,6 +749,9 @@ async fn the_report_is_failed_when_no_section_is_readable() -> Result<(), TestEr
         ),
     )?;
     std::fs::set_permissions(bin.join("systemctl"), std::fs::Permissions::from_mode(0o755))?;
+    // A failing fake `podman` keeps the running tag unreadable: a real `podman` on the host with the
+    // image tagged `main-<sha>` would otherwise make the live section readable and the report `Done`.
+    write_program(&bin, "podman", "#!/bin/sh\nexit 1\n")?;
 
     // The statvfs target never exists, so the disk section fails through the real provider.
     let statvfs_target = fixture.root.join("statvfs-target-never-created");
