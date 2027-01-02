@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
+use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts, TopProcesses};
 
 /// The statvfs provider and its system default: `debug::machine` keeps the items `pub(crate)`, this
 /// module is the one public way in for the callers that gather facts (`agent`'s service) and their
@@ -23,6 +23,33 @@ const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// The most bytes of an `str` field of a procfs file that a reader reads.
 const PROCFS_READ_LIMIT: u64 = 1024 * 1024;
+
+/// The CPU split and the process rankings of one sample window.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit of this fix pass"))]
+pub(crate) struct SampleFacts {
+    /// The CPU split over the window, or its reason.
+    pub(crate) cpu: Result<CpuFacts, String>,
+    /// The process rankings over the window, or their reason.
+    pub(crate) top: Result<TopProcesses, String>,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit of this fix pass"))]
+pub(crate) async fn sample_window(
+    procfs: &Path,
+    ticks_per_second: Option<std::num::NonZeroU64>,
+    own_uid: u32,
+    window: Duration,
+    wait: impl FnOnce(Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+) -> SampleFacts {
+    // The branch bodies wait for the GREEN commit; the stub only fails the tests on their reasons.
+    wait(window).await;
+    let known = procfs.is_empty() || ticks_per_second.is_none();
+    std::hint::black_box((own_uid, known));
+    SampleFacts {
+        cpu: Err("stump".to_owned()),
+        top: Err("stump".to_owned()),
+    }
+}
 
 /// The most seconds `systemctl show` may take before its unit line is a failure.
 const SYSTEMCTL_SHOW_SECONDS: u64 = 10;
