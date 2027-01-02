@@ -623,10 +623,7 @@ async fn a_humans_host_request_is_not_written_to_the_room() -> Result<(), TestEr
 
 /// Starts `agent hostctl serve` like `start_service`, with `envs` added: the injected procfs root, sample window and
 /// statvfs target that the fixture asks the service to read instead of the living ones.
-async fn start_service_with(
-    fixture: &mut Fixture,
-    envs: &[(&'static str, String)],
-) -> Result<Child, TestError> {
+async fn start_service_with(fixture: &mut Fixture, envs: &[(&'static str, String)]) -> Result<Child, TestError> {
     let bin = fixture.root.join("bin");
     let mut command = Command::new(env!("CARGO_BIN_EXE_agent"));
     command
@@ -668,10 +665,7 @@ fn write_procfs(dir: &Path) -> Result<(), TestError> {
 
 /// The report's line that starts with `start`, from the client's whole output; `None` when it is missing.
 fn line_starting_with(output: &str, start: &str) -> Option<String> {
-    output
-        .lines()
-        .find(|line| line.starts_with(start))
-        .map(str::to_owned)
+    output.lines().find(|line| line.starts_with(start)).map(str::to_owned)
 }
 
 #[tokio::test]
@@ -686,10 +680,10 @@ async fn the_service_line_shows_the_start_the_service_recorded() -> Result<(), T
     timeout(IO_TIMEOUT, service.wait()).await??;
 
     assert_eq!(first.outcome, HostOutcome::Done, "{}", first.text);
-    let first_line = line_starting_with(&first.text, "agent-hostctl: this service, agent ")
-        .expect("a service line in the report");
-    let second_line = line_starting_with(&second.text, "agent-hostctl: this service, agent ")
-        .expect("a service line in the report");
+    let first_line =
+        line_starting_with(&first.text, "agent-hostctl: this service, agent ").expect("a service line in the report");
+    let second_line =
+        line_starting_with(&second.text, "agent-hostctl: this service, agent ").expect("a service line in the report");
     assert_eq!(first_line, second_line);
     Ok(())
 }
@@ -793,13 +787,10 @@ async fn the_client_prints_the_report_and_exits_zero_when_done() -> Result<(), T
         "{report}"
     );
     let disk = line_starting_with(&report, "disk: ").expect("a disk line");
-    assert!(
-        disk.ends_with("on the filesystem of AGENTS_HOME"),
-        "{report}"
-    );
+    assert!(disk.ends_with("on the filesystem of AGENTS_HOME"), "{report}");
     assert_eq!(
-        line_starting_with(&report, "cpu over "),
-        Some("cpu over 0 s: not readable (the two reads of stat differ by no tick)".to_owned()),
+        line_starting_with(&report, "cpu: "),
+        Some("cpu: not readable (the two reads of stat differ by no tick)".to_owned()),
         "{report}"
     );
     assert!(
