@@ -867,3 +867,116 @@ async fn the_client_without_a_host_credential_fails_naming_what_is_missing() -> 
     );
     Ok(())
 }
+
+/// Adds the pids the process sampling shows in the fixture's procfs: a cargo whose stat the mutator
+/// keeps working on and whose command line names a task (and nothing else but a secret), a writer
+/// whose io it keeps growing and whose working directory names the task, and one whose comm cannot
+/// be read at all.
+fn write_pid_dirs(procfs: &Path) -> Result<(), TestError> {
+    let cargo = procfs.join("100");
+    std::fs::create_dir_all(&cargo)?;
+    std::fs::write(cargo.join("comm"), "cargo\n")?;
+    std::fs::write(cargo.join("stat"), "100 (cargo) R 1 1 1 1 1 0 1 1 1 1 0 0\n")?;
+    std::fs::write(cargo.join("io"), "write_bytes 0\n")?;
+    std::fs::write(
+        cargo.join("cmdline"),
+        "/usr/bin/cargo\u{0}test\u{0}--x\u{0}/home/u/agents/tasks/task-20270101-010203-ab12/x\u{0}SECRET=1\u{0}",
+    )?;
+    let writer = procfs.join("200");
+    std::fs::create_dir_all(&writer)?;
+    std::fs::write(writer.join("comm"), "writer\n")?;
+    std::fs::write(writer.join("stat"), "200 (writer) R 1 1 1 1 1 0 1 1 1 1 0 0\n")?;
+    std::fs::write(writer.join("io"), "write_bytes 0\n")?;
+    std::os::unix::fs::symlink("tasks/task-20270101-010203-ab12/work", writer.join("cwd"))?;
+    let opaque = procfs.join("250");
+    std::fs::create_dir_all(&opaque)?;
+    std::fs::write(opaque.join("stat"), "250 (opaque) R 1 1 1 1 1 0 1 1 1 1 0 0\n")?;
+    std::fs::write(opaque.join("io"), "write_bytes 0\n")?;
+    Ok(())
+}
+
+/// A fake `getconf` for the query the top percentages count by: the ticks per second are the
+/// fixture's own number, so no fact of the running machine enters the pinned parts.
+fn write_fake_getconf(bin: &Path) -> Result<(), TestError> {
+    let getconf = bin.join("getconf");
+    std::fs::write(&getconf, "#!/bin/sh\necho 100\n")?;
+    std::fs::set_permissions(&getconf, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// A mutator in the background: each 250 ms it adds 25 ticks to the cargo's stat and 1.5 MB to the
+/// writer's io, until `stop` is set. A one-second window always sees more than no step, so the two
+/// top sections are filled whatever the request's exact phase in the 250 ms of the mutator.
+fn start_mutator(procfs: PathBuf, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut ticks = 0u64;
+        let mut bytes = 0u64;
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(250));
+            ticks += 25;
+            bytes += 1_500_000;
+            std::fs::write(
+                procfs.join("100").join("stat"),
+                format!("100 (cargo) R 1 1 1 1 1 0 1 1 1 1 {ticks} 0\n"),
+            )
+            .expect("the working process's stat is rewritten");
+            std::fs::write(procfs.join("200").join("io"), format!("write_bytes {bytes}\n"))
+                .expect("the writing process's io is rewritten");
+        }
+    });
+}
+
+/// The report of the service lists the top cpu writers and disk writers of the fake procfs with a
+/// task from the command line or the working directory, counts the unreadable process, and keeps
+/// nothing else of any command line or working directory. That the sections come from the fake whose
+/// two readings are one second apart is the whole test's wait for real time.
+#[tokio::test]
+async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    write_fake_getconf(&fixture.root.join("bin"))?;
+    write_pid_dirs(&fixture.procfs)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let procfs = fixture.procfs.clone();
+    start_mutator(procfs.clone(), Arc::clone(&stop));
+    let mut service = start_service_with(
+        &mut fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "1".to_owned()),
+        ],
+    )
+    .await?;
+    let (code, report) = run_host_client(&fixture).await?;
+    stop.store(true, Ordering::SeqCst);
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+
+    assert_eq!(code, Some(0), "{report}");
+    let cpu = report.find("top cpu:");
+    let writes = report.find("top disk writes:");
+    let held = report.find("processes: 1 not readable").is_some();
+    let (Some(cpu), Some(writes)) = (cpu, writes) else {
+        panic!("there are the two top sections: {report}");
+    };
+    assert!(cpu < writes, "the cpu top comes before the disk top: {report}");
+    assert!(held, "the unreadable process is counted: {report}");
+    let cargo = report
+        .lines()
+        .find(|line| line.starts_with("cargo "))
+        .expect("a cargo line in the top cpu section");
+    assert!(cargo.ends_with("% cpu [task task-20270101-010203-ab12]"), "{cargo}");
+    let writer = report
+        .lines()
+        .find(|line| line.starts_with("writer "))
+        .expect("a writer line in the top disk writes section");
+    assert!(
+        writer.ends_with(" MB/s written [task task-20270101-010203-ab12]"),
+        "{writer}"
+    );
+    assert!(!report.contains("/home/u"), "the report carries no home path: {report}");
+    assert!(
+        !report.contains("SECRET"),
+        "the report carries no command line detail: {report}"
+    );
+    Ok(())
+}
