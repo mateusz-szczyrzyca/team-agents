@@ -173,6 +173,8 @@ impl Mode {
 struct FakeState {
     /// Whether it answers `drain_for_restart` like an older daemon that does not know the command.
     older: bool,
+    /// The refusal it answers `drain_for_restart` with instead of the acknowledgement, when set.
+    drain_refusal: Option<Failure>,
     /// The team it models.
     mode: Mode,
     /// When the drain lease ends, in the daemon's memory.
@@ -192,6 +194,7 @@ impl FakeState {
     fn new(mode: Mode) -> Self {
         Self {
             older: false,
+            drain_refusal: None,
             mode,
             drain_until: None,
             drain_requests: Vec::new(),
@@ -269,6 +272,9 @@ impl FakeState {
         match &request.command {
             Command::DrainForRestart { lease_seconds } => {
                 self.drain_requests.push(*lease_seconds);
+                if let Some(failure) = self.drain_refusal.clone() {
+                    return Ok(Response::error(request.id, failure));
+                }
                 if self.older {
                     return Ok(Response::error(
                         RequestId(0),
@@ -451,3 +457,38 @@ async fn a_force_restart_sends_no_drain() -> Result<(), TestError> {
     );
     Ok(())
 }
+
+/// A daemon that refuses `drain_for_restart` with an internal failure (not an older daemon's unknown command) is logged
+/// once for the wait, and the wait goes on asking the restart check as before.
+#[tokio::test(start_paused = true)]
+async fn a_refused_drain_is_logged_once_and_the_wait_goes_on() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let service = service(dir.path());
+    let listener = UnixListener::bind(&service.daemon_socket)?;
+    let mut fake_state = FakeState::new(Mode::blocker(run_blocker(), Duration::from_secs(5)));
+    fake_state.drain_refusal = Some(Failure {
+        kind: FailureKind::Internal,
+        message: "the owner is busy with a merge".to_owned(),
+    });
+    let fake = Arc::new(Mutex::new(fake_state));
+    let server = tokio::spawn(serve(listener, Arc::clone(&fake)));
+    let events = Events::default();
+    let result = {
+        let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+        wait_for_blockers(&service, None).await
+    };
+    stop(server).await?;
+    let waited = result.ok().expect("the wait ends when the blocker clears");
+    assert_eq!(waited, None, "the refused drain does not stop the restart check");
+    let state = fake.lock().unwrap();
+    assert_eq!(state.drain_requests, vec![60, 60], "a drain is asked before each restart check");
+    assert_eq!(state.restart_checks, 2, "the wait checked the blocker again after the poll");
+    let messages = events.messages();
+    let logged = messages
+        .iter()
+        .filter(|message| message.contains("did not take drain_for_restart"))
+        .count();
+    assert_eq!(logged, 1, "the refusal is logged once for the request: {messages:?}");
+    Ok(())
+}
+

@@ -220,6 +220,21 @@ fn slow(error: &ClientError) -> bool {
 /// # Errors
 /// [`QueryError`] when the daemon cannot be reached or answers with another reply than the acknowledgement.
 pub(crate) async fn drain_for_restart(socket: &Path, lease_seconds: u64) -> Result<(), QueryError> {
+    match tokio::time::timeout(DAEMON_TIMEOUT, ask_drain(socket, lease_seconds)).await {
+        Ok(answer) => answer,
+        // A busy daemon is asked again at the next poll, as `check_restart` does; this poll's ask is given up.
+        Err(_elapsed) => Err(ClientError::Timeout {
+            waited: DAEMON_TIMEOUT,
+        }
+        .into()),
+    }
+}
+
+/// Sends `drain_for_restart` to the daemon at `socket` and checks that the answer is the acknowledgement.
+///
+/// # Errors
+/// [`QueryError`] when the daemon cannot be reached or answers with another reply than the acknowledgement.
+async fn ask_drain(socket: &Path, lease_seconds: u64) -> Result<(), QueryError> {
     let mut connection = Connection::connect(socket).await?;
     let reply = connection
         .request(CLIENT, Command::DrainForRestart { lease_seconds })

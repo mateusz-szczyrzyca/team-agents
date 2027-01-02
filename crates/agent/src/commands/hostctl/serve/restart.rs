@@ -281,19 +281,27 @@ pub(super) async fn restart_in_order(
 async fn wait_for_blockers(service: &Service, mut watch: Option<&mut MainWatch>) -> Result<Option<String>, Stop> {
     let minutes = service.restart.wait_minutes;
     let deadline = Instant::now() + Duration::from_secs(60 * u64::from(minutes));
-    let mut older_noted = false;
+    // The error chains of the drain failures already logged by this wait: each kind is told once, not at every poll.
+    let mut noted: Vec<String> = Vec::new();
     loop {
-        // The drain is best effort: the restart check that follows decides whether the daemon answers, and an older
-        // daemon's refusal is told once and then waited for as before.
-        if let Err(error) = status::drain_for_restart(&service.daemon_socket, DRAIN_LEASE_SECONDS).await
-            && !older_noted
-            && status::older_daemon(&error)
-        {
-            older_noted = true;
-            tracing::warn!(
-                error = %agent_runtime::process::error_chain(&error),
-                "the daemon does not know drain_for_restart; waiting for the blockers as before"
-            );
+        // The drain is best effort: the restart check that follows decides whether the daemon answers. A failure is
+        // logged once per kind; an older daemon's refusal says that the wait goes on as before.
+        if let Err(error) = status::drain_for_restart(&service.daemon_socket, DRAIN_LEASE_SECONDS).await {
+            let chain = agent_runtime::process::error_chain(&error);
+            if !noted.contains(&chain) {
+                if status::older_daemon(&error) {
+                    tracing::warn!(
+                        error = %chain,
+                        "the daemon does not know drain_for_restart; waiting for the blockers as before"
+                    );
+                } else {
+                    tracing::warn!(
+                        error = %chain,
+                        "the daemon did not take drain_for_restart; waiting for the blockers without the drain"
+                    );
+                }
+                noted.push(chain);
+            }
         }
         let waiting = match status::check_restart(&service.daemon_socket)
             .await
