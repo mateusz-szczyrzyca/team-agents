@@ -963,14 +963,11 @@ async fn the_client_without_a_host_credential_fails_naming_what_is_missing() -> 
 const LIVE_ORIGIN: &str = "https://example.com/you/team-agents.git";
 
 /// The fake `podman` that prints the `:latest` and `main-abc1234` tags.
-const PODMAN_MAIN: &str = r#"#!/bin/sh
-echo '["localhost/team-agents:latest","localhost/team-agents:main-abc1234"]'
-"#;
+const PODMAN_MAIN: &str =
+    "#!/bin/sh\necho '[\"localhost/team-agents:latest\",\"localhost/team-agents:main-abc1234\"]'\n";
 
 /// The fake `git` that prints `def5678` for `refs/heads/main`.
-const GIT_MAIN: &str = r#"#!/bin/sh
-printf 'def5678\trefs/heads/main\n'
-"#;
+const GIT_MAIN: &str = "#!/bin/sh\nprintf 'def5678\\trefs/heads/main\\n'\n";
 
 /// Starts the fixture's host service with `origin` (or none when it is `None`), the given fake `podman` and
 /// `git` bodies, and answers one host request. The test lock is free, like `live_reply`.
@@ -982,7 +979,7 @@ async fn live_reply_with(
 ) -> Result<HostReply, TestError> {
     let mut config = configuration(&fixture.root.join("service"), &fixture.home);
     if let Some(origin) = origin {
-        config.push_str(&format!("origin = {origin:?}\n"));
+        config = format!("{config}origin = {origin:?}\n");
     }
     std::fs::write(fixture.root.join("hostctl.toml"), config)?;
     write_program(&fixture.root.join("bin"), "podman", podman_body)?;
