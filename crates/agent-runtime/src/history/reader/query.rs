@@ -8,13 +8,20 @@ use agent_core::state::Timestamp;
 
 use rusqlite::{params_from_iter, types::Value};
 
-use super::{ReadError, Reader, decode_daemon_log, query};
+use super::{Limit, ReadError, Reader, decode_daemon_log, query, take};
 use crate::history::codec::{time_key, time_key_sql};
 use crate::history::migrate::version_of;
 use crate::history::schema::DAEMON_LOGS_VERSION;
 
 /// UTC text padded to nanoseconds, so text order is timestamp order.
 const TIME_KEY: &str = time_key_sql!("l.at");
+
+/// The estimated stored bytes of one daemon log row and its rounds, plus slack for its numbers.
+const LOG_ROW_BYTES_SQL: &str = "256 + octet_length(l.first_at) + octet_length(l.at) + octet_length(l.level) \
+    + octet_length(l.module) + octet_length(l.event) + COALESCE(octet_length(l.team), 0) \
+    + COALESCE(octet_length(l.task), 0) + COALESCE(octet_length(l.run), 0) \
+    + octet_length(l.message) + octet_length(l.fields) + octet_length(l.cut) \
+    + COALESCE((SELECT SUM(COALESCE(octet_length(d.round), 0) + 64) FROM daemon_log_rounds d WHERE d.log = l.id), 0)";
 
 /// SQL and its bound values; only fixed fragments enter the SQL text.
 #[derive(Debug)]
@@ -160,16 +167,45 @@ impl Reader {
     /// # Errors
     /// [`ReadError`] when the database or a selected row is invalid.
     pub fn log_rows(&self, filter: &LogFilter, window: LogWindow) -> Result<Vec<LogEntry>, ReadError> {
+        self.log_rows_within(filter, window, None)
+    }
+
+    /// Reads one snapshot with all filters intersected, in insertion order, within `limit` bytes when given.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the database or a selected row is invalid, the rows pass the budget, or the read is
+    /// cancelled.
+    pub(super) fn log_rows_within(
+        &self,
+        filter: &LogFilter,
+        window: LogWindow,
+        limit: Limit<'_>,
+    ) -> Result<Vec<LogEntry>, ReadError> {
         let snapshot = self.snapshot("daemon_logs")?;
-        if version_of(&snapshot).map_err(query("daemon_logs"))? < DAEMON_LOGS_VERSION {
+        let version = version_of(&snapshot).map_err(query("daemon_logs"))?;
+        if version < DAEMON_LOGS_VERSION {
             return Ok(Vec::new());
         }
-        if filter.grep.is_some() && version_of(&snapshot).map_err(query("daemon_logs"))? < 5 {
+        if filter.grep.is_some() && version < 5 {
             return Ok(Vec::new());
+        }
+        if limit.is_some() {
+            let (sum_sql, sum_values) = log_bytes_query(filter, window);
+            // Read-only access never upgrades an older history; its pre-search schema has no time index.
+            let sum_sql = if version < 5 {
+                sum_sql.replace(" INDEXED BY daemon_logs_by_time", "")
+            } else {
+                sum_sql
+            };
+            let bytes: i64 = snapshot
+                .query_row(&sum_sql, params_from_iter(sum_values), |row| row.get(0))
+                .map_err(query("daemon_logs"))?;
+            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            take(limit, bytes)?;
         }
         let (sql, values) = log_query(filter, window);
         // Read-only access never upgrades an older history; its pre-search schema has no time index.
-        let sql = if version_of(&snapshot).map_err(query("daemon_logs"))? < 5 {
+        let sql = if version < 5 {
             sql.replace(" INDEXED BY daemon_logs_by_time", "")
         } else {
             sql
@@ -180,6 +216,9 @@ impl Reader {
             .map_err(query("daemon_logs"))?;
         let mut entries = Vec::new();
         while let Some(row) = rows.next().map_err(query("daemon_logs"))? {
+            if limit.is_some_and(|bound| (bound.probe)()) {
+                return Err(ReadError::Cancelled);
+            }
             entries.push(decode_daemon_log(&snapshot, row)?);
         }
         if matches!(window, LogWindow::Newest(_) | LogWindow::Before { .. }) {
@@ -189,8 +228,22 @@ impl Reader {
     }
 }
 
-/// Builds the bound query shared by execution and query-plan verification.
-fn log_query(filter: &LogFilter, window: LogWindow) -> (String, Vec<Value>) {
+/// The prefix, predicates, order and limit shared by a log query and its byte sum.
+struct LogPlan {
+    /// The CTE prefix when a text search is given.
+    prefix: &'static str,
+    /// The predicates and their values; the limit value is appended by the caller.
+    selection: Selection,
+    /// The SQL order of the rows.
+    order: &'static str,
+    /// The most rows selected.
+    limit: u32,
+    /// The index hint of a time-only window.
+    index: &'static str,
+}
+
+/// Plans the bound query of `filter` and `window`.
+fn log_plan(filter: &LogFilter, window: LogWindow) -> LogPlan {
     let mut selection = Selection::new(filter);
     let (order, limit) = match window {
         LogWindow::Newest(limit) => ("DESC", limit),
@@ -230,13 +283,43 @@ fn log_query(filter: &LogFilter, window: LogWindow) -> (String, Vec<Value>) {
     } else {
         ""
     };
+    LogPlan {
+        prefix,
+        selection,
+        order,
+        limit,
+        index,
+    }
+}
+
+/// Builds the bound query shared by execution and query-plan verification.
+fn log_query(filter: &LogFilter, window: LogWindow) -> (String, Vec<Value>) {
+    let mut plan = log_plan(filter, window);
     let sql = format!(
-        "{prefix}SELECT l.id,l.first_at,l.at,l.level,l.module,l.event,l.team,l.task,l.run,l.message,l.fields,l.count,l.cut \
-             FROM daemon_logs l{index} WHERE {} ORDER BY l.id {order} LIMIT ?",
-        selection.predicates.join(" AND ")
+        "{}SELECT l.id,l.first_at,l.at,l.level,l.module,l.event,l.team,l.task,l.run,l.message,l.fields,l.count,l.cut \
+             FROM daemon_logs l{} WHERE {} ORDER BY l.id {} LIMIT ?",
+        plan.prefix,
+        plan.index,
+        plan.selection.predicates.join(" AND "),
+        plan.order
     );
-    selection.values.push(i64::from(limit).into());
-    (sql, selection.values)
+    plan.selection.values.push(i64::from(plan.limit).into());
+    (sql, plan.selection.values)
+}
+
+/// Builds the query that sums the estimated bytes of the rows `filter` and `window` select.
+fn log_bytes_query(filter: &LogFilter, window: LogWindow) -> (String, Vec<Value>) {
+    let mut plan = log_plan(filter, window);
+    let sql = format!(
+        "{}SELECT COALESCE(SUM(bytes), 0) FROM (SELECT {LOG_ROW_BYTES_SQL} AS bytes \
+             FROM daemon_logs l{} WHERE {} ORDER BY l.id {} LIMIT ?)",
+        plan.prefix,
+        plan.index,
+        plan.selection.predicates.join(" AND "),
+        plan.order
+    );
+    plan.selection.values.push(i64::from(plan.limit).into());
+    (sql, plan.selection.values)
 }
 
 #[cfg(test)]

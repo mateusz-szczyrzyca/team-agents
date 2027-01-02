@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, path::Path, time::Duration};
 use tokio::sync::Semaphore;
 type Res<T = ()> = Result<T, Failure>;
 /// The most rows one history answer returns.
-const MAX_HISTORY_ROWS: u32 = 1000;
+pub(super) const MAX_HISTORY_ROWS: u32 = 1000;
 /// The most steps one history answer returns.
 const MAX_HISTORY_STEPS: usize = 256;
 /// The most covered runs one history page loads.

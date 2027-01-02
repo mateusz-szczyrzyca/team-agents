@@ -5,10 +5,19 @@ use agent_core::{
     model_profile::{ProfileRow, ReportedUsage, RunFact, profile_rows},
     state::Timestamp,
 };
-use agent_runtime::history::Reader;
+use agent_runtime::history::{ReadError, Reader};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::Path};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+/// The read budget and cancellation probe of a model-profile print.
+#[derive(Clone, Copy)]
+pub(crate) struct ModelRead<'a> {
+    /// The most estimated history bytes to read, or `None` for an unbounded local read.
+    pub(crate) limit: Option<usize>,
+    /// Returns true when the caller cancelled the read.
+    pub(crate) cancelled: &'a dyn Fn() -> bool,
+}
 
 /// Loads ended runs and closed rounds started in the selected local calendar days.
 ///
@@ -23,6 +32,38 @@ pub(crate) fn print(
     out: &mut impl Write,
 ) -> Result<(), LogError> {
     let reader = Reader::open(history)?;
+    print_from_reader(
+        &reader,
+        days,
+        now,
+        zone,
+        format,
+        out,
+        ModelRead {
+            limit: None,
+            cancelled: &|| false,
+        },
+    )
+}
+
+/// Prints the model profiles read from `reader`, stopping when `read.cancelled` is true.
+///
+/// # Errors
+/// As [`print()`], [`LogError::Cancelled`] when the read is cancelled, and [`LogError::Read`] when the facts pass
+/// the read budget.
+pub(crate) fn print_from_reader(
+    reader: &Reader,
+    days: u32,
+    now: Timestamp,
+    zone: Zone,
+    format: CallFormat,
+    out: &mut impl Write,
+    read: ModelRead<'_>,
+) -> Result<(), LogError> {
+    let cancelled = read.cancelled;
+    if cancelled() {
+        return Err(LogError::Cancelled);
+    }
     if days == 0 {
         return print_rows(&[], &[], days, format, out);
     }
@@ -39,9 +80,30 @@ pub(crate) fn print(
     };
     let from = midnight(first)?;
     let to = midnight(next)?;
-    let rounds = reader.round_facts_between(from, to)?;
-    let runs = reader.run_facts_between(from, to)?;
+    let (rounds, runs) = if let Some(limit) = read.limit {
+        reader
+            .model_facts_between_within(from, to, limit, cancelled)
+            .map_err(map_read)?
+    } else {
+        let rounds = reader.round_facts_between(from, to).map_err(map_read)?;
+        if cancelled() {
+            return Err(LogError::Cancelled);
+        }
+        let runs = reader.run_facts_between(from, to).map_err(map_read)?;
+        (rounds, runs)
+    };
+    if cancelled() {
+        return Err(LogError::Cancelled);
+    }
     print_rows(&profile_rows(&rounds, &runs), &runs, days, format, out)
+}
+
+/// Maps a history read failure to the log error, keeping cancellation distinct.
+fn map_read(error: ReadError) -> LogError {
+    match error {
+        ReadError::Cancelled => LogError::Cancelled,
+        error => LogError::Read(error),
+    }
 }
 
 /// Prints all tables in the profile's shared ranking, or one JSON object per row.

@@ -206,7 +206,7 @@ async fn an_over_budget_team_story_is_refused_before_rendering() {
     let accepted = super::answer_within(&HistoryWork::shared(), Some(&path), team_request(&team), 1_000_000)
         .await
         .expect("the small story fits");
-    let agent_core::protocol::Reply::HistoryText { text } = accepted else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = accepted else {
         panic!("expected history text");
     };
     let mut direct = Vec::new();
@@ -290,7 +290,7 @@ async fn a_no_steps_story_whose_records_pass_the_answer_budget_is_served() {
     let whole = super::answer_within(&HistoryWork::shared(), Some(&path), request.clone(), 1_000_000)
         .await
         .expect("the small story fits");
-    let agent_core::protocol::Reply::HistoryText { text } = whole else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = whole else {
         panic!("expected history text");
     };
     let budget = text.len();
@@ -303,7 +303,7 @@ async fn a_no_steps_story_whose_records_pass_the_answer_budget_is_served() {
     let served = super::answer_within(&HistoryWork::shared(), Some(&path), request, budget)
         .await
         .expect("the story text fits the budget");
-    let agent_core::protocol::Reply::HistoryText { text: served_text } = served else {
+    let agent_core::protocol::Reply::HistoryText { text: served_text, .. } = served else {
         panic!("expected history text");
     };
     assert_eq!(served_text, text);
@@ -405,7 +405,7 @@ async fn a_team_story_whose_records_fit_four_times_the_answer_budget_is_served()
     )
     .await
     .expect("the records fit four times the budget");
-    let agent_core::protocol::Reply::HistoryText { text } = served else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = served else {
         panic!("expected history text");
     };
     assert!(text.contains("Team "), "{text}");
@@ -517,7 +517,7 @@ async fn a_stats_view_has_the_database_tables() {
     let reply = answer(&HistoryWork::shared(), Some(&path), request)
         .await
         .expect("the statistics are answered");
-    let agent_core::protocol::Reply::HistoryText { text } = reply else {
+    let agent_core::protocol::Reply::HistoryText { text, .. } = reply else {
         panic!("expected history text");
     };
     let value: serde_json::Value = serde_json::from_str(&text).expect("the statistics are JSON");
@@ -965,4 +965,502 @@ fn a_calls_view_whose_payload_passes_the_read_budget_is_refused() {
     .expect_err("the call's arguments pass the read budget");
 
     assert!(matches!(error, LogError::RecordsTooLarge), "{error:?}");
+}
+
+/// Inserts one call row into `path`'s history and returns its id.
+fn insert_call(path: &std::path::Path, operation: &str, at: &str) -> i64 {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    raw.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+         stdout_bytes,stderr,stderr_bytes) VALUES(?1,'git',?2,'[]',NULL,NULL,NULL,NULL,5,0,'ok','',0,'',0)",
+        rusqlite::params![at, operation],
+    )
+    .expect("the call is written");
+    raw.last_insert_rowid()
+}
+
+#[tokio::test]
+async fn a_calls_answer_returns_its_cursor() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let first = insert_call(&path, "first", "2026-11-21T12:50:00Z");
+    let second = insert_call(&path, "second", "2026-11-21T12:50:01Z");
+    let third = insert_call(&path, "third", "2026-11-21T12:50:02Z");
+    assert!(first < second && second < third);
+    let request = |limit, after| HistoryViewRequest {
+        view: HistoryView::Calls {
+            task: None,
+            run: None,
+            since: None,
+            until: None,
+            limit,
+            json: false,
+            after,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let all = answer(&HistoryWork::shared(), Some(&path), request(10, None))
+        .await
+        .expect("the calls answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = all else {
+        panic!("the calls answer is history text");
+    };
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(
+        text.contains("first") && text.contains("second") && text.contains("third"),
+        "{text}"
+    );
+    assert_eq!(cursor, Some(third));
+
+    let none = answer(&HistoryWork::shared(), Some(&path), request(0, None))
+        .await
+        .expect("the empty calls answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = none else {
+        panic!("the empty calls answer is history text");
+    };
+    assert_eq!(text, "");
+    assert_eq!(cursor, Some(third), "no rows falls back to the newest id");
+
+    let after = answer(&HistoryWork::shared(), Some(&path), request(10, Some(second)))
+        .await
+        .expect("the followed calls answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = after else {
+        panic!("the followed calls answer is history text");
+    };
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.contains("third") && !text.contains("first") && !text.contains("second"),
+        "{text}"
+    );
+    assert_eq!(cursor, Some(third));
+
+    let empty_dir = tempfile::tempdir().expect("a temporary directory");
+    let empty = empty_dir.path().join("history.db");
+    drop(HistoryDb::open(&empty, MaxTextBytes::default()).expect("the history opens"));
+    let none = answer(&HistoryWork::shared(), Some(&empty), request(10, None))
+        .await
+        .expect("the empty history answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = none else {
+        panic!("the empty history answer is history text");
+    };
+    assert_eq!(text, "");
+    assert_eq!(cursor, Some(0));
+}
+
+#[tokio::test]
+async fn models_and_reminders_answers_render_the_tables() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let models = answer(
+        &HistoryWork::shared(),
+        Some(&path),
+        HistoryViewRequest {
+            view: HistoryView::Models { days: 7, json: false },
+            zone: ViewZone::Utc,
+        },
+    )
+    .await
+    .expect("the models answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = models else {
+        panic!("the models answer is history text");
+    };
+    assert_eq!(text, "No runs in the last 7 days.\n");
+    assert_eq!(cursor, None);
+
+    let reminders = answer(
+        &HistoryWork::shared(),
+        Some(&path),
+        HistoryViewRequest {
+            view: HistoryView::Reminders { days: 7 },
+            zone: ViewZone::Utc,
+        },
+    )
+    .await
+    .expect("the reminders answer");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = reminders else {
+        panic!("the reminders answer is history text");
+    };
+    assert_eq!(text, "no reminders in the last 7 days\n");
+    assert_eq!(cursor, None);
+}
+
+/// Inserts one call row with `task` and `run` into `path`'s history and returns its id.
+fn insert_call_of(
+    path: &std::path::Path,
+    operation: &str,
+    at: &str,
+    task: Option<&agent_core::ids::TaskId>,
+    run: Option<&agent_core::ids::RunId>,
+) -> i64 {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    raw.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+         stdout_bytes,stderr,stderr_bytes) VALUES(?1,'git',?2,'[]',NULL,NULL,?3,?4,5,0,'ok','',0,'',0)",
+        rusqlite::params![
+            at,
+            operation,
+            task.map(agent_core::ids::TaskId::as_str),
+            run.map(agent_core::ids::RunId::as_str)
+        ],
+    )
+    .expect("the call is written");
+    raw.last_insert_rowid()
+}
+
+#[tokio::test]
+async fn a_calls_limit_above_the_page_cap_is_refused() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let request = HistoryViewRequest {
+        view: HistoryView::Calls {
+            task: None,
+            run: None,
+            since: None,
+            until: None,
+            limit: u32::MAX,
+            json: false,
+            after: None,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = answer(&HistoryWork::shared(), Some(&path), request)
+        .await
+        .expect_err("a limit above the page cap is refused");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(error.message.contains("exceeds 1000"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_calls_answer_whose_payload_passes_the_read_budget_is_refused_before_loading() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let raw = rusqlite::Connection::open(&path).expect("the history opens");
+    raw.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+         stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-21T12:50:00Z','git','fetch','[]',NULL,NULL,NULL,NULL,\
+         1,0,'ok',CAST(?1 AS TEXT),70000,'',0)",
+        rusqlite::params![vec![0xffu8; 70_000]],
+    )
+    .expect("the call is written");
+    drop(raw);
+    let request = HistoryViewRequest {
+        view: HistoryView::Calls {
+            task: None,
+            run: None,
+            since: None,
+            until: None,
+            limit: 10,
+            json: false,
+            after: None,
+        },
+        zone: ViewZone::Utc,
+    };
+
+    let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 64)
+        .await
+        .expect_err("the payload passes the read budget");
+
+    assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    assert!(
+        error.message.contains("-n") && error.message.contains("--task") && !error.message.contains("--no-steps"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_calls_answer_applies_task_run_and_until_filters() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let task_a: agent_core::ids::TaskId = "task-20261121-132909-0001".parse().expect("a literal id is valid");
+    let task_b: agent_core::ids::TaskId = "task-20261121-132909-0002".parse().expect("a literal id is valid");
+    let run_a: agent_core::ids::RunId = "run-20261121-132909-0001".parse().expect("a literal id is valid");
+    let run_b: agent_core::ids::RunId = "run-20261121-132909-0002".parse().expect("a literal id is valid");
+    let first = insert_call_of(&path, "first", "2026-11-21T12:50:00Z", Some(&task_a), Some(&run_a));
+    insert_call_of(&path, "second", "2026-11-21T12:50:01Z", Some(&task_a), Some(&run_b));
+    insert_call_of(&path, "other", "2026-11-21T12:50:02Z", Some(&task_b), Some(&run_a));
+    let fourth = insert_call_of(&path, "fourth", "2026-11-21T12:50:03Z", Some(&task_a), Some(&run_a));
+    let request = |task: Option<&agent_core::ids::TaskId>,
+                   run: Option<&agent_core::ids::RunId>,
+                   until: Option<&str>,
+                   after: Option<i64>| HistoryViewRequest {
+        view: HistoryView::Calls {
+            task: task.cloned(),
+            run: run.cloned(),
+            since: None,
+            until: until.map(|time| time.parse().expect("a literal time is valid")),
+            limit: 10,
+            json: false,
+            after,
+        },
+        zone: ViewZone::Utc,
+    };
+    let lines = |reply: agent_core::protocol::Reply| match reply {
+        agent_core::protocol::Reply::HistoryText { text, cursor } => (text, cursor),
+        other => panic!("expected history text, got {other:?}"),
+    };
+
+    let (text, cursor) = lines(
+        answer(
+            &HistoryWork::shared(),
+            Some(&path),
+            request(Some(&task_a), None, None, None),
+        )
+        .await
+        .expect("the task's calls"),
+    );
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(
+        text.contains("first") && text.contains("second") && text.contains("fourth"),
+        "{text}"
+    );
+    assert!(!text.contains("other"), "{text}");
+    assert_eq!(cursor, Some(fourth));
+
+    let (text, _) = lines(
+        answer(
+            &HistoryWork::shared(),
+            Some(&path),
+            request(Some(&task_a), Some(&run_a), None, None),
+        )
+        .await
+        .expect("the run's calls"),
+    );
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("first") && text.contains("fourth"), "{text}");
+    assert!(!text.contains("second") && !text.contains("other"), "{text}");
+
+    let (text, _) = lines(
+        answer(
+            &HistoryWork::shared(),
+            Some(&path),
+            request(Some(&task_a), None, Some("2026-11-21T12:50:01Z"), None),
+        )
+        .await
+        .expect("the calls until the time"),
+    );
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("first") && text.contains("second"), "{text}");
+    assert!(!text.contains("fourth") && !text.contains("other"), "{text}");
+
+    let (text, cursor) = lines(
+        answer(
+            &HistoryWork::shared(),
+            Some(&path),
+            request(Some(&task_a), Some(&run_a), None, Some(first)),
+        )
+        .await
+        .expect("the followed calls of the run"),
+    );
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("fourth"), "{text}");
+    assert_eq!(cursor, Some(fourth));
+}
+
+#[tokio::test]
+async fn models_and_reminders_over_the_budget_name_days() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    for view in [
+        HistoryView::Models { days: 7, json: false },
+        HistoryView::Reminders { days: 7 },
+    ] {
+        let request = HistoryViewRequest {
+            view,
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 1)
+            .await
+            .expect_err("the table passes the answer budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("--days") && !error.message.contains("--round"),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_over_budget_table_view_names_no_other_view() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    for (view, other) in [
+        (HistoryView::Models { days: 7, json: false }, "--reminders"),
+        (HistoryView::Reminders { days: 7 }, "--models"),
+    ] {
+        let request = HistoryViewRequest {
+            view,
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 1)
+            .await
+            .expect_err("the table passes the answer budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("a smaller --days") && !error.message.contains(other),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_models_and_reminders_view_is_interrupted() {
+    use agent_core::local_time::Zone;
+    use agent_runtime::history::Reader;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    let reader = Reader::open(&path).expect("the history opens");
+
+    let error = super::render_models(&reader, 7, false, Zone::Utc, &|| true).expect_err("the models view is cancelled");
+    assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
+    assert!(error.message.contains("cancelled"), "{error:?}");
+
+    let error = super::render_reminders(&reader, 7, &|| true).expect_err("the reminders view is cancelled");
+    assert_eq!(error.kind, FailureKind::Refused, "{error:?}");
+    assert!(error.message.contains("cancelled"), "{error:?}");
+}
+
+/// Inserts `count` ended runs of one agent and role at 2026-12-08 into `path`.
+fn seed_many_profile_runs(path: &std::path::Path, count: usize) {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    for index in 0..count {
+        let run = format!("run-20261208-000000-{index:04x}");
+        raw.execute(
+            "INSERT INTO runs (run,team,task,at,agent,tier,cli,role,why,prompt,worktree,branch,cut) VALUES (?1,\
+             'team-20261208-000000-aaaa','task-20261208-000000-aaaa','2026-12-08T10:00:00Z','model-aaaa','normal',\
+             'codex','member','first_run','p','/w','b','')",
+            [&run],
+        )
+        .expect("the run is written");
+        raw.execute(
+            "INSERT INTO run_ends (run,at,how,outcome,cut) VALUES (?1,'2026-12-08T11:00:00Z','reported','DONE','')",
+            [&run],
+        )
+        .expect("the run end is written");
+    }
+}
+
+/// Inserts `count` commit reminders of one agent at 2026-12-08 into `path`.
+fn seed_many_reminders(path: &std::path::Path, count: usize) {
+    let raw = rusqlite::Connection::open(path).expect("the history opens");
+    for _ in 0..count {
+        raw.execute(
+            "INSERT INTO daemon_logs(first_at,at,level,module,event,team,task,run,message,fields,count,cut) VALUES \
+             ('2026-12-08T10:00:00Z','2026-12-08T10:00:00Z','info','agent::daemon','commit_reminded',NULL,NULL,NULL,\
+             'a reminder','{\"agent\":\"claude-1\",\"lines\":1,\"minutes\":1}',1,'')",
+            [],
+        )
+        .expect("the reminder is written");
+    }
+}
+
+#[tokio::test]
+async fn models_and_reminders_are_refused_before_materializing_unbounded_history() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    seed_many_profile_runs(&path, 100);
+    seed_many_reminders(&path, 100);
+    let budget = 8 * 1024;
+    for view in [
+        HistoryView::Models {
+            days: 3650,
+            json: false,
+        },
+        HistoryView::Models { days: 3650, json: true },
+        HistoryView::Reminders { days: 3650 },
+    ] {
+        let request = HistoryViewRequest {
+            view,
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, budget)
+            .await
+            .expect_err("the input passes the read budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("--days") && !error.message.contains("--round"),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn over_budget_models_and_reminders_leave_the_work_pool_responsive() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    seed_many_profile_runs(&path, 100);
+    seed_many_reminders(&path, 100);
+    let budget = 8 * 1024;
+    let work = HistoryWork::shared();
+    let request = |view| HistoryViewRequest {
+        view,
+        zone: ViewZone::Utc,
+    };
+
+    let (first, second, third, fourth) = tokio::join!(
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Models {
+                days: 3650,
+                json: false
+            }),
+            budget
+        ),
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Models { days: 3650, json: true }),
+            budget
+        ),
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Reminders { days: 3650 }),
+            budget
+        ),
+        super::answer_within(
+            &work,
+            Some(&path),
+            request(HistoryView::Reminders { days: 3650 }),
+            budget
+        ),
+    );
+    for result in [first, second, third, fourth] {
+        let error = result.expect_err("the input passes the read budget");
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+    }
+
+    let reply = super::answer_within(
+        &work,
+        Some(&path),
+        request(HistoryView::Models { days: 0, json: false }),
+        budget,
+    )
+    .await
+    .expect("a later small view is served");
+    let agent_core::protocol::Reply::HistoryText { text, cursor } = reply else {
+        panic!("the models answer is history text");
+    };
+    assert_eq!(text, "No runs in the last 0 days.\n");
+    assert_eq!(cursor, None);
 }

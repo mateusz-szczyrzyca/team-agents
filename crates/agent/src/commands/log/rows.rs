@@ -28,7 +28,7 @@ mod tests;
 pub(super) const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How long a daemon follow waits between polls, so its audited requests stay rare.
-const DAEMON_FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const DAEMON_FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How `agent log --calls` prints each call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallFormat {
@@ -163,6 +163,40 @@ impl RowArgs {
             super::calls::Follow::Once
         };
         super::calls::print(path, &query, follow, format, zones.output, out)
+    }
+
+    /// Prints the outside calls through the daemon at `socket`, following with `after` until the connection or stdout
+    /// fails.
+    ///
+    /// # Errors
+    /// [`LogError::Time`] for a `--since` or `--until` that is no time, and what [`super::through::print`] or
+    /// [`super::through::follow`] returns.
+    pub(crate) fn print_calls_daemon(
+        &self,
+        socket: &Path,
+        format: CallFormat,
+        zones: LogZones,
+        view_zone: ViewZone,
+        out: &mut impl Write,
+    ) -> Result<(), LogError> {
+        let since = typed_time(self.since.as_ref(), "--since", zones.input)?;
+        let until = typed_time(self.until.as_ref(), "--until", zones.input)?;
+        let limit = self.limit.unwrap_or(DEFAULT_LINES);
+        let json = format == CallFormat::Json;
+        let view = |after| HistoryView::Calls {
+            task: self.task.clone(),
+            run: self.run.clone(),
+            since,
+            until,
+            limit,
+            json,
+            after,
+        };
+        if self.follow {
+            super::through::follow(socket, view, view_zone, out)
+        } else {
+            super::through::print(socket, view(None), view_zone, out).map(|_cursor| ())
+        }
     }
 
     /// Prints a bounded query of the directly opened history.
