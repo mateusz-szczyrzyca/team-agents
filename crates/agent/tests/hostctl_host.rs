@@ -867,6 +867,153 @@ async fn a_report_is_done_when_only_the_live_section_is_readable() -> Result<(),
     Ok(())
 }
 
+/// Starts the fixture's service for a report whose original sections are all unreadable and answers one
+/// host request: the fake `systemctl` fails, the procfs is empty and the statvfs target never exists, so
+/// load, memory, cpu, disk and services are unreadable. `podman_body` and `git_body` are the fake `live`
+/// programs, `origin` the configured origin, and `lock` the test lock file. The caller prepares whatever
+/// makes the install sections readable; the test lock and the sizes are the caller's to feed too.
+async fn partial_report_reply(
+    fixture: &mut Fixture,
+    origin: Option<&str>,
+    podman_body: &str,
+    git_body: &str,
+    lock: &Path,
+) -> Result<HostReply, TestError> {
+    let procfs = fixture.root.join("empty-procfs");
+    std::fs::create_dir_all(&procfs)?;
+    let bin = fixture.root.join("bin");
+    std::fs::write(
+        bin.join("systemctl"),
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\necho 'cannot open /home/pilot-secret' >&2\nexit 1\n",
+            log = fixture.systemctl_log.to_string_lossy(),
+        ),
+    )?;
+    std::fs::set_permissions(bin.join("systemctl"), std::fs::Permissions::from_mode(0o755))?;
+    write_program(&bin, "podman", podman_body)?;
+    write_program(&bin, "git", git_body)?;
+    let mut config = configuration(&fixture.root.join("service"), &fixture.home);
+    if let Some(origin) = origin {
+        config = format!("{config}origin = {origin:?}\n");
+    }
+    std::fs::write(fixture.root.join("hostctl.toml"), config)?;
+    let statvfs_target = fixture.root.join("statvfs-target-never-created");
+    let service = start_service_with(
+        fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "0".to_owned()),
+            (
+                "AGENT_HOSTCTL_STATVFS_PATH",
+                statvfs_target.to_string_lossy().into_owned(),
+            ),
+            ("TEST_LOCK_FILE", lock.to_string_lossy().into_owned()),
+        ],
+    )
+    .await?;
+    let request = host_request(fixture).await;
+    let reply = match request {
+        Ok(request) => ask_long(&fixture.socket, &request).await,
+        Err(error) => Err(error),
+    };
+    stop_service(service, reply).await
+}
+
+#[tokio::test]
+async fn a_report_is_done_when_only_origin_main_is_readable() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    // The fake `podman` fails, so the running tag is unreadable; `git ls-remote` answers, so the origin
+    // half is the one readable half of `live`.
+    // The test lock is a directory and `verify/` is a file, so neither of those sections can be read.
+    let lock = fixture.root.join("lock-directory");
+    std::fs::create_dir_all(&lock)?;
+    std::fs::write(fixture.home.join("verify"), b"not a directory")?;
+    let reply = partial_report_reply(
+        &mut fixture,
+        Some(LIVE_ORIGIN),
+        "#!/bin/sh\nexit 1\n",
+        GIT_MAIN,
+        &lock,
+    )
+    .await?;
+
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live not readable (podman failed) · origin/main def5678").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "test lock: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "sizes: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_report_is_done_when_only_the_test_lock_is_readable() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    // The lock file does not exist, which the report reads as a free lock; `verify/` is a file, so the
+    // sizes walk fails.
+    let lock = fixture.root.join("no-test-lock");
+    std::fs::write(fixture.home.join("verify"), b"not a directory")?;
+    // No origin is configured and the fake `podman` fails, so both halves of `live` are unreadable.
+    let reply = partial_report_reply(&mut fixture, None, "#!/bin/sh\nexit 1\n", GIT_MAIN, &lock).await?;
+
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "test lock: free").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "sizes: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "live not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_report_is_done_when_only_the_sizes_are_readable() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    // `verify/` does not exist, so the sizes walk reads it as an empty directory; the test lock is a
+    // directory, so that section cannot be read.
+    let lock = fixture.root.join("lock-directory");
+    std::fs::create_dir_all(&lock)?;
+    // No origin is configured and the fake `podman` fails, so both halves of `live` are unreadable.
+    let reply = partial_report_reply(&mut fixture, None, "#!/bin/sh\nexit 1\n", GIT_MAIN, &lock).await?;
+
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "sizes: verify 0.00 GiB").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "test lock: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "live not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_client_prints_the_report_and_exits_zero_when_done() -> Result<(), TestError> {
     let mut fixture = fixture()?;
