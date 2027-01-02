@@ -828,3 +828,32 @@ async fn the_client_prints_the_report_and_exits_zero_when_done() -> Result<(), T
     );
     Ok(())
 }
+
+/// Runs `agent hostctl host --config` with no host credential: no `hostctl.token` in the `AGENTS_HOME` and no
+/// `AGENT_SUPERVISOR_DIR`. Returns the exit code and the stderr.
+async fn run_tokenless_host_client(fixture: &Fixture) -> Result<(Option<i32>, String), TestError> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent"));
+    command
+        .arg("hostctl")
+        .arg("host")
+        .arg("--config")
+        .arg(fixture.root.join("hostctl.toml"))
+        .current_dir(&fixture.root)
+        .kill_on_drop(true);
+    let output = timeout(IO_TIMEOUT, command.output()).await??;
+    Ok((output.status.code(), String::from_utf8(output.stderr)?))
+}
+
+/// A human with no host token and no supervisor directory fails with exit 1 and names what is missing.
+#[tokio::test]
+async fn the_client_without_a_host_credential_fails_naming_what_is_missing() -> Result<(), TestError> {
+    let fixture = fixture()?;
+    // No service runs, so the `AGENTS_HOME` holds no `hostctl.token`; no supervisor directory is named either.
+    let (code, stderr) = run_tokenless_host_client(&fixture).await?;
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("no host credential") && stderr.contains("hostctl.token"),
+        "{stderr}"
+    );
+    Ok(())
+}
