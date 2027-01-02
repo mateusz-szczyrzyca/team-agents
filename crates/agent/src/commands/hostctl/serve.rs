@@ -372,13 +372,25 @@ pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
 ///
 /// # Errors
 /// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
-/// `AGENT_HOSTCTL_SAMPLE_SECONDS` is set, and its value is not a whole number of seconds; the service refuses to
-/// start rather than falling back to the live default by itself.
+/// Why the sample window of `AGENT_HOSTCTL_SAMPLE_SECONDS` was refused.
 #[derive(Debug, thiserror::Error)]
-#[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not a whole number of seconds")]
-pub(crate) struct SampleValueError {
-    /// The value the environment set, as text; a byte that is no text shows as the replacement character.
-    value: String,
+pub(crate) enum SampleValueError {
+    /// The value is no text, so no whole number can be read from it; its bytes show as replacement characters.
+    #[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not text")]
+    NotText {
+        /// The value the environment set, as lossy text of it; the variable carries no secret.
+        value: String,
+    },
+    /// The value is text that is not a whole number of seconds: overflow, invalid digits and the empty value say
+    /// why by their cause; the message carries only the value and not the cause again.
+    #[error("AGENT_HOSTCTL_SAMPLE_SECONDS={value} is not a whole number of seconds")]
+    NotCount {
+        /// The value the environment set, as text; the variable carries no secret.
+        value: String,
+        /// Why the count could not be parsed: overflow or invalid digits, kept as the cause, never repeated.
+        #[source]
+        source: std::num::ParseIntError,
+    },
 }
 
 /// The sample window the report's CPU split takes its two reads of `stat` in, from `AGENT_HOSTCTL_SAMPLE_SECONDS`:
@@ -390,15 +402,13 @@ pub(crate) struct SampleValueError {
 /// [`SampleValueError`] when the variable is set and its value is not a whole number of seconds.
 pub(crate) fn sample_window(seconds: Option<&std::ffi::OsStr>) -> Result<Option<Duration>, SampleValueError> {
     let Some(seconds) = seconds else { return Ok(None) };
-    // The displayed value is the error's text and no data the service keeps: a byte that is no text shows as the
-    // replacement character, and the variable carries no secret.
     let value = seconds.to_string_lossy().into_owned();
-    seconds
-        .to_str()
-        .ok_or_else(|| SampleValueError { value: value.clone() })?
-        .parse::<u64>()
-        .map(|count| Some(Duration::from_secs(count)))
-        .map_err(|_parse: std::num::ParseIntError| SampleValueError { value })
+    // The stub of the RED commit: the lossy text is parsed, so a value that is no text is answered as one failed
+    // count of its replacement text; the GREEN commit retypes the text loss.
+    match value.parse::<u64>() {
+        Ok(count) => Ok(Some(Duration::from_secs(count))),
+        Err(source) => Err(SampleValueError::NotCount { value, source }),
+    }
 }
 
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {

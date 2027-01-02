@@ -5,12 +5,14 @@ use agent_core::hostctl::{
 };
 
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
+use super::SampleValueError;
 use super::{Service, Slot, StatusSignature, carry_out, clone_notice, sample_window};
 
 #[test]
@@ -65,6 +67,21 @@ fn the_sample_window_is_whole_seconds_or_the_default() {
     let err = sample_window(Some(OsStr::new("soon"))).expect_err("soon is not a count");
     assert!(err.to_string().contains("soon"), "{err}");
     assert!(err.to_string().contains("AGENT_HOSTCTL_SAMPLE_SECONDS"), "{err}");
+}
+
+#[test]
+fn the_sample_window_keeps_its_parse_cause_and_names_the_text_loss() {
+    // Overflow and invalid digits keep the parser's cause, which the message does not repeat.
+    let overflow = sample_window(Some(OsStr::new("99999999999999999999999"))).expect_err("overflow");
+    assert!(matches!(&overflow, SampleValueError::NotCount { value, source: _ } if value == "99999999999999999999999"));
+    let digits = sample_window(Some(OsStr::new("0x10"))).expect_err("invalid digits");
+    assert!(matches!(&digits, SampleValueError::NotCount { value, source: _ } if value == "0x10"));
+    let other = sample_window(Some(OsStr::new("soon"))).expect_err("still not a count");
+    assert!(matches!(&other, SampleValueError::NotCount { value, source: _ } if value == "soon"));
+    // A value that is no text is its own cause, not a failed count.
+    let lost = sample_window(Some(OsStr::from_bytes(b"\xff\xfe"))).expect_err("bytes that are not text");
+    assert!(matches!(&lost, SampleValueError::NotText { value } if value.starts_with('\u{fffd}')));
+    assert!(lost.to_string().contains("is not text"), "{lost}");
 }
 
 /// A service whose daemon socket and files live under `dir`, for one verb without a running service loop.
