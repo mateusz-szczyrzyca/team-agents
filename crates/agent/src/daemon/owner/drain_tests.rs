@@ -198,14 +198,22 @@ async fn a_shorter_renewal_does_not_end_an_active_drain() {
 
     owner.drain_for_restart(120).unwrap();
     let zero = owner.drain_for_restart(0).unwrap();
-    assert_eq!(zero, Reply::DrainForRestart { until: at(120) }, "a zero lease keeps the lease in force");
+    assert_eq!(
+        zero,
+        Reply::DrainForRestart { until: at(120) },
+        "a zero lease keeps the lease in force"
+    );
     owner.start_queued().await.unwrap();
     let held = owner.parts.state.find_task(&task(1)).unwrap().member.clone();
     assert_eq!(held.runs().len(), 0, "the queued task stays held while the lease lasts");
 
     daemon.clock.advance(time::Duration::seconds(60));
     let shorter = owner.drain_for_restart(30).unwrap();
-    assert_eq!(shorter, Reply::DrainForRestart { until: at(120) }, "a shorter renewal keeps the later end");
+    assert_eq!(
+        shorter,
+        Reply::DrainForRestart { until: at(120) },
+        "a shorter renewal keeps the later end"
+    );
     owner.start_queued().await.unwrap();
     assert_eq!(
         owner.parts.state.find_task(&task(1)).unwrap().member.runs().len(),
@@ -213,4 +221,3 @@ async fn a_shorter_renewal_does_not_end_an_active_drain() {
         "the queued task stays held after a shorter renewal"
     );
 }
-

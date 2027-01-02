@@ -481,8 +481,15 @@ async fn a_refused_drain_is_logged_once_and_the_wait_goes_on() -> Result<(), Tes
     let waited = result.ok().expect("the wait ends when the blocker clears");
     assert_eq!(waited, None, "the refused drain does not stop the restart check");
     let state = fake.lock().unwrap();
-    assert_eq!(state.drain_requests, vec![60, 60], "a drain is asked before each restart check");
-    assert_eq!(state.restart_checks, 2, "the wait checked the blocker again after the poll");
+    assert_eq!(
+        state.drain_requests,
+        vec![60, 60],
+        "a drain is asked before each restart check"
+    );
+    assert_eq!(
+        state.restart_checks, 2,
+        "the wait checked the blocker again after the poll"
+    );
     let messages = events.messages();
     let logged = messages
         .iter()
@@ -491,4 +498,3 @@ async fn a_refused_drain_is_logged_once_and_the_wait_goes_on() -> Result<(), Tes
     assert_eq!(logged, 1, "the refusal is logged once for the request: {messages:?}");
     Ok(())
 }
-

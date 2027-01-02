@@ -141,7 +141,11 @@ async fn a_drain_holds_the_queued_run_of_an_idle_round_without_blocking_the_rest
         panic!("the restart check answers with its blockers");
     };
 
-    assert_eq!(blockers, Vec::<RestartBlocker>::new(), "a held queued run blocks no restart");
+    assert_eq!(
+        blockers,
+        Vec::<RestartBlocker>::new(),
+        "a held queued run blocks no restart"
+    );
 }
 
 #[tokio::test]
