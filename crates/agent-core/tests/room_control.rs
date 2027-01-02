@@ -225,3 +225,40 @@ fn oversized_room_text_is_refused_when_decoding_every_write_action() {
         ));
     }
 }
+
+#[test]
+fn a_say_request_round_trips_reply_to_and_omits_it_when_absent() {
+    let target: agent_core::state::RoomId = "M-42".parse().unwrap();
+    let with_reply = Request::new(
+        RequestId(1),
+        Client::Cli,
+        Command::Room(RoomRequest::Say {
+            supervisor: None,
+            text: "a) Ship now".to_owned().try_into().unwrap(),
+            reply_to: Some(target.clone()),
+            request: None,
+        }),
+    );
+    let line = with_reply.to_line().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["request"]["reply_to"], "M-42");
+    assert_eq!(Request::from_line(&line).unwrap(), with_reply);
+
+    let without_reply = Request::new(
+        RequestId(2),
+        Client::Cli,
+        Command::Room(RoomRequest::Say {
+            supervisor: None,
+            text: "plain note".to_owned().try_into().unwrap(),
+            reply_to: None,
+            request: None,
+        }),
+    );
+    let omitted_line = without_reply.to_line().unwrap();
+    let omitted_value: serde_json::Value = serde_json::from_str(&omitted_line).unwrap();
+    assert!(
+        omitted_value["request"].get("reply_to").is_none(),
+        "absent reply_to must not be serialized: {omitted_line}"
+    );
+    assert_eq!(Request::from_line(&omitted_line).unwrap(), without_reply);
+}
