@@ -683,6 +683,15 @@ async fn start_service_with(fixture: &mut Fixture, envs: &[(&'static str, String
     Ok(child)
 }
 
+/// Kills `service` and reaps it, then returns `reply` unchanged. The service must be cleaned up on every exit
+/// path, not only when the request succeeded: `kill_on_drop` alone sends `SIGKILL` without waiting, so an early
+/// `?` would leave the killed child a zombie (the note on `Child::start_kill`).
+async fn stop_service(mut service: Child, reply: Result<HostReply, TestError>) -> Result<HostReply, TestError> {
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+    reply
+}
+
 /// Writes the fake procfs files the report reads: a known `stat`, `loadavg` and `meminfo`.
 fn write_procfs(dir: &Path) -> Result<(), TestError> {
     std::fs::create_dir_all(dir)?;
@@ -875,7 +884,7 @@ async fn live_reply(
     let statvfs = fixture.root.join("statvfs-target");
     std::fs::create_dir_all(&statvfs)?;
     let lock = fixture.root.join("no-test-lock");
-    let mut service = start_service_with(
+    let service = start_service_with(
         fixture,
         &[
             ("AGENT_HOSTCTL_PROCFS", procfs),
@@ -885,10 +894,12 @@ async fn live_reply(
         ],
     )
     .await?;
-    let reply = ask_long(&fixture.socket, &host_request(fixture).await?).await?;
-    service.start_kill()?;
-    timeout(IO_TIMEOUT, service.wait()).await??;
-    Ok(reply)
+    let request = host_request(fixture).await;
+    let reply = match request {
+        Ok(request) => ask_long(&fixture.socket, &request).await,
+        Err(error) => Err(error),
+    };
+    stop_service(service, reply).await
 }
 
 #[tokio::test]
@@ -988,7 +999,7 @@ async fn live_reply_with(
     let statvfs = fixture.root.join("statvfs-target");
     std::fs::create_dir_all(&statvfs)?;
     let lock = fixture.root.join("no-test-lock");
-    let mut service = start_service_with(
+    let service = start_service_with(
         fixture,
         &[
             ("AGENT_HOSTCTL_PROCFS", procfs),
@@ -998,10 +1009,12 @@ async fn live_reply_with(
         ],
     )
     .await?;
-    let reply = ask_long(&fixture.socket, &host_request(fixture).await?).await?;
-    service.start_kill()?;
-    timeout(IO_TIMEOUT, service.wait()).await??;
-    Ok(reply)
+    let request = host_request(fixture).await;
+    let reply = match request {
+        Ok(request) => ask_long(&fixture.socket, &request).await,
+        Err(error) => Err(error),
+    };
+    stop_service(service, reply).await
 }
 
 #[tokio::test]
