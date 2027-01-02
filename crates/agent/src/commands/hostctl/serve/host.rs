@@ -58,8 +58,11 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
         && facts.memory.is_err()
         && facts.disk.is_err()
         && services_unreadable
+        && install.live.is_err()
+        && install.test_lock.is_err()
+        && install.sizes.is_err()
     {
-        // Nothing of the host could be read: the report names the reasons and nothing else.
+        // No section of the report could be read: the report names the reasons and nothing else.
         HostOutcome::Failed
     } else {
         HostOutcome::Done
