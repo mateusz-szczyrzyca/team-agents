@@ -8,8 +8,8 @@ use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
 
 use crate::debug::machine::{StatvfsProvider, StatvfsStats};
 
-use super::{cpu_split, disk_facts, load_facts, memory_facts};
 use super::into_lines;
+use super::{cpu_split, disk_facts, load_facts, memory_facts};
 
 /// Writes a procfs file with `content` in `root`.
 fn write(root: &Path, name: &str, content: &str) {
@@ -207,7 +207,7 @@ async fn the_cpu_split_counts_steal_as_work() {
 
 #[test]
 fn a_unit_never_active_prints_since_dash() {
-    let line = into_lines("u.service", "ActiveState=inactive\nActiveEnterTimestamp=\n")
-        .expect("the unit's line is filled in");
+    let line =
+        into_lines("u.service", "ActiveState=inactive\nActiveEnterTimestamp=\n").expect("the unit's line is filled in");
     assert_eq!(line, "u.service inactive since -");
 }
