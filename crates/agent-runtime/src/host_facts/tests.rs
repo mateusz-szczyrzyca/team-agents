@@ -234,7 +234,7 @@ async fn the_test_lock_names_its_label_task_and_age() {
         .expect("the lock is opened")
         .set_modified(SystemTime::now() - Duration::from_mins(7))
         .expect("the mtime is set");
-    let facts = test_lock_facts(&lock).await;
+    let facts = test_lock_facts(&lock).await.expect("the lock is read");
     let holder = facts.holder.as_ref().expect("a holder");
     assert_eq!(holder.label, "rust-tests");
     assert_eq!(holder.task.as_deref(), Some("task-20261231-120000-abcd"));
@@ -246,16 +246,62 @@ async fn the_test_lock_names_its_label_task_and_age() {
         report.contains("test lock: held by rust-tests task task-20261231-120000-abcd for 7 min"),
         "{report}"
     );
-    assert!(!report.contains("/home/u"), "the holder's path never reaches the report: {report}");
+    assert!(
+        !report.contains("/home/u"),
+        "the holder's path never reaches the report: {report}"
+    );
 }
 
 #[tokio::test]
 async fn a_missing_lock_is_free() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let facts = test_lock_facts(&dir.path().join("no-lock-here")).await;
+    let facts = test_lock_facts(&dir.path().join("no-lock-here"))
+        .await
+        .expect("a free lock is read");
     assert_eq!(facts, TestLockFacts { holder: None });
     let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install(facts));
     assert!(report.contains("test lock: free"), "{report}");
+}
+
+#[tokio::test]
+async fn an_oversized_lock_is_not_readable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    // A lock larger than the reader's bound cannot be shown: its holder is unknown, and the section
+    // says so instead of pretending the lock is free.
+    std::fs::write(&lock, "x".repeat(5_000)).expect("the oversized lock is written");
+    let error = test_lock_facts(&lock)
+        .await
+        .expect_err("the lock is larger than the bound");
+    assert!(error.contains("larger than"), "the reason says what is wrong: {error}");
+
+    let install = agent_core::hostctl::HostInstallFacts {
+        live: Ok(agent_core::hostctl::LiveFacts {
+            running: Err("unreadable".into()),
+            origin: None,
+        }),
+        test_lock: Err(error),
+        sizes: Ok(agent_core::hostctl::SizesFacts {
+            verify: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            history: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            measured_minutes: 0,
+        }),
+    };
+    let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install);
+    assert!(
+        report.contains("test lock: not readable"),
+        "an unreadable lock is named, not free: {report}"
+    );
+    assert!(
+        !report.contains(lock.to_string_lossy().as_ref()),
+        "the lock's path never reaches the report: {report}"
+    );
 }
 
 #[tokio::test]
@@ -267,7 +313,10 @@ async fn sizes_are_measured_once_in_ten_minutes() {
     write_sparse(&home.path().join("history.db"), 1 << 29);
 
     let cache = SizesCache::new();
-    let first = cache.sizes(Instant::now(), home.path()).await.expect("the sizes are read");
+    let first = cache
+        .sizes(Instant::now(), home.path())
+        .await
+        .expect("the sizes are read");
     assert_eq!(first.verify.gib, 1.0, "the verify directory is one GiB");
     assert_eq!(first.history.gib, 0.5, "the history is half a GiB");
     assert_eq!(first.measured_minutes, 0);

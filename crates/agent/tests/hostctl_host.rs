@@ -849,7 +849,12 @@ fn write_program(dir: &Path, name: &str, body: &str) -> Result<(), TestError> {
 /// Starts the fixture's service with the fake procfs, a window of 0, a statvfs target, a free test
 /// lock and the given origin, and the fake `podman` and `git` on `PATH`, then answers one host
 /// request. Returns the reply.
-async fn live_reply(fixture: &mut Fixture, origin: &str, podman_tags: &str, git_main: &str) -> Result<HostReply, TestError> {
+async fn live_reply(
+    fixture: &mut Fixture,
+    origin: &str,
+    podman_tags: &str,
+    git_main: &str,
+) -> Result<HostReply, TestError> {
     let config = format!(
         "{}origin = {:?}\n",
         configuration(&fixture.root.join("service"), &fixture.home),

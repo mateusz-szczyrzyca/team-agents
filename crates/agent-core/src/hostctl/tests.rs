@@ -6,9 +6,7 @@ use std::time::{Duration, Instant};
 use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report, host_report_with};
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
 use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
-use super::{
-    HostInstallFacts, LiveFacts, SizeFacts, SizesFacts, TestLockFacts, TestLockHolder,
-};
+use super::{HostInstallFacts, LiveFacts, SizeFacts, SizesFacts, TestLockFacts, TestLockHolder};
 
 /// Every section of [`HostFacts`] readable, with the fixture's known values.
 fn base_facts() -> HostFacts {
