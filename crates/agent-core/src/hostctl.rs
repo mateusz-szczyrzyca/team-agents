@@ -623,6 +623,28 @@ pub fn host_report(facts: &HostFacts) -> String {
         )),
         Err(reason) => lines.push(not_readable("cpu", reason)),
     }
+    match &facts.top {
+        Ok(top) => {
+            if !top.cpu.is_empty() {
+                lines.push("top cpu:".into());
+                for process in &top.cpu {
+                    let task = task_part(process.task.as_deref());
+                    lines.push(format!("{} {:.1}% cpu{task}", process.comm, process.cpu_percent));
+                }
+            }
+            if !top.disk.is_empty() {
+                lines.push("top disk writes:".into());
+                for process in &top.disk {
+                    let task = task_part(process.task.as_deref());
+                    lines.push(format!("{} {:.2} MB/s written{task}", process.comm, process.mb_written));
+                }
+            }
+            if top.unreadable > 0 {
+                lines.push(format!("processes: {} not readable", top.unreadable));
+            }
+        }
+        Err(reason) => lines.push(not_readable("top processes", reason)),
+    }
     match &facts.memory {
         Ok(facts) => lines.push(format!(
             "memory: {:.2} of {:.2} GiB used, {:.2} GiB available · swap {:.2} of {:.2} GiB used",
@@ -645,6 +667,11 @@ pub fn host_report(facts: &HostFacts) -> String {
         Err(reason) => lines.push(not_readable("services", reason)),
     }
     cut_to_bound(lines.join("\n"))
+}
+
+/// Builds the ` [task <id>]` part of a top line, empty without a task.
+fn task_part(task: Option<&str>) -> String {
+    task.map(|task| format!(" [task {task}]")).unwrap_or_default()
 }
 
 /// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes at the end of the last whole line that fits, with
