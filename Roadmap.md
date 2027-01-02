@@ -63,14 +63,6 @@ the bug fixes, report to the human — without becoming a hole:
 |---|---|---|
 | pilot | one supervisor on its own subscription answers the teams' questions and posts in the room, its decisions compared with the human's helper's; asks `agent hostctl` for the rebuild after a team's merge, removes finished teams and may revive a silent daemon; it wrote the task file of team t40m and started it | in progress: live since 30.12; since 02.01 with a second supervisor, `astra` (Codex on another subscription, `agreement = "lead"`, owner 01.01): the pilot leads, astra may object to each of its proposals; the first ten proposals ran from proposal to vote to execution (answers and team removals); next: a duplicate proposal must not reach the human (#1366), and rebuilds that wait behind working teams (#1328, team nki9) |
 
-## What the host looks like, for a supervisor
-
-- task file: `task-hostctl-host-facts.md` (3 items); team e4ac since 01.01;
-- item 1.1 is in `WhatsNew.md` (PR #1359): `agent hostctl host` shows load, CPU busy/idle/disk wait, memory and swap,
-  free disk and the daemon's services, also while a rebuild waits;
-- item 2.1 is in `WhatsNew.md` (PR #1360): it also lists the busiest processes by CPU and disk writes, with their task;
-- in work: whether the live image matches `main`, the test lock and the big directories (item 3.1).
-
 ## Restarts that drain the daemon; reviews keep their head
 
 - task file: `task-bugs-1328-1364-drain-and-review-head.md` (3 items); team nki9 since 02.01;
