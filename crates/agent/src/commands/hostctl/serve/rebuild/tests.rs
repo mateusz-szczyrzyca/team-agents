@@ -30,13 +30,13 @@ struct MovesAt {
 }
 
 impl MainMoved for MovesAt {
-    async fn moved(&mut self) -> bool {
-        self.moves_at.is_some_and(|at| tokio::time::Instant::now() >= at)
+    fn moved(&mut self) -> impl std::future::Future<Output = bool> + Send {
+        std::future::ready(self.moves_at.is_some_and(|at| tokio::time::Instant::now() >= at))
     }
 }
 
 /// A rebuild whose origin/main moves while its first pass waits keeps the deadline of that first pass: the second
-/// pass is refused at the first deadline, not one wait_minutes later.
+/// pass is refused at the first deadline, not one `wait_minutes` later.
 #[tokio::test(start_paused = true)]
 async fn a_rebuild_that_starts_over_keeps_its_first_deadline() {
     let dir = tempfile::tempdir().expect("temp dir");
