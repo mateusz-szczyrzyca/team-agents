@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
 
@@ -366,6 +366,72 @@ fn share(part: u64, total: u64) -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "tick counts never pass 2^53")]
     let total = total as f64;
     part / total * 100.0
+}
+
+/// The most bytes of the machine's test lock file that the reader reads.
+const TEST_LOCK_READ_LIMIT: u64 = 4 * 1024;
+
+/// How long a measurement of the `sizes` section is kept before it is measured again.
+pub const SIZES_REMEASURE: Duration = Duration::from_mins(10);
+
+/// The running image tag and the commit of `origin/main`, from `podman image inspect` and
+/// `git ls-remote`, both with fixed arguments from `hostctl.toml` and a ten-second bound.
+///
+/// A half that cannot be read is its reason in the struct; the other half still comes back.
+pub async fn live_facts(image: &str, origin: Option<&str>) -> agent_core::hostctl::LiveFacts {
+    // RED stub: the two programs are not run yet.
+    let _ = image;
+    agent_core::hostctl::LiveFacts {
+        running: Ok(String::new()),
+        origin: origin.map(|_| Ok(String::new())),
+    }
+}
+
+/// The holder of the machine's test lock, from the lock file at `path`: its label, the task id its
+/// `dir=` line names and the age of the file. No path of the lock file or of the holder's directory
+/// comes back.
+pub async fn test_lock_facts(path: &Path) -> agent_core::hostctl::TestLockFacts {
+    // RED stub: the lock file is never read.
+    let _ = path;
+    agent_core::hostctl::TestLockFacts { holder: None }
+}
+
+/// The service's memory of the last `sizes` measurement: the walk runs at most once every
+/// [`SIZES_REMEASURE`], and the report prints the age of the measurement it shows.
+#[derive(Debug, Default)]
+pub struct SizesCache {
+    /// The last measurement and its moment, when one was taken.
+    last: std::sync::Mutex<Option<(Instant, agent_core::hostctl::SizesFacts)>>,
+}
+
+impl SizesCache {
+    /// A cache with no measurement yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The sizes of `home` at `now`: the last measurement when it is younger than [`SIZES_REMEASURE`],
+    /// otherwise a fresh walk.
+    pub async fn sizes(
+        &self,
+        now: Instant,
+        home: &Path,
+    ) -> Result<agent_core::hostctl::SizesFacts, String> {
+        // RED stub: nothing is measured.
+        let _ = (now, home);
+        Ok(agent_core::hostctl::SizesFacts {
+            verify: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            history: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            measured_minutes: 0,
+        })
+    }
 }
 
 /// Gathers every section of the host report in one struct: the readers run one after another.

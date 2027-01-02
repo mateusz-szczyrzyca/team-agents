@@ -1,7 +1,7 @@
 //! The `host` verb: the report of the host the service gathers and answers. It reads only, it holds no
 //! service-wide slot, and it runs for one requester at a time on a slot of its own.
 
-use agent_core::hostctl::{HostOutcome, HostReply, HostVerb, host_report};
+use agent_core::hostctl::{HostInstallFacts, HostOutcome, HostReply, HostVerb, host_report_with};
 
 use super::{Carried, Service, own_line};
 
@@ -42,7 +42,14 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
     if let Ok(lines) = &mut facts.services {
         lines.push(own_line(service));
     }
-    let text = host_report(&facts);
+    // The three install sections read the running image, the test lock and the sizes; the sizes walk
+    // is cached in the service, so it runs at most once every ten minutes.
+    let install = HostInstallFacts {
+        live: Ok(agent_runtime::host_facts::live_facts(&service.image, service.origin.as_deref()).await),
+        test_lock: Ok(agent_runtime::host_facts::test_lock_facts(&service.test_lock).await),
+        sizes: service.sizes.sizes(std::time::Instant::now(), &service.agents_home).await,
+    };
+    let text = host_report_with(&facts, &install);
     let outcome = if facts.load.is_err()
         && facts.cpu.is_err()
         && facts.memory.is_err()

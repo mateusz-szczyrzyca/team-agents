@@ -3,9 +3,46 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report};
+use super::{CpuFacts, DiskFacts, HostFacts, LoadFacts, MemoryFacts, host_report, host_report_with};
 use super::{HostConfig, NotificationError, RateLimit, TEXT_MAX_BYTES, TITLE_MAX_CHARS, check_notification};
 use super::{HostConfigError, HostOutcome, HostReply, HostRequest, HostVerb, RestartMode};
+use super::{
+    HostInstallFacts, LiveFacts, SizeFacts, SizesFacts, TestLockFacts, TestLockHolder,
+};
+
+/// Every section of [`HostFacts`] readable, with the fixture's known values.
+fn base_facts() -> HostFacts {
+    HostFacts {
+        load: Ok(LoadFacts {
+            one: 50.12,
+            five: 74.5,
+            fifteen: 105.87,
+            cpus: 8,
+        }),
+        cpu: Ok(CpuFacts {
+            busy_percent: 24.7,
+            idle_percent: 13.2,
+            wait_percent: 61.4,
+            blocked: 22,
+            sample_seconds: 1,
+        }),
+        memory: Ok(MemoryFacts {
+            used_gib: 40.16,
+            total_gib: 62.71,
+            available_gib: 21.34,
+            swap_used_gib: 0.0,
+            swap_total_gib: 4.0,
+        }),
+        disk: Ok(DiskFacts {
+            free_gib: 512.33,
+            size_gib: 1024.0,
+            used_percent: 49.97,
+        }),
+        services: Ok(vec![
+            "team-agents-daemon.service active since 2027-01-01 12:34:56 CET".into(),
+        ]),
+    }
+}
 
 /// A configuration with every key of the design, as `config/hostctl.example.toml` has them.
 const DESIGN: &str = r#"
@@ -259,6 +296,87 @@ fn host_report_prints_every_section_in_order() {
          team-agents-daemon.service active since 2027-01-01 12:34:56 CET\n\
          team-agents-web.service active since 2027-01-01 08:01:02 CET\n\
          agent-hostctl: this service, agent 1.2.3, up since 2027-01-01 12:00:00 CET"
+    );
+}
+
+#[test]
+fn host_report_with_prints_the_live_test_lock_and_sizes_sections() {
+    let facts = base_facts();
+    let install = HostInstallFacts {
+        live: Ok(LiveFacts {
+            running: Ok("main-abc1234".to_owned()),
+            origin: Some(Ok("def5678".to_owned())),
+        }),
+        test_lock: Ok(TestLockFacts {
+            holder: Some(TestLockHolder {
+                label: "rust-tests".to_owned(),
+                task: Some("task-20261231-120000-abcd".to_owned()),
+                minutes: 7,
+            }),
+        }),
+        sizes: Ok(SizesFacts {
+            verify: SizeFacts {
+                gib: 12.0,
+                complete: true,
+            },
+            history: SizeFacts {
+                gib: 0.5,
+                complete: true,
+            },
+            measured_minutes: 2,
+        }),
+    };
+    assert_eq!(
+        host_report_with(&facts, &install),
+        "load: 1m 50.12 5m 74.50 15m 105.87 · cpus 8\n\
+         cpu over 1 s: busy 24.7% · idle 13.2% · waiting on disk 61.4% · blocked on disk 22 processes\n\
+         memory: 40.16 of 62.71 GiB used, 21.34 GiB available · swap 0.00 of 4.00 GiB used\n\
+         disk: 512.33 GiB free of 1024.00 GiB (50.0% used) on the filesystem of AGENTS_HOME\n\
+         live main-abc1234 · origin/main def5678 (ahead)\n\
+         test lock: held by rust-tests task task-20261231-120000-abcd for 7 min\n\
+         sizes: verify 12.00 GiB · history 0.50 GiB · measured 2 min ago\n\
+         services:\n\
+         team-agents-daemon.service active since 2027-01-01 12:34:56 CET"
+    );
+}
+
+#[test]
+fn host_report_with_names_a_free_lock_and_a_partial_size() {
+    let facts = HostFacts {
+        load: Err("cannot read loadavg".into()),
+        cpu: Err("cannot read stat".into()),
+        memory: Err("cannot read meminfo".into()),
+        disk: Err("cannot statvfs the filesystem of AGENTS_HOME".into()),
+        services: Err("systemctl show failed".into()),
+    };
+    let install = HostInstallFacts {
+        live: Ok(LiveFacts {
+            running: Err("cannot run podman".into()),
+            origin: None,
+        }),
+        test_lock: Ok(TestLockFacts { holder: None }),
+        sizes: Ok(SizesFacts {
+            verify: SizeFacts {
+                gib: 64.0,
+                complete: false,
+            },
+            history: SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            measured_minutes: 0,
+        }),
+    };
+    assert_eq!(
+        host_report_with(&facts, &install),
+        "load: not readable (cannot read loadavg)\n\
+         cpu: not readable (cannot read stat)\n\
+         memory: not readable (cannot read meminfo)\n\
+         disk: not readable (cannot statvfs the filesystem of AGENTS_HOME)\n\
+         live not readable (cannot run podman) · origin not set\n\
+         test lock: free\n\
+         sizes: verify more than 64.00 GiB (not all counted) · history 0.00 GiB · measured 0 min ago\n\
+         services: not readable (systemctl show failed)"
     );
 }
 

@@ -2,14 +2,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
+use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts, TestLockFacts};
 
 use crate::debug::machine::{StatvfsProvider, StatvfsStats};
 
 use super::into_lines;
-use super::{cpu_split, disk_facts, load_facts, memory_facts};
+use super::{SIZES_REMEASURE, SizesCache, cpu_split, disk_facts, load_facts, memory_facts, test_lock_facts};
 
 /// Writes a procfs file with `content` in `root`.
 fn write(root: &Path, name: &str, content: &str) {
@@ -210,4 +210,115 @@ fn a_unit_never_active_prints_since_dash() {
     let line =
         into_lines("u.service", "ActiveState=inactive\nActiveEnterTimestamp=\n").expect("the unit's line is filled in");
     assert_eq!(line, "u.service inactive since -");
+}
+
+/// Writes a sparse file of `bytes` at `path`: its length is `bytes`, but no disk blocks are used.
+fn write_sparse(path: &Path, bytes: u64) {
+    let file = std::fs::File::create(path).expect("the sparse file is created");
+    file.set_len(bytes).expect("the sparse file takes its length");
+}
+
+#[tokio::test]
+async fn the_test_lock_names_its_label_task_and_age() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    std::fs::write(
+        &lock,
+        "label=rust-tests\ndir=/home/u/x/task-20261231-120000-abcd/22/verify\npid=42\npgid=42\n",
+    )
+    .expect("the fake lock is written");
+    // The lock was taken seven minutes ago: its age comes from the file's mtime.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&lock)
+        .expect("the lock is opened")
+        .set_modified(SystemTime::now() - Duration::from_mins(7))
+        .expect("the mtime is set");
+    let facts = test_lock_facts(&lock).await;
+    let holder = facts.holder.as_ref().expect("a holder");
+    assert_eq!(holder.label, "rust-tests");
+    assert_eq!(holder.task.as_deref(), Some("task-20261231-120000-abcd"));
+    assert_eq!(holder.minutes, 7);
+
+    // The section names the label, the task and the age, and no path of the holder's directory.
+    let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install(facts.clone()));
+    assert!(
+        report.contains("test lock: held by rust-tests task task-20261231-120000-abcd for 7 min"),
+        "{report}"
+    );
+    assert!(!report.contains("/home/u"), "the holder's path never reaches the report: {report}");
+}
+
+#[tokio::test]
+async fn a_missing_lock_is_free() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let facts = test_lock_facts(&dir.path().join("no-lock-here")).await;
+    assert_eq!(facts, TestLockFacts { holder: None });
+    let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install(facts));
+    assert!(report.contains("test lock: free"), "{report}");
+}
+
+#[tokio::test]
+async fn sizes_are_measured_once_in_ten_minutes() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let verify = home.path().join("verify");
+    std::fs::create_dir_all(&verify).expect("the verify directory is made");
+    write_sparse(&verify.join("a"), 1 << 30);
+    write_sparse(&home.path().join("history.db"), 1 << 29);
+
+    let cache = SizesCache::new();
+    let first = cache.sizes(Instant::now(), home.path()).await.expect("the sizes are read");
+    assert_eq!(first.verify.gib, 1.0, "the verify directory is one GiB");
+    assert_eq!(first.history.gib, 0.5, "the history is half a GiB");
+    assert_eq!(first.measured_minutes, 0);
+
+    // A new GiB appears, but the measurement is younger than the window: it is not walked again.
+    write_sparse(&verify.join("b"), 1 << 30);
+    let second = cache
+        .sizes(Instant::now() + Duration::from_mins(1), home.path())
+        .await
+        .expect("the sizes are reused");
+    assert_eq!(second.verify.gib, 1.0, "the walk is not repeated within the window");
+    assert_eq!(second.measured_minutes, 1);
+
+    // Past the window the walk runs again and keeps the newer measurement.
+    let third = cache
+        .sizes(Instant::now() + SIZES_REMEASURE + Duration::from_mins(1), home.path())
+        .await
+        .expect("the sizes are read again");
+    assert_eq!(third.verify.gib, 2.0, "the walk sees the second GiB");
+    assert_eq!(third.measured_minutes, 0);
+}
+
+/// Every section of the base report unreadable, so a test reads only the install sections.
+fn every_section_unreadable() -> agent_core::hostctl::HostFacts {
+    agent_core::hostctl::HostFacts {
+        load: Err("unreadable".into()),
+        cpu: Err("unreadable".into()),
+        memory: Err("unreadable".into()),
+        disk: Err("unreadable".into()),
+        services: Err("unreadable".into()),
+    }
+}
+
+/// The install facts of a test that checks only the `test lock` section.
+fn install(test_lock: TestLockFacts) -> agent_core::hostctl::HostInstallFacts {
+    agent_core::hostctl::HostInstallFacts {
+        live: Ok(agent_core::hostctl::LiveFacts {
+            running: Ok("main-abc1234".into()),
+            origin: None,
+        }),
+        test_lock: Ok(test_lock),
+        sizes: Ok(agent_core::hostctl::SizesFacts {
+            verify: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            history: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            measured_minutes: 0,
+        }),
+    }
 }

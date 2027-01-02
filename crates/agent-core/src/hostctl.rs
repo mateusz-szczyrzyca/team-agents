@@ -535,6 +535,77 @@ pub struct DiskFacts {
     pub used_percent: f64,
 }
 
+/// The running image and the commit of `origin`'s `main`, for the `live` section.
+///
+/// Each half is read on its own: one that cannot be read is named in the report and the other still
+/// shows. `origin` is [`None`] when `hostctl.toml` names no origin, so there is nothing to compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveFacts {
+    /// The tag of the running image (`main-<sha>`), from `podman image inspect`, or why it could not
+    /// be read.
+    pub running: Result<String, String>,
+    /// The commit of `origin`'s `main` and whether the running image is at it, or why it could not be
+    /// read; [`None`] when the configuration names no origin.
+    pub origin: Option<Result<String, String>>,
+}
+
+/// The holder of the machine's test lock, for the `test lock` section.
+///
+/// Only the holder's own label, the task id it names and the age of the lock file leave the reader;
+/// the directory it runs in and everything else of the lock file stay out of the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestLockFacts {
+    /// The holder, or [`None`] when there is no lock file and the lock is free.
+    pub holder: Option<TestLockHolder>,
+}
+
+/// The holder of the machine's test lock as the report shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestLockHolder {
+    /// The label the holder wrote (`label=<label>`).
+    pub label: String,
+    /// The task id named in the holder's `dir=` line, when it names one.
+    pub task: Option<String>,
+    /// How many whole minutes ago the lock file was last written.
+    pub minutes: u64,
+}
+
+/// One size of the `sizes` section, in GiB.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SizeFacts {
+    /// The size in GiB.
+    pub gib: f64,
+    /// Whether the whole size was counted; `false` when the walk hit its bound, so the size is a lower
+    /// bound and the report prints `more than`.
+    pub complete: bool,
+}
+
+/// The size of the build directory and of the history of `AGENTS_HOME`, for the `sizes` section.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SizesFacts {
+    /// The `verify/` directory of `AGENTS_HOME`, where the gate's build directories live.
+    pub verify: SizeFacts,
+    /// `history.db` and `history.db-wal` of `AGENTS_HOME` together.
+    pub history: SizeFacts,
+    /// How many whole minutes ago the sizes were measured.
+    pub measured_minutes: u64,
+}
+
+/// The facts the host report adds besides load, CPU, memory, disk and the services: what runs live,
+/// who holds the test lock and how big the build directory and the history are.
+///
+/// Like [`HostFacts`], one [`Result`] per section: `Ok` is readable, `Err` names what could not be
+/// read. [`host_report_with`] turns it into the report's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostInstallFacts {
+    /// The running image and `origin/main`.
+    pub live: Result<LiveFacts, String>,
+    /// The holder of the machine's test lock.
+    pub test_lock: Result<TestLockFacts, String>,
+    /// The size of the build directory and of the history.
+    pub sizes: Result<SizesFacts, String>,
+}
+
 /// The facts of the host, one [`Result`] per section: `Ok` is readable, `Err` names what could not be read.
 ///
 /// It is plain data on purpose: [`host_report`] turns it into the answer's text, and every value comes
@@ -608,6 +679,19 @@ pub fn host_report(facts: &HostFacts) -> String {
         Err(reason) => lines.push(not_readable("services", reason)),
     }
     cut_to_bound(lines.join("\n"))
+}
+
+/// Formats the host facts and the install facts into the answer's text: the same sections as
+/// [`host_report`], plus `live`, `test lock` and `sizes` between `disk` and `services`, cut at
+/// [`HOST_REPORT_MAX_BYTES`] bytes.
+///
+/// # Errors
+/// Never returns an error: a section that cannot be read is named in the text.
+#[must_use]
+pub fn host_report_with(facts: &HostFacts, install: &HostInstallFacts) -> String {
+    // RED stub: the three sections are not printed yet.
+    let _ = install;
+    host_report(facts)
 }
 
 /// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes at the end of the last whole line that fits, with

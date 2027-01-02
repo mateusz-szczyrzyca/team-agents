@@ -838,6 +838,92 @@ async fn the_client_prints_the_report_and_exits_zero_when_done() -> Result<(), T
     Ok(())
 }
 
+/// Writes an executable fake program `name` in `dir` with `body` as its text.
+fn write_program(dir: &Path, name: &str, body: &str) -> Result<(), TestError> {
+    let path = dir.join(name);
+    std::fs::write(&path, body)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// Starts the fixture's service with the fake procfs, a window of 0, a statvfs target, a free test
+/// lock and the given origin, and the fake `podman` and `git` on `PATH`, then answers one host
+/// request. Returns the reply.
+async fn live_reply(fixture: &mut Fixture, origin: &str, podman_tags: &str, git_main: &str) -> Result<HostReply, TestError> {
+    let config = format!(
+        "{}origin = {:?}\n",
+        configuration(&fixture.root.join("service"), &fixture.home),
+        origin
+    );
+    std::fs::write(fixture.root.join("hostctl.toml"), config)?;
+    write_program(
+        &fixture.root.join("bin"),
+        "podman",
+        &format!("#!/bin/sh\necho '{podman_tags}'\n"),
+    )?;
+    write_program(
+        &fixture.root.join("bin"),
+        "git",
+        &format!("#!/bin/sh\nprintf '{git_main}\\trefs/heads/main\\n'\n"),
+    )?;
+    let procfs = fixture.procfs.to_string_lossy().into_owned();
+    let statvfs = fixture.root.join("statvfs-target");
+    std::fs::create_dir_all(&statvfs)?;
+    let lock = fixture.root.join("no-test-lock");
+    let mut service = start_service_with(
+        fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "0".to_owned()),
+            ("AGENT_HOSTCTL_STATVFS_PATH", statvfs.to_string_lossy().into_owned()),
+            ("TEST_LOCK_FILE", lock.to_string_lossy().into_owned()),
+        ],
+    )
+    .await?;
+    let reply = ask_long(&fixture.socket, &host_request(fixture).await?).await?;
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+    Ok(reply)
+}
+
+#[tokio::test]
+async fn live_says_ahead_when_origin_main_differs() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply(
+        &mut fixture,
+        "https://example.com/you/team-agents.git",
+        r#"["localhost/team-agents:latest","localhost/team-agents:main-abc1234"]"#,
+        "def5678",
+    )
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live main-abc1234 · origin/main def5678 (ahead)").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_says_same_when_they_match() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply(
+        &mut fixture,
+        "https://example.com/you/team-agents.git",
+        r#"["localhost/team-agents:latest","localhost/team-agents:main-abc1234"]"#,
+        "abc1234",
+    )
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live main-abc1234 · origin/main abc1234 (same)").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
 /// Runs `agent hostctl host --config` with no host credential: no `hostctl.token` in the `AGENTS_HOME` and no
 /// `AGENT_SUPERVISOR_DIR`. Returns the exit code and the stderr.
 async fn run_tokenless_host_client(fixture: &Fixture) -> Result<(Option<i32>, String), TestError> {

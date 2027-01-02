@@ -297,6 +297,16 @@ struct Service {
     host_slot: Slot,
     /// The units of `hostctl.toml`, which the `host` verbs' services section shows.
     units: Vec<String>,
+    /// The image name of `hostctl.toml`: the `live` section looks up its `:latest` tags.
+    image: String,
+    /// The origin of `hostctl.toml`: the `live` section reads its `main`; `None` when the file names none.
+    origin: Option<String>,
+    /// The machine's test lock file: `TEST_LOCK_FILE` or `/tmp/.make.command.lck`, read once at boot;
+    /// the `test lock` section reads it.
+    test_lock: PathBuf,
+    /// The memory of the last `sizes` measurement of `AGENTS_HOME`, so the walk runs at most once
+    /// every ten minutes.
+    sizes: agent_runtime::host_facts::SizesCache,
     /// Where the procfs root is, usually `/proc`; the tests read a fake one. `run` reads it once at boot from
     /// `AGENT_HOSTCTL_PROCFS`, a variable meant for the tests of a spawned service; a live service has it unset.
     procfs: PathBuf,
@@ -434,6 +444,11 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         slot: Slot::new(),
         host_slot: Slot::new(),
         units: config.units().to_vec(),
+        image: config.image().to_owned(),
+        origin: config.origin().map(str::to_owned),
+        test_lock: std::env::var_os("TEST_LOCK_FILE")
+            .map_or_else(|| PathBuf::from("/tmp/.make.command.lck"), PathBuf::from),
+        sizes: agent_runtime::host_facts::SizesCache::new(),
         procfs: std::env::var_os("AGENT_HOSTCTL_PROCFS").map_or_else(|| PathBuf::from("/proc"), PathBuf::from),
         sample,
         disk_target: std::env::var_os("AGENT_HOSTCTL_STATVFS_PATH")
