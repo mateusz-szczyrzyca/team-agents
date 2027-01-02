@@ -620,3 +620,192 @@ async fn a_humans_host_request_is_not_written_to_the_room() -> Result<(), TestEr
     assert!(audits.is_empty(), "{audits:?}");
     Ok(())
 }
+
+/// Starts `agent hostctl serve` like `start_service`, with `envs` added: the injected procfs root, sample window and
+/// statvfs target that the fixture asks the service to read instead of the living ones.
+async fn start_service_with(
+    fixture: &mut Fixture,
+    envs: &[(&'static str, String)],
+) -> Result<Child, TestError> {
+    let bin = fixture.root.join("bin");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent"));
+    command
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(fixture.root.join("hostctl.toml"))
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .current_dir(&fixture.root)
+        .kill_on_drop(true)
+        .stderr(std::process::Stdio::piped());
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    let child = command.spawn()?;
+    timeout(IO_TIMEOUT, async {
+        while !serves_privately(&fixture.socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(child)
+}
+
+/// Writes the fake procfs files the report reads: a known `stat`, `loadavg` and `meminfo`.
+fn write_procfs(dir: &Path) -> Result<(), TestError> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(
+        dir.join("stat"),
+        "cpu  100 0 0 700 100 0 0 0 0 0\nprocs_running 5\nprocs_blocked 3\n",
+    )?;
+    std::fs::write(dir.join("loadavg"), "50.12 74.50 105.87 5/918 21999\n")?;
+    std::fs::write(
+        dir.join("meminfo"),
+        "MemTotal:        65720320 kB\nMemAvailable:    22385000 kB\nSwapTotal:         4194304 kB\nSwapFree:          4194304 kB\n",
+    )?;
+    Ok(())
+}
+
+/// The report's line that starts with `start`, from the client's whole output; `None` when it is missing.
+fn line_starting_with(output: &str, start: &str) -> Option<String> {
+    output
+        .lines()
+        .find(|line| line.starts_with(start))
+        .map(str::to_owned)
+}
+
+#[tokio::test]
+async fn the_service_line_shows_the_start_the_service_recorded() -> Result<(), TestError> {
+    // Without the injected window the sample is its one second, so the two host requests are more
+    // than a second apart: with the start read per request the two service lines differ.
+    let mut fixture = fixture()?;
+    let mut service = start_service_with(&mut fixture, &[]).await?;
+    let first = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
+    let second = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+
+    assert_eq!(first.outcome, HostOutcome::Done, "{}", first.text);
+    let first_line = line_starting_with(&first.text, "agent-hostctl: this service, agent ")
+        .expect("a service line in the report");
+    let second_line = line_starting_with(&second.text, "agent-hostctl: this service, agent ")
+        .expect("a service line in the report");
+    assert_eq!(first_line, second_line);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_report_is_failed_when_no_section_is_readable() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let procfs = fixture.root.join("empty-procfs");
+    std::fs::create_dir_all(&procfs)?;
+    // The fake systemctl writes what it cannot name into its stderr: a path that must not reach the report.
+    let bin = fixture.root.join("bin");
+    std::fs::write(
+        bin.join("systemctl"),
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\necho 'cannot open /home/pilot-secret' >&2\nexit 1\n",
+            log = fixture.systemctl_log.to_string_lossy(),
+        ),
+    )?;
+    std::fs::set_permissions(bin.join("systemctl"), std::fs::Permissions::from_mode(0o755))?;
+
+    // The statvfs target never exists, so the disk section fails through the real provider.
+    let statvfs_target = fixture.root.join("statvfs-target-never-created");
+    let mut service = start_service_with(
+        &mut fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "0".to_owned()),
+            (
+                "AGENT_HOSTCTL_STATVFS_PATH",
+                statvfs_target.to_string_lossy().into_owned(),
+            ),
+        ],
+    )
+    .await?;
+    let reply = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(!reply.text.contains("/home"), "{}", reply.text);
+    assert!(!reply.text.contains("cannot open"), "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "load: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "memory: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "disk: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_client_prints_the_report_and_exits_zero_when_done() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let procfs = fixture.root.join("procfs");
+    write_procfs(&procfs)?;
+    let statvfs_target = fixture.root.join("statvfs-target");
+    std::fs::create_dir_all(&statvfs_target)?;
+    let mut service = start_service_with(
+        &mut fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "0".to_owned()),
+            (
+                "AGENT_HOSTCTL_STATVFS_PATH",
+                statvfs_target.to_string_lossy().into_owned(),
+            ),
+        ],
+    )
+    .await?;
+    let (code, report) = run_host_client(&fixture).await?;
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+
+    assert_eq!(code, Some(0), "{report}");
+    let cpus = u32::try_from(std::thread::available_parallelism()?.get())?;
+    assert_eq!(
+        line_starting_with(&report, "load: "),
+        Some(format!("load: 1m 50.12 5m 74.50 15m 105.87 · cpus {cpus}")),
+        "{report}"
+    );
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    assert_eq!(
+        line_starting_with(&report, "memory: "),
+        Some(format!(
+            "memory: {:.2} of {:.2} GiB used, {:.2} GiB available · swap {:.2} of {:.2} GiB used",
+            (65_720_320.0 - 22_385_000.0) * 1024.0 / gib,
+            65_720_320.0 * 1024.0 / gib,
+            22_385_000.0 * 1024.0 / gib,
+            (4_194_304.0 - 4_194_304.0) * 1024.0 / gib,
+            4_194_304.0 * 1024.0 / gib,
+        )),
+        "{report}"
+    );
+    let disk = line_starting_with(&report, "disk: ").expect("a disk line");
+    assert!(
+        disk.ends_with("on the filesystem of AGENTS_HOME"),
+        "{report}"
+    );
+    assert_eq!(
+        line_starting_with(&report, "cpu over "),
+        Some("cpu over 0 s: not readable (the two reads of stat differ by no tick)".to_owned()),
+        "{report}"
+    );
+    assert!(
+        line_starting_with(&report, "services:").is_some()
+            && report.contains("team-agents-daemon.service unknown since - ("),
+        "{report}"
+    );
+    Ok(())
+}
